@@ -104,13 +104,16 @@ Body: struct {
     // pins and views. node_root is the local a place starts from plus one, 0
     // for a value.
     node_root: [U32],
-    // 1 once a new owner took the value. A value just made that nobody took is
-    // freed when its statement ends; nothing after the walk decides this again.
+    // 1 once a new owner took the value, 2 when it gets a copy and the place
+    // keeps its own. A value just made that nobody took is freed when its
+    // statement ends; nothing after the walk decides this again. On the name
+    // that a STMT_SET fills: 1 its old value is gone, 2 only its flag knows.
     node_taken: [U8],
     // What to free on each way out, as one tree the ways share: entry `n`
     // frees local `clean_local[n]`, then goes on at entry `clean_parent[n]`
-    // less one (0 ends). `clean_flag[n]` is 0, or the slot plus one of the run
-    // time flag that says whether the local still owns its value.
+    // less one (0 ends). `clean_flag[n]` is 0, or the local plus one whose run
+    // time flag says whether it still owns its value: up when the name gets a
+    // value, down where a row that names it is taken (node_taken 1).
     clean_local: [U32],
     clean_flag: [U32],
     clean_parent: [U32],
@@ -132,6 +135,12 @@ Body: struct {
     own_live: [U8],
     // Reads of LOCAL_TEXT names not yet seen in a place that may hold them.
     own_parts: Int,
+    // Copies an owner makes only in some places, not yet seen in one, and the
+    // `Val` of such a copy plus one.
+    own_owed: Int,
+    own_val: Int,
+    // Second pass: what is given away on which way (Flow.jet).
+    flow: Flow,
     // Whether the first pass finished: every name and type is settled.
     typed: Bool,
     // First pass: whether a call in this step may have changed a place.
@@ -238,7 +247,7 @@ STMT_VALUE: U8{14}
 STMT_GUARD: U8{15}
 
 body_new: fn() -> Body {
-    Body{plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, own_parts: 0, typed: false, step_writes: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, table_expr: U32{0}, table_row: U32{0}, whole_expr: U32{0}, guard_end: 0, guard_name: U32{0}, built_loop: U32{0}, built_row: 0, built_at: foundation.AST_NO_RANGE, stops: false, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, loop_mark: 0, returns: TYPE_NONE, fails: TYPE_NONE, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_root: [U32]{}, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0}
+    Body{plain_nominal: [U8]{}, node_kind: [U8]{}, node_type: [U32]{}, node_a: [U32]{}, node_b: [U32]{}, node_expr: [U32]{}, node_root: [U32]{}, node_taken: [U8]{}, clean_local: [U32]{}, clean_flag: [U32]{}, clean_parent: [U32]{}, exit_at: [U32]{}, exit_head: [U32]{}, exit_stop: [U32]{}, clean_of: [U32]{}, own_op: [U32]{}, own_a: [U32]{}, own_b: [U32]{}, own_c: [U32]{}, own_rows: 0, own_live: [U8]{}, own_parts: 0, typed: false, step_writes: false, list: [U32]{}, stmt_kind: [U8]{}, stmt_value: [U32]{}, stmt_local: [U32]{}, table_expr: U32{0}, table_row: U32{0}, whole_expr: U32{0}, guard_end: 0, guard_name: U32{0}, built_loop: U32{0}, built_row: 0, built_at: foundation.AST_NO_RANGE, stops: false, current_stmt: U32{0}, binding_expr: foundation.AST_NO_RANGE, stmt_syntax: [U32]{}, stmt_block: [U32]{}, gate_effects: false, replay_bool: false, pending_lint: 0, extended_signature: false, extended_comparison: false, extended_literal: false, raw_depth: 0, depth: 0, loop_depth: 0, loop_mark: 0, returns: TYPE_NONE, fails: TYPE_NONE, local_name: [U32]{}, local_type: [U32]{}, local_flags: [U8]{}, local_block: [U32]{}, local_pins: [U32]{}, local_views: [U32]{}, name_local: [U32]{}, block: U32{1}, blocks: U32{1}, first_node: 0, write_root: [U32]{}, write_end: [U32]{}, function: U32{0}, fact_kind: [U32]{}, fact_a: [U32]{}, fact_b: [U32]{}, settled: [U32]{}, why: 0, own_owed: 0, own_val: 0, flow: flow_new()}
 }
 
 plain_value: fn(body: Body, ty: U32) -> Bool {
@@ -270,6 +279,9 @@ body_reset: fn(body: ^Body, names: Int) {
     body.own_rows = 0
     body.own_live.clear()
     body.own_parts = 0
+    body.own_owed = 0
+    body.own_val = 0
+    flow_clear(^body.flow)
     body.typed = false
     body.step_writes = false
     body.list.clear()
@@ -328,6 +340,7 @@ stmt_add: fn(body: ^Body, kind: U8, value: Int, local: Int) {
     body.stmt_local.push(U32{local})
     body.stmt_syntax.push(body.current_stmt)
     body.stmt_block.push(body.block)
+    if kind == STMT_JUMP { way_ends(^body, if value == 0 { U32{0} } else { U32{1} }) } else if kind == STMT_RETURN { way_ends(^body, U32{2}) }
 }
 
 // Leaves the function to the full checker. `why` is one number a place in the
@@ -420,6 +433,25 @@ OWN_DROPS: U32{8}
 OWN_END: U32{9}
 OWN_ARGUMENTS: U32{10}
 OWN_PUSH: U32{11}
+OWN_PLACE: U32{12}
+OWN_FORK: U32{13}
+OWN_ENTER: U32{14}
+OWN_EXIT: U32{15}
+OWN_JOIN: U32{16}
+OWN_ENDS: U32{17}
+
+// Row `node` names a local only to give it a new value: no read of it.
+only_place: fn(body: ^Body, node: Int) { own_add(^body, OWN_PLACE, 102, U32{node}, U32{0}, U32{0}) }
+
+// The ways through the body part (`kind` FRAME_FORK) or go round (FRAME_LOOP,
+// FRAME_FOREVER). Each arm and each loop's body stands between ways_enter and
+// ways_exit, after its condition; ways_join ends the whole. `covered`: some arm
+// is always taken.
+ways_part: fn(body: ^Body, kind: U8, locals: Int) { own_add(^body, OWN_FORK, Int{kind}, U32{body.node_kind.len()}, U32{locals}, body.block) }
+ways_enter: fn(body: ^Body) { own_add(^body, OWN_ENTER, 0, U32{body.node_kind.len()}, body.block, U32{0}) }
+ways_exit: fn(body: ^Body) { own_add(^body, OWN_EXIT, 106, U32{body.node_kind.len()}, U32{0}, U32{0}) }
+ways_join: fn(body: ^Body, covered: Bool) { own_add(^body, OWN_JOIN, 0, U32{body.node_kind.len()}, if covered { U32{1} } else { U32{0} }, U32{0}) }
+way_ends: fn(body: ^Body, how: U32) { own_add(^body, OWN_ENDS, 106, U32{body.node_kind.len()}, body.block, how) }
 
 // Starts code that may not run, or may run again: a value from outside it can't
 // be given away inside. Answers the block to go back to.

@@ -7,6 +7,7 @@ own_rows: fn(body: ^Body, program: Program, end: Int) -> Bool {
         kind: body.node_kind[node]
         root: if kind == NODE_METHOD { method_view(body, program, node) } else { view_row(^body, program, node, kind) }
         if root < 0 { return false }
+        if root == 0 && body.own_owed > 0 { own_copy_seen(^body, program, node, kind) }
         part_reads(^body, node, kind)
         body.node_root.push(U32{root})
         body.node_taken.push(U8{0})
@@ -48,8 +49,8 @@ part_reads: fn(body: ^Body, node: Int, kind: U8) {
 part_name: fn(body: Body, node: Int) -> Bool { body.node_kind[node] == NODE_LOCAL && body.local_flags[Int{body.node_a[node]}] & LOCAL_TEXT != U8{0} }
 
 // Whether a new owner may take `node`: a plain value, a value just made, or an
-// owned local of block `block` that nothing views. `leaving` is a `return`,
-// after which nothing can read the local again.
+// owned local that nothing views, from a place in block `block` that every way
+// here passes. `leaving` is a `return`, whose caller keeps the local's state.
 own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
     if plain_value(body, body.node_type[node]) { return true }
     // A constant's value stays the program's.
@@ -64,21 +65,82 @@ own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
         // An owner gets a text of its own, but no part of a text this body
         // made may leave it (E2305).
         if leaving && (body.local_flags[local] & LOCAL_BORROWED == U8{0} || body.local_views[local] != U32{0}) { return false }
-        body.node_taken[node] = U8{1}
+        body.node_taken[node] = U8{2}
         return true
     }
     if body.node_kind[node] != NODE_LOCAL { return false }
     if body.local_flags[local] & LOCAL_BORROWED != U8{0} || body.local_pins[local] != U32{0} { return false }
-    if !leaving && body.local_block[local] != block { return false }
-    body.local_flags[local] = body.local_flags[local] | LOCAL_MOVED
+    if !leaving && !own_reach(body, local, block) { return false }
+    if leaving { flow_mark(^body, local, GONE) } else { flow_set(^body, local, GONE) }
     body.node_taken[node] = U8{1}
     true
+}
+
+// Whether code in block `block` runs on every way that is told apart here.
+own_reach: fn(body: Body, local: Int, block: U32) -> Bool { body.local_block[local] == block || (block == body.flow.here && body.flow.closed == 0) }
+
+own_param: fn(body: Body, program: Program, node: Int) -> Bool {
+    function: Int{body.function}
+    body.node_kind[node] == NODE_LOCAL && body.node_a[node] < program.func_start[function + 1] - program.func_start[function] && body.local_flags[Int{body.node_a[node]}] & LOCAL_BORROWED != U8{0}
+}
+
+// Gives the new owner of place `node` a copy, as JetSema's Clone does without
+// asking; false when the type has none.
+own_copy: fn(body: ^Body, program: Program, node: Int) -> Bool {
+    ty: body.node_type[node]
+    ^seen: [U32:Bool]{}
+    if !copy_shape(program, ty, ^seen, 128) { return false }
+    // As `.copy()` (Methods.jet): the copy of a part can run its own code.
+    item: if program.type_kind[Int{ty}] == KIND_LIST { program.type_row[Int{ty}] } else { ty }
+    if item != TYPE_STRING && !type_plain(item) { fact(^body, FACT_OPEN, U32{0}, body.node_expr[node]) }
+    body.node_taken[node] = U8{2}
+    true
+}
+
+// A parameter handed to a list literal or to `Val` is copied, but only there
+// (CopySites.jet, E0120): the copy is owed until its literal is seen.
+own_copy_owed: fn(body: ^Body, program: Program, node: Int, why: Int) -> Bool {
+    if (why != 119 && why != 114) || !own_param(body, program, node) || !own_copy(^body, program, node) { return false }
+    body.own_owed += 1
+    true
+}
+
+own_copy_seen: fn(body: ^Body, program: Program, node: Int, kind: U8) {
+    ty: Int{body.node_type[node]}
+    if program.type_kind[ty] == KIND_OPTION && kind == NODE_VALUE && body.node_b[node] == U32{1} {
+        if body.node_taken[Int{body.node_a[node]}] == U8{2} && body.own_val == 0 {
+            body.own_owed -= 1
+            body.own_val = node + 1
+        }
+    } else if program.type_kind[ty] == KIND_LIST && (kind == NODE_LIST || kind == NODE_VALUE) && !plain_value(body, program.type_row[ty]) {
+        loop slot in Int{body.node_a[node]}..<Int{body.node_a[node] + body.node_b[node]} {
+            if body.node_taken[Int{body.list[slot]}] == U8{2} && own_param(body, program, Int{body.list[slot]}) { body.own_owed -= 1 }
+        }
+    }
+}
+
+// What a function may hand back of a place it doesn't own whole: a copy of a
+// part, an item or a view, but of no option and no whole parameter (E0120).
+own_hand_back: fn(body: ^Body, program: Program, node: Int) -> Bool {
+    kind: body.node_kind[node]
+    if body.node_root[node] == U32{0} || program.type_kind[Int{body.node_type[node]}] == KIND_OPTION { return false }
+    if kind == NODE_LOCAL {
+        flags: body.local_flags[Int{body.node_a[node]}]
+        if flags & LOCAL_BORROWED == U8{0} || flags & LOCAL_TEXT != U8{0} || own_param(body, program, node) { return false }
+    } else if kind != NODE_FIELD && kind != NODE_INDEX { return false }
+    own_copy(^body, program, node)
 }
 
 // Whether `node` is a place this body may change now.
 own_write: fn(body: ^Body, node: Int) -> Bool {
     root: Int{body.node_root[node]}
     if root == 0 || body.local_flags[root - 1] & LOCAL_CHANGEABLE == U8{0} || body.local_pins[root - 1] != U32{0} { return false }
+    if body.flow.gone[root - 1] != GONE_NOT {
+        // A new value for a name whose old one is gone: OWN_PLACE let it by.
+        if body.flow.closed != 0 { return false }
+        body.node_taken[node] = body.flow.gone[root - 1]
+        flow_set(^body, root - 1, GONE_NOT)
+    }
     body.local_flags[root - 1] = body.local_flags[root - 1] | LOCAL_WRITTEN
     true
 }
@@ -95,14 +157,15 @@ own_drops: fn(body: ^Body, mark: Int, end: Int, at: U32) {
     ^stop: U32{0}
     loop local in 0..<end {
         if local == mark { stop = head }
-        if body.own_live[local] == U8{0} || body.local_flags[local] & (LOCAL_BORROWED | LOCAL_MOVED) != U8{0} || plain_value(body, body.local_type[local]) { skip }
+        if body.own_live[local] == U8{0} || body.local_flags[local] & LOCAL_BORROWED != U8{0} || body.flow.gone[local] == GONE || plain_value(body, body.local_type[local]) { skip }
+        flag: if body.flow.gone[local] == GONE_MAYBE { U32{local + 1} } else { U32{0} }
         known: Int{body.clean_of[local]}
-        if known > 0 && body.clean_parent[known - 1] == head {
+        if known > 0 && body.clean_parent[known - 1] == head && body.clean_flag[known - 1] == flag {
             head = U32{known}
             skip
         }
         body.clean_local.push(U32{local})
-        body.clean_flag.push(U32{0})
+        body.clean_flag.push(flag)
         body.clean_parent.push(head)
         head = U32{body.clean_local.len()}
         body.clean_of[local] = head
@@ -117,6 +180,10 @@ own_drops: fn(body: ^Body, mark: Int, end: Int, at: U32) {
 // The whole pass; false when the function goes to the full checker.
 own_check: fn(body: ^Body, program: Program) -> Bool {
     body.typed = true
+    if program.owed_types {
+        // Nothing here knows whether an opaque type holds such a value.
+        loop ty in body.node_type { if program.type_kind[Int{ty}] == KIND_OPAQUE { return refuse(^body, 173) > 0 } }
+    }
     loop step in 0..<body.own_op.len() {
         op: body.own_op[step] & U32{255}
         why: Int{body.own_op[step] >> 8}
@@ -126,6 +193,7 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
         if op == OWN_LOCAL {
             if !own_rows(^body, program, b) { return false }
             body.own_live.push(U8{1})
+            body.flow.gone.push(GONE_NOT)
             body.clean_of.push(U32{0})
             body.local_pins.push(U32{0})
             body.local_views.push(U32{0})
@@ -136,29 +204,39 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
             // `^name` and a `slice` get a text of their own (StringViews.jet).
             part: body.node_kind[a] == NODE_METHOD && root != U32{0}
             if part && (body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} || program.methods.row_lends[Int{body.node_a[a]}] == U8{2}) {
-                body.node_taken[a] = U8{1}
+                body.node_taken[a] = U8{2}
+            } else if body.node_kind[a] == NODE_LOCAL && !plain_value(body, body.node_type[a]) {
+                // A name for a name: the value moves, or `^name` gets a copy
+                // of a parameter (copy_site_check_borrowed_binding, E0120).
+                copied: body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} && own_param(body, program, a) && own_copy(^body, program, a)
+                if !copied && !own_take(^body, a, U32{c}, false) { return refuse(^body, 193) > 0 }
             } else if root != U32{0} && !plain_value(body, body.node_type[a]) {
                 // A changeable name can't share a place, and the owner stays unchanged while a view lives.
-                // CopySites.jet copy_site_check_borrowed_binding treats a
-                // bare non-Copy parameter as an owned destination (E0120).
-                // Local-to-local moves also need a last-use proof. Neither
-                // becomes an implicit field or item view.
-                if body.node_kind[a] == NODE_LOCAL { return refuse(^body, 193) > 0 }
                 if body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} { return refuse(^body, 165) > 0 }
                 body.local_flags[b] = body.local_flags[b] | (if part { LOCAL_BORROWED | LOCAL_TEXT } else { LOCAL_BORROWED })
                 own_view(^body, b, root)
             } else if !own_take(^body, a, U32{c}, false) { return refuse(^body, why) > 0 }
+            if body.own_val == a + 1 { body.own_val = 0 }
         } else if op == OWN_TAKE {
             if !own_rows(^body, program, a + 1) { return false }
-            if !own_take(^body, a, U32{b}, false) { return refuse(^body, why) > 0 }
+            if c == 1 && body.node_kind[a] == NODE_LOCAL && plain_value(body, body.node_type[a]) {
+                // `^^name` ends a plain name too, a parameter's as well.
+                local: Int{body.node_a[a]}
+                if body.local_pins[local] != U32{0} || !own_reach(body, local, U32{b}) { return refuse(^body, why) > 0 }
+                flow_set(^body, local, GONE)
+                body.node_taken[a] = U8{1}
+            } else if !own_take(^body, a, U32{b}, false) && !own_copy_owed(^body, program, a, why) { return refuse(^body, why) > 0 }
+            if why == 169 && body.own_val == a + 1 { body.own_val = 0 }
         } else if op == OWN_LEAVE {
             if !own_rows(^body, program, a + 1) { return false }
             root: Int{body.node_root[a]}
-            flags: if root > 0 { body.local_flags[root - 1] } else { U8{0} }
-            if !own_take(^body, a, U32{0}, true) { return refuse(^body, why) > 0 }
+            state: if root > 0 { body.flow.gone[root - 1] } else { GONE_NOT }
+            if !own_take(^body, a, U32{0}, true) && !own_hand_back(^body, program, a) { return refuse(^body, why) > 0 }
+            // `Val(name)` copies a parameter only as the body's own last value.
+            if body.own_val == a + 1 && body.stmt_block[c] == U32{1} { body.own_val = 0 }
             own_drops(^body, 0, b, U32{c})
             // Other ways through the body still hold it.
-            if root > 0 { body.local_flags[root - 1] = flags }
+            if root > 0 && body.flow.gone[root - 1] != state { flow_mark(^body, root - 1, state) }
         } else if op == OWN_WRITE {
             if !own_rows(^body, program, a + 1) { return false }
             if !own_write(^body, a) { return refuse(^body, why) > 0 }
@@ -190,13 +268,33 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
             }
         } else if op == OWN_ARGUMENTS {
             if !own_arguments(^body, program, a, b, c) { return refuse(^body, why) > 0 }
+        } else if op == OWN_PLACE {
+            if !own_rows(^body, program, a) { return false }
+            body.node_root.push(body.node_a[a] + U32{1})
+            body.node_taken.push(U8{0})
+            body.own_rows = a + 1
+        } else if op == OWN_FORK {
+            if !own_rows(^body, program, a) { return false }
+            flow_open(^body.flow, U8{why}, b, U32{c})
+        } else if op == OWN_ENTER {
+            if !own_rows(^body, program, a) { return false }
+            flow_enter(^body.flow, U32{b})
+        } else if op == OWN_EXIT {
+            if !own_rows(^body, program, a) { return false }
+            if !flow_exit(^body) { return refuse(^body, why) > 0 }
+        } else if op == OWN_JOIN {
+            if !own_rows(^body, program, a) { return false }
+            flow_join(^body, b == 1)
+        } else if op == OWN_ENDS {
+            if !own_rows(^body, program, a) { return false }
+            if !flow_end(^body.flow, U32{b}, U32{c}) { return refuse(^body, why) > 0 }
         } else if op == OWN_PUSH {
             if !own_rows(^body, program, c) { return false }
             loop other in b..<c { if body.node_root[other] == body.node_root[a] && !type_plain(body.node_type[other]) { return refuse(^body, why) > 0 } }
         }
     }
     if !own_rows(^body, program, body.node_kind.len()) { return false }
-    if body.own_parts != 0 { return refuse(^body, 119) > 0 }
+    if body.own_parts != 0 || body.own_owed != 0 || body.own_val != 0 { return refuse(^body, 119) > 0 }
     // An unread local and a changeable local never written owe a lint.
     loop flags in body.local_flags {
         if (flags & LOCAL_READ == U8{0} && flags & (LOCAL_BORROWED | LOCAL_WRITTEN) != LOCAL_BORROWED | LOCAL_WRITTEN) || (flags & LOCAL_CHANGEABLE != U8{0} && flags & LOCAL_WRITTEN == U8{0}) { return refuse(^body, 160) > 0 }

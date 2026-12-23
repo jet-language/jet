@@ -46,7 +46,7 @@ open_modules: fn(from: [foundation.Item], names: names_mod.NameTable, package: S
 program_new: fn(names: ^names_mod.NameTable) -> Program {
     methods: method_table(^names)
     heads: Heads{map: names_mod.name_intern(^names, "Map").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
-    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, late_payload: [Bool]{}, late_field: [Bool]{}, field_default: [U8]{}, denied_equality: [U32:Bool]{}, record_start: [U32]{U32{0}}, record_name: [U32]{}, record_part: [U32]{}, record_type: [U32]{}, records_live: false, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_default: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, memory_linked: false, written_equality: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
+    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, type_error: [U8]{}, results: [Int:U32]{}, late_payload: [Bool]{}, late_field: [Bool]{}, field_default: [U8]{}, denied_equality: [U32:Bool]{}, record_start: [U32]{U32{0}}, record_name: [U32]{}, record_part: [U32]{}, record_type: [U32]{}, records_live: false, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_default: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, memory_linked: false, written_equality: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}, owed_types: false}
     loop _ in 0..<Int{TYPE_USER} { ^_: type_made(^program, U8{0}, U32{0}) }
     program.marked_type[Int{TYPE_DYN}] = true
     program.marked_type[Int{TYPE_NEVER}] = true
@@ -121,6 +121,8 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
             }
             .Struct(def) -> {
                 derived: data_derive(names, def.derives)
+                owes: def.is_linear || def.is_must_use
+                if owes { program.owed_types = true }
                 plain: def.type_params.len() == 0 && data_layout(names, def.type_markers) && def.serde_markers.len() == 0 && (def.derives.len() == 0 || derived) && def.trait_impls.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.layout == None && def.marker == None && def.effect_impl == None && def.tag == None && def.fact == None && def.cap == None && def.field_loops.len() == 0
                 row: U32{program.field_type.len()}
                 program.field_type.push(U32{0})
@@ -131,10 +133,12 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
                 program.marked_type[Int{ty}] = marked
                 if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
                 generic: def.type_params.len() == 1 && def.type_params[0].bounds.len() == 0 && def.type_params[0].prep == None && def.state == None && def.effect_impl == None && def.cap == None && def.fact == None && def.tag == None && def.marker == None && def.field_loops.len() == 0 && !def.is_linear && !def.is_must_use
-                listed(^program, ^own, owner, def.name.id, if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && def.state == None && def.effect_impl == None && def.cap == None && def.fact == None && def.tag == None && def.marker == None && def.field_loops.len() == 0 { ty * U32{8} + DECL_OPAQUE } else if generic { ty * U32{8} + DECL_GENERIC } else { DECL_OTHER }, def.is_pub)
+                listed(^program, ^own, owner, def.name.id, if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && !owes && def.state == None && def.effect_impl == None && def.cap == None && def.fact == None && def.tag == None && def.marker == None && def.field_loops.len() == 0 { ty * U32{8} + DECL_OPAQUE } else if generic { ty * U32{8} + DECL_GENERIC } else { DECL_OTHER }, def.is_pub)
             }
             .Enum(def) -> {
                 derived: data_derive(names, def.derives)
+                owes: def.is_linear || def.is_must_use
+                if owes { program.owed_types = true }
                 plain: def.type_params.len() == 0 && data_layout(names, def.type_markers) && def.serde_markers.len() == 0 && (def.derives.len() == 0 || derived) && def.trait_impls.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.groups.len() == 0 && def.fields.len() == 0 && def.effect_impl == None && def.c_tag == None && def.cap == None
                 row: U32{program.payload_type.len()}
                 program.payload_type.push(U32{0})
@@ -144,7 +148,7 @@ declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U
                 marked: plain && (derived || !ordinary_layout(names, def.type_markers))
                 program.marked_type[Int{ty}] = marked
                 if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
-                listed(^program, ^own, owner, def.name.id, if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && def.state == None && def.effect_impl == None && def.cap == None { ty * U32{8} + DECL_OPAQUE } else { DECL_OTHER }, def.is_pub)
+                listed(^program, ^own, owner, def.name.id, if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && !owes && def.state == None && def.effect_impl == None && def.cap == None { ty * U32{8} + DECL_OPAQUE } else { DECL_OTHER }, def.is_pub)
             }
             .Const(def) -> {
                 row: U32{program.const_type.len()}
