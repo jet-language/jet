@@ -361,6 +361,13 @@ ConfusableDecl: struct {
     source_file: String,
 }
 
+// The declarations a walk collects, in source order: all of them, or
+// without `ascii` only those whose name holds a non-ASCII scalar.
+ConfusableDecls: struct {
+    rows: [ConfusableDecl],
+    ascii: Bool,
+}
+
 ConfusableFinding: struct {
     name: String,
     span: foundation.Span,
@@ -373,14 +380,15 @@ ConfusableFinding: struct {
     fix: String,
 }
 
-confusable_push_decl: fn(out: ^[ConfusableDecl], name: String, span: foundation.Span, module_index: Int, source_file: String) {
+confusable_push_decl: fn(out: ^ConfusableDecls, name: String, span: foundation.Span, module_index: Int, source_file: String) {
     if name == "" || name == "_" || name.starts_with("__") || name.starts_with("\u{0}") || span.start == span.end {
         return
     }
-    out.push(ConfusableDecl{name: name.copy(), span: span, module_index: module_index, source_file: source_file.copy()})
+    if !out.ascii && !confusable_has_non_ascii(name) { return }
+    out.rows.push(ConfusableDecl{name: name.copy(), span: span, module_index: module_index, source_file: source_file.copy()})
 }
 
-confusable_collect_bind_pattern: fn(ast_names: names.NameTable, pattern: foundation.BindPattern, out: ^[ConfusableDecl], module_index: Int, source_file: String) {
+confusable_collect_bind_pattern: fn(ast_names: names.NameTable, pattern: foundation.BindPattern, out: ^ConfusableDecls, module_index: Int, source_file: String) {
     loop entry in shared3.bind_names(pattern) {
         if entry.rename == .Val(rename) {
             confusable_push_decl(^out, names.ast_name_text(ast_names, rename.name), rename.span, module_index, source_file)
@@ -390,7 +398,7 @@ confusable_collect_bind_pattern: fn(ast_names: names.NameTable, pattern: foundat
     }
 }
 
-confusable_collect_stmts: fn(ast_names: names.NameTable, tables: foundation.ASTTables, stmts: [foundation.StmtNode], out: ^[ConfusableDecl], module_index: Int, source_file: String) {
+confusable_collect_stmts: fn(ast_names: names.NameTable, tables: foundation.ASTTables, stmts: [foundation.StmtNode], out: ^ConfusableDecls, module_index: Int, source_file: String) {
     loop stmt in stmts {
         if foundation.ast_stmt_kind(tables, stmt) == {
             .Val -> {
@@ -531,7 +539,7 @@ confusable_collect_stmts: fn(ast_names: names.NameTable, tables: foundation.ASTT
     }
 }
 
-confusable_collect_expr: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, out: ^[ConfusableDecl], module_index: Int, source_file: String) {
+confusable_collect_expr: fn(ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, out: ^ConfusableDecls, module_index: Int, source_file: String) {
     if foundation.ast_expr_kind(tables, expr) == {
         .Lambda -> {
             lambda_view: foundation.ast_expr_lambda(tables, expr)
@@ -561,7 +569,7 @@ confusable_collect_expr: fn(ast_names: names.NameTable, tables: foundation.ASTTa
     }
 }
 
-confusable_collect_func: fn(ast_names: names.NameTable, tables: foundation.ASTTables, func: foundation.Func, out: ^[ConfusableDecl], module_index: Int, source_file: String) {
+confusable_collect_func: fn(ast_names: names.NameTable, tables: foundation.ASTTables, func: foundation.Func, out: ^ConfusableDecls, module_index: Int, source_file: String) {
     confusable_push_decl(^out, names.ast_name_text(ast_names, func.name), func.name_span, module_index, source_file)
     loop tp in func.type_params {
         confusable_push_decl(^out, names.ast_name_text(ast_names, tp.name), tp.name_span, module_index, source_file)
@@ -572,7 +580,7 @@ confusable_collect_func: fn(ast_names: names.NameTable, tables: foundation.ASTTa
     confusable_collect_stmts(ast_names, tables, func.body, ^out, module_index, source_file)
 }
 
-confusable_collect_item: fn(ast_names: names.NameTable, tables: foundation.ASTTables, item: foundation.Item, out: ^[ConfusableDecl], module_index: Int, source_file: String) {
+confusable_collect_item: fn(ast_names: names.NameTable, tables: foundation.ASTTables, item: foundation.Item, out: ^ConfusableDecls, module_index: Int, source_file: String) {
     if item == {
         .Func(func) -> confusable_collect_func(ast_names, tables, func, ^out, module_index, source_file)
         .Const(definition) -> {
@@ -645,7 +653,7 @@ confusable_collect_item: fn(ast_names: names.NameTable, tables: foundation.ASTTa
     }
 }
 
-confusable_collect_program: fn(ast_names: names.NameTable, program: foundation.Program, out: ^[ConfusableDecl], module_index: Int, source_file: String) {
+confusable_collect_program: fn(ast_names: names.NameTable, program: foundation.Program, out: ^ConfusableDecls, module_index: Int, source_file: String) {
     loop decl in program.imports {
         if decl.alias != names.name_empty() {
             confusable_push_decl(^out, names.ast_name_text(ast_names, decl.alias), decl.alias_span, module_index, source_file)
@@ -799,20 +807,30 @@ confusable_findings: fn(decls: [ConfusableDecl]) -> [ConfusableFinding] {
 }
 
 shared3: module {
+// Whether `input` declares a name with a non-ASCII scalar. Every L0307 needs
+// one in its package (confusable_findings), so without one in any input
+// confusable_check_inputs reports nothing.
+confusable_input_has_non_ascii: fn(ast_names: names.NameTable, input: RegistrationModuleInput) -> Bool {
+    if !input.check_casing || names.module_is_core(input.module_identity) { return false }
+    ^found: ConfusableDecls{rows: [ConfusableDecl]{}, ascii: false}
+    confusable_collect_program(ast_names, input.program, ^found, 0, input.source_file)
+    found.rows.len() > 0
+}
+
 // Run UTS #39 confusable and mixed-script checks across every user package in
 // `inputs`, attaching exact file locations for each `L0307` tidy error.
 confusable_check_inputs: fn(ast_names: names.NameTable, inputs: [RegistrationModuleInput], diagnostics: ^[foundation.Diagnostic]) {
     ^pkg_table: names.name_table_sized(16)
-    ^pkg_decls: [[ConfusableDecl]]{}
+    ^pkg_decls: [ConfusableDecls]{}
     loop (index, input) in inputs {
         if !input.check_casing || names.module_is_core(input.module_identity) { skip }
         pkg_id: names.name_index(names.name_intern(^pkg_table, input.package_identity))
-        loop pkg_decls.len() <= pkg_id { pkg_decls.push([ConfusableDecl]{}) }
+        loop pkg_decls.len() <= pkg_id { pkg_decls.push(ConfusableDecls{rows: [ConfusableDecl]{}, ascii: true}) }
         confusable_collect_program(ast_names, input.program, ^pkg_decls[pkg_id], index, input.source_file)
     }
     loop decls in pkg_decls {
-        if decls.len() == 0 { skip }
-        findings: confusable_findings(decls)
+        if decls.rows.len() == 0 { skip }
+        findings: confusable_findings(decls.rows)
         loop finding in findings {
             ^diag: lint2("L0307", finding.span, finding.what, finding.why, finding.fix)
             if finding.other_name == .Val(other) && finding.other_span == .Val(other_span) && finding.other_module_index == finding.module_index {

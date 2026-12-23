@@ -112,6 +112,11 @@ TraitMade: struct {
     definition: foundation.TraitDef,
 }
 
+priv SemaTraitRewritePart: struct {
+    jobs: [SemaTraitRewriteJob],
+    names: names_mod.NameTable,
+}
+
 priv SemaTraitRewriteJob: struct {
     program: foundation.Program,
     late_names: [String],
@@ -120,10 +125,12 @@ priv SemaTraitRewriteJob: struct {
 
 // The rewrite stores type syntax, not the temporary TypeIDs used to
 // construct it. Only minted names and diagnostics cross the worker boundary.
-priv sema_trait_rewrite_part: fn(type_table: foundation.Interner, names: names_mod.NameTable, part: ^^[SemaTraitRewriteJob]) -> [SemaTraitRewriteJob] {
+// `kept` is the worker's private name table, handed back for the next step.
+priv sema_trait_rewrite_part: fn(type_table: foundation.Interner, names: names_mod.NameTable, kept: ^^names_mod.NameTable, part: ^^[SemaTraitRewriteJob]) -> SemaTraitRewritePart {
     ^jobs: part.move()
-    if jobs.len() == 0 { return jobs.move() }
-    ^local_names: names.copy()
+    ^local_names: kept.move()
+    if jobs.len() == 0 { return SemaTraitRewritePart{jobs: jobs.move(), names: local_names.move()} }
+    names_mod.name_table_follow(^local_names, names)
     base: names_mod.name_count(names)
     ^delta: [foundation.InternerDelta]{}
     loop index in 0..<jobs.len() {
@@ -136,30 +143,36 @@ priv sema_trait_rewrite_part: fn(type_table: foundation.Interner, names: names_m
             names_mod.name_table_truncate(^local_names, base)
         }
     }
-    jobs
+    SemaTraitRewritePart{jobs: jobs.move(), names: local_names.move()}
 }
 
-priv sema_trait_rewrite_parts: fn(type_table: foundation.Interner, names: names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], order: [Int], bounds: [Int], at: Int, done: ^[[SemaTraitRewriteJob]]) Err! {
+priv sema_trait_rewrite_parts: fn(type_table: foundation.Interner, names: names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], order: [Int], bounds: [Int], at: Int, spare: ^[names_mod.NameTable], done: ^[[SemaTraitRewriteJob]]) Err! {
     ^part: [SemaTraitRewriteJob]{}
     part.try_reserve(bounds[at + 1] - bounds[at]) !! ()
     loop pos in bounds[at]..<bounds[at + 1] {
         index: order[pos]
         part.push(SemaTraitRewriteJob{program: replace(^inputs[index].program, items_mod.ast_program()), late_names: [String]{}, diagnostics: [foundation.Diagnostic]{}})
     }
+    kept: spare.pop() ?? names_mod.name_table_sized(2)
     if at == 0 {
-        done.push(sema_trait_rewrite_part(type_table, names, ^^part))
+        ^last: sema_trait_rewrite_part(type_table, names, ^^kept, ^^part)
+        spare.push(last.names.move())
+        done.push(last.jobs.move())
         return
     }
     sema_trait_rewrite_group: #Task(.Group) {
-        head: #Task sema_trait_rewrite_part(type_table, names, ^^part)
-        sema_trait_rewrite_parts(type_table, names, ^inputs, order, bounds, at - 1, ^done)!
-        done.push(threads_mod.compiler_threads_joined(head))
+        head: #Task sema_trait_rewrite_part(type_table, names, ^^kept, ^^part)
+        sema_trait_rewrite_parts(type_table, names, ^inputs, order, bounds, at - 1, ^spare, ^done)!
+        ^joined: threads_mod.compiler_threads_joined(head)
+        spare.push(joined.names.move())
+        done.push(joined.jobs.move())
     }
 }
 
 rewrite_inputs2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) Err! {
     rows: [loop index in 0..<inputs.len() { index }]
-    shared3.sema_trait_instances_rewrite_rows(type_table, ^type_delta, ^ast_names, ^inputs, rows, ^diagnostics, threads)!
+    ^spare: [names_mod.NameTable]{}
+    shared3.sema_trait_instances_rewrite_rows(type_table, ^type_delta, ^ast_names, ^inputs, rows, ^diagnostics, ^spare, threads)!
 }
 
 // With no local template the only template visible here is Prelude Emit.
@@ -719,7 +732,7 @@ is_prelude_emit_trait: fn(ast_names: names_mod.NameTable, definition: foundation
     names_mod.ast_name_text(ast_names, definition.name).starts_with("Emit<") && names_mod.ast_name_text(ast_names, definition.name).ends_with(">") && definition.span.start == 0 && definition.span.end == 0
 }
 
-priv(package) sema_trait_instances_rewrite_rows: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, inputs: ^[RegistrationModuleInput], rows: [Int], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) Err! {
+priv(package) sema_trait_instances_rewrite_rows: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, inputs: ^[RegistrationModuleInput], rows: [Int], diagnostics: ^[foundation.Diagnostic], spare: ^[names_mod.NameTable], threads: threads_mod.CompilerThreads) Err! {
     if rows.len() == 0 { return }
     ^weights: [Int]{}
     weights.try_reserve(rows.len()) !! ()
@@ -742,7 +755,7 @@ priv(package) sema_trait_instances_rewrite_rows: fn(type_table: foundation.Inter
     ^bounds: [Int]{}
     schedule: registration_lpt(weights, workers, ^bounds)
     order: [loop pos in schedule { rows[pos] }]
-    sema_trait_rewrite_parts(type_table, ast_names, ^inputs, order, bounds, workers - 1, ^done)!
+    sema_trait_rewrite_parts(type_table, ast_names, ^inputs, order, bounds, workers - 1, ^spare, ^done)!
     // Parts return in lane order. Restore programs by row immediately;
     // only the small name and diagnostic lists need ordered publication.
     ^late: [loop _ in 0..<rows.len() { [String]{} }]

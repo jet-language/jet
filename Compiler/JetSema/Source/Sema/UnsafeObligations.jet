@@ -27,6 +27,9 @@ UnitMap: struct {
 UnsafeInspection: struct {
     gates: [shared3.UnsafeGateInspection],
     diagnostics: [UnsafeDiagnostic],
+    // Whether the module under inspection writes a `#Raw` block at all;
+    // without one no plain body is walked (unsafe_plain_body).
+    marked: Bool{true},
 }
 
 UnsafeDiagnostic: struct {
@@ -892,6 +895,7 @@ priv sema_unsafe_visit_rule_gates: fn(type_table: foundation.Interner, type_delt
 
 // A body outside any `#Raw` gate: walk to find nested gates.
 unsafe_plain_body: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, body: [foundation.StmtNode], source: String, declarations: [foundation.PolicyDeclaration], gates: gates_mod.GateSet, result: ^UnsafeInspection) {
+    if !result.marked { return }
     unsafe_plain_walk(type_table, ^type_delta, ast_names, tables, body, source, declarations, gates, ^result)
 }
 
@@ -1282,10 +1286,12 @@ unsafe_inspect: fn(type_table: foundation.Interner, type_delta: ^[foundation.Int
     loop row in modules {
         ^declarations: row.declarations.copy()
         loop declaration in row.program.policy_declarations { declarations.push(declaration.copy()) }
+        result.marked = row.program.tables.marked_kinds.any(fn(kind) { kind == .Unsafe(_, _) })
         loop item in row.program.items {
             unsafe_visit_item(type_table, ^type_delta, ast_names, item, row.source, declarations, row.program, gates, ^result)
         }
     }
+    result.marked = true
     unsafe_package_surface(type_table, ^type_delta, ast_names, modules, ^result)
     result.gates = [loop fresh_item in result.gates { fresh_item }]
     result.gates.sort_by(fn(a: UnsafeGateInspection, b: UnsafeGateInspection) { (a.source <=> b.source).then(a.span.start <=> b.span.start).then(a.span.end <=> b.span.end) })

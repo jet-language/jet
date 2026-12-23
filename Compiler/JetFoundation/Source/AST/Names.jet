@@ -269,6 +269,43 @@ name_table_truncate: fn(table: ^NameTable, count: Int) {
     loop table.bytes.len() > bytes { _: table.bytes.pop() }
 }
 
+// Brings `table`, which holds the first ids of `base` and nothing else, up
+// to all of them: a worker that keeps its private copy of a growing table
+// between steps takes only the ids added since. A table that holds less
+// than half of them is copied whole.
+name_table_follow: fn(table: ^NameTable, base: NameTable) {
+    held: table.texts.len()
+    if held * 2 < base.texts.len() || held > base.texts.len() || table.hashes[held - 1] != base.hashes[held - 1] {
+        table = base.copy()
+        return
+    }
+    loop id in held..<base.texts.len() {
+        hash: base.hashes[id]
+        ^slot: hash & table.mask
+        loop table.slots[slot] != 0 { slot = (slot + 1) & table.mask }
+        ^_: name_insert(^table, slot, hash, base.bytes, name_start(base, id), base.ends[id], base.texts[id].copy())
+    }
+}
+
+#Test("a table that follows another holds its ids, whether it copies or adds them") {
+    ^base: name_table_sized(4)
+    loop i in 0..<40 { ^_: name_intern(^base, "first{i}") }
+    ^kept: name_table_sized(4)
+    name_table_follow(^kept, base)
+    ^_: name_intern(^kept, "worker's own")
+    name_table_truncate(^kept, name_count(base))
+    loop i in 0..<30 { ^_: name_intern(^base, "later {i}") }
+    name_table_follow(^kept, base)
+    assert_eq(name_count(kept), name_count(base))
+    loop id in 0..<name_count(base) {
+        text: name_text(base, Name{id: U32{id}})
+        assert_eq(name_text(kept, Name{id: U32{id}}), text)
+        assert_eq(name_find(kept, text), Val(Name{id: U32{id}}))
+        assert_eq(name_find_bytes(kept, text.bytes(), 0, text.count_bytes()), name_find_bytes(base, text.bytes(), 0, text.count_bytes()))
+    }
+    assert_eq(name_find(kept, "worker's own"), None)
+}
+
 // A load's spelling pool. Each lexed source keeps a table of its own, so its
 // ids stay its own, but equal spellings across a load's sources need only
 // one String: a source's table takes it from the pool (name_pool_adopt)

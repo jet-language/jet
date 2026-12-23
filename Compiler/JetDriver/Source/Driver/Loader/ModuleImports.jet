@@ -108,10 +108,13 @@ searched_paths: fn(root: String, candidates: [String]) -> String {
 
 // Child lookup uses only public module bindings of the selected root. Never
 // expose an arbitrary physical sibling of a dependency by its file name.
-exported_child: fn(names: names_mod.NameTable, edges: [shared3.RegistrationImportEdge], owner: names_mod.ModuleID, name: String) -> Int? {
-    loop (index, edge) in edges {
-        if edge.source_module_identity != owner || edge.source_scope != "" || !edge.declaration.is_pub { skip }
-        if shared4.import_is_module_edge(edge.declaration.kind) && names_mod.ast_name_text(names, edge.declaration.alias) == name { return Val(index) }
+// `public_edges` holds each module's public top-level edges in edge order;
+// whether one names a module is read here, because resolving an edge can
+// turn it into a module edge.
+exported_child: fn(names: names_mod.NameTable, edges: [shared3.RegistrationImportEdge], public_edges: [U32:[Int]], owner: names_mod.ModuleID, name: String) -> Int? {
+    if !public_edges.contains_key(owner.id) { return None }
+    loop index in public_edges[owner.id] {
+        if shared4.import_is_module_edge(edges[index].declaration.kind) && names_mod.ast_name_text(names, edges[index].declaration.alias) == name { return Val(index) }
     }
     None
 }
@@ -365,6 +368,12 @@ resolve_exported_children: fn(names: names_mod.NameTable, modules: ^[LoadedModul
         packages[loaded.module_identity.id] = loaded.package_identity.copy()
         positions[loaded.module_identity.id] = row
     }
+    ^public_edges: [U32:[Int]]{}
+    loop (index, edge) in edges {
+        if edge.source_scope != "" || !edge.declaration.is_pub { skip }
+        owner: edge.source_module_identity.id
+        if public_edges.contains_key(owner) { public_edges[owner].push(index) } else { public_edges[owner] = [Int]{index} }
+    }
     ^valid: true
     loop index in 0..<edges.len() {
         source: packages.get(edges[index].source_module_identity.id) ?? skip
@@ -379,7 +388,7 @@ resolve_exported_children: fn(names: names_mod.NameTable, modules: ^[LoadedModul
             ^target: edges[index].target_module_identity
             ^missing: false
             loop part in 1..<path.len() {
-                child: exported_child(names, edges, target, path[part]) ?? {
+                child: exported_child(names, edges, public_edges, target, path[part]) ?? {
                     diagnostics.push(diagnostic2("E0611", span, "`{path[part]}` is not an exported module of `{path[part - 1]}`", "an import path can only descend through public child modules", "export the child module or select a member of the package root"))
                     missing = true
                     valid = false
@@ -392,7 +401,7 @@ resolve_exported_children: fn(names: names_mod.NameTable, modules: ^[LoadedModul
             if items.len() == 1 {
                 member: items[0]
                 child_name: names_mod.ast_name_text(names, member.original)
-                child: exported_child(names, edges, target, child_name)
+                child: exported_child(names, edges, public_edges, target, child_name)
                 if child == None && positions.get(target.id) == .Val(position) && public_inline_child(names, modules[position].program.items, child_name) {
                     resolved.inline_child = child_name.copy()
                 }

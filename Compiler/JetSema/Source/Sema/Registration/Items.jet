@@ -2170,7 +2170,7 @@ RegistrationSource: struct {
     bindings: shared3.InlinePreparedBindings,
 }
 
-priv sema_registration_prepare_source: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, input: ^shared3.RegistrationModuleInput, module_text_value: String, templates: [shared3.GenericModuleImport], settings: [shared3.BuildSetting]) -> RegistrationSource {
+priv sema_registration_prepare_source: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, input: ^shared3.RegistrationModuleInput, module_text_value: String, templates: [shared3.GenericModuleImport], settings: [shared3.BuildSetting], peers: [shared3.InlinePeer]) -> RegistrationSource {
     ^diagnostics: [foundation.Diagnostic]{}
     ^type_delta: [foundation.InternerDelta]{}
     if input.package_identity == "" || names_mod.module_is_none(input.module_identity) || input.module_name == "" || input.module_path == "" || input.source_file == "" {
@@ -2213,11 +2213,7 @@ priv sema_registration_prepare_source: fn(type_table: foundation.Interner, ast_n
     // Inline modules give their members one lifted identity
     // (types beside the module, top-level member functions by member name)
     // and resolve `module.f(...)` and `use module.[f]` before registration.
-    ^peers: [shared3.InlinePeer]{}
-    loop member in input.inline_members {
-        if member.owner != input.module_identity { peers.push(member.copy()) }
-    }
-    bindings: shared3.lower2(^ast_names, ^input.program, ^diagnostics, peers)
+    bindings: shared3.lower2(^ast_names, ^input.program, ^diagnostics, peers, input.module_identity)
     RegistrationSource{diagnostics: diagnostics.move(), foreign_diag_pos: foreign_diag_pos, bindings: bindings.move()}
 }
 
@@ -2230,7 +2226,7 @@ priv sema_registration_prepare_phase1: fn(type_table: foundation.Interner, ast_n
     owned_job: job.move()
     ^owned: owned_job.input.move()
     module_text_value: owned_job.module_text.move()
-    prepared: owned_job.prepared.move() ?? sema_registration_prepare_source(type_table, ^ast_names, ^owned, module_text_value, owned_job.templates, owned_job.settings)
+    prepared: owned_job.prepared.move() ?? sema_registration_prepare_source(type_table, ^ast_names, ^owned, module_text_value, owned_job.templates, owned_job.settings, [shared3.InlinePeer]{})
     ^diagnostics: prepared.diagnostics.move()
     foreign_diag_pos: prepared.foreign_diag_pos
     ^type_delta: [foundation.InternerDelta]{}
@@ -2271,7 +2267,7 @@ priv sema_registration_prepare_phase1: fn(type_table: foundation.Interner, ast_n
         import_binding_values: [Int]{-1},
         declared_trait_impls: type_metadata.declared_new(),
         namespace: owned.namespace.move(),
-        inline_members: owned.inline_members.move(),
+        peer_group: owned.peer_group,
         inline_bindings: prepared.bindings.move(),
         namespace_private: owned.namespace_private.move(),
     }
@@ -2857,7 +2853,8 @@ registration_symbol_weight: fn(input: shared3.RegistrationModuleInput, templates
 // against the frozen `ast_names`. Every row, Name id,
 // Symbol id, TypeID, and diagnostic is identical for any thread count.
 registration_prepare_rows: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, jobs: ^^[RegistrationPrepareJob], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?{None}) -> [RegistrationPreparedRow] Err! {
-    ^slots: sema_registration_prepare_slots(type_table, ^ast_names, lazy_providers, ^^jobs, threads, trace_sink)!
+    ^spare: [names_mod.NameTable]{}
+    ^slots: sema_registration_prepare_slots(type_table, ^ast_names, lazy_providers, ^^jobs, ^spare, threads, trace_sink)!
     ^rows: [RegistrationPreparedRow]{}
     rows.try_reserve(slots.len()) !! ()
     slots.reverse()
@@ -2870,7 +2867,7 @@ registration_prepare_rows: fn(type_table: foundation.Interner, ast_names: ^names
 
 // Graph registration consumes the workers' exact slots, without packing and
 // reversing another full array of prepared programs before delta publication.
-priv sema_registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, jobs: ^^[RegistrationPrepareJob], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> [RegistrationPreparedRow?] Err! {
+priv sema_registration_prepare_slots: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, jobs: ^^[RegistrationPrepareJob], spare: ^[names_mod.NameTable], threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?) -> [RegistrationPreparedRow?] Err! {
     ^owned: jobs.move()
     ^weights: [Int]{}
     weights.try_reserve(owned.len()) !! ()
@@ -2918,7 +2915,7 @@ priv sema_registration_prepare_slots: fn(type_table: foundation.Interner, ast_na
     // Each task group borrows the immutable table until join. Only the
     // claim queue needs a lock, never a table copy or declaration walk.
     sema_registration_trace_begin(trace_sink, "register.prepare_rows.phase1")
-    sema_registration_prepare_phase1_workers(type_table, ast_names, lazy_providers, base_count, queue, picks, workers, weights.len() /% workers, ^slots1, ^rows, trace_sink)!
+    sema_registration_prepare_phase1_workers(type_table, ast_names, lazy_providers, base_count, queue, picks, workers, weights.len() /% workers, ^spare, ^slots1, ^rows, trace_sink)!
     sema_registration_trace_end(trace_sink, "register.prepare_rows.phase1", weights.len())
     if slots1.len() == 0 { return rows.move() }
     sema_registration_trace_begin(trace_sink, "register.prepare_rows.late_names")
@@ -2980,22 +2977,26 @@ RegistrationPreparedSlot: struct {
 priv SemaRegistrationPhase1Part: struct {
     ready: [RegistrationPreparedSlot],
     deferred: [RegistrationPhase1],
+    names: names_mod.NameTable,
 }
 
-priv sema_registration_prepare_phase1_workers: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, base_count: Int, queue: Shared<[RegistrationPrepareJob]>, picks: [SemaRegistrationPreparePick], workers: Int, share: Int, slots: ^[RegistrationPhase1?], ready: ^[RegistrationPreparedRow?], trace_sink: trace.CompilerTraceSink?) Err! {
+priv sema_registration_prepare_phase1_workers: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, base_count: Int, queue: Shared<[RegistrationPrepareJob]>, picks: [SemaRegistrationPreparePick], workers: Int, share: Int, spare: ^[names_mod.NameTable], slots: ^[RegistrationPhase1?], ready: ^[RegistrationPreparedRow?], trace_sink: trace.CompilerTraceSink?) Err! {
+    kept: spare.pop() ?? names_mod.name_table_sized(2)
     if workers == 1 {
         // The parent span's CPU clock covers this task alone. Separate its
         // own work from the wait and placement as the joins unwind.
         sema_registration_trace_begin(trace_sink, "register.prepare_rows.phase1.caller")
-        ^prepared: sema_registration_prepare_phase1_part(type_table, base_names, lazy_providers, base_count, queue, picks, share)
+        ^prepared: sema_registration_prepare_phase1_part(type_table, base_names, lazy_providers, base_count, ^^kept, queue, picks, share)
         sema_registration_trace_end(trace_sink, "register.prepare_rows.phase1.caller", prepared.ready.len() + prepared.deferred.len())
+        spare.push(replace(^prepared.names, names_mod.name_table_sized(2)))
         sema_registration_phase1_place(^prepared, ^slots, ^ready)
         return
     }
     sema_reg_phase1_threads: #Task(.Group) {
-        head: #Task sema_registration_prepare_phase1_part(type_table, base_names, lazy_providers, base_count, queue, picks, share)
-        sema_registration_prepare_phase1_workers(type_table, base_names, lazy_providers, base_count, queue, picks, workers - 1, share, ^slots, ^ready, trace_sink)!
+        head: #Task sema_registration_prepare_phase1_part(type_table, base_names, lazy_providers, base_count, ^^kept, queue, picks, share)
+        sema_registration_prepare_phase1_workers(type_table, base_names, lazy_providers, base_count, queue, picks, workers - 1, share, ^spare, ^slots, ^ready, trace_sink)!
         ^prepared: threads_mod.compiler_threads_joined(head)
+        spare.push(replace(^prepared.names, names_mod.name_table_sized(2)))
         sema_registration_phase1_place(^prepared, ^slots, ^ready)
     }
 }
@@ -3017,10 +3018,9 @@ priv sema_registration_prepare_claim: fn(queue: Shared<[RegistrationPrepareJob]>
     first
 }
 
-priv sema_registration_prepare_phase1_part: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, base_count: Int, queue: Shared<[RegistrationPrepareJob]>, picks: [SemaRegistrationPreparePick], share: Int) -> SemaRegistrationPhase1Part {
-    ^prepared: SemaRegistrationPhase1Part{ready: [RegistrationPreparedSlot]{}, deferred: [RegistrationPhase1]{}}
+priv sema_registration_prepare_phase1_part: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, lazy_providers: shared3.LazyDeriveProviders, base_count: Int, kept: ^^names_mod.NameTable, queue: Shared<[RegistrationPrepareJob]>, picks: [SemaRegistrationPreparePick], share: Int) -> SemaRegistrationPhase1Part {
+    ^prepared: SemaRegistrationPhase1Part{ready: [RegistrationPreparedSlot]{}, deferred: [RegistrationPhase1]{}, names: kept.move()}
     prepared.ready.try_reserve(share) !! ()
-    ^local_names: names_mod.name_table_sized(4)
     ^has_local: false
     ^batch: [RegistrationPrepareJob]{}
     ^next: 0
@@ -3034,16 +3034,16 @@ priv sema_registration_prepare_phase1_part: fn(type_table: foundation.Interner, 
         next -= 1
         position: picks[next].position
         if !has_local {
-            local_names = base_names.copy()
+            names_mod.name_table_follow(^prepared.names, base_names)
             has_local = true
         }
-        ^p1: sema_registration_prepare_phase1(type_table, ^local_names, lazy_providers, ^^job, position)
-        if names_mod.name_count(local_names) > base_count {
-            p1.late_names = names_mod.name_table_slice_texts(local_names, base_count)
-            names_mod.name_table_truncate(^local_names, base_count)
+        ^p1: sema_registration_prepare_phase1(type_table, ^prepared.names, lazy_providers, ^^job, position)
+        if names_mod.name_count(prepared.names) > base_count {
+            p1.late_names = names_mod.name_table_slice_texts(prepared.names, base_count)
+            names_mod.name_table_truncate(^prepared.names, base_count)
             prepared.deferred.push(^^p1)
         } else {
-            row: sema_registration_prepare_phase2(type_table, local_names, base_count, ^^p1)
+            row: sema_registration_prepare_phase2(type_table, prepared.names, base_count, ^^p1)
             prepared.ready.push(RegistrationPreparedSlot{position: position, row: row.move()})
         }
     }
@@ -3536,9 +3536,10 @@ registration_resolve_export_indirect: fn(type_delta: ^[foundation.InternerDelta]
         }
     }
     if shared3.registration_first_peer(graph, module_index_value, name, if known_hash < 0 { names_mod.name_text_hash(name) } else { known_hash }) == .Val(first) {
-        loop at in first..<graph.modules[module_index_value].inline_members.len() {
-            if graph.modules[module_index_value].inline_members[at].lifted != name { skip }
-            peer: graph.modules[module_index_value].inline_members[at].owner
+        group: graph.modules[module_index_value].peer_group
+        loop at in first..<graph.peer_groups[group].members.len() {
+            if graph.peer_groups[group].members[at].lifted != name { skip }
+            peer: graph.peer_groups[group].members[at].owner
             if peer == graph.modules[module_index_value].module_identity { skip }
             owner: shared3.registration_module_index2(graph, peer) ?? skip
             owned: shared3.registration_direct_symbol(graph.interner.names, graph.modules[owner], name) ?? skip
@@ -4105,6 +4106,7 @@ priv SemaRegistrationScanPart: struct {
     templates: [[shared3.GenericModuleImport]],
     core_reads: [[shared3.ModuleCoreRead]],
     reads: names_mod.NameTable,
+    non_ascii: Bool,
 }
 
 priv sema_registration_scan_range: fn(ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], generic_index: shared3.GenericModuleIndex, table: names_mod.ModuleTable, entries: [shared3.CoreJCIEntry?], names: names_mod.NameTable, core_modules: [String], from: Int, to: Int) -> SemaRegistrationScanPart {
@@ -4113,12 +4115,14 @@ priv sema_registration_scan_range: fn(ast_names: names_mod.NameTable, inputs: [s
     templates.try_reserve(to - from) !! ()
     core_reads.try_reserve(to - from) !! ()
     ^reads: names_mod.name_table_sized(2)
+    ^non_ascii: false
     loop index in from..<to {
         if entries[index] == None {
             templates.push(shared3.imported2(ast_names, inputs, edges, generic_index, inputs[index].module_identity, table))
         } else {
             templates.push([shared3.GenericModuleImport]{})
         }
+        if !non_ascii { non_ascii = shared3.confusable_input_has_non_ascii(ast_names, inputs[index]) }
         if shared3.compiler_source(inputs[index]) { skip }
         if names_mod.name_count(names) > 1 { shared3.value_reads(inputs[index].source, names, ^reads) }
         aliases: shared3.import_aliases(ast_names, inputs[index].program.imports, core_modules)
@@ -4128,7 +4132,7 @@ priv sema_registration_scan_range: fn(ast_names: names_mod.NameTable, inputs: [s
         }
         core_reads.push(^^row)
     }
-    SemaRegistrationScanPart{templates: templates.move(), core_reads: core_reads.move(), reads: reads.move()}
+    SemaRegistrationScanPart{templates: templates.move(), core_reads: core_reads.move(), reads: reads.move(), non_ascii: non_ascii}
 }
 
 priv sema_registration_scan_parts: fn(ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], generic_index: shared3.GenericModuleIndex, table: names_mod.ModuleTable, entries: [shared3.CoreJCIEntry?], names: names_mod.NameTable, core_modules: [String], bounds: [Int], at: Int, parts: ^[SemaRegistrationScanPart]) Err! {
@@ -4143,12 +4147,6 @@ priv sema_registration_scan_parts: fn(ast_names: names_mod.NameTable, inputs: [s
         sema_registration_scan_parts(ast_names, inputs, edges, generic_index, table, entries, names, core_modules, bounds, at + 1, ^parts)!
         parts.push(threads_mod.compiler_threads_joined(head))
     }
-}
-
-priv sema_registration_confusables: fn(ast_names: names_mod.NameTable, inputs: [shared3.RegistrationModuleInput]) -> [foundation.Diagnostic] {
-    ^diagnostics: [foundation.Diagnostic]{}
-    shared3.confusable_check_inputs(ast_names, inputs, ^diagnostics)
-    diagnostics.move()
 }
 
 priv sema_registration_scan_inputs: fn(ast_names: names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], table: names_mod.ModuleTable, entries: [shared3.CoreJCIEntry?], diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) -> [[shared3.GenericModuleImport]] Err! {
@@ -4176,17 +4174,13 @@ priv sema_registration_scan_inputs: fn(ast_names: names_mod.NameTable, inputs: ^
     core_modules: shared3.core_modules2(inputs)
     ^parts: [SemaRegistrationScanPart]{}
     if workers <= 1 {
-        shared3.confusable_check_inputs(ast_names, inputs, ^diagnostics)
         parts.push(sema_registration_scan_range(ast_names, inputs, edges, generic_index, table, entries, names, core_modules, 0, inputs.len()))
     } else {
-        // Keep the package-wide confusable walk in declaration order.
-        bounds: threads_mod.compiler_threads_partition(weights, workers - 1)
-        sema_reg_scan_checks: #Task(.Group) {
-            checks: #Task sema_registration_confusables(ast_names, inputs)
-            sema_registration_scan_parts(ast_names, inputs, edges, generic_index, table, entries, names, core_modules, bounds, 0, ^parts)!
-            diagnostics.extend(threads_mod.compiler_threads_joined(checks))
-        }
+        bounds: threads_mod.compiler_threads_partition(weights, workers)
+        sema_registration_scan_parts(ast_names, inputs, edges, generic_index, table, entries, names, core_modules, bounds, 0, ^parts)!
     }
+    // The package-wide walk keeps declaration order.
+    if parts.any(fn(part) { part.non_ascii }) { shared3.confusable_check_inputs(ast_names, inputs, ^diagnostics) }
     // Joins pushed the parts backwards. Fold in first-read order.
     ^reads: names_mod.name_table_sized(2)
     ^templates: [[shared3.GenericModuleImport]]{}
@@ -4432,7 +4426,6 @@ priv sema_registration_image_mount: fn(bytes: [U8], work: ^^SemaRegistrationImag
     mounted.imports = [shared3.RegistrationImport]{}
     mounted.import_binding_names = names_mod.name_table_sized(2)
     mounted.import_binding_values = [Int]{}
-    mounted.extension_bindings = [shared3.RegistrationRowRef]{}
     shared3.SemaCoreJCIDecodeDone{index: index, module_row: Val(mounted.move())}
 }
 
@@ -4686,48 +4679,76 @@ priv SemaRegistrationSourceAt: struct {
     source: RegistrationSource,
 }
 
+// `position` is the job's place in source order.
 priv SemaRegistrationInlineJob: struct {
+    position: Int,
     index: Int,
     input: shared3.RegistrationModuleInput,
 }
 
 priv SemaRegistrationInlineDone: struct {
+    position: Int,
     input: shared3.RegistrationModuleInput,
     source: RegistrationSource,
     late_names: [String],
 }
 
-priv sema_registration_inline_part: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], jobs: ^^[SemaRegistrationInlineJob]) -> [SemaRegistrationInlineDone] {
-    ^owned: jobs.move()
+// What one worker rewrote, and its private name table for the next step.
+priv SemaRegistrationInlinePart: struct {
+    done: [SemaRegistrationInlineDone],
+    names: names_mod.NameTable,
+}
+
+// The heaviest source no worker has yet.
+priv sema_registration_inline_claim: fn(queue: Shared<[SemaRegistrationInlineJob]>) -> SemaRegistrationInlineJob? {
+    ^guard: queue.guard_edit()
+    guard.value.pop()
+}
+
+// One worker: rewrites the sources it claims. A source's late names start
+// from the shared table again, so its result is the same on any worker.
+priv sema_registration_inline_part: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], groups: [shared3.InlinePeerGroup], kept: ^^names_mod.NameTable, queue: Shared<[SemaRegistrationInlineJob]>) -> SemaRegistrationInlinePart {
     ^done: [SemaRegistrationInlineDone]{}
-    if owned.len() == 0 { return done.move() }
-    ^names: base_names.copy()
+    ^names: kept.move()
+    names_mod.name_table_follow(^names, base_names)
     base: names_mod.name_count(names)
-    loop owned.len() > 0 {
-        ^job: owned.pop() ?? break
+    loop {
+        ^job: sema_registration_inline_claim(queue) ?? break
         index: job.index
         text: names_mod.module_text(table, job.input.module_identity)
         settings: shared3.build_facts_settings_at(facts, package_rows[index])
-        source: sema_registration_prepare_source(type_table, ^names, ^job.input, text, templates[index], settings)
+        source: sema_registration_prepare_source(type_table, ^names, ^job.input, text, templates[index], settings, groups[job.input.peer_group].members)
         late: names_mod.name_table_slice_texts(names, base)
         names_mod.name_table_truncate(^names, base)
-        done.push(SemaRegistrationInlineDone{input: job.input.move(), source: source.move(), late_names: late.move()})
+        done.push(SemaRegistrationInlineDone{position: job.position, input: job.input.move(), source: source.move(), late_names: late.move()})
     }
-    done.move()
+    SemaRegistrationInlinePart{done: done.move(), names: names.move()}
 }
 
 // Both the jobs of a part and the finished parts come back in reverse
 // order. Popping the results publishes new names in source order.
-priv sema_registration_inline_workers: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], parts: ^[[SemaRegistrationInlineJob]], done: ^[SemaRegistrationInlineDone]) Err! {
-    jobs: parts.pop() ?? return
-    if parts.len() == 0 {
-        done.extend(sema_registration_inline_part(type_table, base_names, table, templates, facts, package_rows, ^^jobs))
+priv sema_registration_inline_workers: fn(type_table: foundation.Interner, base_names: names_mod.NameTable, table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], groups: [shared3.InlinePeerGroup], queue: Shared<[SemaRegistrationInlineJob]>, workers: Int, spare: ^[names_mod.NameTable], slots: ^[SemaRegistrationInlineDone?]) Err! {
+    kept: spare.pop() ?? names_mod.name_table_sized(2)
+    if workers == 1 {
+        ^last: sema_registration_inline_part(type_table, base_names, table, templates, facts, package_rows, groups, ^^kept, queue)
+        spare.push(last.names.move())
+        sema_registration_inline_place(^last.done, ^slots)
         return
     }
     sema_registration_inline_group: #Task(.Group) {
-        head: #Task sema_registration_inline_part(type_table, base_names, table, templates, facts, package_rows, ^^jobs)
-        sema_registration_inline_workers(type_table, base_names, table, templates, facts, package_rows, ^parts, ^done)!
-        done.extend(threads_mod.compiler_threads_joined(head))
+        head: #Task sema_registration_inline_part(type_table, base_names, table, templates, facts, package_rows, groups, ^^kept, queue)
+        sema_registration_inline_workers(type_table, base_names, table, templates, facts, package_rows, groups, queue, workers - 1, ^spare, ^slots)!
+        ^joined: threads_mod.compiler_threads_joined(head)
+        spare.push(joined.names.move())
+        sema_registration_inline_place(^joined.done, ^slots)
+    }
+}
+
+priv sema_registration_inline_place: fn(done: ^[SemaRegistrationInlineDone], slots: ^[SemaRegistrationInlineDone?]) {
+    loop done.len() > 0 {
+        row: done.pop() ?? break
+        position: row.position
+        slots[position] = Val(row.move())
     }
 }
 
@@ -4750,7 +4771,7 @@ priv sema_registration_rename_part: fn(base: Int, jobs: ^^[SemaRegistrationInlin
 }
 
 // Renames each part on its own thread. The inputs come back in reverse
-// order, as from sema_registration_inline_workers.
+// order, the last part first.
 priv sema_registration_rename_workers: fn(base: Int, parts: ^[[SemaRegistrationInlineRename]], done: ^[shared3.RegistrationModuleInput]) Err! {
     jobs: parts.pop() ?? return
     if parts.len() == 0 {
@@ -4764,7 +4785,7 @@ priv sema_registration_rename_workers: fn(base: Int, parts: ^[[SemaRegistrationI
     }
 }
 
-priv sema_registration_inline_sources: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], entries: [shared3.CoreJCIEntry?], threads: threads_mod.CompilerThreads) -> [SemaRegistrationSourceAt] Err! {
+priv sema_registration_inline_sources: fn(type_table: foundation.Interner, ast_names: ^names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], table: names_mod.ModuleTable, templates: [[shared3.GenericModuleImport]], facts: shared3.BuildFacts, package_rows: [Int], groups: [shared3.InlinePeerGroup], entries: [shared3.CoreJCIEntry?], spare: ^[names_mod.NameTable], threads: threads_mod.CompilerThreads) -> [SemaRegistrationSourceAt] Err! {
     ^rows: [Int]{}
     ^weights: [Int]{}
     ^work: 0
@@ -4787,38 +4808,42 @@ priv sema_registration_inline_sources: fn(type_table: foundation.Interner, ast_n
         loop index in rows {
             text: names_mod.module_text(table, inputs[index].module_identity)
             settings: shared3.build_facts_settings_at(facts, package_rows[index])
-            source: sema_registration_prepare_source(type_table, ^ast_names, ^inputs[index], text, templates[index], settings)
+            source: sema_registration_prepare_source(type_table, ^ast_names, ^inputs[index], text, templates[index], settings, groups[inputs[index].peer_group].members)
             sources.push(SemaRegistrationSourceAt{index: index, source: source.move()})
         }
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
         ^selected: sema_registration_take_inputs(^inputs, rows)
         selected.reverse()
-        ^parts: [[SemaRegistrationInlineJob]]{}
-        loop part in 0..<workers {
-            ^jobs: [SemaRegistrationInlineJob]{}
-            loop at in bounds[part]..<bounds[part + 1] {
-                jobs.push(SemaRegistrationInlineJob{index: rows[at], input: threads_mod.compiler_threads_taken(^selected)})
-            }
-            parts.push(^^jobs)
+        // Source size cannot predict the cost of a rewrite, so workers claim
+        // the heaviest source left rather than a fixed share.
+        ^jobs: [SemaRegistrationInlineJob?]{}
+        ^slots: [SemaRegistrationInlineDone?]{}
+        loop at in 0..<rows.len() {
+            jobs.push(Val(SemaRegistrationInlineJob{position: at, index: rows[at], input: threads_mod.compiler_threads_taken(^selected)}))
+            slots.push(None)
         }
-        parts.reverse()
+        ^claims: [SemaRegistrationInlineJob]{}
+        ^order: threads_mod.compiler_threads_heaviest_first(weights)
+        order.reverse()
+        loop at in order {
+            claims.push(threads_mod.compiler_threads_slot_taken(replace(^jobs[at], SemaRegistrationInlineJob?{None})))
+        }
         base: names_mod.name_count(ast_names)
-        ^done: [SemaRegistrationInlineDone]{}
-        sema_registration_inline_workers(type_table, ast_names, table, templates, facts, package_rows, ^parts, ^done)!
+        sema_registration_inline_workers(type_table, ast_names, table, templates, facts, package_rows, groups, Shared{claims.move()}, workers, ^spare, ^slots)!
         // Interning runs in source order on this thread; rewriting a program to
         // its final ids reads no table, so the parts do it side by side.
         ^renames: [[SemaRegistrationInlineRename]]{}
         loop part in 0..<workers {
-            ^jobs: [SemaRegistrationInlineRename]{}
+            ^part_renames: [SemaRegistrationInlineRename]{}
             loop at in bounds[part]..<bounds[part + 1] {
-                row: threads_mod.compiler_threads_taken(^done)
+                row: threads_mod.compiler_threads_slot_taken(replace(^slots[at], SemaRegistrationInlineDone?{None}))
                 remap: remap_mod.ast_late_names_intern(^ast_names, row.late_names)
                 late: if shared3.sema_registration_name_remap_is_identity(base, remap) { [names_mod.Name]{} } else { remap }
-                jobs.push(SemaRegistrationInlineRename{input: row.input.move(), remap: late})
+                part_renames.push(SemaRegistrationInlineRename{input: row.input.move(), remap: late})
                 sources.push(SemaRegistrationSourceAt{index: rows[at], source: row.source.move()})
             }
-            renames.push(^^jobs)
+            renames.push(^^part_renames)
         }
         renames.reverse()
         sema_registration_rename_workers(base, ^renames, ^selected)!
@@ -4833,6 +4858,10 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     ^graph_interner: foundation.interner()
     ^prep_delta: [foundation.InternerDelta]{}
     ^ast_names: compilation_names.move()
+    // The workers' private copies of `ast_names`, kept from step to step: the
+    // table only grows, so each step brings a copy up to date
+    // (name_table_follow) instead of copying the whole table again.
+    ^spare_names: [names_mod.NameTable]{}
     ^modules: [shared3.RegistrationModule]{}
     ^diagnostics: [foundation.Diagnostic]{}
     // The original Prelude error declarations join the graph first, as their
@@ -4919,7 +4948,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // #6176: a `Name: path` binding whose path names a type is a type
     // alias; it is rewritten before markers bind or casing reads the items.
     shared3.inputs2(^ast_names, ^prepared_inputs, edges)
-    shared3.inline_collect_fragments(ast_names, ^prepared_inputs, edges, ^diagnostics)
+    ^peer_groups: shared3.inline_collect_fragments(ast_names, ^prepared_inputs, edges, ^diagnostics)
     // Each written `States{…}` member lowers from Core's reading of its body
     // into its owner's state list before state types read the lists.
     if plan.states.len() > 0 {
@@ -4938,7 +4967,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     }
     // A use of a parameterized trait, `Store<Int>`, becomes the ordinary
     // trait it names before any module registers.
-    shared3.sema_trait_instances_rewrite_rows(graph_interner, ^prep_delta, ^ast_names, ^prepared_inputs, plan.instances, ^diagnostics, threads)!
+    shared3.sema_trait_instances_rewrite_rows(graph_interner, ^prep_delta, ^ast_names, ^prepared_inputs, plan.instances, ^diagnostics, ^spare_names, threads)!
     // A directly used imported marker binds to its declaring module before any
     // module registers.
     sema_registration_bind_live_markers(ast_names, ^prepared_inputs, edges, plan, threads)!
@@ -4975,7 +5004,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     package_rows: [loop input in prepared_inputs {
         if names_mod.name_find(settings_names, input.package_identity) == .Val(found) { settings_rows[names_mod.name_index(found)] } else { -1 }
     }]
-    ^sources: sema_registration_inline_sources(graph_interner, ^ast_names, ^prepared_inputs, table, imported_templates, build_facts, package_rows, jci_entries, threads)!
+    ^sources: sema_registration_inline_sources(graph_interner, ^ast_names, ^prepared_inputs, table, imported_templates, build_facts, package_rows, peer_groups, jci_entries, ^spare_names, threads)!
     ^codecs: shared3.derive_foreign_codecs(graph_interner, ^prep_delta, ast_names, prepared_inputs, threads)!
     sema_registration_trace_end(trace_sink, "register.pre_ast.providers", prepared_inputs.len())
     // Each module interns its symbols into its own id range, fixed before any
@@ -5047,7 +5076,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     sema_registration_trace_begin(trace_sink, "register.prepare_rows")
     lazy_providers: shared3.lazy_derive_load_providers(^ast_names, decode_shape)
     loop word in prelude_rows.PRELUDE_DERIVE_WORDS { ^_: names_mod.name_intern(^ast_names, word) }
-    ^prepared: sema_registration_prepare_slots(graph_interner, ^ast_names, lazy_providers, ^^jobs, threads, trace_sink)!
+    ^prepared: sema_registration_prepare_slots(graph_interner, ^ast_names, lazy_providers, ^^jobs, ^spare_names, threads, trace_sink)!
     sema_registration_trace_end(trace_sink, "register.prepare_rows", prepared.len())
     sema_registration_trace_begin(trace_sink, "register.delta_merge")
     graph_interner.names = ast_names.move()
@@ -5192,8 +5221,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
         }
         sema_registration_trace_end(trace_sink, "register.jci_mount", jci_hits)
     }
-    graph.peer_slots = shared3.registration_peer_slots(graph.modules)
-    graph.child_slots = [loop index in 0..<graph.modules.len() { shared3.registration_child_slots(graph.modules[index].inline_members) }]
+    graph.peer_groups = peer_groups.move()
     graph.import_slots = [loop index in 0..<graph.modules.len() { shared3.registration_import_slots(graph.modules[index].imports) }]
     registration_index_all_nominal_rows(^graph)
     registration_index_source_impls(^graph)
@@ -5479,7 +5507,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     // User derives and declared marker
     // bodies expand over the complete graph's reflection and register their
     // generated items before any body is checked.
-    shared3.registration_expand_user_templates(^type_delta, ^graph, threads: threads)!
+    shared3.registration_expand_user_templates(^type_delta, ^graph, ^^spare_names, threads: threads)!
     shared3.registration_flush_delta(^graph, ^type_delta)
     sema_registration_trace_end(trace_sink, "register.user_templates", graph.modules.len())
     sema_registration_trace_begin(trace_sink, "register.post_index")
@@ -5875,15 +5903,28 @@ registration_derive_words: fn() -> [String] {
     words
 }
 
+// The graph row of each group's members. In a group many files share, every
+// lifted name has one member, so the row is the same from every other file.
 registration_bind_extensions: fn(graph: ^shared3.RegistrationGraph) {
     loop index in 0..<graph.modules.len() {
+        group: graph.modules[index].peer_group
+        if graph.peer_groups[group].bound { skip }
+        only: graph.peer_groups[group].only
         ^bindings: [shared3.RegistrationRowRef]{}
-        loop peer in graph.modules[index].inline_members {
-            if peer.owner == graph.modules[index].module_identity || peer.kind == .Module { skip }
-            owner: shared3.registration_extension_owner_at(graph, index, peer.lifted, names_mod.name_text_hash(peer.lifted)) ?? skip
-            bindings.push(owner)
+        loop peer in graph.peer_groups[group].members {
+            if peer.kind == .Module { skip }
+            hash: names_mod.name_text_hash(peer.lifted)
+            if !names_mod.module_is_none(only) {
+                if peer.owner == only { skip }
+                bindings.push(shared3.registration_extension_owner_at(graph, index, peer.lifted, hash) ?? skip)
+                skip
+            }
+            owner: shared3.registration_module_index2(graph, peer.owner) ?? skip
+            row: shared3.registration_symbol_position(graph.modules[owner], peer.lifted, hash) ?? skip
+            bindings.push(shared3.RegistrationRowRef{module_index: owner, row: row})
         }
-        graph.modules[index].extension_bindings = bindings.move()
+        graph.peer_groups[group].bindings = bindings.move()
+        graph.peer_groups[group].bound = true
     }
 }
 
@@ -5937,7 +5978,8 @@ registration_parameter_default_into: fn(src: foundation.ASTTables, parameters: [
 // Bind lifted members by reference to the fragment that owns their AST.
 registration_apply_extensions: fn(graph: shared3.RegistrationGraph, module_index_value: Int, scopes: ^shared3.ScopeTable, diagnostics: ^[foundation.Diagnostic], waiting: ^[shared3.ComptimeWaitingConstant]) -> Bool {
     ^complete: true
-    loop owner in graph.modules[module_index_value].extension_bindings {
+    loop owner in graph.peer_groups[graph.modules[module_index_value].peer_group].bindings {
+        if owner.module_index == module_index_value { skip }
         symbol: graph.modules[owner.module_index].symbols[owner.row]
         if !shared3.scope_add_module_symbol(^scopes, symbol, "") {
             diagnostics.push(shared3.diagnostic_with_source_location(shared3.defined_twice(symbol.name, "imported names share the module namespace", symbol.span), graph.modules[module_index_value].source_segments))
@@ -6417,7 +6459,8 @@ RegistrationModuleInput: struct {
     // Membership governs entry selection and coherence, not lookup.
     namespace: String{""},
     namespace_private: [String]{[String]{}},
-    inline_members: [InlinePeer]{[InlinePeer]{}},
+    // Its row of the groups inline_collect_fragments made.
+    peer_group: Int{0},
     imported_package_types: [String]{[String]{}},
     // The dotted `name: module` path that declared the file ("" at the
     // package root): the start of SourceLocation's `module`.
@@ -6554,8 +6597,9 @@ RegistrationModule: struct {
     // Membership governs entry selection and coherence, not lookup.
     namespace: String{""},
     namespace_private: [String]{[String]{}},
-    inline_members: [InlinePeer]{[InlinePeer]{}},
-    extension_bindings: [RegistrationRowRef]{[RegistrationRowRef]{}},
+    // Its row of the graph's `peer_groups`: its inline members, and the
+    // graph rows of those other files own.
+    peer_group: Int{0},
     // The record of the derive templates' expansions the Core library's
     // check kept for this Core module (Derives.jet sema_derive_memo_capture),
     // at most one, which its bodies file holds (CoreBodies.jet
@@ -6741,12 +6785,11 @@ RegistrationGraph: struct {
     target_machine: foundation.TargetMachine,
     build_facts: BuildFacts,
     modules: [RegistrationModule],
-    // Each module's inline members by lifted name (registration_first_peer),
-    // set once every row is in place; `inline_members` does not change after.
-    peer_slots: [[Int]]{[[Int]]{}},
-    // The same members by path and name (registration_child_member), and each
-    // module's imports by alias id (registration_first_import), set with it.
-    child_slots: [[Int]]{[[Int]]{}},
+    // The inline members the files of a package share, by their modules'
+    // `peer_group`; the first is empty.
+    peer_groups: [InlinePeerGroup]{[InlinePeerGroup]{InlinePeerGroup{}}},
+    // Each module's imports by alias id (registration_first_import), set once
+    // every row is in place.
     import_slots: [RegistrationImportSlots]{[RegistrationImportSlots]{}},
     // The loaded modules' identities (the loader's table, and the graph's
     // own original Prelude error module): every ModuleID names a row here.
@@ -8764,16 +8807,10 @@ registration_canonical_nominal_row: fn(table: CanonicalNominals, name: String, h
 // could accidentally select a similarly named top-level type instead.
 registration_child_member: fn(graph: RegistrationGraph, target: Int, child: String, name: String) -> String {
     if child == "" { return name.copy() }
-    if graph.child_slots.len() == graph.modules.len() {
-        if graph.child_slots[target].len() > 0 {
-            slot: registration_child_slot(graph.child_slots[target], graph.modules[target].inline_members, child, name)
-            at: graph.child_slots[target][slot]
-            if at >= 0 { return graph.modules[target].inline_members[at].lifted.copy() }
-        }
-        return inline_member_name(child, name)
-    }
-    loop member in graph.modules[target].inline_members {
-        if member.name == name && member.path == child { return member.lifted.copy() }
+    group: graph.modules[target].peer_group
+    if graph.peer_groups[group].children.len() > 0 {
+        at: graph.peer_groups[group].children[registration_child_slot(graph.peer_groups[group].children, graph.peer_groups[group].members, child, name)]
+        if at >= 0 { return graph.peer_groups[group].members[at].lifted.copy() }
     }
     inline_member_name(child, name)
 }
@@ -8849,9 +8886,10 @@ registration_first_import: fn(graph: RegistrationGraph, module_index_value: Int,
 // Only generated, fully qualified member identities cross fragment boundaries.
 registration_extension_owner_at: fn(graph: RegistrationGraph, module_index_value: Int, name: String, hash: Int) -> RegistrationRowRef? {
     first: registration_first_peer(graph, module_index_value, name, hash) ?? return None
-    loop at in first..<graph.modules[module_index_value].inline_members.len() {
-        if graph.modules[module_index_value].inline_members[at].lifted != name { skip }
-        peer: graph.modules[module_index_value].inline_members[at].owner
+    group: graph.modules[module_index_value].peer_group
+    loop at in first..<graph.peer_groups[group].members.len() {
+        if graph.peer_groups[group].members[at].lifted != name { skip }
+        peer: graph.peer_groups[group].members[at].owner
         if peer == graph.modules[module_index_value].module_identity { skip }
         owner: registration_module_index2(graph, peer) ?? skip
         row: registration_symbol_position(graph.modules[owner], name, hash) ?? skip
@@ -8863,12 +8901,10 @@ registration_extension_owner_at: fn(graph: RegistrationGraph, module_index_value
 // The first inline member of module row `module_index_value` lifted as `name`
 // (whose `name_text_hash` is `hash`), None when no member is: every built-in
 // name a body reads misses here, so it must not walk the package's members.
-// A graph without its slots yet answers the first row, for a full walk.
 registration_first_peer: fn(graph: RegistrationGraph, module_index_value: Int, name: String, hash: Int) -> Int? {
-    if graph.modules[module_index_value].inline_members.len() == 0 { return None }
-    if graph.peer_slots.len() != graph.modules.len() { return Val(0) }
-    row: registration_peer_slot(graph.peer_slots[module_index_value], graph.modules[module_index_value].inline_members, name, hash)
-    at: graph.peer_slots[module_index_value][row]
+    group: graph.modules[module_index_value].peer_group
+    if graph.peer_groups[group].members.len() == 0 { return None }
+    at: graph.peer_groups[group].lifted[registration_peer_slot(graph.peer_groups[group].lifted, graph.peer_groups[group].members, name, hash)]
     if at < 0 { None } else { Val(at) }
 }
 
@@ -8884,14 +8920,8 @@ registration_peer_slot: fn(slots: [Int], members: [InlinePeer], name: String, ha
     slot
 }
 
-// Each module's slots over its inline members by lifted name: twice as many
-// slots as members, a power of two, none for a module without members.
-registration_peer_slots: fn(modules: [RegistrationModule]) -> [[Int]] {
-    ^all: [[Int]]{}
-    loop index in 0..<modules.len() { all.push(registration_member_slots(modules[index].inline_members)) }
-    all
-}
-
+// The slots over a group's members by lifted name: twice as many slots as
+// members, a power of two, none for a group without members.
 registration_member_slots: fn(members: [InlinePeer]) -> [Int] {
     ^slots: registration_empty_slots(members.len())
     loop index in 0..<members.len() {

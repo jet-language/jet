@@ -6,6 +6,7 @@ use {
     items_mod: jet_foundation.items
     parser: jet_parser.shared
 }
+use body_requests.[reflection_root_names]
 use {
     applied_rules: jet_foundation.applied_rules
     authority: jet_foundation.authority
@@ -63,9 +64,9 @@ user_template_type_info: fn(graph: shared3.RegistrationGraph, module_index: Int,
     ^unused: [foundation.NamedCtValue]{}
     ^layout_types: [foundation.InternerDelta]{}
     engine: shared3.comptime_reflection_layout_engine(^layout_types, graph)
-    ^registry_built: [Bool]{}
+    ^reads: shared3.ComptimeReflectionReads{}
     ^registries: [shared3.MarkerRegistry?]{}
-    sema_user_template_target_info(graph, module_index, owner, engine, ^registry_built, ^registries, false, ^unused)
+    sema_user_template_target_info(graph, module_index, owner, engine, ^reads, ^registries, false, ^unused)
 }
 
 // Keep generated headers separate from declared traits. Resolve the original
@@ -134,9 +135,9 @@ priv sema_user_template_member_infos: fn(graph: shared3.RegistrationGraph, types
     }
 }
 
-priv sema_user_template_target_info: fn(graph: shared3.RegistrationGraph, module_index: Int, owner: String, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], members: Bool, rows: ^[foundation.NamedCtValue]) -> foundation.CtValue? {
+priv sema_user_template_target_info: fn(graph: shared3.RegistrationGraph, module_index: Int, owner: String, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], members: Bool, rows: ^[foundation.NamedCtValue]) -> foundation.CtValue? {
     ^types: [foundation.InternerDelta]{}
-    ^info: shared3.comptime_reflection_type_info_with_engine(graph, ^types, graph.modules[module_index].module_identity, owner, shared3.user_template_catalog(), [foundation.TypeID]{}, engine, ^registry_built, ^registries) ?? return None
+    ^info: shared3.comptime_reflection_type_info_with_engine(graph, ^types, graph.modules[module_index].module_identity, owner, shared3.user_template_catalog(), [foundation.TypeID]{}, engine, ^reads, ^registries) ?? return None
     if members { sema_user_template_member_infos(graph, ^types, graph.modules[module_index].module_identity, info, false, ^rows) }
     comptime_mod.value_drop_type_id_handles(^info, graph.interner.types.kind.len())
     if shared3.name_type_leaf(graph.interner.names, graph.modules[module_index].program.items, owner) == owner {
@@ -145,9 +146,9 @@ priv sema_user_template_target_info: fn(graph: shared3.RegistrationGraph, module
     shared3.user_template_ct_value(graph.interner, types, shared3.comptime_reflection_with_field(info, "name", foundation.TComptimeValue.String{value: owner.copy()}))
 }
 
-priv sema_user_template_type_info_with_engine: fn(graph: shared3.RegistrationGraph, module_index: Int, owner: String, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?]) -> foundation.CtValue? {
+priv sema_user_template_type_info_with_engine: fn(graph: shared3.RegistrationGraph, module_index: Int, owner: String, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?]) -> foundation.CtValue? {
     ^unused: [foundation.NamedCtValue]{}
-    sema_user_template_target_info(graph, module_index, owner, engine, ^registry_built, ^registries, false, ^unused)
+    sema_user_template_target_info(graph, module_index, owner, engine, ^reads, ^registries, false, ^unused)
 }
 
 // A function rule sees the target's stable source shape
@@ -563,7 +564,7 @@ priv sema_user_marker_matches_set: fn(graph: shared3.RegistrationGraph, marker: 
 
 priv sema_user_rule_ensure_names: fn(graph: shared3.RegistrationGraph, ast_names: ^names.NameTable, has_local: ^Bool) {
     if !has_local {
-        ast_names = graph.interner.names.copy()
+        names.name_table_follow(^ast_names, graph.interner.names)
         has_local = true
     }
 }
@@ -771,61 +772,61 @@ user_rule_existing_span: fn(ast_names: names.NameTable, items: [foundation.Item]
     None
 }
 
-priv sema_user_rule_collect_fields: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, fields: [foundation.Field], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+priv sema_user_rule_collect_fields: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, fields: [foundation.Field], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     loop field in fields {
         if field.serde_markers.len() == 0 { skip }
-        user_rule_collect_member(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, owner, "fields", shared3.graph_name_text(graph, field.name), None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
+        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, owner, "fields", shared3.graph_name_text(graph, field.name), None, "FieldInfo", field.serde_markers, ^type_info, ^generated, ^diagnostics)
     }
 }
 
 // The rules the items of module `module_index` apply, each expanded in
 // `tables`, the module's chunk, which `imports` copies each rule's template
 // into once (sema_user_rule_expand); the generated items join `generated`.
-user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     loop item in graph.modules[module_index].program.items {
         if item == {
             .Struct(definition) -> {
                 ^type_info: foundation.CtValue?{None}
-                user_rule_collect_type(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
-                sema_user_rule_collect_fields(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
+                user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                sema_user_rule_collect_fields(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
                 loop method in definition.methods {
-                    user_rule_collect_member(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        user_rule_collect_member(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                     }
                 }
             }
             .Enum(definition) -> {
                 ^type_info: foundation.CtValue?{None}
-                user_rule_collect_type(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
-                sema_user_rule_collect_fields(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
+                user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                sema_user_rule_collect_fields(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.fields, ^type_info, ^generated, ^diagnostics)
                 loop (index, variant) in definition.variants {
-                    user_rule_collect_member(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "cases", shared3.graph_name_text(graph, variant.name), Val(index), "CaseInfo", variant.serde_markers, ^type_info, ^generated, ^diagnostics)
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "cases", shared3.graph_name_text(graph, variant.name), Val(index), "CaseInfo", variant.serde_markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop method in definition.methods {
-                    user_rule_collect_member(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
                 loop block in definition.trait_impls {
                     loop method in block.methods {
-                        user_rule_collect_member(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                        user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                     }
                 }
             }
             .Impl(implementation) -> {
                 ^type_info: foundation.CtValue?{None}
                 loop method in implementation.methods {
-                    user_rule_collect_member(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
+                    user_rule_collect_member(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), "methods", shared3.graph_name_text(graph, method.name), None, "MethodInfo", method.markers, ^type_info, ^generated, ^diagnostics)
                 }
             }
             .Distinct(definition) -> {
                 ^type_info: foundation.CtValue?{None}
-                user_rule_collect_type(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
+                user_rule_collect_type(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), definition.name_span, definition.type_markers, ^type_info, ^generated, ^diagnostics)
             }
             .Module(code_module) -> {
                 if items_mod.ast_module_is_code(code_module) {
-                    user_rule_collect_code_module(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
+                    user_rule_collect_code_module(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, code_module, ^generated, ^diagnostics)
                 }
             }
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
@@ -854,16 +855,16 @@ user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
     loop item in graph.modules[module_index].program.items {
         if item == {
             .Impl(implementation) -> {
-                user_rule_collect_impl(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), implementation.markers, ^generated, ^diagnostics)
+                user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, implementation.type_name), implementation.markers, ^generated, ^diagnostics)
             }
             .Struct(definition) -> {
                 loop block in definition.trait_impls {
-                    user_rule_collect_impl(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
+                    user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
                 }
             }
             .Enum(definition) -> {
                 loop block in definition.trait_impls {
-                    user_rule_collect_impl(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
+                    user_rule_collect_impl(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, shared3.graph_name_text(graph, definition.name), block.markers, ^generated, ^diagnostics)
                 }
             }
             .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -880,7 +881,7 @@ user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
             if span.start < 0 || span.end < span.start || span.end > source_bytes.len() { skip }
             from_ty: String.from_bytes(source_bytes[span.start..<span.end]) !! skip
             ^type_info: foundation.CtValue?{None}
-            sema_user_rule_collect_impl_marker(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
+            sema_user_rule_collect_impl_marker(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, from_ty, fact.marker, ^type_info, ^generated, ^diagnostics)
         }
     }
     // A `.Block` rule receives the text inside Jet's closed braces as its
@@ -906,13 +907,13 @@ user_rule_collect_module: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
 // A struct's or enum's own rules see its TypeInfo, built once for the type
 // and the rules on its members (`type_info`); a function written directly
 // in such a rule is a member of `owner` (written at `owner_span`).
-user_rule_collect_type: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, owner_span: foundation.Span, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_type: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, owner_span: foundation.Span, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if markers.len() == 0 { return }
     ^reflections: [foundation.NamedCtValue]{}
     loop marker in markers {
         if marker.negated { skip }
         rule: sema_user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
-        if type_info == None { type_info = sema_user_template_target_info(graph, module_index, owner, engine, ^registry_built, ^registries, true, ^reflections) }
+        if type_info == None { type_info = sema_user_template_target_info(graph, module_index, owner, engine, ^reads, ^registries, true, ^reflections) }
         info: type_info.copy() ?? skip
         sema_user_rule_ensure_names(graph, ^ast_names, ^has_local)
         expanded: user_rule_expand(graph, ^ast_names, ^tables, ^imports, rule, info, marker.span, ^diagnostics, reflections: reflections) ?? skip
@@ -926,12 +927,12 @@ user_rule_collect_type: fn(graph: shared3.RegistrationGraph, engine: layout.Targ
 // field, a CaseInfo for a case (found at `at`), a MethodInfo for a method. A
 // member the TypeInfo leaves out (a computed field, a method of a trait impl)
 // sees a handle naming it.
-user_rule_collect_member: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, list: String, member: String, at: Int?, kind: String, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_member: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, owner: String, list: String, member: String, at: Int?, kind: String, markers: [foundation.Marker], type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if markers.len() == 0 { return }
     loop marker in markers {
         if marker.negated { skip }
         rule: sema_user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
-        if type_info == None { type_info = sema_user_template_type_info_with_engine(graph, module_index, owner, engine, ^registry_built, ^registries) }
+        if type_info == None { type_info = sema_user_template_type_info_with_engine(graph, module_index, owner, engine, ^reads, ^registries) }
         info: user_template_member_info(type_info, list, member, at) ?? user_template_handle(graph.interner.names, kind, member)
         sema_user_rule_ensure_names(graph, ^ast_names, ^has_local)
         expanded: user_rule_expand(graph, ^ast_names, ^tables, ^imports, rule, info, marker.span, ^diagnostics, owner: type_info) ?? skip
@@ -944,14 +945,14 @@ user_rule_collect_member: fn(graph: shared3.RegistrationGraph, engine: layout.Ta
 // for each of its modules: its name and identity, the TypeInfo of each struct
 // and enum, the FunctionInfo of each function written in its body, the
 // module's own written markers and the comments written in it.
-user_rule_collect_code_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, code_module: foundation.ModuleDef, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_code_module: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, code_module: foundation.ModuleDef, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if code_module.markers.len() == 0 { return }
     ^module_info: foundation.CtValue?{None}
     loop marker in code_module.markers {
         if marker.negated { skip }
         rule: sema_user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? skip
         if module_info == None {
-            module_info = user_template_module_info(graph, engine, ^registry_built, ^registries, module_index, code_module)
+            module_info = user_template_module_info(graph, engine, ^reads, ^registries, module_index, code_module)
         }
         info: module_info ?? skip
         sema_user_rule_ensure_names(graph, ^ast_names, ^has_local)
@@ -961,7 +962,7 @@ user_rule_collect_code_module: fn(graph: shared3.RegistrationGraph, engine: layo
     }
 }
 
-user_template_module_info: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], module_index: Int, code_module: foundation.ModuleDef) -> foundation.CtValue? {
+user_template_module_info: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], module_index: Int, code_module: foundation.ModuleDef) -> foundation.CtValue? {
     ^registry: shared3.MarkerRegistry?{None}
     ^types: [foundation.CtValue]{}
     ^functions: [foundation.CtValue]{}
@@ -969,10 +970,10 @@ user_template_module_info: fn(graph: shared3.RegistrationGraph, engine: layout.T
         loop item in body {
             if item == {
                 .Struct(definition) -> {
-                    types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^registry_built, ^registries) ?? user_template_handle(graph.interner.names, "TypeInfo", shared3.graph_name_text(graph, definition.name)))
+                    types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^reads, ^registries) ?? user_template_handle(graph.interner.names, "TypeInfo", shared3.graph_name_text(graph, definition.name)))
                 }
                 .Enum(definition) -> {
-                    types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^registry_built, ^registries) ?? user_template_handle(graph.interner.names, "TypeInfo", shared3.graph_name_text(graph, definition.name)))
+                    types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^reads, ^registries) ?? user_template_handle(graph.interner.names, "TypeInfo", shared3.graph_name_text(graph, definition.name)))
                 }
                 .Func(function) -> {
                     function_markers: user_template_written_markers(graph, graph.modules[module_index].module_identity, graph.modules[module_index].program, function.markers, ^registry) ?? return None
@@ -1009,7 +1010,7 @@ user_template_module_info: fn(graph: shared3.RegistrationGraph, engine: layout.T
 user_template_package_info: fn(graph: shared3.RegistrationGraph) -> foundation.CtValue? {
     ^layout_types: [foundation.InternerDelta]{}
     engine: shared3.comptime_reflection_layout_engine(^layout_types, graph)
-    ^registry_built: [Bool]{}
+    ^reads: shared3.ComptimeReflectionReads{}
     ^registries: [shared3.MarkerRegistry?]{}
     ^modules: [foundation.CtValue]{}
     ^types: [foundation.CtValue]{}
@@ -1022,13 +1023,13 @@ user_template_package_info: fn(graph: shared3.RegistrationGraph) -> foundation.C
         loop item in graph.modules[module_index].program.items {
             if item == {
                 .Struct(definition) -> {
-                    module_types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^registry_built, ^registries) ?? return None)
+                    module_types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^reads, ^registries) ?? return None)
                 }
                 .Enum(definition) -> {
-                    module_types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^registry_built, ^registries) ?? return None)
+                    module_types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^reads, ^registries) ?? return None)
                 }
                 .Distinct(definition) -> {
-                    module_types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^registry_built, ^registries) ?? return None)
+                    module_types.push(sema_user_template_type_info_with_engine(graph, module_index, shared3.graph_name_text(graph, definition.name), engine, ^reads, ^registries) ?? return None)
                 }
                 .Func(function) -> {
                     if function.name == names.NAME_BUILD { skip }
@@ -1161,11 +1162,11 @@ user_template_handle: fn(ast_names: names.NameTable, kind: String, name: String)
     foundation.CtValue.Struct{type_name: "{kind}", fields: [foundation.NamedCtValue]{foundation.NamedCtValue{name: "name", value: foundation.CtValue.Str{value: "{name}"}}}}
 }
 
-priv sema_user_rule_collect_impl_marker: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, marker: foundation.Marker, type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+priv sema_user_rule_collect_impl_marker: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, marker: foundation.Marker, type_info: ^foundation.CtValue?, generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     if marker.negated { return }
     rule: sema_user_rule_body_in(graph.modules[module_index].program.tables, graph, graph.modules[module_index].module_identity, marker, reports_by_module, rule_names) ?? return
     if type_info == None {
-        type_info = sema_user_template_type_info_with_engine(graph, module_index, type_name_value, engine, ^registry_built, ^registries)
+        type_info = sema_user_template_type_info_with_engine(graph, module_index, type_name_value, engine, ^reads, ^registries)
         if type_info == None {
             type_info = Val(user_template_handle(graph.interner.names, "TypeInfo", type_name_value))
         }
@@ -1180,10 +1181,10 @@ priv sema_user_rule_collect_impl_marker: fn(graph: shared3.RegistrationGraph, en
 // One impl's markers: each rule body runs over the implementing type's
 // TypeInfo, or over a handle naming the type when the type has no
 // registered declaration here (`impl Err.From(String)`, by its source).
-user_rule_collect_impl: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, markers: [foundation.Marker], generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
+user_rule_collect_impl: fn(graph: shared3.RegistrationGraph, engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], ast_names: ^names.NameTable, has_local: ^Bool, rule_names: names.NameTable, reports_by_module: [[shared3.DeriveReport]], module_index: Int, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, type_name_value: String, markers: [foundation.Marker], generated: ^[foundation.Item], diagnostics: ^[foundation.Diagnostic]) {
     ^type_info: foundation.CtValue?{None}
     loop marker in markers {
-        sema_user_rule_collect_impl_marker(graph, engine, ^registry_built, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, type_name_value, marker, ^type_info, ^generated, ^diagnostics)
+        sema_user_rule_collect_impl_marker(graph, engine, ^reads, ^registries, ^ast_names, ^has_local, rule_names, reports_by_module, module_index, ^tables, ^imports, type_name_value, marker, ^type_info, ^generated, ^diagnostics)
     }
 }
 
@@ -1497,7 +1498,7 @@ priv sema_user_tier_scan_parts: fn(graph: shared3.RegistrationGraph, bounds: [In
     done
 }
 
-priv sema_user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, registry_built: ^[Bool], registries: ^[shared3.MarkerRegistry?], local_names: ^names.NameTable, has_local: ^Bool, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], module_index: Int) -> SemaUserRuleModulePlan {
+priv sema_user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, reads: ^shared3.ComptimeReflectionReads, registries: ^[shared3.MarkerRegistry?], local_names: ^names.NameTable, has_local: ^Bool, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], module_index: Int) -> SemaUserRuleModulePlan {
     if module_index < graph.jci_mounted.len() && graph.jci_mounted[module_index] {
         return SemaUserRuleModulePlan{module_index: module_index, chunk: nodes.ast_tables(), imports: shared3.DeriveImports{}, generated: [foundation.Item]{}, diagnostics: [foundation.Diagnostic]{}, late_names: [String]{}}
     }
@@ -1511,7 +1512,7 @@ priv sema_user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_eng
             user_rule_local_check(graph.interner.names, graph.modules[module_index].program.tables, graph.modules[module_index].program.imports, graph.modules[module_index].program.items, graph.modules[module_index].program.no_prelude, ^diagnostics)
         }
     }
-    user_rule_collect_module(graph, layout_engine, ^registry_built, ^registries, ^local_names, ^has_local, rule_names, reports_by_module, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
+    user_rule_collect_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, rule_names, reports_by_module, module_index, ^chunk, ^imports, ^generated, ^diagnostics)
     ^late_names: [String]{}
     if has_local && names.name_count(local_names) > base_count {
         late_names = names.name_table_slice_texts(local_names, base_count)
@@ -1520,16 +1521,16 @@ priv sema_user_rule_plan_module: fn(graph: shared3.RegistrationGraph, layout_eng
     SemaUserRuleModulePlan{module_index: module_index, chunk: chunk.move(), imports: imports.move(), generated: generated.move(), diagnostics: diagnostics.move(), late_names: late_names.move()}
 }
 
-priv sema_user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], indices: ^^[Int]) -> [SemaUserRuleModulePlan] {
+priv sema_user_rule_plan_part: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], kept: ^^names.NameTable, indices: ^^[Int]) -> [SemaUserRuleModulePlan] {
     ^owned: indices.move()
     ^done: [SemaUserRuleModulePlan]{}
-    ^local_names: names.name_table_sized(4)
+    ^local_names: kept.move()
     ^has_local: false
-    ^registry_built: [Bool]{}
+    ^reads: shared3.ComptimeReflectionReads{}
     ^registries: [shared3.MarkerRegistry?]{}
     loop owned.len() > 0 {
         mod_idx: owned.pop() ?? break
-        done.push(sema_user_rule_plan_module(graph, layout_engine, ^registry_built, ^registries, ^local_names, ^has_local, base_count, rule_names, rule_body_modules, reports_by_module, mod_idx))
+        done.push(sema_user_rule_plan_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, base_count, rule_names, rule_body_modules, reports_by_module, mod_idx))
     }
     done
 }
@@ -1542,16 +1543,17 @@ priv sema_user_rule_plan_place: fn(done: ^[SemaUserRuleModulePlan], slots: ^[Sem
     }
 }
 
-priv sema_user_rule_plan_workers: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], parts: ^[[Int]], slots: ^[SemaUserRuleModulePlan?]) Err! {
+priv sema_user_rule_plan_workers: fn(graph: shared3.RegistrationGraph, layout_engine: layout.TargetLayoutEngine, base_count: Int, rule_names: names.NameTable, rule_body_modules: [Bool], reports_by_module: [[shared3.DeriveReport]], parts: ^[[Int]], spare: ^[names.NameTable], slots: ^[SemaUserRuleModulePlan?]) Err! {
     part: parts.pop() ?? return
+    kept: spare.pop() ?? names.name_table_sized(4)
     if parts.len() == 0 {
-        ^done: sema_user_rule_plan_part(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^^part)
+        ^done: sema_user_rule_plan_part(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^^kept, ^^part)
         sema_user_rule_plan_place(^done, ^slots)
         return
     }
     sema_user_rule_group: #Task(.Group) {
-        head: #Task sema_user_rule_plan_part(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^^part)
-        sema_user_rule_plan_workers(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^parts, ^slots)!
+        head: #Task sema_user_rule_plan_part(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^^kept, ^^part)
+        sema_user_rule_plan_workers(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^parts, ^spare, ^slots)!
         ^done: threads_mod.compiler_threads_joined(head)
         sema_user_rule_plan_place(^done, ^slots)
     }
@@ -2559,7 +2561,8 @@ user_rule_accept: fn(ast_names: ^names.NameTable, items: [foundation.Item], rule
     }
 }
 
-registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], graph: ^RegistrationGraph, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) Err! {
+registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], graph: ^RegistrationGraph, spare_names: ^^[names.NameTable], threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) Err! {
+    ^spare: spare_names.move()
     if !graph.complete {
         return
     }
@@ -2640,10 +2643,10 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
         if rule_workers <= 1 {
             ^local_names: names.name_table_sized(4)
             ^has_local: false
-            ^registry_built: [Bool]{}
+            ^reads: shared3.ComptimeReflectionReads{}
             ^registries: [MarkerRegistry?]{}
             loop module_index in 0..<module_count_value {
-                plan: sema_user_rule_plan_module(graph, layout_engine, ^registry_built, ^registries, ^local_names, ^has_local, base_count, rule_names, rule_body_modules, reports_by_module, module_index)
+                plan: sema_user_rule_plan_module(graph, layout_engine, ^reads, ^registries, ^local_names, ^has_local, base_count, rule_names, rule_body_modules, reports_by_module, module_index)
                 sema_user_rule_commit_plan(^type_delta, ^graph, base_count, ^^plan)
             }
         } else {
@@ -2662,7 +2665,11 @@ registration_expand_user_templates: fn(type_delta: ^[foundation.InternerDelta], 
             ^plan_slots: [SemaUserRuleModulePlan?]{}
             plan_slots.try_reserve(module_count_value) !! ()
             loop _ in 0..<module_count_value { plan_slots.push(None) }
-            sema_user_rule_plan_workers(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^rule_parts, ^plan_slots)!
+            // The graph stands still until the plans are committed, so the
+            // workers share the root names their types show.
+            #Context(reflection_root_names: Val(Shared{[Int:String]{}})) {
+                sema_user_rule_plan_workers(graph, layout_engine, base_count, rule_names, rule_body_modules, reports_by_module, ^rule_parts, ^spare, ^plan_slots)!
+            }
             plan_slots.reverse()
             loop plan_slots.len() > 0 {
                 slot: plan_slots.pop() ?? break

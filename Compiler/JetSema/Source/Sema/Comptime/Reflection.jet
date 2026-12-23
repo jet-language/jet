@@ -3125,6 +3125,16 @@ ComptimeReflectionSource: struct {
     file: String,
 }
 
+// What one worker keeps between the TypeInfos it reflects
+// (comptime_reflection_type_info_with_engine): the modules whose marker
+// registry it built, and the last module's text read for documentation, so
+// the types of one module lex it once.
+ComptimeReflectionReads: struct {
+    built: [Bool]{[Bool]{}},
+    source_of: Int{-1},
+    source: ComptimeReflectionSource{ComptimeReflectionSource{bytes: [U8]{}, tokens: [lexer.Token]{}, file: ""}},
+}
+
 // The source of a declaration made by no file: no comments.
 comptime_reflection_no_source: fn() -> ComptimeReflectionSource {
     ComptimeReflectionSource{bytes: [U8]{}, tokens: [lexer.Token]{}, file: ""}
@@ -4073,7 +4083,7 @@ comptime_reflection_type_info_with_engine: fn(
     catalog: applied_rules.TAppliedRuleCatalog,
     args: [foundation.TypeID],
     engine: layout_mod.TargetLayoutEngine,
-    registry_built: ^[Bool],
+    reads: ^ComptimeReflectionReads,
     registries: ^[MarkerRegistry?],
 ) -> foundation.TComptimeValue? {
     if !registration_package_settled(graph, module_identity) { return None }
@@ -4084,21 +4094,25 @@ comptime_reflection_type_info_with_engine: fn(
         target_id: foundation.types_intern_syntax(graph.interner, ^types, definition.target)
         row: type_resolve_nominal_row_at(^types, graph, target_id, index) ?? return None
         if row.module_index == index && graph.modules[row.module_index].nominals[row.row].symbol.name == type_name_value { return None }
-        return comptime_reflection_type_info_with_engine(graph, ^types, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args, engine, ^registry_built, ^registries)
+        return comptime_reflection_type_info_with_engine(graph, ^types, graph.modules[row.module_index].module_identity, graph.modules[row.module_index].nominals[row.row].symbol.name, catalog, args, engine, ^reads, ^registries)
     }
-    if registry_built.len() < graph.modules.len() {
-        registry_built.try_reserve(graph.modules.len()) !! ()
+    if reads.built.len() < graph.modules.len() {
+        reads.built.try_reserve(graph.modules.len()) !! ()
         registries.try_reserve(graph.modules.len()) !! ()
-        loop registry_built.len() < graph.modules.len() {
-            registry_built.push(false)
+        loop reads.built.len() < graph.modules.len() {
+            reads.built.push(false)
             registries.push(None)
         }
     }
-    if !registry_built[index] {
+    if !reads.built[index] {
         registries[index] = build_marker_registry(^types, graph, module_identity, graph.modules[index].program, catalog)
-        registry_built[index] = true
+        reads.built[index] = true
     }
-    sema_comptime_reflection_type_info_declared(graph, ^types, index, nominal_row, type_name_value, graph.modules[index].declarations[declaration_row], args, engine, registries[index], TraitImplIndex{}, comptime_reflection_doc_source(graph.modules[index].source, graph.modules[index].source_file))
+    if reads.source_of != index {
+        reads.source = comptime_reflection_doc_source(graph.modules[index].source, graph.modules[index].source_file)
+        reads.source_of = index
+    }
+    sema_comptime_reflection_type_info_declared(graph, ^types, index, nominal_row, type_name_value, graph.modules[index].declarations[declaration_row], args, engine, registries[index], TraitImplIndex{}, reads.source)
 }
 
 // The first `nominals` row of module row `index` named `name`: the row its

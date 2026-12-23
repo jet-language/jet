@@ -91,10 +91,14 @@ LateMerge: struct {
 // payload is a zero/one row buffer released as soon as it is consumed.
 ParseSlot: struct {
     parsed: [shared4.ParsedUnit]{[shared4.ParsedUnit]{}},
+    // The hash of each late spelling of `parsed`.
+    late_hashes: [Int]{[Int]{}},
     // An unissued worker job may precede an issued one in pending order.
     local: Bool{false},
     source: [shared4.ParseJob]{[shared4.ParseJob]{}},
     weight: Int{0},
+    // Issued before its window (PARSE_LONG_BYTES).
+    early: Bool{false},
 }
 
 // Slots before next_merge have final ids assigned (a rewrite may still be
@@ -116,6 +120,11 @@ ParseStream: struct {
     volume: ParseVolume,
 }
 
+// A file this long outlasts the rest of the load when it waits its turn, so
+// it goes to a worker as soon as the load meets it, and its lex, which gives
+// the same tokens for any split, runs on every thread.
+PARSE_LONG_BYTES: 1048576
+
 // Rank a bounded window, not the whole load: the earliest outstanding
 // merge can never be starved by heavy jobs from subsequent imports.
 priv jet_driver_parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String) {
@@ -132,11 +141,17 @@ priv jet_driver_parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<share
         }
         position: stream.issue_order.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
         stream.next_issue += 1
-        job: stream.slots[position].source.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
-        stream.slots[position].source = [shared4.ParseJob]{}
-        jobs.send(shared4.ParseStreamJob{position: position, job: Val(job.move()), incremental_dir: "{inc_dir}", compiler_identity: "{stream.compiler_identity}"}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
-        stream.outstanding += 1
+        if stream.slots[position].early { skip }
+        jet_driver_parse_stream_issue(^stream, jobs, inc_dir, position)
     }
+}
+
+priv jet_driver_parse_stream_issue: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String, position: Int) {
+    job: stream.slots[position].source.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
+    stream.slots[position].source = [shared4.ParseJob]{}
+    lex_threads: if stream.slots[position].weight >= PARSE_LONG_BYTES { stream.threads } else { 1 }
+    jobs.send(shared4.ParseStreamJob{position: position, job: Val(job.move()), incremental_dir: "{inc_dir}", compiler_identity: "{stream.compiler_identity}", lex_threads: lex_threads}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
+    stream.outstanding += 1
 }
 
 // Starts `count` more worker threads of the load in its `group`.
@@ -160,8 +175,11 @@ parse_stream_thread: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Send
 parse_stream_parse: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sender<shared4.ParseStreamed>) Err! {
     seed_names: names_mod.name_table_compilation()
     loop {
-        claimed: claims.receive() !! break
-        unit: if claimed.late.move() == .Val(late) {
+        ^claimed: claims.receive() !! break
+        merged: claimed.late != None
+        unit: if merged {
+            // Taken out of its slot: a pattern binding would copy the program.
+            ^late: threads.compiler_threads_slot_taken(claimed.late.move())
             ^parsed: late.unit.move()
             base: parsed.parsed.late_name_base
             parsed.ready_held = shared4.core_ready_remap(parsed.ready_held.move(), base, late.remap)
@@ -170,10 +188,12 @@ parse_stream_parse: fn(claims: ^^Receiver<shared4.ParseStreamJob>, done: ^^Sende
             parsed.move()
         } else {
             job: claimed.job.move() ?? skip
-            lexed: shared4.lex_unit_inc(^^job, threads.compiler_threads_single(), seed_names, false, claimed.incremental_dir, claimed.compiler_identity)!
+            lex_threads: threads.CompilerThreads{cap: Val(claimed.lex_threads), cores: claimed.lex_threads, memory_available: None}
+            lexed: shared4.lex_unit_inc(^^job, lex_threads, seed_names, false, claimed.incremental_dir, claimed.compiler_identity)!
             shared4.parse_local(^^lexed, threads.compiler_threads_single())!
         }
-        parse_stream_answer(done, shared4.ParseStreamed{position: claimed.position, unit: Val(unit.move())}) !! break
+        late_hashes: if merged { [Int]{} } else { remap_mod.ast_late_name_hashes(unit.parsed.late_names) }
+        parse_stream_answer(done, shared4.ParseStreamed{position: claimed.position, unit: Val(unit.move()), late_hashes: late_hashes}) !! break
     }
 }
 
@@ -194,7 +214,7 @@ priv jet_driver_parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender
             skip
         }
         unit: stream.slots[pos].parsed.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
-        remap: remap_mod.ast_late_names_intern(^compilation_names, unit.parsed.late_names)
+        remap: remap_mod.ast_late_names_intern_hashed(^compilation_names, unit.parsed.late_names, replace(^stream.slots[pos].late_hashes, [Int]{}))
         jobs.send(shared4.ParseStreamJob{position: pos, late: Val(LateMerge{unit: unit.move(), remap: remap})}) !! threads.compiler_threads_failed(TaskFailure.Canceled)
         stream.outstanding += 1
     }
@@ -207,12 +227,13 @@ parse_stream_uncharge: fn(stream: ^ParseStream, position: Int) {
 
 // A reply below the cursor is a completed rewrite, never a second parse.
 priv jet_driver_parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, compilation_names: ^names_mod.NameTable, answer: ^^shared4.ParseStreamed) {
-    streamed: answer.move()
+    ^streamed: answer.move()
     if streamed.failure == .Val(failure) { threads.compiler_threads_failed(failure) }
     stream.outstanding -= 1
     position: streamed.position
     unit: streamed.unit.move() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
     stream.slots[position].parsed.push(^^unit)
+    stream.slots[position].late_hashes = streamed.late_hashes.move()
     if position < stream.next_merge {
         parse_stream_uncharge(^stream, position)
     } else {
@@ -283,12 +304,14 @@ ParseStreamJob: struct {
     late: LateMerge?{None},
     incremental_dir: String{""},
     compiler_identity: String{""},
+    lex_threads: Int{1},
 }
 
 // Local parse, remapped parse, or the failure that stopped the worker.
 ParseStreamed: struct {
     position: Int,
     unit: ParsedUnit?{None},
+    late_hashes: [Int]{[Int]{}},
     failure: TaskFailure?{None},
 }
 
@@ -354,6 +377,11 @@ parse_stream_send: fn(
         if beside > stream.threads {
             parse_stream_spawn(group, beside - stream.threads, claims, done)!
             stream.threads = beside
+        }
+        loop long in stream.next_issue..<stream.slots.len() {
+            if stream.slots[long].weight < PARSE_LONG_BYTES || stream.slots[long].source.len() == 0 { skip }
+            stream.slots[long].early = true
+            jet_driver_parse_stream_issue(^stream, jobs, request.incremental_dir, long)
         }
         jet_driver_parse_stream_refill(^stream, jobs, request.incremental_dir)
     }

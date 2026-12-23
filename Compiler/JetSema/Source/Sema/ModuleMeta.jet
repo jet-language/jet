@@ -518,8 +518,9 @@ value_reads: fn(text: String, modules: names_mod.NameTable, reads: ^names_mod.Na
         }
         start: index
         loop index < bytes.len() && word_byte2(Int{bytes[index]}) { index += 1 }
-        word: String.from_bytes(bytes[start..<index]) !! skip
-        if names_mod.name_find(modules, word) == None || names_mod.name_find(reads, word) != None { skip }
+        module_name: names_mod.name_find_bytes(modules, bytes, start, index) ?? skip
+        word: names_mod.ast_name_text(modules, module_name)
+        if names_mod.name_find(reads, word) != None { skip }
         if value_at(bytes, index) { ^_: names_mod.name_intern(^reads, word) }
     }
 }
@@ -563,6 +564,9 @@ import_aliases: fn(ast_names: names_mod.NameTable, imports: [foundation.ImportDe
 alias_reads: fn(text: String, aliases: [ModuleImportAlias], core_modules: [String], modules: names_mod.NameTable, reads: ^names_mod.NameTable) -> [ModuleCoreRead] {
     ^core_reads: [ModuleCoreRead]{}
     if aliases.len() == 0 { return core_reads }
+    // Most words of a source are no alias: ask by their bytes.
+    ^spelled: names_mod.name_table_sized(aliases.len() * 2)
+    loop row in aliases { ^_: names_mod.name_intern(^spelled, row.alias) }
     bytes: text.bytes()
     ^index: 0
     loop index < bytes.len() {
@@ -578,6 +582,7 @@ alias_reads: fn(text: String, aliases: [ModuleImportAlias], core_modules: [Strin
         start: index
         loop index < bytes.len() && word_byte2(Int{bytes[index]}) { index += 1 }
         if start > 0 && (Int{bytes[start - 1]}) == 46 { skip }
+        if names_mod.name_find_bytes(spelled, bytes, start, index) == None { skip }
         word: String.from_bytes(bytes[start..<index]) !! skip
         row: import_alias2(aliases, word) ?? skip
         if aliases[row].written == start { skip }

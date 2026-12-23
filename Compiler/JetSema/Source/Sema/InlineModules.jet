@@ -1366,7 +1366,7 @@ inline_rewrite_declared_fields: fn(ast_names: ^names_mod.NameTable, tables: ^fou
     }
 }
 
-inline_hoist_module: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, code_module: foundation.ModuleDef, source_path: String, hoist: ^InlineHoist, peers: [shared3.InlinePeer]) -> InlineHoisted {
+inline_hoist_module: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, code_module: foundation.ModuleDef, source_path: String, hoist: ^InlineHoist, peers: [shared3.InlinePeer], own: names_mod.ModuleID) -> InlineHoisted {
     ^updated: code_module
     if code_module.instance_identity != None {
         return InlineHoisted{code_module: updated, paths: [String]{}, types: shared3.InlineTypes{}}
@@ -1381,7 +1381,7 @@ inline_hoist_module: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
     // member, so its member types record no `priv` of their own.
     hides_members: !code_module.is_pub && !code_module.is_package_pub
     loop peer in peers {
-        if peer.kind != .Type || peer.path != source_path { skip }
+        if peer.kind != .Type || peer.owner == own || peer.path != source_path { skip }
         ty: foundation.Type.Named{name: peer.lifted.copy()}
         shared3.inline_type_put(^direct_types, peer.name, ty.copy())
         shared3.inline_type_put(^direct_types, "{source_path}.{peer.name}", ty.copy())
@@ -1431,7 +1431,7 @@ inline_hoist_module: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
                 if {
                     items_mod.ast_module_is_code(child) -> {
                         child_path: "{source_path}.{names_mod.ast_name_text(ast_names, child.name)}"
-                        hoisted: inline_hoist_module(^ast_names, ^tables, child, child_path, ^hoist, peers)
+                        hoisted: inline_hoist_module(^ast_names, ^tables, child, child_path, ^hoist, peers, own)
                         loop full_path in hoisted.paths {
                             shared3.inline_type_put(^descendant_types, full_path, shared3.inline_type_of(hoisted.types, full_path) ?? skip)
                             descendant_paths.push(full_path)
@@ -2123,9 +2123,9 @@ inline_scope_surfaces: fn(nested: [shared3.InlineModuleSurface], context: String
     scope
 }
 
-inline_peer_constants: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, path: String, peers: [shared3.InlinePeer], rewrite: ^shared3.InlineRewrite) {
+inline_peer_constants: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, path: String, peers: [shared3.InlinePeer], own: names_mod.ModuleID, rewrite: ^shared3.InlineRewrite) {
     loop peer in peers {
-        if peer.path != path || peer.kind != .Constant { skip }
+        if peer.kind != .Constant || peer.owner == own || peer.path != path { skip }
         id: names_mod.name_intern(^ast_names, peer.lifted)
         value: foundation.ast_add_expr_ident(^tables, id, peer.span, foundation.AST_NODE_GENERATED)
         shared3.inline_value_put(tables, ^rewrite.values, peer.name, value)
@@ -2288,9 +2288,9 @@ inline_fragment_members: fn(ast_names: names_mod.NameTable, body: [foundation.It
     }
 }
 
-inline_extend_surface: fn(surface: ^shared3.InlineModuleSurface, peers: [shared3.InlinePeer]) {
+inline_extend_surface: fn(surface: ^shared3.InlineModuleSurface, peers: [shared3.InlinePeer], own: names_mod.ModuleID) {
     loop peer in peers {
-        if peer.path != surface.path { skip }
+        if peer.owner == own || peer.path != surface.path { skip }
         if peer.kind == .Function { ^_: names_mod.name_intern(^surface.functions, peer.name) } else if peer.kind == .Constant { ^_: names_mod.name_intern(^surface.constants, peer.name) } else { skip }
         if peer.hidden { inline_private_put(^surface.private_members, peer.name, peer.span) }
     }
@@ -3786,16 +3786,44 @@ InlinePeer: struct {
     span: foundation.Span,
 }
 
-inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], diagnostics: ^[foundation.Diagnostic]) {
+// One member table for every file that opens the same inline modules of a
+// package, with its lookups: a copy per file grows with files times members.
+// `Items.jet` fills `bindings` once every row is in place; a file skips the
+// rows it owns itself.
+InlinePeerGroup: struct {
+    members: [InlinePeer]{[InlinePeer]{}},
+    // Members by lifted name (registration_first_peer) and by path and name
+    // (registration_child_member).
+    lifted: [Int]{[Int]{}},
+    children: [Int]{[Int]{}},
+    // The one file a group belongs to when its members depend on the file (a
+    // refused member, a lifted name two members share); no module otherwise.
+    only: names_mod.ModuleID{names_mod.module_none()},
+    bound: Bool{false},
+    bindings: [RegistrationRowRef]{[RegistrationRowRef]{}},
+}
+
+inline_peer_group: fn(members: ^^[InlinePeer]) -> InlinePeerGroup {
+    owned: members.move()
+    lifted: registration_member_slots(owned)
+    children: registration_child_slots(owned)
+    InlinePeerGroup{members: owned, lifted: lifted, children: children}
+}
+
+// Gives each input its `peer_group` in the groups returned; the first is the
+// empty one.
+inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], diagnostics: ^[foundation.Diagnostic]) -> [InlinePeerGroup] {
     ^rows: [U32:Int]{}
-    // Each package's root name: its row in `tables`, the members of every
-    // file that declares it, and in `first`, each member's place there.
-    ^groups: [String:Int]{}
+    // "package/module" -> its table, each table's members and the last input
+    // that gave it any.
+    ^keys: [String:Int]{}
     ^tables: [[InlinePeer]]{}
-    ^first: [[String:Int]]{}
-    ^last_owner: [Int]{}
+    ^givers: [Int]{}
+    ^first: [String:Int]{}
     ^conflicts: [String:Bool]{}
+    ^refused: [Bool]{}
     loop index in 0..<inputs.len() {
+        refused.push(false)
         identity: inputs[index].module_identity
         rows[identity.id] = index
         if inputs[index].namespace == "" || names_mod.module_is_core(identity) { skip }
@@ -3803,46 +3831,72 @@ inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[Registrat
             if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == .Val(body) {
                 root: names_mod.ast_name_text(ast_names, definition.name)
                 key: "{inputs[index].package_identity}/{root}"
-                group: groups.get(key) ?? tables.len()
-                if group == tables.len() {
-                    groups[key] = group
+                table: keys.get(key) ?? tables.len()
+                if table == tables.len() {
+                    keys[key] = table
                     tables.push([InlinePeer]{})
-                    first.push([String:Int]{})
-                    last_owner.push(-1)
+                    givers.push(-1)
                 }
-                if last_owner[group] == index { skip }
-                last_owner[group] = index
+                if givers[table] == index { skip }
+                givers[table] = index
                 ^incoming: [InlinePeer]{}
                 inline_fragment_members(ast_names, body, root, identity, ^incoming)
-                loop member in incoming.move() {
-                    slot: "{member.path}.{member.name}"
-                    if first[group].get(slot) == .Val(position) {
-                        if tables[group][position].owner == identity || (tables[group][position].kind == .Module && member.kind == .Module) { skip }
-                        conflicts["{index}:{slot}"] = true
+                loop member in incoming {
+                    slot: "{table}:{member.path}.{member.name}"
+                    if first.get(slot) == .Val(position) {
+                        prior_kind: tables[table][position].kind
+                        if tables[table][position].owner == identity || (prior_kind == .Module && member.kind == .Module) { skip }
+                        conflicts["{index}:{member.path}.{member.name}"] = true
+                        refused[index] = true
                         problem: defined_twice(member.name, "module declarations share one namespace", member.span)
                         diagnostics.push(diagnostic_with_source_location(problem, inputs[index].source_segments))
                         skip
                     }
-                    first[group][slot] = tables[group].len()
-                    tables[group].push(member)
+                    first[slot] = tables[table].len()
+                    tables[table].push(member.copy())
                 }
             }
         }
     }
+    ^groups: [InlinePeerGroup]{InlinePeerGroup{}}
+    // The tables a file opens, in item order -> their shared group; -1 where
+    // two members share a lifted name, so each file finds its own first.
+    ^shared: [String:Int]{}
     loop index in 0..<inputs.len() {
         if inputs[index].namespace == "" { skip }
-        ^peers: [InlinePeer]{}
+        ^opened: [Int]{}
+        ^spelled: ""
         loop item in inputs[index].program.items {
             if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body != None {
-                group: groups.get("{inputs[index].package_identity}/{names_mod.ast_name_text(ast_names, definition.name)}") ?? skip
-                loop member in tables[group] {
-                    if conflicts.len() == 0 || conflicts.get("{index}:{member.path}.{member.name}") == None {
-                        peers.push(member.copy())
-                    }
-                }
+                table: keys.get("{inputs[index].package_identity}/{names_mod.ast_name_text(ast_names, definition.name)}") ?? skip
+                opened.push(table)
+                spelled = "{spelled}{table} "
             }
         }
-        inputs[index].inline_members = peers.move()
+        if opened.len() == 0 { skip }
+        ^known: if refused[index] { -1 } else { shared.get(spelled) ?? -2 }
+        if known < 0 {
+            ^members: [InlinePeer]{}
+            loop table in opened {
+                loop member in tables[table] {
+                    if refused[index] && conflicts.get("{index}:{member.path}.{member.name}") != None { skip }
+                    members.push(member.copy())
+                }
+            }
+            ^group: inline_peer_group(^^members)
+            if known == -2 {
+                ^lone: true
+                loop at in 0..<group.members.len() {
+                    if group.lifted[registration_peer_slot(group.lifted, group.members, group.members[at].lifted, names_mod.name_text_hash(group.members[at].lifted))] != at { lone = false }
+                }
+                shared[spelled] = if lone { groups.len() } else { -1 }
+                known = if lone { groups.len() } else { -1 }
+            }
+            if known < 0 { group.only = inputs[index].module_identity }
+            known = groups.len()
+            groups.push(^^group)
+        }
+        inputs[index].peer_group = known
     }
     // What each imported file declares, read once however many files import it.
     ^declared: [Int:[String:Bool]]{}
@@ -3865,11 +3919,12 @@ inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[Registrat
             }
         }
     }
+    groups
 }
 
 // Lowers `program`'s inline modules in place; a program without one is left
 // untouched (not copied).
-lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagnostics: ^[foundation.Diagnostic], peers: [InlinePeer]{[InlinePeer]{}}) -> InlinePreparedBindings {
+lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagnostics: ^[foundation.Diagnostic], peers: [InlinePeer]{[InlinePeer]{}}, own: names_mod.ModuleID{names_mod.module_none()}) -> InlinePreparedBindings {
     if !any_body(program.items) { return InlinePreparedBindings{} }
 
     // 0. A module body declares each name once, at every depth.
@@ -3890,7 +3945,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
     //    stays where it is.
     ^hoist: InlineHoist{declarations: [foundation.Item]{}, exported: InlineTypes{}, has_exported: false, private_types: InlinePrivateNames{}}
     loop peer in peers {
-        if peer.kind != .Type { skip }
+        if peer.kind != .Type || peer.owner == own { skip }
         path: "{peer.path}.{peer.name}"
         inline_type_put(^hoist.exported, path, foundation.Type.Named{name: peer.lifted.copy()})
         if peer.hidden { inline_private_put(^hoist.private_types, path, peer.span) }
@@ -3899,7 +3954,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
     loop index in 0..<program.items.len() {
         ^hoisted: foundation.Item?{None}
         if program.items[index] == .Module(definition) && items_mod.ast_module_is_code(definition) {
-            lowered: inline_hoist_module(^ast_names, ^program.tables, definition, names_mod.ast_name_text(ast_names, definition.name), ^hoist, peers)
+            lowered: inline_hoist_module(^ast_names, ^program.tables, definition, names_mod.ast_name_text(ast_names, definition.name), ^hoist, peers, own)
             hoisted = Val(foundation.Item.Module{value: lowered.code_module.copy()})
         }
         // The module item's view ends above, so its slot takes the hoisted item.
@@ -3937,7 +3992,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
                 ^_: names_mod.name_intern(^inline_names, names_mod.ast_name_text(ast_names, definition.name))
                 ^surface: InlineModuleSurface{name: names_mod.ast_name_text(ast_names, definition.name), path: names_mod.ast_name_text(ast_names, definition.name), private_to: None}
                 inline_surface_members(ast_names, ^surface, body, !definition.is_pub && !definition.is_package_pub)
-                inline_extend_surface(^surface, peers)
+                inline_extend_surface(^surface, peers, own)
                 surfaces.push(surface)
             }
         }
@@ -3954,7 +4009,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
         }
     }
     loop peer in peers {
-        if peer.kind != .Module { skip }
+        if peer.kind != .Module || peer.owner == own { skip }
         path: "{peer.path}.{peer.name}"
         present: loop surface in nested { if surface.path == path { break true } } ?? false
         if present { skip }
@@ -3962,9 +4017,9 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
         nested_bindings.push(inline_rewrite_empty())
     }
     loop index in 0..<nested.len() {
-        inline_extend_surface(^nested[index], peers)
+        inline_extend_surface(^nested[index], peers, own)
         nested_bindings[index].siblings = nested[index].functions.copy()
-        inline_peer_constants(^ast_names, ^program.tables, nested[index].path, peers, ^nested_bindings[index])
+        inline_peer_constants(^ast_names, ^program.tables, nested[index].path, peers, own, ^nested_bindings[index])
     }
     ^lowered_items: [foundation.Item]{}
     // Each lifted member's module path: the file pass rewrites its
@@ -3992,7 +4047,7 @@ lower2: fn(ast_names: ^names_mod.NameTable, program: ^foundation.Program, diagno
                 }
                 ^lifted: [foundation.Item]{}
                 module_path: names_mod.ast_name_text(ast_names, definition.name)
-                inline_peer_constants(^ast_names, ^program.tables, module_path, peers, ^siblings)
+                inline_peer_constants(^ast_names, ^program.tables, module_path, peers, own, ^siblings)
                 inline_bind_constants(^ast_names, ^program.tables, body, module_path, ^siblings)
                 loop inner in body {
                     if inner == {

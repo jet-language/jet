@@ -637,12 +637,25 @@ assemble_foreign_providers: fn(snapshot: AuthorizedSourceSnapshot, load: ^LoadRe
         }
     }
     foreign_remove_overlay_items(^load)
-    provenance: collect_source_files(snapshot, load.source_units, load.modules, load.generated_source_files)
-    load.source_files = provenance.files.copy()
-    loop diagnostic in provenance.diagnostics { diagnostics.push(diagnostic) }
+    // Without a provider the units and modules are the ones the loader read
+    // its source files from: only generated files made since are new.
+    ^complete: true
+    if surfaces.len() == 0 && load.source_files.len() > 0 {
+        ^known: names.name_table_sized(2 * load.source_files.len())
+        loop file in load.source_files { ^_: names.name_intern(^known, file.path) }
+        loop generated in load.generated_source_files {
+            if names.name_find(known, generated.path) != None { skip }
+            add_source_file(^load.source_files, generated, ^diagnostics)
+        }
+    } else {
+        ^provenance: collect_source_files(snapshot, load.source_units, load.modules, load.generated_source_files)
+        load.source_files = provenance.files.move()
+        loop diagnostic in provenance.diagnostics { diagnostics.push(diagnostic) }
+        complete = provenance.complete
+    }
     loop diagnostic in diagnostics { load.diagnostics.push(diagnostic) }
     if {
-        !provenance.complete || has_errors2(load.diagnostics) -> {
+        !complete || has_errors2(load.diagnostics) -> {
             load.complete = false
             if load.failed_stage == None { load.failed_stage = Val(Stage.Load) }
         }

@@ -535,7 +535,8 @@ CoreReadyRecord: struct {
     found: Bool,
     owner: Int,
     slot: Int,
-    pool: shared4.CoreReadyPool{shared4.CoreReadyPool{}},
+    // Its row in CoreReadyPlaces.pools, -1 without a parse.
+    pool: Int,
 }
 
 // One ready parse a load read, with its place's `owner` and `slot`: None
@@ -551,16 +552,16 @@ CoreReadyRead: struct {
 // first), in part order: each part's on its own compiler thread, the last
 // part's on this one. Each decode runs on its thread alone, so no spawned
 // thread spawns.
-core_ready_parts: fn(parts: ^[[CoreReadyRecord]]) -> [[CoreReadyRead]] Err! {
+core_ready_parts: fn(parts: ^[[CoreReadyRecord]], pools: [shared4.CoreReadyPool]) -> [[CoreReadyRead]] Err! {
     ^decoded: [[CoreReadyRead]]{}
     part: parts.pop() ?? return decoded
     if parts.len() == 0 {
-        decoded.push(core_ready_part(^^part))
+        decoded.push(core_ready_part(^^part, pools))
         return decoded
     }
     core_ready_threads: #Task(.Group) {
-        head: #Task core_ready_part(^^part)
-        rest: core_ready_parts(^parts)!
+        head: #Task core_ready_part(^^part, pools)
+        rest: core_ready_parts(^parts, pools)!
         decoded.push(threads_mod.compiler_threads_joined(head))
         decoded.extend(^^rest)
     }
@@ -568,11 +569,13 @@ core_ready_parts: fn(parts: ^[[CoreReadyRecord]]) -> [[CoreReadyRead]] Err! {
 }
 
 // One thread: the ready parses of `records`, in order, decoded with one
-// reader, each record's bytes gone once decoded.
-core_ready_part: fn(records: ^^[CoreReadyRecord]) -> [CoreReadyRead] {
+// reader, each record's bytes gone once decoded. A run of records of one
+// module takes that module's pool once.
+core_ready_part: fn(records: ^^[CoreReadyRecord], pools: [shared4.CoreReadyPool]) -> [CoreReadyRead] {
     ^decoded: [CoreReadyRead]{}
     ^input: codec.BodyCodecIn{at: 0, end: 0, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}, indexed: true}
-    // Pop in input order so each record owns the pool it passes to the decoder.
+    ^held_pool: -1
+    // Popped in input order.
     ^pending: records.move()
     pending.reverse()
     loop pending.len() > 0 {
@@ -582,12 +585,14 @@ core_ready_part: fn(records: ^^[CoreReadyRecord]) -> [CoreReadyRead] {
             skip
         }
         bytes: record.bytes
-        pool: record.pool.move()
+        if record.pool != held_pool {
+            held_pool = record.pool
+            input.names = pools[held_pool].names.copy()
+            input.strings = pools[held_pool].strings.copy()
+        }
         input.at = 0
         input.end = bytes.len()
         input.failed = false
-        input.names = pool.names.move()
-        input.strings = pool.strings.move()
         program: codec.body_codec_get_program(bytes, ^input)
         if input.failed || input.at != input.end {
             decoded.push(CoreReadyRead{owner: record.owner, slot: record.slot, part: None})
@@ -1818,19 +1823,29 @@ CoreReadyPlace: struct {
     size: Int,
     owner: Int,
     slot: Int,
-    pool: CoreReadyPool{CoreReadyPool{}},
+    pool: Int{-1},
 }
 
-// Where the ready parse at `index` of the table `ready` sits in the
-// interface file, for the caller's row `owner`; a size of 0 when there is
-// no table or the unit's parses leave that one out.
-core_ready_place: fn(ready: CoreReady?, index: Int, owner: Int) -> CoreReadyPlace {
-    if ready == .Val(table) {
-        if index < table.fragments.len() && table.fragments[index].size > 0 {
-            return CoreReadyPlace{at: table.at + table.fragments[index].at, size: table.fragments[index].size, owner: owner, slot: index, pool: table.pool.copy()}
-        }
+// The places a load reads, with one pool for all places of an owner.
+CoreReadyPlaces: struct {
+    rows: [CoreReadyPlace]{[CoreReadyPlace]{}},
+    pools: [CoreReadyPool]{[CoreReadyPool]{}},
+    pool_owner: Int{-1},
+}
+
+// Adds where the ready parse at `index` of the table `ready` sits in the
+// interface file, for the caller's row `owner`; a size of 0 when the unit's
+// parses leave that one out. An owner's places come one after another.
+core_ready_place: fn(places: ^CoreReadyPlaces, ready: CoreReady, index: Int, owner: Int) {
+    if index >= ready.fragments.len() || ready.fragments[index].size <= 0 {
+        places.rows.push(CoreReadyPlace{at: 0, size: 0, owner: owner, slot: index})
+        return
     }
-    CoreReadyPlace{at: 0, size: 0, owner: owner, slot: index}
+    if places.pool_owner != owner {
+        places.pools.push(ready.pool.copy())
+        places.pool_owner = owner
+    }
+    places.rows.push(CoreReadyPlace{at: ready.at + ready.fragments[index].at, size: ready.fragments[index].size, owner: owner, slot: index, pool: places.pools.len() - 1})
 }
 
 // The ready parses at `places`, in their order: each read on this thread
@@ -1843,15 +1858,12 @@ core_ready_place: fn(ready: CoreReady?, index: Int, owner: Int) -> CoreReadyPlac
 // spelling is one String per thread that read it. A load reads its
 // thousands of ready parses this way, where decoding them in turn kept the
 // load's thread busy and the others idle.
-core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^^[CoreReadyPlace], threads: threads_mod.CompilerThreads) -> [CoreReadyRead] Err! {
+core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^^CoreReadyPlaces, threads: threads_mod.CompilerThreads) -> [CoreReadyRead] Err! {
     ^records: [CoreReadyRecord]{}
     ^weights: [Int]{}
     ^work: 0
-    // Each place owns its pool. Pop in file order to keep window reads sequential.
-    ^pending: places.move()
-    pending.reverse()
-    loop pending.len() > 0 {
-        place: pending.pop() ?? break
+    // In file order, to keep window reads sequential.
+    loop place in places.rows {
         ^bytes: [U8]{}
         ^found: false
         if place.size > 0 {
@@ -1864,10 +1876,10 @@ core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^
         }
         weights.push(bytes.len())
         work += bytes.len()
-        records.push(CoreReadyRecord{bytes: bytes.move(), found: found, owner: place.owner, slot: place.slot, pool: place.pool.move()})
+        records.push(CoreReadyRecord{bytes: bytes.move(), found: found, owner: place.owner, slot: place.slot, pool: place.pool})
     }
     workers: threads_mod.compiler_threads_admit(threads, records.len(), work, CORE_READY_BYTES_PER_THREAD, 0, 0)
-    if workers <= 1 { return core_ready_part(^^records) }
+    if workers <= 1 { return core_ready_part(^^records, places.pools) }
     // Consecutive parts of the records, each moved out of `records`; the
     // parts are held last first.
     bounds: threads_mod.compiler_threads_partition(weights, workers)
@@ -1884,7 +1896,7 @@ core_ready_programs: fn(reader: CoreInterfaceReader?, window: ^Window, places: ^
     }
     // Each part moves into `programs` whole; a loop's item is read, so
     // pushing one copies the program it holds.
-    ^decoded: core_ready_parts(^parts)!
+    ^decoded: core_ready_parts(^parts, places.pools)!
     decoded.reverse()
     ^programs: [CoreReadyRead]{}
     loop decoded.len() > 0 {
@@ -2045,7 +2057,7 @@ core_item_ends: fn(items: [foundation.Item]) -> [Int] {
 core_restore_bodies: fn(ast_names: names_mod.NameTable, request: CompileRequest, lazy: [CoreLazyModule], modules: ^[LoadedModule], window: ^Window, jci_skip: [Bool]{[Bool]{}}) -> CoreRestore Err! {
     ^done: CoreRestore{bodies: 0, fragments: 0, fragment_bytes: 0, fragment_reads: 0, problem: None}
     ^plans: [CoreRestorePlan]{}
-    ^places: [CoreReadyPlace]{}
+    ^places: CoreReadyPlaces{}
     loop (at, row) in lazy {
         mounted: row.loaded < jci_skip.len() && jci_skip[row.loaded]
         ^kept: [Int:Bool]{}
@@ -2077,8 +2089,10 @@ core_restore_bodies: fn(ast_names: names_mod.NameTable, request: CompileRequest,
         }
         if wanted_ends.len() == 0 { skip }
         loop region in 0..<read.len() {
-            if read[region] {
-                places.push(core_ready_place(row.ready, region, plans.len()))
+            if !read[region] { skip }
+            if row.ready == {
+                .Val(ready) -> core_ready_place(^places, ready, region, plans.len())
+                .None -> places.rows.push(CoreReadyPlace{at: 0, size: 0, owner: plans.len(), slot: region})
             }
         }
         plans.push(CoreRestorePlan{row: at, read: read.move(), wanted: wanted.move(), wanted_ends: wanted_ends.move(), stripped: stripped.move()})

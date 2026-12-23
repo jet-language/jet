@@ -13,6 +13,7 @@ use {
 // The literal roots of every `.routes(from: "…")` call in the file, once each.
 app_route_names: fn(ast_names: names_mod.NameTable, program: foundation.Program) -> [String] {
     ^names: [String]{}
+    if !app_calls_named(ast_names, program.tables, "routes") { return names }
     ^exprs: [foundation.ExprNode]{}
     loop item in program.items {
         if item == .Func(function) {
@@ -24,6 +25,22 @@ app_route_names: fn(ast_names: names_mod.NameTable, program: foundation.Program)
         note_app_route_name(ast_names, program.tables, ^names, expression)
     }
     names
+}
+
+// Whether the file holds a method call `.name(…)`, or a call of `name` bare
+// or through an import, in any body. Reads the call rows alone, so a file
+// that only spells the word needs no walk.
+app_calls_named: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, name: String) -> Bool {
+    loop call in tables.calls {
+        text: names_mod.ast_name_text(ast_names, call.name)
+        if text == name || (text.ends_with(name) && text.ends_with(".{name}")) { return true }
+    }
+    loop (row, tag) in tables.expr_tag {
+        if tag != .MethodCall { skip }
+        node: foundation.ExprNode{id: tables.expr_base + U32{row}}
+        if names_mod.ast_name_text(ast_names, foundation.ast_expr_method_call(tables, node).method) == name { return true }
+    }
+    false
 }
 
 note_app_route_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, names: ^[String], expression: foundation.ExprNode) {
@@ -52,6 +69,7 @@ note_app_route_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTa
 // method call named `asset`, or a call of `asset` through an import.
 app_asset_paths: fn(ast_names: names_mod.NameTable, program: foundation.Program) -> [String] {
     ^paths: [String]{}
+    if !app_calls_named(ast_names, program.tables, "asset") { return paths }
     ^exprs: [foundation.ExprNode]{}
     loop item in program.items {
         if item == .Func(function) {

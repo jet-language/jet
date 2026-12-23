@@ -1065,11 +1065,36 @@ top_level_function_lines: fn(source: String, wanted: String) -> [Int] {
     offset_lines(bytes, starts)
 }
 
+// Whether `source` writes `word` (ASCII) with no ASCII name character beside
+// it. A source that doesn't has no such identifier, so it needn't be lexed.
+writes_word: fn(source: String, word: String) -> Bool {
+    pieces: source.split(word).to_list()
+    loop at in 1..<pieces.len() {
+        before: pieces[at - 1].bytes()
+        after: pieces[at].bytes()
+        if (before.len() == 0 || !name_byte(before[before.len() - 1])) && (after.len() == 0 || !name_byte(after[0])) { return true }
+    }
+    false
+}
+
+priv name_byte: fn(byte: U8) -> Bool {
+    value: Int{byte}
+    value == 95 || (value >= 48 && value <= 57) || (value >= 65 && value <= 90) || (value >= 97 && value <= 122)
+}
+
+#Test("a word counts only where no name character touches it") {
+    assert(writes_word("build: fn(b: Build) {{}}", "Build"))
+    assert(writes_word("Build", "Build"))
+    assert(!writes_word("BuildQuery Build_ reBuild", "Build"))
+    assert(!writes_word("", "Build"))
+}
+
 // The lines where `source` declares the build entry `build: fn(b: Build)`,
 // the one parameter of type `Build` the Driver's build query selects
 // (BuildQueries.jet jet_driver_item_is_build_entry); any other top-level
 // `build: fn` is ordinary code.
 build_entry_lines: fn(source: String) -> [Int] {
+    if !writes_word(source, "Build") { return [Int]{} }
     bytes: source.bytes()
     lexed: terminators.lex(bytes)
     tokens: significant_tokens(lexed.tokens)
