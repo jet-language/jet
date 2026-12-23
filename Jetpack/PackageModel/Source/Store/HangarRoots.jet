@@ -51,17 +51,6 @@ pkg_resolve_roots: fn() -[Env]> shared6.HangarRoots {
     shared6.HangarRoots{root: explicit, dev_mode: false}
 }
 
-// The pre- user root, kept only as a migration source.
-pkg_legacy_user_root: fn() -[Env]> String {
-    state: hangar_root.foundation_absolute_environment_path("XDG_STATE_HOME") ?? files.join(files.join(hangar_root.foundation_home_dir(), ".local"), "state")
-    files.join(state, "jet")
-}
-
-// The old Hangar path of the pre- resolver.
-pkg_legacy_user_hangar_dir: fn() -[Env]> String {
-    files.join(pkg_legacy_user_root(), hangar_root.HANGAR_SUBDIR)
-}
-
 // JP0 cache identity. Legacy records have empty fields and can never hit.
 CacheIdentity: struct {
     source_fingerprint: String,
@@ -393,6 +382,15 @@ HangarRoots: struct {
         files.join(self.root, leaf)
     }
 
+    // Where the record of what is still in use lives. The default user root
+    // keeps it out of the cache home on Linux, so a cache cleanup can't make
+    // Jet forget what an installed tool or a project needs.
+    records_dir: fn(self) -[Env]> String {
+        hangar: self.hangar_dir()
+        if files.dirname(hangar) != self.root { return self.root.copy() }
+        hangar
+    }
+
     // The immutable payload pool this root shares: the machine-wide pool for
     // the default user root or an explicit JETPACK_SHARED_CAS, else its own.
     shared_cas_dir: fn(self) -[Env]> String {
@@ -409,19 +407,14 @@ HangarRoots: struct {
         candidates: [HangarRoots]{
             pkg_resolve_roots(),
             {root: hangar_root.foundation_user_store_root(), dev_mode: true},
-            HangarRoots.at(pkg_legacy_user_root()),
         }
         loop candidate in candidates { pkg_hangar_add_machine_root(^roots, candidate) }
         ^parents: [String]{}
         loop root in roots {
             if root.root != "/" && root.root != "" { parents.push(files.dirname(root.root)) }
         }
-        name_values: [String]{"XDG_DATA_HOME", "XDG_STATE_HOME", "LOCALAPPDATA"}
-        loop name in name_values {
-            parent: hangar_root.foundation_environment_path(name) ?? skip
-            parents.push(parent)
-        }
-        parents.push(hangar_root.foundation_environment_path("XDG_CACHE_HOME") ?? files.join(hangar_root.foundation_home_dir(), ".cache"))
+        if hangar_root.foundation_environment_path("LOCALAPPDATA") == .Val(parent) { parents.push(parent) }
+        parents.push(hangar_root.foundation_xdg_dir("XDG_CACHE_HOME", ".cache"))
         loop parent in authority.holds2(parents) {
             entries: files.list_dir(parent) !! skip
             loop entry in entries {

@@ -282,6 +282,35 @@ store_lifecycle_test_hex64: fn(index: Int) -> String {
     store_test_drop_roots(roots)
 }
 
+#Test("lifecycle roots outlive a cache cleanup and refuse a present object nobody knows") {
+    verification: StoreVerification.new()
+    fixture: store_lifecycle_test_fixture()
+    roots: fixture.roots
+    a: store_lifecycle_test_digest("a")
+    _: store_lifecycle_prepare(verification, roots, store_lifecycle_test_identity("tool", 1, "w1"), [String]{a.copy()}, store_lifecycle_test_at(1)) !! panic("prepare")
+    files.remove_all(files.join(roots.hangar_dir(), "closure-db")) !! panic("cache cleanup")
+    kept: store_lifecycle_snapshot(StoreVerification.new(), roots) !! panic("snapshot after a cache cleanup: {err.message()}")
+    assert_eq(kept.protected_targets, [String]{a.copy()})
+    assert(store_lifecycle_prepare(StoreVerification.new(), roots, store_lifecycle_test_identity("other", 1, "w1"), [String]{a.copy()}, store_lifecycle_test_at(2)) == .Err(_))
+    assert_eq(store_lifecycle_load_state(roots, [String]{}) !! panic("load"), kept.roots)
+    files.create_dir_all(files.join(files.join(roots.hangar_dir(), STORE_OBJECTS_DIR), a)) !! panic("object")
+    if store_lifecycle_load_state(roots, [String]{}) == {
+        .Ok(_) -> panic("a present object the closure doesn't know must fail closed")
+        .Err(error) -> assert(error.message().contains("unknown lifecycle target"))
+    }
+    store_test_drop_roots(roots)
+}
+
+#Test("the default user root keeps its lifecycle roots out of the cache home") {
+    user: HangarRoots{root: foundation_user_store_root(), dev_mode: true}
+    if sys.is_linux() {
+        assert_eq(user.records_dir(), files.join(foundation_user_config_root(), "hangar"))
+        assert_eq(user.hangar_dir(), files.join(foundation_user_cache_root(), "hangar"))
+    } else { assert_eq(user.records_dir(), user.hangar_dir()) }
+    own: HangarRoots.at("/srv/jet")
+    assert_eq(own.records_dir(), own.hangar_dir())
+}
+
 #Test("lifecycle explicit byte member and target bounds fail closed") {
     verification: StoreVerification.new()
     fixture: store_lifecycle_test_fixture()

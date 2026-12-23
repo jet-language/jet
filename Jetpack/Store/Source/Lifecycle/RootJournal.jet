@@ -378,13 +378,14 @@ store_lifecycle_snapshot_from_state: fn(roots: [String:LifecycleRoot], closure_h
 store_lifecycle_load_state: fn(roots: HangarRoots, known: [String]) -[FS, Env]> [String:LifecycleRoot] StoreError! {
     journal: store_lifecycle_ensure_journal_dir(roots)!
     scan: store_lifecycle_scan_journal(journal)!
+    objects: files.join(roots.hangar_dir(), STORE_OBJECTS_DIR)
     through: scan.through()
     ^state: if scan.snapshot == {
         .Val(record) -> record.roots
         .None -> [String:LifecycleRoot]{}
     }
     store_lifecycle_validate_state_bounds(state)!
-    store_lifecycle_validate_state_targets(state, known)!
+    store_lifecycle_validate_state_targets(state, known, objects)!
     ^work: 0
     ids: store_lifecycle_sorted_ids(state)
     loop id in ids {
@@ -397,7 +398,7 @@ store_lifecycle_load_state: fn(roots: HangarRoots, known: [String]) -[FS, Env]> 
         if work > STORE_LIFECYCLE_MAX_RECOVERY_WORK {
             return Err(StoreError.InvalidData("lifecycle recovery exceeds work bound"))
         }
-        if store_lifecycle_validate_entry_targets(transaction.entry, known) == {
+        if store_lifecycle_validate_entry_targets(transaction.entry, known, objects) == {
             .Err(error) -> return Err(store_lifecycle_corrupt_name(journal, transaction.name, error.message()))
             .Ok(_) -> {}
         }
@@ -455,21 +456,25 @@ store_lifecycle_validate_state_bounds: fn(state: [String:LifecycleRoot]) StoreEr
     }
 }
 
-// Every target is a digest the closure knows.
-store_lifecycle_validate_state_targets: fn(state: [String:LifecycleRoot], known: [String]) StoreError! {
+// Every recorded target is a digest the closure knows, or its object is gone.
+store_lifecycle_validate_state_targets: fn(state: [String:LifecycleRoot], known: [String], objects: String) StoreError! {
     ids: store_lifecycle_sorted_ids(state)
     loop id in ids {
         root: state[id]
-        loop target in root.targets { store_lifecycle_require_known_target(target, known)! }
+        loop target in root.targets { store_lifecycle_require_recorded_target(target, known, objects)! }
         loop target in root.protected_targets {
-            store_lifecycle_require_known_target(target, known)!
+            store_lifecycle_require_recorded_target(target, known, objects)!
         }
     }
 }
 
-store_lifecycle_require_known_target: fn(target: String, known: [String]) StoreError! {
+// A recorded root outlives its objects: a cache cleanup takes them and the
+// closure that knew them, and the root keeps saying what its owner needs until
+// the owner installs it again or removes it. An object that is still there and
+// that the closure doesn't know is damage.
+store_lifecycle_require_recorded_target: fn(target: String, known: [String], objects: String) StoreError! {
     store_lifecycle_validate_target(target)!
-    if !known.contains(target) {
+    if !known.contains(target) && store_node_stat(files.join(objects, target))! != None {
         return Err(StoreError.InvalidData("unknown lifecycle target `{target}`"))
     }
 }
@@ -597,13 +602,13 @@ store_lifecycle_checked_targets: fn(targets: [String], known: [String]) -> [Stri
     Ok(store_lifecycle_sorted_set(exact))
 }
 
-store_lifecycle_validate_entry_targets: fn(entry: LifecycleJournalEntry, known: [String]) StoreError! {
+store_lifecycle_validate_entry_targets: fn(entry: LifecycleJournalEntry, known: [String], objects: String) StoreError! {
     targets: if entry == {
         .Prepare(_, proposed, protected, _, _, _) -> store_lifecycle_union(proposed, protected)
         .Legacy(_, legacy_targets, _) -> legacy_targets
         .Commit(_, _, _, _) | .Tombstone(_, _, _, _) -> [String]{}
     }
-    loop target in targets { store_lifecycle_require_known_target(target, known)! }
+    loop target in targets { store_lifecycle_require_recorded_target(target, known, objects)! }
 }
 
 // Publish one transaction durably, then compact when the history is long.
@@ -664,7 +669,7 @@ store_lifecycle_next_sequence: fn(journal: PinnedLifecycleDirectory) -[FS]> Int 
 }
 
 store_lifecycle_ensure_journal_dir: fn(roots: HangarRoots) -[FS, Env]> PinnedLifecycleDirectory StoreError! {
-    PinnedLifecycleDirectory.open_or_create(files.join(files.join(roots.hangar_dir(), STORE_LIFECYCLE_DB_DIR), STORE_LIFECYCLE_JOURNAL_DIR))!
+    PinnedLifecycleDirectory.open_or_create(files.join(files.join(roots.records_dir(), STORE_LIFECYCLE_DB_DIR), STORE_LIFECYCLE_JOURNAL_DIR))!
 }
 
 store_lifecycle_bounded_names: fn(journal: PinnedLifecycleDirectory) -[FS]> [String] StoreError! {

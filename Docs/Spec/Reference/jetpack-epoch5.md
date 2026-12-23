@@ -310,7 +310,9 @@ keys and `secrets.identity`; `JET_KEYS_DIR` overrides it), `trust`,
 `sandbox-policy`, the user tools under `bin/` and `tools/`, the noticed effects
 in `effects/`, the remote-run pins in `remote/`, `repl-history`,
 `secrets-audit`, and `hangar/`, the default state root with its leases,
-settings, trust pins and locks. The cache
+settings, trust pins, locks and `lifecycle-db/`, the record of which objects an
+installed tool or a project still needs. Deleting the cache home keeps that
+record: the next install fetches the objects again. The cache
 home holds what Jet can fetch or rebuild: the Hangar payloads in `hangar/`,
 dependency sources in `sources/`, `git-cache/`, `registry-index/`, and the
 compiler's `ffi/` and `scripts/`.
