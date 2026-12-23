@@ -32,6 +32,9 @@ WRITTEN_NEVER: U8{13}
 WRITTEN_RANGE: U8{14}
 WRITTEN_UNKNOWN: U8{15}
 WRITTEN_UNIT: U8{16}
+// A record's part: type and field name. A pointer's inner type.
+WRITTEN_FIELD: U8{17}
+WRITTEN_POINTER: U8{18}
 
 // On a member (a parameter, field, case or payload).
 MEMBER_WRITE: U8{1}
@@ -54,6 +57,7 @@ Heads: struct {
     end: [U32],
     value: [U32],
     open: [U32],
+    closed: [U32],
     decl_kind: [U8],
     decl_name: [U32],
     decl_owner: [U32],
@@ -79,20 +83,29 @@ Heads: struct {
 NONE: U32{0}
 
 heads_new: fn() -> Heads {
-    Heads{slot: [U32]{}, name_hash: [U64]{}, name_at: [U32]{}, name_len: [U32]{}, kind: [U8]{}, at: [U32]{}, end: [U32]{}, value: [U32]{}, open: [U32]{}, decl_kind: [U8]{}, decl_name: [U32]{}, decl_owner: [U32]{}, decl_flags: [U8]{}, decl_token: [U32]{}, decl_end: [U32]{}, member_first: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, result: [U32]{}, written: [U8]{U8{0}}, a: [U32]{NONE}, b: [U32]{NONE}, import_name: [U32]{}, import_first: [U32]{NONE}, import_part: [U32]{}, unknown: 0}
+    Heads{slot: [U32]{}, name_hash: [U64]{}, name_at: [U32]{}, name_len: [U32]{}, kind: [U8]{}, at: [U32]{}, end: [U32]{}, value: [U32]{}, open: [U32]{}, closed: [U32]{}, decl_kind: [U8]{}, decl_name: [U32]{}, decl_owner: [U32]{}, decl_flags: [U8]{}, decl_token: [U32]{}, decl_end: [U32]{}, member_first: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, result: [U32]{}, written: [U8]{U8{0}}, a: [U32]{NONE}, b: [U32]{NONE}, import_name: [U32]{}, import_first: [U32]{NONE}, import_part: [U32]{}, unknown: 0}
 }
 
-// Facts of the raw scanner: kind, start, end, case; four numbers a token.
-take_tokens: fn(h: ^Heads, source: [U8], facts: [Int]) {
-    count: facts.len() /% 4
+// Room for `count` tokens and their names, of which there are far fewer.
+start_tokens: fn(h: ^Heads, count: Int) {
+    h.kind.try_reserve(count) !! ()
+    h.at.try_reserve(count) !! ()
+    h.end.try_reserve(count) !! ()
+    h.value.try_reserve(count) !! ()
     ^size: 64
-    loop size < count { size *= 2 }
+    loop size * 8 < count { size *= 2 }
     h.slot.try_reserve(size) !! ()
     loop _ in 0..<size { h.slot.push(NONE) }
     h.name_hash.push(U64{0})
     h.name_at.push(NONE)
     h.name_len.push(NONE)
-    mask: size - 1
+}
+
+// Facts of the raw scanner: kind, start, end, case; four numbers a token.
+// They may be those of a piece of the file: `closed` and `open` then hold the
+// brackets whose partner lies in another piece.
+take_tokens: fn(h: ^Heads, source: [U8], facts: [Int]) {
+    start_tokens(^h, facts.len() /% 4)
     ^row: 0
     loop row < facts.len() {
         kind: facts[row]
@@ -102,27 +115,61 @@ take_tokens: fn(h: ^Heads, source: [U8], facts: [Int]) {
         if kind == tokens.TOKEN_LINE_COMMENT || kind == tokens.TOKEN_BLOCK_COMMENT { skip }
         ^value: NONE
         if kind == tokens.TOKEN_IDENT || kind == tokens.TOKEN_SELF || kind == tokens.TOKEN_KW_IN || kind == tokens.TOKEN_KW_USE || kind == tokens.TOKEN_KW_MODULE {
-            value = name_row(^h, source, start, end, mask)
+            value = name_row(^h, source, start, end)
         } else if kind == tokens.TOKEN_LBRACE || kind == tokens.TOKEN_LPAREN || kind == tokens.TOKEN_LBRACKET {
             h.open.push(U32{h.kind.len()})
         } else if kind == tokens.TOKEN_RBRACE || kind == tokens.TOKEN_RPAREN || kind == tokens.TOKEN_RBRACKET {
             if h.open.pop() == .Val(opened) {
                 value = opened
                 h.value[Int{opened}] = U32{h.kind.len()}
-            }
+            } else { h.closed.push(U32{h.kind.len()}) }
         }
         h.kind.push(U8{kind})
         h.at.push(U32{start})
         h.end.push(U32{end})
         h.value.push(value)
     }
+}
+
+// The brackets left open end with the file.
+end_tokens: fn(h: ^Heads) {
     loop opened in h.open { h.value[Int{opened}] = U32{h.kind.len() - 1} }
     h.open.clear()
 }
 
-name_row: fn(h: ^Heads, source: [U8], start: Int, end: Int, mask: Int) -> U32 {
+// Puts the next piece of the same file behind the rows `h` holds: names get
+// this file's numbers, brackets their partners across the cut.
+append_tokens: fn(h: ^Heads, source: [U8], piece: Heads) {
+    base: U32{h.kind.len()}
+    ^name: [U32]{NONE}
+    loop row in 1..<piece.name_hash.len() {
+        start: Int{piece.name_at[row]}
+        name.push(name_row(^h, source, start, start + Int{piece.name_len[row]}))
+    }
+    h.kind.extend(piece.kind.copy())
+    h.at.extend(piece.at.copy())
+    h.end.extend(piece.end.copy())
+    loop i in 0..<piece.value.len() {
+        value: piece.value[i]
+        kind: Int{piece.kind[i]}
+        bracket: kind == tokens.TOKEN_LBRACE || kind == tokens.TOKEN_LPAREN || kind == tokens.TOKEN_LBRACKET || kind == tokens.TOKEN_RBRACE || kind == tokens.TOKEN_RPAREN || kind == tokens.TOKEN_RBRACKET
+        h.value.push(if bracket { value + base } else { name[Int{value}] })
+    }
+    loop at in piece.closed {
+        here: base + at
+        h.value[Int{here}] = NONE
+        if h.open.pop() == .Val(opened) {
+            h.value[Int{here}] = opened
+            h.value[Int{opened}] = here
+        }
+    }
+    loop at in piece.open { h.open.push(base + at) }
+}
+
+name_row: fn(h: ^Heads, source: [U8], start: Int, end: Int) -> U32 {
     ^hash: U64{0xcbf29ce484222325}
     loop i in start..<end { hash = wrapping((hash ~ U64{source[i]}) * U64{0x100000001b3}) }
+    mask: h.slot.len() - 1
     ^slot: Int{hash >> 20} & mask
     loop {
         row: h.slot[slot]
@@ -135,7 +182,25 @@ name_row: fn(h: ^Heads, source: [U8], start: Int, end: Int, mask: Int) -> U32 {
     h.name_at.push(U32{start})
     h.name_len.push(U32{end - start})
     h.slot[slot] = made
+    if h.name_hash.len() * 2 > h.slot.len() { more_slots(^h) }
     made
+}
+
+more_slots: fn(h: ^Heads) {
+    size: h.slot.len() * 4
+    h.slot.clear()
+    h.slot.try_reserve(size) !! ()
+    loop _ in 0..<size { h.slot.push(NONE) }
+    loop row in 1..<h.name_hash.len() {
+        ^slot: Int{h.name_hash[row] >> 20} & (size - 1)
+        loop h.slot[slot] != NONE { slot = (slot + 1) & (size - 1) }
+        h.slot[slot] = U32{row}
+    }
+}
+
+// A number or range inside a type, as a name of its own spelling.
+spelled: fn(h: ^Heads, source: [U8], open: Int, close: Int) -> U32 {
+    name_row(^h, source, Int{h.at[open + 1]}, Int{h.end[close - 1]})
 }
 
 kind_at: fn(h: Heads, i: Int) -> Int { if i < h.kind.len() { Int{h.kind[i]} } else { tokens.TOKEN_EOF } }
@@ -250,7 +315,7 @@ named: fn(h: ^Heads, source: [U8], name: Int, end: Int, owner: U32, private: Boo
     // `NAME: Type{…}` writes its type; a bare literal or `#run …` doesn't.
     if (kind == tokens.TOKEN_IDENT || kind == tokens.TOKEN_LBRACKET) && value_head(h, at) {
         ^next: at
-        row: written(^h, ^next)
+        row: written(^h, source, ^next)
         h.result[Int{made} - 1] = row
     }
     stop: past_value(h, source, at, end, false)
@@ -298,7 +363,7 @@ function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, 
     if kind_at(h, i) == tokens.TOKEN_LT { i = generics(^h, i) }
     if kind_at(h, i) == tokens.TOKEN_LPAREN {
         close: Int{h.value[i]}
-        parameters(^h, i + 1, close)
+        parameters(^h, source, i + 1, close)
         i = close + 1
     }
     before: i
@@ -311,7 +376,7 @@ function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, 
     brace: kind_at(h, i) == tokens.TOKEN_LBRACE
     typed: brace && i > before && kind_at(h, i + 2) == tokens.TOKEN_COLON && !line_starts(h, source, Int{h.value[i]} + 1)
     if (!brace || typed) && !line_starts(h, source, i) && i < end {
-        row: written(^h, ^i)
+        row: written(^h, source, ^i)
         h.result[Int{made} - 1] = row
     }
     // `from a | b` and what else stands before the body.
@@ -321,7 +386,7 @@ function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, 
     i
 }
 
-parameters: fn(h: ^Heads, from: Int, end: Int) {
+parameters: fn(h: ^Heads, source: [U8], from: Int, end: Int) {
     ^i: from
     loop i < end {
         i = past_markers(h, i, end)
@@ -351,7 +416,7 @@ parameters: fn(h: ^Heads, from: Int, end: Int) {
                 flags |= MEMBER_SPREAD
                 i += 1
             }
-            row = written(^h, ^i)
+            row = written(^h, source, ^i)
         }
         if kind_at(h, i) == tokens.TOKEN_LBRACE && i < end { flags |= MEMBER_DEFAULT }
         member(^h, name, row, flags)
@@ -404,7 +469,7 @@ shape: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32, cases: Bool)
             name: h.value[i]
             if colon {
                 i += 2
-                row: written(^h, ^i)
+                row: written(^h, source, ^i)
                 flags: if kind_at(h, i) == tokens.TOKEN_LBRACE { MEMBER_DEFAULT } else { U8{0} }
                 member(^h, name, row, if private { flags | MEMBER_PRIVATE } else { flags })
                 if !line_starts(h, source, i) && kind_at(h, i) != tokens.TOKEN_COMMA { i = past_value(h, source, i, end, true) }
@@ -415,7 +480,7 @@ shape: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32, cases: Bool)
             opened: kind_at(h, i)
             if (opened == tokens.TOKEN_LPAREN || opened == tokens.TOKEN_LBRACE) && !line_starts(h, source, i) {
                 close: Int{h.value[i]}
-                payload(^h, i + 1, close)
+                payload(^h, source, i + 1, close)
                 i = close + 1
             }
             if i < end && !line_starts(h, source, i) && kind_at(h, i) != tokens.TOKEN_COMMA { i = past_value(h, source, i, end, true) }
@@ -423,13 +488,13 @@ shape: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32, cases: Bool)
     }
 }
 
-payload: fn(h: ^Heads, from: Int, end: Int) {
+payload: fn(h: ^Heads, source: [U8], from: Int, end: Int) {
     if kind_at(h, from + 1) == tokens.TOKEN_COLON {
-        parameters(^h, from, end)
+        parameters(^h, source, from, end)
         return
     }
     ^i: from
-    row: written(^h, ^i)
+    row: written(^h, source, ^i)
     member(^h, NONE, row, U8{0})
 }
 
@@ -455,15 +520,15 @@ write: fn(h: ^Heads, kind: U8, a: U32, b: U32) -> U32 {
 }
 
 // The type written at `i`, with its marks: `T?`, `T E!`, `T!`.
-written: fn(h: ^Heads, i: ^Int) -> U32 {
-    ^row: written_union(^h, ^i)
+written: fn(h: ^Heads, source: [U8], i: ^Int) -> U32 {
+    ^row: written_union(^h, source, ^i)
     kind: kind_at(h, i)
     // `T E!` and `T (A | B)!`
     if kind == tokens.TOKEN_IDENT || kind == tokens.TOKEN_LPAREN {
         ^next: i
         kept: h.written.len()
         kept_unknown: h.unknown
-        error: written_atom(^h, ^next)
+        error: written_atom(^h, source, ^next)
         if kind_at(h, next) == tokens.TOKEN_BANG {
             i = next + 1
             return write(^h, WRITTEN_RESULT, row, error)
@@ -482,17 +547,17 @@ written: fn(h: ^Heads, i: ^Int) -> U32 {
     row
 }
 
-written_union: fn(h: ^Heads, i: ^Int) -> U32 {
-    ^row: written_atom(^h, ^i)
+written_union: fn(h: ^Heads, source: [U8], i: ^Int) -> U32 {
+    ^row: written_atom(^h, source, ^i)
     loop kind_at(h, i) == tokens.TOKEN_PIPE {
         i += 1
-        next: written_atom(^h, ^i)
+        next: written_atom(^h, source, ^i)
         row = write(^h, WRITTEN_UNION, row, next)
     }
     row
 }
 
-written_atom: fn(h: ^Heads, i: ^Int) -> U32 {
+written_atom: fn(h: ^Heads, source: [U8], i: ^Int) -> U32 {
     kind: kind_at(h, i)
     ^row: NONE
     if kind == tokens.TOKEN_IDENT {
@@ -515,7 +580,7 @@ written_atom: fn(h: ^Heads, i: ^Int) -> U32 {
                     skip
                 }
                 before: i
-                part: written(^h, ^i)
+                part: written(^h, source, ^i)
                 parts = write(^h, WRITTEN_PART, part, parts)
                 if i == before { i += 1 }
             }
@@ -524,23 +589,28 @@ written_atom: fn(h: ^Heads, i: ^Int) -> U32 {
             row = write(^h, WRITTEN_APPLY, row, parts)
         }
         if kind_at(h, i) == tokens.TOKEN_LPAREN && (kind_at(h, i + 1) == tokens.TOKEN_INT || kind_at(h, i + 1) == tokens.TOKEN_MINUS) {
-            row = write(^h, WRITTEN_RANGE, row, U32{i})
-            i = Int{h.value[i]} + 1
+            close: Int{h.value[i]}
+            text: spelled(^h, source, i, close)
+            row = write(^h, WRITTEN_RANGE, row, text)
+            i = close + 1
         }
     } else if kind == tokens.TOKEN_LBRACKET {
         close: Int{h.value[i]}
         i += 1
-        inner: written(^h, ^i)
+        inner: written(^h, source, ^i)
         if kind_at(h, i) == tokens.TOKEN_COLON {
             i += 1
-            value: written(^h, ^i)
+            value: written(^h, source, ^i)
             row = write(^h, WRITTEN_MAP, inner, value)
-        } else if kind_at(h, i) == tokens.TOKEN_HASH { row = write(^h, WRITTEN_FIXED, inner, U32{i + 1}) } else if i == close { row = write(^h, WRITTEN_LIST, inner, NONE) } else { row = write(^h, WRITTEN_UNKNOWN, NONE, NONE) }
+        } else if kind_at(h, i) == tokens.TOKEN_HASH {
+            text: spelled(^h, source, i, close)
+            row = write(^h, WRITTEN_FIXED, inner, text)
+        } else if i == close { row = write(^h, WRITTEN_LIST, inner, NONE) } else { row = write(^h, WRITTEN_UNKNOWN, NONE, NONE) }
         i = close + 1
     } else if kind == tokens.TOKEN_LPAREN {
         close: Int{h.value[i]}
         i += 1
-        row = if i == close { write(^h, WRITTEN_UNIT, NONE, NONE) } else { written(^h, ^i) }
+        row = if i == close { write(^h, WRITTEN_UNIT, NONE, NONE) } else { written(^h, source, ^i) }
         i = close + 1
     } else if kind == tokens.TOKEN_LBRACE {
         close: Int{h.value[i]}
@@ -549,8 +619,8 @@ written_atom: fn(h: ^Heads, i: ^Int) -> U32 {
         loop i < close {
             name: h.value[i]
             i += 2
-            part: written(^h, ^i)
-            inner: write(^h, WRITTEN_PART, part, name)
+            part: written(^h, source, ^i)
+            inner: write(^h, WRITTEN_FIELD, part, name)
             parts = write(^h, WRITTEN_PART, inner, parts)
             loop i < close && kind_at(h, i) != tokens.TOKEN_COMMA { i += 1 }
             i += 1
@@ -571,7 +641,7 @@ written_atom: fn(h: ^Heads, i: ^Int) -> U32 {
                 }
                 if kind_at(h, i + 1) == tokens.TOKEN_COLON { i += 2 }
                 before: i
-                part: written(^h, ^i)
+                part: written(^h, source, ^i)
                 parts = write(^h, WRITTEN_PART, part, parts)
                 if i == before { i += 1 }
             }
@@ -584,13 +654,17 @@ written_atom: fn(h: ^Heads, i: ^Int) -> U32 {
                 i += 1
                 next: kind_at(h, i)
                 // An arrow with no type after it gives nothing back.
-                if next != tokens.TOKEN_RPAREN && next != tokens.TOKEN_COMMA && next != tokens.TOKEN_GT && next != tokens.TOKEN_LBRACE { result = written(^h, ^i) }
+                if next != tokens.TOKEN_RPAREN && next != tokens.TOKEN_COMMA && next != tokens.TOKEN_GT && next != tokens.TOKEN_LBRACE { result = written(^h, source, ^i) }
             }
         } else if kind_at(h, i) == tokens.TOKEN_UNIFIED_ARROW {
             i += 1
-            result = written(^h, ^i)
-        }
+            result = written(^h, source, ^i)
+        } else if kind_at(h, i) == tokens.TOKEN_IDENT { result = written(^h, source, ^i) }
         row = write(^h, WRITTEN_FN, parts, result)
+    } else if kind == tokens.TOKEN_STAR {
+        i += 1
+        inner: written_atom(^h, source, ^i)
+        row = write(^h, WRITTEN_POINTER, inner, NONE)
     } else if kind == tokens.TOKEN_BANG {
         return write(^h, WRITTEN_NEVER, NONE, NONE)
     } else {
