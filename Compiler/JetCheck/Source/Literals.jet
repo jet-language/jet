@@ -12,6 +12,10 @@ node_const: fn(body: ^Body, program: Program, decl: U32, node: U32) -> Int {
     node_add(^body, NODE_CONST, ty, decl >> 3, U32{program.const_positive[Int{decl >> 3}]}, node)
 }
 
+// Parts of an `Err`, beyond every row of a field.
+ERR_MESSAGE: U32{0xfffffffe}
+ERR_CODE: U32{0xfffffffd}
+
 // `module.name`, `Shape.Empty` and a field of a value.
 field_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
     decl: decl_at(program, body, file, tables, node)
@@ -37,6 +41,13 @@ field_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     }
     place: expr(^body, ^program, file, names, tables, tables.expr_a[row], TYPE_NONE)
     if place < 0 { return -1 }
+    if body.node_type[place] == TYPE_ERR {
+        // The error no declaration names has no rows; b says which part it is.
+        part: names_mod.name_text(names, names_mod.Name{id: tables.expr_b[row]})
+        if part == "message" { return node_add(^body, NODE_FIELD, TYPE_STRING, U32{place}, ERR_MESSAGE, node) }
+        if part == "code" { return node_add(^body, NODE_FIELD, type_option(^program, TYPE_STRING), U32{place}, ERR_CODE, node) }
+        return refuse(^body, 105)
+    }
     field: field_row(program, body.node_type[place], tables.expr_b[row])
     if field < 0 { return refuse(^body, 105) }
     if program.late_field[field] { body.extended_literal = true }

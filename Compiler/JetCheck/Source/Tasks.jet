@@ -126,13 +126,13 @@ task_spawn: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
 }
 
 // Whether the rows `first` to `call`, and the call itself, only read plain
-// values and parameters that nothing can change, or take a whole name marked
-// `^^` (its step stands behind `step`).
+// values and parameters that nothing can change, or take a whole name
+// (its step stands behind `step`).
 task_reads: fn(body: Body, program: Program, first: Int, call: Int, step: Int) -> Bool {
     loop at in step..<body.own_op.len() {
         op: body.own_op[at] & U32{255}
-        marked: if body.own_op[at] >> 8 == U32{136} { body.own_c[at] & U32{1} } else { body.own_c[at] }
-        if op != OWN_TAKE || marked != U32{1} || body.node_kind[Int{body.own_a[at]}] != NODE_LOCAL { return false }
+        kind: body.node_kind[Int{body.own_a[at]}]
+        if op != OWN_TAKE || kind == NODE_FIELD || kind == NODE_INDEX { return false }
     }
     head: Int{program.func_start[Int{body.function}]}
     given: Int{program.func_start[Int{body.function} + 1]} - head
@@ -154,7 +154,7 @@ task_reads: fn(body: Body, program: Program, first: Int, call: Int, step: Int) -
                 if body.own_op[at] & U32{255} == OWN_TAKE && body.node_kind[from] == NODE_LOCAL && Int{body.node_a[from]} == local { taken = true }
             }
             if !taken && program.param_type[head + local] & (PARAM_WRITE | PARAM_TAKE) != U32{0} { return false }
-        } else if kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_LITERAL && kind != NODE_CONVERT && kind != NODE_CONST && kind != NODE_CHAR && !method_reads(body, program, row) && !(kind == NODE_VALUE && type_plain(body.node_type[row])) && !binary_kind(kind) { return false }
+        } else if kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_LITERAL && kind != NODE_CONVERT && kind != NODE_CONST && kind != NODE_CHAR && !method_reads(body, program, row) && kind != NODE_VALUE && kind != NODE_LIST && kind != NODE_COPY && !binary_kind(kind) { return false }
     }
     true
 }
@@ -205,11 +205,14 @@ bound_whole: fn(body: Body, program: Program, local: Int) -> Bool {
     if body.local_flags[local] & LOCAL_BORROWED != U8{0} { return false }
     loop at in 0..<body.own_op.len() {
         if body.own_op[at] & U32{255} != OWN_BIND || Int{body.own_b[at]} != local { skip }
-        value: Int{body.own_a[at]}
-        kind: body.node_kind[value]
-        return (kind == NODE_CALL && program.func_views.get(body.node_a[value]) == None) || (kind == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] == U8{0}) || kind == NODE_VALUE || kind == NODE_LIST || kind == NODE_BUILT || kind == NODE_COPY
+        return value_whole(body, program, Int{body.own_a[at]})
     }
     false
+}
+value_whole: fn(body: Body, program: Program, row: Int) -> Bool {
+    kind: body.node_kind[row]
+    if kind == NODE_FALLBACK { return value_whole(body, program, Int{body.node_a[row]}) && (body.node_b[row] == U32{0} || value_whole(body, program, Int{body.node_b[row]} - 1)) }
+    (kind == NODE_CALL && program.func_views.get(body.node_a[row]) == None) || (kind == NODE_METHOD && program.methods.row_lends[Int{body.node_a[row]}] == U8{0}) || kind == NODE_VALUE || kind == NODE_LIST || kind == NODE_BUILT || kind == NODE_COPY || kind == NODE_MOVE
 }
 
 // Whether another thread may have a value of type `ty`: nothing in it stays
