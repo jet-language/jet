@@ -41,9 +41,15 @@ type_methods: fn(program: ^Program, names: names_mod.NameTable, files: [File], s
                     owner: method_owner(files[at], def.name.id)
                     loop method in def.methods { trait_method(^program, names, files[at], source, owner, method, clean) }
                 }
-                // Whose they are takes the full checker's lookup: no call of
-                // such a name is certain.
-                .Impl(def) -> { loop func in def.methods { program.method_loose[func.name.id] = true } }
+                .Impl(def) -> {
+                    owner: method_owner(files[at], def.type_name.id)
+                    plain: clean && def.operator_marker == None && def.markers.len() == 0 && def.type_params.len() == 0 && def.derive == None && !def.is_lazy_derive && def.definition_module == "" && def.os_target == names_mod.name_empty()
+                    loop func in def.methods {
+                        // Whose they are takes the full checker's lookup: no
+                        // call of such a name is certain.
+                        if owner == TYPE_NONE { if !declares(source, def.type_name.id) { program.method_loose[func.name.id] = true } } else { type_method(^program, names, files[at], source, owner, def.type_name.id, func, plain) }
+                    }
+                }
                 .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
         }
@@ -57,6 +63,16 @@ only_proposals: fn(source: Source) -> Bool {
     true
 }
 
+// Whether the file itself declares the type `name`: without a number it is
+// one no value here ever has.
+declares: fn(source: Source, name: U32) -> Bool {
+    loop item in source.items {
+        if item == .Struct(def) && def.name.id == name { return true }
+        if item == .Enum(def) && def.name.id == name { return true }
+    }
+    false
+}
+
 method_owner: fn(file: File, name: U32) -> U32 {
     decl: file.decl.get(name) ?? U32{0}
     known: decl & U32{7} == DECL_TYPE || decl & U32{7} == DECL_OPAQUE
@@ -64,10 +80,8 @@ method_owner: fn(file: File, name: U32) -> U32 {
 }
 
 type_method: fn(program: ^Program, names: names_mod.NameTable, file: File, source: Source, owner: U32, home: U32, func: foundation.Func, clean: Bool) {
-    if owner == TYPE_NONE {
-        program.method_loose[func.name.id] = true
-        return
-    }
+    // No value of a type without a number is ever a receiver here.
+    if owner == TYPE_NONE { return }
     marks: marker_head(program, file, names, source, func)
     plain: clean && marks & (MARK_REFUSED | MARK_CONTRACT) == U32{0} && func.type_params.len() == 0 && func.head_pattern == None && (!func.diverges || func.return_type == .Val(.Never)) && func.declared_return_view_provenance == None
     method_add(^program, names, file, source, owner, false, func.name.id, func.params, func.return_type, func.is_pub, if func.is_pub || func.is_package_pub { U32{0} } else { home }, if plain { marks } else { MARK_REFUSED })

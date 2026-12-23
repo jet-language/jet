@@ -8,6 +8,7 @@
 // shape 0, and a call that meets it is the full checker's.
 use {
     builtin_methods: jet_foundation.builtin_methods
+    builtin_statics: jet_foundation.builtin_statics
     collections: jet_foundation.collections
     core_modules: jet_foundation.core_modules
     core_unbuilt: jet_foundation.core_unbuilt
@@ -93,13 +94,20 @@ MethodTable: struct {
     // Rows whose callback gives an Ordering or a Bool.
     order_row: Int,
     test_rows: [Int],
+    // The rows from here up to `static_end` are functions of a built-in type
+    // itself, `Int.parse(text)`; their owner is the type's name.
+    static_first: Int,
+    static_end: Int,
 }
 
 // The rows every program has.
 method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
-    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1, concat_row: -1, index_row: -1, order_row: -1, test_rows: [Int]{}}
+    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1, concat_row: -1, index_row: -1, order_row: -1, test_rows: [Int]{}, static_first: 0, static_end: 0}
     loop row in collections.COLLECTION_OPERATIONS { collection_row(^table, ^names, row) }
     loop row in builtin_methods.BUILTIN_METHOD_ROWS { value_row(^table, ^names, row) }
+    table.static_first = table.row_owner.len()
+    loop row in foundation.BUILTIN_STATIC_ROWS { static_row(^table, ^names, row) }
+    table.static_end = table.row_owner.len()
     table
 }
 
@@ -473,6 +481,22 @@ value_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: builtin_met
         // Whether an atomic takes the method depends on its scalar.
         .Atomic | .AtomicAdd | .AtomicInt | .AtomicWord64 | .AtomicWord32 -> {}
     }
+}
+
+// `String.from_bytes(bytes)`: the built-in owners that are plain names, whose
+// calls ask nothing beyond their types.
+static_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: builtin_statics.BuiltinStaticRow) {
+    if row.module_name != "" || row.type_params.len() > 0 || row.parameter_convention != foundation.AccessConvention.Read { return }
+    if row.owner != "Int" && row.owner != "Float" && row.owner != "F64" && row.owner != "String" { return }
+    own: Written{module_name: "", params: [String]{}, own: [String]{}, own_type: U32{0}, aliases: [String:String]{}}
+    loop ty in row.parameters {
+        shape: shape_written(^table, ^names, own, ty)
+        table.arg_shape.push(shape)
+        table.arg_access.push(ACCESS_READ)
+    }
+    result: shape_written(^table, ^names, own, row.return_type)
+    owner: owner_named(^names, row.owner)
+    row_end(^table, owner, names_mod.name_intern(^names, row.method).id, row.parameters.len(), ACCESS_READ, result, false, None, false)
 }
 
 value_row_for: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: builtin_methods.BuiltinMethodRow, owner: U32) {
