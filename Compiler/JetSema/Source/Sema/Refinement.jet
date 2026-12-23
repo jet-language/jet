@@ -20,6 +20,10 @@
 //   instead.
 // - A construction or write the prover shows always breaks a rule is E2435.
 //
+// - A conversion into a distinct type with rules (`Volume.from_float(v)`) is
+//   proved the same way; one the prover can't decide runs the rules and can
+//   fail with a RangeError (sema_call_try_distinct_conversion).
+//
 // The prover trusts `#Check`: a value that exists satisfies its rules, so a
 // guard over a `#Check` value's fields is as good as the rule itself. The
 // decision is core.predicate's `prove`, the same Predicate structure every
@@ -101,6 +105,77 @@ guards_at: fn(guards: [shared3.Guard], span: foundation.Span) -> [shared3.Guard]
     }]
 }
 
+// Whether a number of type `ty` is never a decimal: a whole number or its
+// range, text and what else has no order of its own to a number, a distinct
+// type over one.
+never_decimal: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, module_identity: names_mod.ModuleID) -> Bool {
+    if foundation.types_view(graph.interner, type_delta, ty) == {
+        .Int | .IntN(_, _) | .InlineRange(_, _, _) | .Bool | .String | .Char | .List(_) | .Map(_, _, _) -> true
+        .Tagged(_, inner) -> never_decimal(^type_delta, graph, inner, module_identity)
+        .Named(_) -> {
+            row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return false
+            if graph.modules[row.module_index].nominals[row.row].kind != shared3.RegistrationNominalKind.Distinct { return false }
+            definition: shared3.scope_nominal_distinct(graph, row.module_index, row.row) ?? return false
+            if definition.base == {
+                .Int | .IntN(_, _) | .String -> true
+                .Float | .Bool | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+            }
+        }
+        .Float | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// The type of the local path `path` (`order.total`), or None when a step of
+// it isn't a declared field.
+path_type: fn(type_delta: ^[foundation.InternerDelta], path: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TypeID? {
+    graph: program.registration_graph
+    parts: path.split(".").to_list()
+    root: shared3.scope_resolve_index(check.scopes, parts[0]) ?? return None
+    ^ty: check.scopes.bindings[root].symbol.ty.copy()
+    ^at: environment.module_identity.copy()
+    loop part in parts.slice(1, parts.len()) {
+        if foundation.type_is_none(ty) { return None }
+        row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, at) ?? return None
+        nominal: graph.modules[row.module_index].nominals[row.row]
+        ^found: false
+        loop field in nominal.fields {
+            if field.symbol.name != part { skip }
+            ty = field.ty.copy()
+            at = graph.modules[row.module_index].module_identity.copy()
+            found = true
+            break
+        }
+        if !found { return None }
+    }
+    if foundation.type_is_none(ty) { return None }
+    Val(ty)
+}
+
+// `expr` with every local name and path that may hold a decimal marked for
+// the prover (core.predicate `prove`): over a Float, `v > 0` doesn't mean
+// `v >= 1`.
+mark_decimals: fn(type_delta: ^[foundation.InternerDelta], expr: predicate.PredicateExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> predicate.PredicateExpr {
+    ^nodes: expr.nodes.copy()
+    loop index in 0..<expr.nodes.len() {
+        node: expr.nodes[index]
+        path: if {
+            node.kind == .Capture -> node.text.copy()
+            node.kind == .Path && node.text.starts_with("$") && !node.text.starts_with("$~") -> node.text.slice(1, node.text.len())
+            else -> skip
+        }
+        if path_type(^type_delta, path, program, environment, check) == .Val(ty) && never_decimal(^type_delta, program.registration_graph, ty, environment.module_identity) { skip }
+        ^marked: node.copy()
+        marked.kind = predicate.PredicateKind.Path
+        marked.text = "$~{path}"
+        nodes[index] = marked
+    }
+    predicate.PredicateExpr{nodes: nodes, root: expr.root}
+}
+
+mark_bindings: fn(type_delta: ^[foundation.InternerDelta], bindings: [predicate.PredicateBinding], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> [predicate.PredicateBinding] {
+    [loop binding in bindings { predicate.PredicateBinding{field: binding.field.copy(), value: mark_decimals(^type_delta, binding.value, program, environment, check)} }]
+}
+
 // What the checker makes of a construction or a field write.
 Verdict2: enum {
     // Every rule holds: no check runs.
@@ -166,8 +241,8 @@ is_ident_segment: fn(segment: String) -> Bool {
     true
 }
 
-// Rewrites opaque local field paths (`other.age`) and `.raw()` unwraps
-// (`age.raw()`, `other.age.raw()`) into structured Capture/Path nodes so
+// Rewrites opaque local field paths (`other.age`), `.raw()` unwraps
+// (`age.raw()`, `other.age.raw()`) and `.copy()` or `.move()` of either into structured Capture/Path nodes so
 // core.predicate `prove` can relate them to parameter invariants and `#Requires`
 // guards.
 normalize_expr: fn(expr: predicate.PredicateExpr) -> predicate.PredicateExpr {
@@ -175,7 +250,13 @@ normalize_expr: fn(expr: predicate.PredicateExpr) -> predicate.PredicateExpr {
     loop node in expr.nodes {
         ^moved: node.copy()
         if moved.kind == .Opaque {
-            stripped: if moved.text.ends_with(".raw()") { moved.text.slice(0, moved.text.len() - 6) } else { moved.text.copy() }
+            // A copied, moved or unwrapped value is the value itself.
+            ^stripped: moved.text.copy()
+            loop {
+                shorter: stripped.removesuffix(".raw()").removesuffix(".copy()").removesuffix(".move()")
+                if shorter == stripped { break }
+                stripped = shorter
+            }
             parts: stripped.split(".").to_list()
             ^valid: parts.len() >= 1
             loop part in parts {
@@ -314,7 +395,7 @@ known_guards: fn(type_delta: ^[foundation.InternerDelta], ast_names: names_mod.N
             binding_guards(^type_delta, program.registration_graph, environment.module_identity, binding.symbol.name, binding.symbol.ty, ^known)
         }
     }
-    known
+    [loop fact in known { mark_decimals(^type_delta, fact, program, environment, check) }]
 }
 
 // E2434: a construction the prover can't show keeps `rule`.
@@ -344,6 +425,18 @@ distinct_range_predicate: fn(lo: Int, hi: Int) -> foundation.TPredicateRule {
     foundation.TPredicateRule{origin: declarations_mod.TPredicateOrigin.Range, site: "", path: "", message: "must be from {lo} to {hi}", source: "self >= {lo} && self <= {hi}"}
 }
 
+// The rules a distinct type publishes over its value `self`: its range, then
+// each of its `#Check` rules among `checks`, `.raw()` being the value.
+distinct_predicates: fn(checks: [CheckRule], name: String, bounds: declarations_mod.TIntegerRange?) -> [foundation.TPredicateRule] {
+    ^out: [foundation.TPredicateRule]{}
+    if bounds == .Val(range) { out.push(distinct_range_predicate(range.lo, range.hi)) }
+    loop rule in checks {
+        if rule.type_name != name { skip }
+        out.push(foundation.TPredicateRule{origin: declarations_mod.TPredicateOrigin.Check, site: "", path: "", message: rule.message.copy(), source: rule.source.replace(".raw()", "self")})
+    }
+    out
+}
+
 // The integer range of a field type: `Int(lo..hi)`, `Int(lo..hi)?`, a
 // `distinct Int(lo..hi)` nominal (or optional thereof), or a tagged wrapper
 // around any of them.
@@ -371,12 +464,11 @@ field_range: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGrap
 predicates_at: fn(type_delta: [foundation.InternerDelta], graph: RegistrationGraph, row: RegistrationRowRef) -> [foundation.TPredicateRule] {
     nominal: graph.modules[row.module_index].nominals[row.row]
     if nominal.kind == RegistrationNominalKind.Distinct {
+        ^range: declarations_mod.TIntegerRange?{None}
         if scope_nominal_distinct(graph, row.module_index, row.row) == .Val(distinct_def) {
-            if distinct_def.range == .Val(bounds) {
-                return [foundation.TPredicateRule]{distinct_range_predicate(bounds.lo, bounds.hi)}
-            }
+            if distinct_def.range == .Val(bounds) { range = Val(declarations_mod.TIntegerRange{lo: bounds.lo, hi: bounds.hi}) }
         }
-        return [foundation.TPredicateRule]{}
+        return distinct_predicates(graph.modules[row.module_index].check_rules, nominal.symbol.name, range)
     }
     ^delta: type_delta.copy()
     ^range_fields: [{name: String, lo: Int, hi: Int}]{}
@@ -517,11 +609,43 @@ check_construction: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         predicate.PredicateBinding{field: name, value: expr6(ast_names, tables, check.tables_own, field.value)}
     }]
     known: known_guards(^type_delta, ast_names, tables, check.tables_own, span, bindings, program, environment, check)
-    outcome: construct2(rules, bindings, known)
+    outcome: construct2(rules, mark_bindings(^type_delta, bindings, program, environment, check), known)
     if outcome.verdict == {
         .Proved -> {}
         .Unproved -> check.diagnostics.push(unproved_construction(rules[outcome.rule], span))
         .Refuted -> check.diagnostics.push(refuted2(rules[outcome.rule], span))
+    }
+}
+
+// Whether the conversion of `value` into the distinct type at `row`, written
+// `owner`, runs its `#Check` rules: false without rules, for a value the
+// prover shows keeps them all, and after E2435 for one that always breaks
+// one. `exact` when the conversion leaves the number as it is.
+conversion_needs_check: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, row: RegistrationRowRef, value: foundation.ExprNode, exact: Bool, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    graph: program.registration_graph
+    name: graph.modules[row.module_index].nominals[row.row].symbol.name
+    rules: [loop rule in graph.modules[row.module_index].check_rules {
+        if rule.type_name != name { skip }
+        rule.copy()
+    }]
+    if rules.len() == 0 { return false }
+    if !exact { return true }
+    ast_names: graph.interner.names
+    bindings: [predicate.PredicateBinding]{predicate.PredicateBinding{field: "value", value: expr6(ast_names, tables, check.tables_own, value)}}
+    known: known_guards(^type_delta, ast_names, tables, check.tables_own, span, bindings, program, environment, check)
+    over_value: [loop rule in rules {
+        ^moved: rule.copy()
+        moved.source = moved.source.replace(".raw()", ".value")
+        moved
+    }]
+    outcome: construct2(over_value, mark_bindings(^type_delta, bindings, program, environment, check), known)
+    if outcome.verdict == {
+        .Proved -> false
+        .Unproved -> true
+        .Refuted -> {
+            check.diagnostics.push(refuted2(rules[outcome.rule], span))
+            false
+        }
     }
 }
 
@@ -545,7 +669,7 @@ check_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
     ast_names: program.registration_graph.interner.names
     bindings: [predicate.PredicateBinding]{predicate.PredicateBinding{field: field.copy(), value: expr6(ast_names, tables, check.tables_own, value)}}
     known: known_guards(^type_delta, ast_names, tables, check.tables_own, span, bindings, program, environment, check)
-    outcome: assign2(rules, field, bindings, known)
+    outcome: assign2(rules, field, mark_bindings(^type_delta, bindings, program, environment, check), known)
     if outcome.verdict == {
         .Proved -> {}
         .Unproved -> check.diagnostics.push(unproved_write(rules[outcome.rule], field, span))

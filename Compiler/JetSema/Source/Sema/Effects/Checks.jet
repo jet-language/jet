@@ -21,6 +21,7 @@ use {
     diagnostic_mod: jet_foundation.diagnostic
     effect_scope: jet_foundation.effect_scope
     effect_vocabulary: jet_foundation.effect_vocabulary
+    footprint_mod: footprint
     foundation: jet_foundation.common
     frame_mod: jet_foundation.frame
     items_mod: jet_foundation.items
@@ -497,6 +498,8 @@ effect_memo_subject: fn(name: String) -> String {
     if parts.len() == 2 && parts[1].ends_with("__memo") {
         return "the formula of field `{parts[1].slice(0, parts[1].len() - 6)}`"
     }
+    // An enum's `#Memo` field is its getter itself.
+    if parts.len() == 2 && parts[0] == "" { return "the formula of field `{parts[1]}`" }
     "`{name}`"
 }
 
@@ -14758,14 +14761,15 @@ effect_shared_facts: fn(call_facts: [shared3.CallSiteFact]) -> [shared3.CallSite
 }
 
 // Every `#FX(…)` region of the functions of input module `module_index` stays
-// within its caps, and every `#Transact` block's calls within the transaction
-// wall.
+// within its caps, every `#Transact` block's calls within the transaction
+// wall, and no call under a held edit lock reaches the network.
 effect_check_module_regions: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], functions: [foundation.FnBody], module_facts: [shared3.CallSiteFact], inputs: [shared3.EffectModuleInput], module_row: shared3.EffectModuleInput, module_index: Int, source_index: EffectSourceIndex, solved: [[String]], calls: shared3.EffectCallIndex, nodes: [shared3.EffectNode], diagnostics: ^[foundation.Diagnostic]) {
     ^region_diagnostics: [foundation.Diagnostic]{}
     loop (function_index, function) in functions {
         at: effect_source_position(function, source_index) ?? skip
         source: module_row.sources[at]
-        if source.fx_regions.len() == 0 && source.transact_spans.len() == 0 { skip }
+        locks: lockers.get(function.key) != None
+        if source.fx_regions.len() == 0 && source.transact_spans.len() == 0 && !locks { skip }
         node_index: sema_effect_function_row(calls, module_index, function_index)
         if node_index < 0 { skip }
         loop region in source.fx_regions {
@@ -14807,17 +14811,196 @@ effect_check_discarded: fn(call_facts: [shared3.CallSiteFact], module_row: share
         if nodes[node_index].rare == .Val(rare) && rare.param_dispatches.len() > 0 { skip }
         if !effect_row_has_no_outcome(nodes[node_index], solved[node_index]) { skip }
         effect_discarded_result_diagnostic(nodes[node_index], fact.span)
+// The held edit locks of `function`: each lock a binding keeps, from the
+// binding to the end of its block or to the first statement that gives the
+// guard away, and each `try_guard_edit()` an `if` binds, for the `if`'s body.
+// ponytail: the halves a `.split(…)` binds are not followed; add them if a
+// program holds a lock over the network that way.
+EffectHeldLock: struct {
+    name: String,
+    span: foundation.Span,
+}
+
+effect_held_locks: fn(type_table: foundation.Interner, function: foundation.FnBody) -> [EffectHeldLock] {
+    tree: function.tree
+    ^held: [EffectHeldLock]{}
+    effect_held_locks_in_block(type_table, tree, function.body, ^held)
+    loop row in 0..<tree.stmts.len() {
+        statement: body_mod.stmt_at(tree, row)
+        if statement == .If(condition, then_body, _, _, _) && condition == .IfLet(_, value) && then_body.len() > 0 {
+            if effect_is_edit_guard(type_table, body_mod.type_id(tree, value)) {
+                held.push(EffectHeldLock{name: "guard", span: effect_block_extent(tree, then_body, 0)})
+            }
+        }
+        loop block in effect_statement_blocks(statement) { effect_held_locks_in_block(type_table, tree, block, ^held) }
+    }
+    loop row in 0..<tree.nodes.len() {
+        node: body_mod.node_at(tree, row)
+        if node.kind == .InlineBlock(block) { effect_held_locks_in_block(type_table, tree, block, ^held) }
+        if node.kind == .Lambda(lambda) && lambda.executable == .Block(block) { effect_held_locks_in_block(type_table, tree, block, ^held) }
+    }
+    held
+}
+
+effect_held_locks_in_block: fn(type_table: foundation.Interner, tree: foundation.Tree, block: [Int], held: ^[EffectHeldLock]) {
+    loop (at, stmt_id) in block {
+        if body_mod.stmt2(tree, stmt_id) == .Let(local, _, init, _) {
+            if at + 1 == block.len() || !effect_is_edit_guard(type_table, body_mod.type_id(tree, init)) { skip }
+            ^last: at + 1
+            loop last < block.len() - 1 && !effect_statement_gives_away(tree, block[last], local.name) { last += 1 }
+            // The statement that gives the guard away still runs under it.
+            whole: effect_block_extent(tree, block, at + 1)
+            end: footprint_mod.stmt_span2(tree, body_mod.stmt2(tree, block[last])).end
+            held.push(EffectHeldLock{name: local.name.copy(), span: foundation.Span{start: whole.start, end: end}})
+        }
+    }
+}
+
+// The source from statement `from` of `block` to its last one.
+effect_block_extent: fn(tree: foundation.Tree, block: [Int], from: Int) -> foundation.Span {
+    first: footprint_mod.stmt_span2(tree, body_mod.stmt2(tree, block[from]))
+    last: footprint_mod.stmt_span2(tree, body_mod.stmt2(tree, block[block.len() - 1]))
+    foundation.Span{start: first.start, end: last.end}
+}
+
+// Whether `ty` is a `guard_edit()` lease, or the option `try_guard_edit()`
+// answers with one.
+effect_is_edit_guard: fn(type_table: foundation.Interner, ty: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    kind: foundation.type_kind(type_table, ty)
+    if kind == foundation.TypeKind.Option {
+        if type_views.type_view(type_table, ty) == .Option(inner) { return effect_is_edit_guard(type_table, inner) }
+    }
+    if kind != foundation.TypeKind.Tagged { return false }
+    if type_views.type_view(type_table, ty) == .Tagged(marker, _) {
+        return marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit})
+    }
+    false
+}
+
+// The statement lists `statement` runs as its own blocks.
+effect_statement_blocks: fn(statement: foundation.StmtKind) -> [[Int]] {
+    ^blocks: [[Int]]{}
+    if statement == {
+        .ContractScope(_, body, _, _, _) | .RefutableBind(_, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .TaskGroup(_, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Impure(body, _) | .Region(body, _) | .Layout(_, _, body, _) | .ContextBlock(_, body, _) | .Live(body, _) | .Shield(body, _) | .Defer(_, body, _) | .ScopeMember(_, body, _) | .Transact(_, _, body, _) -> blocks.push(body.copy())
+        .Reactive(lambda, _) -> {
+            if lambda.executable == .Block(body) { blocks.push(body.copy()) }
+        }
+        .If(_, then_body, else_body, _, _) -> {
+            blocks.push(then_body.copy())
+            if else_body == .Val(body) { blocks.push(body.copy()) }
+        }
+        .Match(_, arms, _, _) -> {
+            loop arm in arms { blocks.push(arm.body.copy()) }
+        }
+        .EnumMatch(_, arms, else_body, _, _) -> {
+            loop arm in arms { blocks.push(arm.body.copy()) }
+            if else_body == .Val(body) { blocks.push(body.copy()) }
+        }
+        .RangeSwitch(_, arms, else_body, _) -> {
+            loop arm in arms { blocks.push(arm.body.copy()) }
+            blocks.push(else_body.copy())
+        }
+        .MixedSwitch(_, _, arms, else_body, _) -> {
+            loop arm in arms { blocks.push(arm.body.copy()) }
+            if else_body == .Val(body) { blocks.push(body.copy()) }
+        }
+        .Contract(_) | .Let(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .ExprStmt(_, _) | .Return(_, _) | .DeferClose(_, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) -> {}
+    }
+    blocks
+}
+
+// Whether a statement hands the guard `name` to someone else, which ends the
+// lock here: it moves the guard, drops it, returns it or stores it. Reading
+// or writing through it, waiting on it and lending it keep the lock.
+effect_statement_gives_away: fn(tree: foundation.Tree, stmt_id: Int, name: String) -> Bool {
+    ^children: [Int]{}
+    body_mod.each_stmt_child(tree, body_mod.stmt2(tree, stmt_id), fn(^children, child: Int) { children.push(child) })
+    children.any(fn(child) { effect_expr_gives_away(tree, child, name) })
+}
+
+effect_expr_gives_away: fn(tree: foundation.Tree, node_id: Int, name: String) -> Bool {
+    node: foundation.node2(tree, node_id)
+    if node.kind == .Local(local) { return local.name == name }
+    // A guard read, waited on or lent stays with its holder.
+    if node.kind == .SharedGuardValue(guard) && foundation.node2(tree, guard).kind == .Local(_) { return false }
+    if node.kind == .SharedGuardWait(guard, _, _) && foundation.node2(tree, guard).kind == .Local(_) { return false }
+    if node.kind == .Borrow(guard, _) && foundation.node2(tree, guard).kind == .Local(_) { return false }
+    lent: effect_lent_arguments(node.kind)
+    ^children: [Int]{}
+    body_mod.each_node_kind_child(tree, node.kind, fn(^children, child: Int) { children.push(child) })
+    children.any(fn(child) { !(lent.contains(child) && foundation.node2(tree, child).kind == .Local(_)) && effect_expr_gives_away(tree, child, name) })
+}
+
+// The arguments a call borrows.
+effect_lent_arguments: fn(kind: foundation.NodeKind) -> [Int] {
+    if kind == .Call(_, _, args) { return effect_lent(args) }
+    if kind == .IndirectCall(_, _, args, _) { return effect_lent(args) }
+    if kind == .MethodCall(_, _, _, args) { return effect_lent(args) }
+    if kind == .StaticCall(_, _, _, _, args) { return effect_lent(args) }
+    [Int]{}
+}
+
+effect_lent: fn(args: [foundation.CallArg2]) -> [Int] {
+    [loop argument in args if argument.borrow || argument.mut_borrow { argument.value }]
+}
+
+// The calls under each held edit lock of `function` that reach the network,
+// each one E0789: every task that needs the value would wait for the answer.
+effect_check_held_locks: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: [shared3.EffectNode], solved: [[String]], owner: Int, function: foundation.FnBody, facts: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], module_index: Int, diagnostics: ^[foundation.Diagnostic]) {
+    ^reported: [foundation.Span]{}
+    loop lock in effect_held_locks(type_table, function) {
+        walked: effect_region_walk(type_table, ^type_delta, nodes, owner, function, lock.span, "Guard", facts, module_facts, module_index)
+        loop call in walked.memory_calls {
+            if reported.contains(call.span) || !effect_row_reaches_network(solved[call.target]) { skip }
+            reported.push(call.span)
+            label: shared3.effect_decl_label(facts.node_by_key.keys[call.target])
+            diagnostics.push(effect_network_under_lock_diagnostic(label, lock.name, call.span))
+        }
+        loop direct in walked.direct_spans {
+            if reported.contains(direct.span) || shared3.effect_root2(direct.name) != "Net" { skip }
+            reported.push(direct.span)
+            diagnostics.push(effect_network_under_lock_diagnostic(direct.name, lock.name, direct.span))
+        }
+    }
+}
+
+effect_row_reaches_network: fn(row: [String]) -> Bool {
+    row.any(fn(effect_name) { shared3.effect_root2(effect_name) == "Net" })
+}
+
+effect_network_under_lock_diagnostic: fn(api: String, guard: String, span: foundation.Span) -> foundation.Diagnostic {
+    shared3.error2(
+        "E0789",
+        span,
+        "`{api}` reaches the network while `{guard}` holds its edit lock",
+        "every other task that needs the locked value waits until the network answers, which can take seconds or never happen",
+        "read what the call needs, end the block that holds `{guard}`, make the call, and take the lock again to store the answer",
+    )
+}
+
     }]
     shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, discarded)
 }
 
 // A call written in a hole table's header whose callee acts outside the
+    // The functions that take an edit lock by name; Core's own locks guard the
+    // connection they send on.
+    ^lockers: [String:Bool]{}
+    loop fact in module_facts {
+        detail: fact.detail ?? skip
+        api: detail.intrinsic_api ?? skip
+        if api.ends_with(".guard_edit") || api.ends_with(".try_guard_edit") { lockers[fact.caller_key.copy()] = true }
+    }
 // program: the header runs once per arm tried, so the action would repeat
 // once per arm (E0442). The parser checks the header once per arm, so one
 // written call reports once, with the fix its check found
 // (sema_expr_hole_header_fix); a call already refused for a change it makes
 // is not refused again.
 effect_check_hole_headers: fn(call_facts: [shared3.CallSiteFact], module_row: shared3.EffectModuleInput, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], diagnostics: ^[foundation.Diagnostic]) {
+        if locks && !names_mod.module_is_core(nodes[node_index].module_identity) && effect_row_reaches_network(solved[node_index]) {
+            effect_check_held_locks(type_table, ^type_delta, nodes, solved, node_index, function, calls, module_facts, module_index, ^region_diagnostics)
+        }
     ^reported: [foundation.Diagnostic]{}
     ^seen: [foundation.Span]{}
     loop fact in call_facts {

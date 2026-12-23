@@ -1,0 +1,47 @@
+use client: core.http.client
+
+Prices: struct { latest: String, asked: Int }
+
+PRICES: Shared{Prices{latest: "", asked: 0}}
+
+latest_price: fn(address: String) -> String {
+    page: client.get(address) !! return "none"
+    "{page.status()}"
+}
+
+// The call runs between two short locks.
+refresh: fn(address: String) {
+    if true {
+        ^prices: PRICES.guard_edit()
+        prices.value.asked += 1
+    }
+    answer: latest_price(address)
+    ^prices: PRICES.guard_edit()
+    prices.value.latest = answer
+}
+
+finish: fn(prices: ^^SharedGuard<Prices>) {
+    print("asked {prices.value.asked}")
+}
+
+// The guard is given away before the call.
+handed_over: fn(address: String) {
+    ^prices: PRICES.guard_edit()
+    prices.value.asked += 1
+    finish(^^prices)
+    print(latest_price(address))
+}
+
+// Work off the network may run under the lock.
+local_work: fn() {
+    ^prices: PRICES.guard_edit()
+    prices.value.latest = "{prices.value.asked * 2}"
+}
+
+run: fn() {
+    address: "http://127.0.0.1:9/"
+    refresh(address)
+    handed_over(address)
+    local_work()
+    print(PRICES.latest)
+}

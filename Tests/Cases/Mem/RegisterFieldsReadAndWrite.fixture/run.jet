@@ -1,0 +1,31 @@
+// A register field read and written through a pointer, one access per call.
+#Layout(c)
+Line: struct { control: U16 }
+
+#Layout(c)
+UART: struct { data: U8, status: U8, line: Line }
+
+send: fn(port: *UART, byte: U8) {
+    #Raw("the caller's port is live") {
+        loop port.status.read() == 0 {}
+        port.data.write(byte)
+        port.data.write(port.data.read() + 1)
+        port.line.control.write(9)
+    }
+}
+
+// A field type's own `read` stays that method.
+Sensor: struct {
+    value: Int,
+
+    read: fn(self) -> Int { self.value * 2 }
+}
+
+Board: struct { sensor: Sensor }
+
+run: fn() {
+    uart: UART{data: U8{1}, status: U8{2}, line: Line{control: U16{3}}}
+    #Raw("uart lives until the end of run") { send(*uart, U8{65}) }
+    print("{uart.data} {uart.status} {uart.line.control}")
+    print(Board{sensor: Sensor{value: 4}}.sensor.read())
+}

@@ -4,10 +4,12 @@ use names_mod: jet_foundation.names
 use {
     checked_mod: jet_foundation.checked_mod
     core_modules: jet_foundation.core_modules
+    expressions_mod: jet_foundation.expressions
     foundation: jet_foundation.common
     overlay: jet_foundation.overlay
     type_views: jet_foundation.type_views
     types: jet_foundation.types
+    views: jet_foundation.views
 }
 
 // Whether `receiver`'s struct declares a field `name` of function type. A
@@ -201,6 +203,8 @@ expr_try_method_special_routes: fn(type_delta: ^[foundation.InternerDelta], tabl
             return MethodSpecialCheck{handled: false, value: None}
         }
         .String | .Int | .IntN(_, _) | .Float | .Float32 | .Bool | .Char | .Option(_) | .Result(_, _) | .Tuple(_) | .InlineRange(_, _, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Union(_) | .Case(_, _) -> {
+            register: expr_try_register_method(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            if register.handled { return register }
             if method == "encode" || method == "encode_stored" {
                 data: call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
                 if data.handled { return data }
@@ -319,6 +323,41 @@ expr_try_method_special_routes: fn(type_delta: ^[foundation.InternerDelta], tabl
     builtin: call_try_builtin_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if builtin.handled { return builtin }
     MethodSpecialCheck{handled: false, value: None}
+}
+
+// `port.status.read()` and `port.data.write(byte)` on a number or Bool field
+// reached through a raw pointer are one register access each: the calls
+// `mem.volatile_read(*port.status)` and `mem.volatile_write(*port.data, byte)`.
+// The read of the field through the pointer already asked for its `#Raw`.
+expr_try_register_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, type_args: [foundation.TypeID], args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
+    writes: method == "write"
+    if (!writes && method != "read") || type_args.len() > 0 || !expr_reached_through_pointer(receiver_value) { return MethodSpecialCheck{handled: false, value: None} }
+    kind: foundation.types_kind(program.registration_graph.interner, type_delta, receiver_value.ty)
+    if kind != foundation.TypeKind.Int && kind != foundation.TypeKind.IntN && kind != foundation.TypeKind.Float && kind != foundation.TypeKind.Float32 && kind != foundation.TypeKind.Bool { return MethodSpecialCheck{handled: false, value: None} }
+    wanted: if writes { 1 } else { 0 }
+    if args.len() != wanted {
+        fix: if writes { "write `.write(value)`" } else { "write `.read()`" }
+        check.diagnostics.push(error2("E0104", span, "`{method}` on a register takes {if writes { "one value" } else { "no arguments" }}, not {args.len()}", "one call is one access of the register", fix))
+        data_check_discarded_arguments(^type_delta, tables, args, program, environment, ^check)
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+    member: if writes { "volatile_write" } else { "volatile_read" }
+    module_identity: call_core_module_identity(environment, program, "core.mem") ?? return MethodSpecialCheck{handled: false, value: None}
+    target: call_core_source_target(^type_delta, environment, program, module_identity, member, [foundation.TypeID]{}, span, false, ^check.diagnostics) ?? return MethodSpecialCheck{handled: false, value: None}
+    place_span: overlay.ast_over_expr_span(tables, check.tables_own, receiver)
+    pointer: views.ast_add_expr_raw_of(^check.tables_own, receiver, place_span, foundation.AST_NODE_GENERATED)
+    ^call_args: [foundation.CallArg]{foundation.CallArg{convention: foundation.AccessConvention.Read, expr: pointer, span: place_span, flags: expressions_mod.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
+    loop argument in args { call_args.push(argument.copy()) }
+    check.scopes.ownership_call_depth += 1
+    value: call_core_check_source_owned(^type_delta, tables, target, "mem.{member}", [foundation.TypeID]{}, call_args, span, expected, program, environment, ^check)
+    check.scopes.ownership_call_depth -= 1
+    MethodSpecialCheck{handled: true, value: value}
+}
+
+// Whether the checked place `value` is a field reached through a raw pointer.
+expr_reached_through_pointer: fn(value: TExpr) -> Bool {
+    if value.kind == .Field(base, _) { return base.kind == .Deref(_) || expr_reached_through_pointer(base) }
+    false
 }
 
 // The receiver type a leading-dot call `.name(...)` takes from its expected

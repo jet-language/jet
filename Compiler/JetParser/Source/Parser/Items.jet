@@ -1230,7 +1230,7 @@ refuse_field_rule_blocks: fn(state: ^shared.State, start: Int) {
 }
 
 parse_struct_field: fn(state: ^shared.State, member_modifiers: shared.ParsedItemModifiers) -> foundation.Field {
-    field_markers: member_modifiers.markers
+    ^field_markers: member_modifiers.markers.copy()
     field_pub: member_modifiers.is_pub
     field_package_pub: member_modifiers.is_package_pub
     field_name: shared.field_name2(^state, "in a struct field")
@@ -1245,7 +1245,10 @@ parse_struct_field: fn(state: ^shared.State, member_modifiers: shared.ParsedItem
     } else {
         shared.expect(^state, lexer.TOKEN_COLON, "`:` after a struct field name")
     }
+    state.limit_site = true
     field_type: shared.parse_type(^state, 0)
+    state.limit_site = false
+    limit: shared.parse_type_limit(^state, field_type.ty, Val(field_name.decoded))
     ^computed: foundation.ExprNode?{None}
     ^default: foundation.ExprNode?{None}
     default_kind: shared.current_kind(^state)
@@ -1268,6 +1271,11 @@ parse_struct_field: fn(state: ^shared.State, member_modifiers: shared.ParsedItem
         }
     }
     refuse_field_rule_blocks(^state, rules_start)
+    if limit == .Val(written) {
+        if computed != None {
+            shared.add_error_code(^state, "E0137", written.span, "a computed field has no limit", "its value comes from the expression after `->`, so nothing is stored to check", "drop the limit, or keep the value inside it in the expression")
+        } else { field_markers.push(written) }
+    }
     ^redact: false
     ^marker_index: 0
     loop marker_index < field_markers.len() {
@@ -3312,6 +3320,22 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
                 field_name: field_name2(^state, "in an enum shared field")
                 expect(^state, lexer.TOKEN_COLON, "`:` after an enum shared field name")
                 field_type: parse_type(^state, 0)
+                if at_unified_arrow(^state) {
+                    bump(^state)
+                    rules_start: state.statement_rules.len()
+                    formula: parse_expression(^state, 1, 0)
+                    refuse_field_rule_blocks(^state, rules_start)
+                    loop earlier in value.fields {
+                        if earlier.name == field_name.decoded { report_repeated_computed(^state, field_name, value.name) }
+                    }
+                    getter: enum_computed_getter(^state, field_name, field_type.ty, field_type.span, formula.expr, member_modifiers)
+                    loop earlier in value.methods {
+                        if earlier.name == getter.name { report_repeated_computed(^state, field_name, value.name) }
+                    }
+                    value.methods.push(getter)
+                    finish_data_member(^state, "field")
+                    skip
+                }
                 ^default: foundation.ExprNode?{None}
                 default_kind: current_kind(^state)
                 rules_start: state.statement_rules.len()
@@ -3369,6 +3393,45 @@ parse_enum: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.Enum
     apply_enum_type_markers(^state, ^value, markers)
     value.effect_impl = finish_effect_type(^state, name_text2(state, value.name), value.name_span, value.effect_impl, value.variants)
     value
+}
+
+// The getter of the computed enum field `name: T -> formula`. An enum stores
+// no such field: a read of `value.name` calls the getter, as for a struct's
+// computed field, and the formatter prints the getter as the field again.
+enum_computed_getter: fn(state: ^State, name: lexer.Token, ty: foundation.Type, ty_span: foundation.Span, formula: foundation.ExprNode, modifiers: ParsedItemModifiers) -> foundation.Func {
+    getter_name: intern(^state, "{spellings.COMPUTED_FIELD_GETTER_STEM}{name_text2(state, name.decoded)}")
+    ^getter: items_mod.ast_func(getter_name, name.span, name.span)
+    getter.is_pub = modifiers.is_pub
+    getter.is_package_pub = modifiers.is_package_pub
+    getter.compiler_generated = true
+    getter.markers = modifiers.markers.copy()
+    getter.params = [foundation.Param]{
+        foundation.Param{
+            convention: foundation.AccessConvention.Read,
+            root: false,
+            name: names_mod.NAME_SELF,
+            name_span: name.span.copy(),
+            public_label: None,
+            zone: foundation.ParamZone.Either,
+            ty: foundation.Type.Named{name: ""},
+            ty_span: name.span.copy(),
+            default: None,
+            variadic: false,
+            variadic_bound_list: None,
+            declared_view_from_names: None,
+            declared_footprint: None,
+        },
+    }
+    getter.return_type = Val(ty.copy())
+    getter.return_type_span = Val(ty_span.copy())
+    getter.body = [foundation.StmtNode]{views.ast_add_stmt_return(^state.ast[0], Val(formula), name.span)}
+    getter
+}
+
+report_repeated_computed: fn(state: ^State, name: lexer.Token, owner: names_mod.Name) {
+    field_text: name_text2(state, name.decoded)
+    owner_text: name_text2(state, owner)
+    add_error_code(^state, "E0105", name.span, "field `{field_text}` is declared more than once on enum `{owner_text}`", "each field name on an enum must be unique", "rename or remove the duplicate field")
 }
 
 // A method inside a type body: `fn` or `#run fn`.

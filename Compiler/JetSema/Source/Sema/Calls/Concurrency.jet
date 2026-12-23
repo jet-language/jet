@@ -9,10 +9,12 @@ use {
     checked_mod: jet_foundation.checked_mod
     collections: jet_foundation.collections
     diagnostic: jet_foundation.diagnostic
+    expressions: jet_foundation.expressions
     names: jet_foundation.names
     overlay: jet_foundation.overlay
     type_views: jet_foundation.type_views
     types: jet_foundation.types
+    views: jet_foundation.views
     walk_mod: jet_foundation.walk
 }
 
@@ -396,7 +398,7 @@ call_concurrency_para_alone: fn(type_delta: ^[foundation.InternerDelta], tables:
     if para.lazy {
         check.diagnostics.push(shared3.error2("E0311", span, "`.lazy().para()` starts a parallel chain and is not a value", "A `.lazy().para()` chain runs its `.map` and `.filter` stages on workers only once `.to_list()` or `.fold(seed, step, merge)` ends it", "End the chain with `.to_list()` or `.fold(seed, step, merge)`"))
     } else {
-        check.diagnostics.push(shared3.error2("E0311", span, "`.para()` is an adapter and not a value", "`.para()` only says how the call after it runs: that `.map`, `.filter`, `.partition` or `.fold` spreads over workers", "Follow `.para()` with `.map(f)`, `.filter(p)`, `.partition(p)` or `.fold(seed, step, merge)`"))
+        check.diagnostics.push(shared3.error2("E0311", span, "`.para()` is an adapter and not a value", "`.para()` only says how the call after it runs: that `.map`, `.filter`, `.partition`, `.fold` or `.each` spreads over workers", "Follow `.para()` with `.map(f)`, `.filter(p)`, `.partition(p)` or `.fold(seed, step, merge)`"))
     }
     shared3.MethodSpecialCheck{handled: true, value: None}
 }
@@ -446,6 +448,76 @@ call_concurrency_missing_merge: fn(type_delta: ^[foundation.InternerDelta], tabl
     check.diagnostics.push(shared3.error2("E0104", span, "`.{called}` received a start and a step but no merge", "Each worker folds its own chunk, so a third function, `fn(Acc, Acc) -> Acc`, combines the chunks' results; the step's types don't say how to combine two results", "Pass the function that combines two chunk results as the third argument, for example `xs.{called}(fn() {{ 0 }}, fn(acc, x) {{ acc + x }}, fn(left, right) {{ left + right }})`"))
 }
 
+// A place that names the same storage each time it is read: a name, and a
+// field or element of one whose index is a name or number.
+priv sema_para_each_place: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    kind: foundation.ast_over_expr_kind(tables, own, expr)
+    if kind == .Ident { return true }
+    if kind == .Field { return sema_para_each_place(tables, own, foundation.ast_over_expr_field(tables, own, expr).base) }
+    if kind != .Index { return false }
+    view: foundation.ast_over_expr_index(tables, own, expr)
+    index_kind: foundation.ast_over_expr_kind(tables, own, view.index)
+    (index_kind == .Ident || index_kind == .Int) && sema_para_each_place(tables, own, view.base)
+}
+
+// `xs.para(limit?).each(fn(^item) { … })` changes each item of `xs` in place
+// on the workers. It checks as
+// `__para_put(xs.para(limit?).map(fn(item) { __para_step(item, f) }), ^xs)`
+// (core.prelude), so the workers' capture rules are `.map`'s and a caller
+// sees either every change or, after a panic, none.
+// ponytail: the walk writes a second list; write into `xs` itself once the
+// flat builder has a parallel walk over uniquely owned storage.
+call_concurrency_para_each: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, para: ParaCall, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+    probed: shared3.expr_probe_type(^type_delta, tables, para.source, false, program, environment, ^check)
+    if foundation.type_is_none(call_concurrency_list_element(program.registration_graph.interner, type_delta, probed)) {
+        return call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
+    }
+    call_concurrency_check_labels(program.registration_graph.interner.names, ".para().each", args, span, ^check.diagnostics)
+    if args.len() != 1 || !sema_para_each_place(tables, check.tables_own, para.source) {
+        shared3.handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
+        shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        if args.len() != 1 {
+            check.diagnostics.push(shared3.error2("E0104", span, "`.para().each` received {args.len()} arguments; expected 1", "parallel collection adapters have a fixed callback contract", "pass one function: `.each(fn(^item) {{ … }})`"))
+        } else {
+            check.diagnostics.push(shared3.error2("E0311", span, "`.para().each` needs a list with a name", "it changes the items in place, so the list must be a changeable name, a field of one or an element of one", "bind the list first (`^items: …`), then call `items.para().each(…)`"))
+        }
+        return shared3.MethodSpecialCheck{handled: true, value: None}
+    }
+    step_span: args[0].span
+    ^step: args[0].copy()
+    if foundation.ast_over_expr_kind(tables, check.tables_own, step.expr) == .Lambda {
+        ^lambda: foundation.ast_over_expr_lambda(tables, check.tables_own, step.expr).lambda.copy()
+        // With no parameter written, the header's last `^name` is the item,
+        // not a name the body changes outside.
+        if lambda.params.len() == 0 && lambda.write_names.len() > 0 {
+            written: lambda.write_names.pop() ?? return shared3.MethodSpecialCheck{handled: true, value: None}
+            lambda.params = [foundation.LambdaParam]{foundation.LambdaParam{name: written.name, name_span: written.span, ty: None, ty_span: None, convention: foundation.AccessConvention.Write}}
+            step.expr = views.ast_add_expr_lambda(^check.tables_own, ^^lambda, foundation.AST_NODE_GENERATED)
+        }
+    }
+    // Each generated call has a span of its own: call facts are filed by it.
+    item: shared3.intern_name(program, ^check.context, "__item")
+    item_span: foundation.Span{start: step_span.start, end: step_span.start}
+    item_read: foundation.ast_add_expr_ident(^check.tables_own, item, item_span, foundation.AST_NODE_GENERATED)
+    step_call: foundation.Call{name: shared3.intern_name(program, ^check.context, "__para_step"), name_span: item_span, type_args: [foundation.Type]{}, args: [foundation.CallArg]{
+        foundation.CallArg{convention: foundation.AccessConvention.Read, expr: item_read, span: item_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+        step,
+    }}
+    body: foundation.ast_add_expr_call(^check.tables_own, step_call, foundation.AST_NODE_GENERATED)
+    worker_params: [foundation.LambdaParam]{foundation.LambdaParam{name: item, name_span: item_span, ty: None, ty_span: None, convention: foundation.AccessConvention.Read}}
+    worker: views.ast_add_expr_lambda(^check.tables_own, foundation.Lambda{take_names: [foundation.NamedSpan]{}, params: worker_params, effects: None, body: foundation.LambdaBody.Expr{value: body}, span: step_span, meta: expressions.ast_empty_lambda_meta()}, foundation.AST_NODE_GENERATED)
+    adapter: foundation.ast_add_expr_method_call(^check.tables_own, para.source, shared3.intern_name(program, ^check.context, "para"), para.span, [foundation.Type]{}, [foundation.Type]{}, para.args.copy(), foundation.AST_NODE_GENERATED)
+    map_span: foundation.Span{start: span.start, end: span.start}
+    mapped: foundation.ast_add_expr_method_call(^check.tables_own, adapter, shared3.intern_name(program, ^check.context, "map"), map_span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{foundation.CallArg{convention: foundation.AccessConvention.Read, expr: worker, span: step_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}, foundation.AST_NODE_GENERATED)
+    source_span: overlay.ast_over_expr_span(tables, check.tables_own, para.source)
+    put: foundation.Call{name: shared3.intern_name(program, ^check.context, "__para_put"), name_span: span, type_args: [foundation.Type]{}, args: [foundation.CallArg]{
+        foundation.CallArg{convention: foundation.AccessConvention.Read, expr: mapped, span: span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+        foundation.CallArg{convention: foundation.AccessConvention.Write, expr: para.source, span: source_span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false, mark: Val(expressions.CallMark{access: foundation.PlaceAccess.Write, span: source_span})},
+    }}
+    call: foundation.ast_add_expr_call(^check.tables_own, put, foundation.AST_NODE_GENERATED)
+    shared3.MethodSpecialCheck{handled: true, value: shared3.check_expression(^type_delta, tables, call, expected, program, environment, ^check)}
+}
+
 // `xs.para(limit?)` then `.map(f)`, `.filter(p)`, `.partition(p)` or
 // `.fold(seed, step, merge)`: the callbacks run on workers over index ranges
 // of `xs`, and a written limit is the call's last operand.
@@ -457,7 +529,7 @@ call_concurrency_para_adapter: fn(type_delta: ^[foundation.InternerDelta], table
     if method != "map" && method != "filter" && method != "partition" && method != "fold" {
         shared3.handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
         shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-        check.diagnostics.push(shared3.error2("E0311", span, "`.para()` has no method `{method}`", "`.para()` is no list of its own: it runs the one `.map`, `.filter`, `.partition` or `.fold` written after it on workers", "Call `.{method}` on the list itself, or follow `.para()` with `.map`, `.filter`, `.partition` or `.fold`"))
+        check.diagnostics.push(shared3.error2("E0311", span, "`.para()` has no method `{method}`", "`.para()` is no list of its own: it runs the one `.map`, `.filter`, `.partition`, `.fold` or `.each` written after it on workers", "Call `.{method}` on the list itself, or follow `.para()` with `.map`, `.filter`, `.partition` or `.fold`"))
         return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     receiver_value: call_concurrency_para_source(^type_delta, tables, para, program, environment, ^check) ?? return shared3.MethodSpecialCheck{handled: true, value: None}
@@ -998,6 +1070,9 @@ call_concurrency_try_para: fn(type_delta: ^[foundation.InternerDelta], tables: f
     if sema_para_indexed(method) {
         chain.stages.insert(0, ParaStage{method: method.copy(), args: args.copy(), span: method_span})
         return call_concurrency_para_fused(^type_delta, tables, chain, "to_list", [foundation.CallArg]{}, method_span, expected, program, environment, ^check)
+    }
+    if !chain.para.lazy && method == "each" {
+        return call_concurrency_para_each(^type_delta, tables, chain.para, args, method_span, expected, program, environment, ^check)
     }
     if !chain.para.lazy {
         return call_concurrency_para_adapter(^type_delta, tables, chain.para, method, args, method_span, expected, program, environment, ^check)

@@ -162,6 +162,8 @@ CoreDemandNames: struct {
     // `#Check(…)` generates the type's `validate`, which returns
     // core.encoding.validate's `ValidationError`, so that module loads.
     check_marker_name: Int,
+    float_type_name: Int,
+    string_type_name: Int,
     // Token ids in JET_DRIVER_MARKER_ROLE_SOURCES order.
     role_markers: [Int],
     // Ids of the core.effects service roots (EFFECT_VOCABULARY_SERVICE_ROOTS):
@@ -304,7 +306,7 @@ priv jet_driver_core_demand_catalog: fn(tables: lexer.TokenTables) -> CoreDemand
         if id >= 0 { effect_service_roots.push(id) }
     }
     role_markers: [loop row in shared4.JET_DRIVER_MARKER_ROLE_SOURCES { core_demand_name(tables, row.marker) }]
-    CoreDemandNames{predicates_name: core_demand_name(tables, "predicates"), or_err_name: core_demand_name(tables, "or_err"), abs_name: core_demand_name(tables, "abs"), pow_name: core_demand_name(tables, "pow"), regex_name: core_demand_name(tables, "Regex"), matrix_name: core_demand_name(tables, "Matrix"), channel_name: core_demand_name(tables, "channel"), sender_name: core_demand_name(tables, "Sender"), receiver_name: core_demand_name(tables, "Receiver"), source_method_names: source_method_names, source_method_modules: source_method_modules, test_type_name: core_demand_name(tables, "Test"), expect_name: core_demand_name(tables, "expect"), event_time_name: core_demand_name(tables, "with_event_time"), unit_family_name: core_demand_name(tables, "UnitFamily"), decode_name: core_demand_name(tables, "decode"), encode_name: core_demand_name(tables, "encode"), encode_trait_name: core_demand_name(tables, "Encode"), decode_trait_name: core_demand_name(tables, "Decode"), migration_name: core_demand_name(tables, "Migration"), field_error_name: core_demand_name(tables, "FieldError"), field_error_under_name: core_demand_name(tables, "under"), input_name: core_demand_name(tables, "input"), prelude_failure_names: prelude_failure_names, bare: bare, bare_alias: bare_alias, bare_rows: bare_rows, bare_marker: bare_marker, bare_marker_rows: bare_marker_rows, core_segments: core_segments, typed_heads: typed_heads, context_name: core_demand_name(tables, "context"), context_marker_name: core_demand_name(tables, "Context"), context_fields: context_fields, duration_methods: duration_methods, duration_spelled: duration_spelled(tables), receipt_name: core_demand_name(tables, "receipt"), attach_name: core_demand_name(tables, "attach"), dyn_cases: dyn_cases, dyn_payloads: dyn_payloads, discard_name: core_demand_name(tables, "_"), check_marker_name: core_demand_name(tables, "Check"), role_markers: role_markers, effect_service_roots: effect_service_roots, group_by_name: core_demand_name(tables, "group_by"), count_by_name: core_demand_name(tables, "count_by"), counts_name: core_demand_name(tables, "counts"), to_set_name: core_demand_name(tables, "to_set")}
+    CoreDemandNames{predicates_name: core_demand_name(tables, "predicates"), or_err_name: core_demand_name(tables, "or_err"), abs_name: core_demand_name(tables, "abs"), pow_name: core_demand_name(tables, "pow"), regex_name: core_demand_name(tables, "Regex"), matrix_name: core_demand_name(tables, "Matrix"), channel_name: core_demand_name(tables, "channel"), sender_name: core_demand_name(tables, "Sender"), receiver_name: core_demand_name(tables, "Receiver"), source_method_names: source_method_names, source_method_modules: source_method_modules, test_type_name: core_demand_name(tables, "Test"), expect_name: core_demand_name(tables, "expect"), event_time_name: core_demand_name(tables, "with_event_time"), unit_family_name: core_demand_name(tables, "UnitFamily"), decode_name: core_demand_name(tables, "decode"), encode_name: core_demand_name(tables, "encode"), encode_trait_name: core_demand_name(tables, "Encode"), decode_trait_name: core_demand_name(tables, "Decode"), migration_name: core_demand_name(tables, "Migration"), field_error_name: core_demand_name(tables, "FieldError"), field_error_under_name: core_demand_name(tables, "under"), input_name: core_demand_name(tables, "input"), prelude_failure_names: prelude_failure_names, bare: bare, bare_alias: bare_alias, bare_rows: bare_rows, bare_marker: bare_marker, bare_marker_rows: bare_marker_rows, core_segments: core_segments, typed_heads: typed_heads, context_name: core_demand_name(tables, "context"), context_marker_name: core_demand_name(tables, "Context"), context_fields: context_fields, duration_methods: duration_methods, duration_spelled: duration_spelled(tables), receipt_name: core_demand_name(tables, "receipt"), attach_name: core_demand_name(tables, "attach"), dyn_cases: dyn_cases, dyn_payloads: dyn_payloads, discard_name: core_demand_name(tables, "_"), check_marker_name: core_demand_name(tables, "Check"), float_type_name: core_demand_name(tables, "Float"), string_type_name: core_demand_name(tables, "String"), role_markers: role_markers, effect_service_roots: effect_service_roots, group_by_name: core_demand_name(tables, "group_by"), count_by_name: core_demand_name(tables, "count_by"), counts_name: core_demand_name(tables, "counts"), to_set_name: core_demand_name(tables, "to_set")}
 }
 
 // Whether the source spells `Duration` or a literal of a Time unit (`5s`).
@@ -366,6 +368,14 @@ demand_previous: fn(tokens: [lexer.Token], from: Int, index: Int) -> Int {
         at -= 1
     }
     at
+}
+
+// `(`, one number, signed or not, then `..` after the type name at `index`.
+demand_type_limit: fn(tokens: [lexer.Token], index: Int, to: Int) -> Bool {
+    signed: index + 2 < to && tokens[index + 2].kind == lexer.TOKEN_MINUS
+    number: if signed { index + 3 } else { index + 2 }
+    if number + 1 >= to || tokens[index + 1].kind != lexer.TOKEN_LPAREN { return false }
+    (tokens[number].kind == lexer.TOKEN_INT || tokens[number].kind == lexer.TOKEN_FLOAT) && tokens[number + 1].kind == lexer.TOKEN_DOT_DOT
 }
 
 // A bare `#Name` or a direct entry of `#[…]`, not an argument of an entry.
@@ -691,6 +701,11 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
                         demand.typed_head_modules.push(owner)
                     }
                 }
+            }
+            // A limit behind a type, `Float(0.0..1.0)` or `String(1..80)`,
+            // stands for a `#Check` (parse_type_limit).
+            if (name == names.float_type_name || name == names.string_type_name) && demand_type_limit(tokens, index, to) && !demand.source_modules.contains("core.encoding.validate") {
+                demand.source_modules.push("core.encoding.validate")
             }
             // A `#Check(…)` site or a `#[…, Check(…)]` entry, as for the bare
             // markers below.

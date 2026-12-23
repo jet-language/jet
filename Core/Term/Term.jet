@@ -17,6 +17,7 @@ use {
     core.files.[FileReader]
     core.color.[Color]
     base64: core.encoding.base64
+    json: core.encoding.json
     parse: core.text.parse
 }
 
@@ -486,6 +487,34 @@ eprint: fn(text: String) -[IO, Time.Wait]> {
 /// ```
 ask: fn(prompt: String{""}) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
     context.interaction.ask(prompt)!
+}
+
+// The prelude's `ask<T>(prompt)`: asks through `context.interaction` until the
+// answer is a `T`, limits included, and says before each new try what didn't
+// fit. The answer is read as text first, so a `String` keeps it as typed, and
+// then as one plain value (`42`, `true`, or nothing for None). It stops the
+// program after eleven tries, like `choose`, since an input that has ended
+// gives an empty answer forever.
+priv __ask: fn<T: Decode>(prompt: String{""}) -> T {
+    ^question: prompt.copy()
+    loop _attempt in 0..<11 {
+        answer: context.interaction.ask(question) !! panic("ask: the answer couldn't be read: {err}")
+        if ask_value<T>(answer) == {
+            .Ok(value) -> return value
+            .Err(misfits) -> question = "That doesn't fit: {misfits[0]}.\n{prompt}"
+        }
+    }
+    panic("ask: no answer fitted after 11 tries")
+}
+
+// `answer` as a `T`, or why it isn't one.
+priv ask_value: fn<T: Decode>(answer: String) -> T [FieldError]! {
+    text: json.to_string(answer) !! "null"
+    typed: answer.trim()
+    plain: if typed == "" { "null" } else { typed.copy() }
+    if json.parse(plain) == .Err(_) { return json.decode<T>(text)! }
+    if json.decode<T>(text) == .Ok(value) { return Ok(value) }
+    json.decode<T>(plain)!
 }
 
 /// Prompts via `context.interaction` and reads one line without its trailing newline.

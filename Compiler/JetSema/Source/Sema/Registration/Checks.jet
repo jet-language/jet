@@ -29,7 +29,13 @@
 // core.predicate's `PredicateInfo.of`; the schema snapshot reads them from
 // the declaration here (Schema.jet snapshot_from_struct).
 //
-// A struct with rules and a hand-written `impl T.Validate` is E2431: one
+// A distinct type takes `#Check` too, over its value: the condition reads
+// `.raw()`, and `validate` runs it when a conversion or a decode makes the
+// value (Calls/Static.jet). A limit written behind a type, `volume:
+// Float(0.0..1.0)` or `Volume: distinct Float(0.0..1.0)`, arrives from the
+// parser as the `#Check` it abbreviates (parse_type_limit).
+//
+// A type with rules and a hand-written `impl T.Validate` is E2431: one
 // type has one set of checks. A malformed `#Check` is E2432, and an `at:`
 // naming no field of the type is E0302.
 use foundation: jet_foundation.common
@@ -56,6 +62,18 @@ CheckUse: struct {
     message: foundation.ExprNode,
     at_target: foundation.ExprNode?,
     at_needs_sema_check: Bool,
+    // Written behind a type: the condition reads `self`, so the generated
+    // `validate` needs no copy of the value for it.
+    limit: Bool{false},
+}
+
+// The declaration a generated `validate` belongs to.
+CheckedType: struct {
+    name: names.Name,
+    name_span: foundation.Span,
+    type_params: [foundation.TypeParam],
+    is_pub: Bool,
+    is_package_pub: Bool,
 }
 
 is_marker: fn(ast_names: names.NameTable, marker: foundation.Marker) -> Bool {
@@ -64,13 +82,13 @@ is_marker: fn(ast_names: names.NameTable, marker: foundation.Marker) -> Bool {
 
 // The written `impl T.Validate` of `definition`, in its body or as an item,
 // at its trait name.
-written_validate: fn(ast_names: names.NameTable, definition: foundation.StructDef, items: [foundation.Item]) -> foundation.Span? {
+written_validate: fn(ast_names: names.NameTable, name: names.Name, blocks: [foundation.TraitImplBlock], items: [foundation.Item]) -> foundation.Span? {
     validate: owned_traits.owned_trait_for_role(owned_traits.OWNED_ROLE_VALIDATE) ?? return None
-    loop block in definition.trait_impls {
+    loop block in blocks {
         if names.ast_name_text(ast_names, block.trait_name) == validate.name { return Val(block.trait_span) }
     }
     loop item in items {
-        if item == .Impl(implementation) && implementation.type_name == definition.name && names.ast_name_text(ast_names, implementation.trait_name) == validate.name {
+        if item == .Impl(implementation) && implementation.type_name == name && names.ast_name_text(ast_names, implementation.trait_name) == validate.name {
             return Val(implementation.trait_span.copy() ?? implementation.span)
         }
     }
@@ -82,16 +100,59 @@ read_in_items: fn(ast_names: names.NameTable, tables: foundation.ASTTables, defi
     ^valid: true
     loop marker in definition.type_markers {
         if !is_marker(ast_names, marker) { skip }
-        if rule2(ast_names, tables, definition, items, "", marker, source, ^diagnostics) == .Val(each) { uses.push(each) } else { valid = false }
+        if rule2(ast_names, tables, names.ast_name_text(ast_names, definition.name), Val(definition), items, "", marker, source, ^diagnostics) == .Val(each) { uses.push(each) } else { valid = false }
     }
     loop field in definition.fields {
         loop marker in field.serde_markers {
             if !is_marker(ast_names, marker) { skip }
-            if rule2(ast_names, tables, definition, items, names.ast_name_text(ast_names, field.name), marker, source, ^diagnostics) == .Val(each) { uses.push(each) } else { valid = false }
+            field_name: names.ast_name_text(ast_names, field.name)
+            // A limit reads `self.<field>`, so its rule is the whole value's.
+            limit: marker.span.start >= field.name_span.end
+            ^each: rule2(ast_names, tables, names.ast_name_text(ast_names, definition.name), Val(definition), items, if limit { "" } else { field_name }, marker, source, ^diagnostics) ?? {
+                valid = false
+                skip
+            }
+            if limit {
+                each.limit = true
+                each.rule.path = field_name.copy()
+                each.rule.source = each.rule.source.replace("self.{field_name}", ".{field_name}")
+            }
+            uses.push(each)
         }
     }
     if !valid { return None }
     Val(uses)
+}
+
+// The rules of a distinct type, or None after reporting every malformed one.
+distinct_uses: fn(ast_names: names.NameTable, tables: foundation.ASTTables, definition: foundation.DistinctDef, source: String, diagnostics: ^[foundation.Diagnostic]) -> [CheckUse]? {
+    ^uses: [CheckUse]{}
+    ^valid: true
+    loop marker in definition.type_markers {
+        if !is_marker(ast_names, marker) { skip }
+        ^each: rule2(ast_names, tables, names.ast_name_text(ast_names, definition.name), None, [foundation.Item]{}, "", marker, source, ^diagnostics) ?? {
+            valid = false
+            skip
+        }
+        each.rule.path = ""
+        if marker.span.start >= definition.name_span.end {
+            each.limit = true
+            each.rule.source = each.rule.source.replace("self.raw()", ".raw()")
+        }
+        uses.push(each)
+    }
+    if !valid { return None }
+    Val(uses)
+}
+
+// The written `impl T.DSL` of the type `name`, whose `parse` is its check.
+written_dsl: fn(ast_names: names.NameTable, name: names.Name, items: [foundation.Item]) -> foundation.Span? {
+    loop item in items {
+        if item == .Impl(implementation) && implementation.type_name == name && names.ast_name_text(ast_names, implementation.trait_name) == "DSL" {
+            return Val(implementation.trait_span.copy() ?? implementation.span)
+        }
+    }
+    None
 }
 
 // `#Check(condition, message)` or `#Check(condition, message, at: .field)`
@@ -99,9 +160,8 @@ read_in_items: fn(ast_names: names.NameTable, tables: foundation.ASTTables, defi
 // type). Arguments that don't bind to the marker's signature
 // `Check(condition: Value, message: String, at: Value{none})` are the
 // signature's problem (E0930), so they publish no rule and report nothing
-// more here.
-rule2: fn(ast_names: names.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, items: [foundation.Item], site: String, marker: foundation.Marker, source: String, diagnostics: ^[foundation.Diagnostic]) -> CheckUse? {
-    type_name_text: names.ast_name_text(ast_names, definition.name)
+// more here. `definition` is None on a distinct type, which has no fields.
+rule2: fn(ast_names: names.NameTable, tables: foundation.ASTTables, type_name_text: String, definition: foundation.StructDef?, items: [foundation.Item], site: String, marker: foundation.Marker, source: String, diagnostics: ^[foundation.Diagnostic]) -> CheckUse? {
     ^slots: [foundation.ExprNode?]{None, None, None}
     ^at_span: marker.span
     loop index in 0..<marker.args.len() {
@@ -131,8 +191,9 @@ rule2: fn(ast_names: names.NameTable, tables: foundation.ASTTables, definition: 
         if site != "" {
             return refuse(malformed(at_span, "`at:` on field `{site}`'s `#Check`: a field's rule is reported at that field"), ^diagnostics)
         }
+        fields_of: definition.copy() ?? return refuse(malformed(at_span, "`at:` on the distinct type `{type_name_text}`: it holds one value and has no fields"), ^diagnostics)
         segments: at_segments(ast_names, tables, target) ?? return refuse(malformed(foundation.ast_expr_span(tables, target), "`at:` names one field of `{type_name_text}`, as `at: .field`"), ^diagnostics)
-        needs_sema: validate_at_path(ast_names, definition, items, segments, foundation.ast_expr_span(tables, target), ^diagnostics) ?? return None
+        needs_sema: validate_at_path(ast_names, fields_of, items, segments, foundation.ast_expr_span(tables, target), ^diagnostics) ?? return None
         at = segments.join(".")
         at_target = Val(target)
         at_needs_sema_check = needs_sema
@@ -144,7 +205,7 @@ rule2: fn(ast_names: names.NameTable, tables: foundation.ASTTables, definition: 
         roots.len() == 1 -> roots[0].copy()
         else -> ""
     }
-    rule: shared3.CheckRule{type_name: type_name_text, site: site.copy(), path: path, message: message_text2(ast_names, tables, message, source), source: shared3.predicate_source(ast_names, tables, tables, condition, source), span: marker.span}
+    rule: shared3.CheckRule{type_name: type_name_text.copy(), site: site.copy(), path: path, message: message_text2(ast_names, tables, message, source), source: shared3.predicate_source(ast_names, tables, tables, condition, source), span: marker.span}
     Val(CheckUse{rule: rule, condition: condition, message: message, at_target: at_target, at_needs_sema_check: at_needs_sema_check})
 }
 
@@ -286,7 +347,7 @@ message_text2: fn(ast_names: names.NameTable, tables: foundation.ASTTables, mess
 // ---------------------------------------------------------------------------
 // The generated impl.
 
-impl2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names.NameTable, tables: ^foundation.ASTTables, definition: foundation.StructDef, uses: [CheckUse]) -> foundation.ImplDef {
+impl2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names.NameTable, tables: ^foundation.ASTTables, definition: CheckedType, uses: [CheckUse]) -> foundation.ImplDef {
     span: definition.name_span
     // A body name resolves only at or after its declaration, and a type
     // rule's loop is spanned at its `#Check`, written before the type's
@@ -374,6 +435,7 @@ rule_loop: fn(type_table: foundation.Interner, type_delta: [foundation.InternerD
     push: views.ast_add_stmt_expr(^tables, pushed)
     failing: ast_not(^tables, each.condition, span)
     checked: ast_if(^tables, failing, [foundation.StmtNode]{push}, span)
+    if each.limit { return checked }
     views.ast_add_stmt_loop(^tables, foundation.LoopHead.For{var: expressions.INTERNAL_LOOP_ITEM, var_span: span, var2: None, kind: foundation.ForKind.In{collection: collection, step: None, failure_mark: None}, auto_vectorization: None}, [foundation.StmtNode]{checked}, span, false, None)
 }
 
@@ -465,9 +527,10 @@ CheckRule: struct {
     span: foundation.Span,
 }
 
-// Every struct with `#Check` rules gains its `impl T.Validate` after the
-// written items. Returns every well-formed rule, in declaration order (the
-// type's rules first, then each field's), for reflection and the schema.
+// Every struct and distinct type with `#Check` rules gains its `impl
+// T.Validate` after the written items. Returns every well-formed rule, in
+// declaration order (the type's rules first, then each field's), for
+// reflection and the schema.
 expand: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], source: String, diagnostics: ^[foundation.Diagnostic]) -> [CheckRule] {
     ^rules: [CheckRule]{}
     ^generated: [foundation.Item]{}
@@ -475,17 +538,38 @@ expand: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDel
         if items[index] == .Struct(definition) {
             if !has_marker(ast_names, definition) { skip }
             uses: read_in_items(ast_names, tables, definition, items, source, ^diagnostics) ?? skip
-            if written_validate(ast_names, definition, items) == .Val(written) {
-                type_name_text: names.ast_name_text(ast_names, definition.name)
-                diagnostics.push(error2("E2431", written, "`{type_name_text}` has `#Check` rules and a written `impl {type_name_text}.Validate`", "`#Check` generates `{type_name_text}`'s `validate`, and a type has one set of checks, so decode, forms and the schema all read the same rules", "move each check into one place: a `#Check(condition, \"message\")` line on `{type_name_text}`, or a `FieldChecks` call in the written `validate`, and delete the other"))
+            if written_validate(ast_names, definition.name, definition.trait_impls, items) == .Val(written) {
+                diagnostics.push(two_checks(names.ast_name_text(ast_names, definition.name), written))
                 skip
             }
             loop each in uses { rules.push(each.rule.copy()) }
-            generated.push(foundation.Item.Impl{value: impl2(type_table, ^type_delta, ^ast_names, ^tables, definition, uses)})
+            owner: CheckedType{name: definition.name, name_span: definition.name_span.copy(), type_params: definition.type_params.copy(), is_pub: definition.is_pub, is_package_pub: definition.is_package_pub}
+            generated.push(foundation.Item.Impl{value: impl2(type_table, ^type_delta, ^ast_names, ^tables, owner, uses)})
+        }
+        if items[index] == .Distinct(definition) {
+            uses: distinct_uses(ast_names, tables, definition, source, ^diagnostics) ?? skip
+            if uses.len() == 0 { skip }
+            type_name_text: names.ast_name_text(ast_names, definition.name)
+            if written_validate(ast_names, definition.name, [foundation.TraitImplBlock]{}, items) == .Val(written) {
+                diagnostics.push(two_checks(type_name_text, written))
+                skip
+            }
+            if written_dsl(ast_names, definition.name, items) == .Val(written) {
+                diagnostics.push(error2("E2432", written, "`{type_name_text}` has `#Check` rules and an `impl {type_name_text}.DSL`", "the `parse` of `DSL` already decides which text is a `{type_name_text}`, and a type has one set of checks", "move the checks into `parse`, or drop the `impl`"))
+                skip
+            }
+            loop each in uses { rules.push(each.rule.copy()) }
+            owner: CheckedType{name: definition.name, name_span: definition.name_span.copy(), type_params: [foundation.TypeParam]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub}
+            generated.push(foundation.Item.Impl{value: impl2(type_table, ^type_delta, ^ast_names, ^tables, owner, uses)})
         }
     }
     loop item in generated.move() { items.push(item) }
     rules
+}
+
+// E2431: `#Check` rules beside a written `validate`.
+two_checks: fn(type_name_text: String, written: foundation.Span) -> foundation.Diagnostic {
+    error2("E2431", written, "`{type_name_text}` has `#Check` rules and a written `impl {type_name_text}.Validate`", "`#Check` generates `{type_name_text}`'s `validate`, and a type has one set of checks, so decode, forms and the schema all read the same rules", "move each check into one place: a `#Check(condition, \"message\")` line on `{type_name_text}`, or a `FieldChecks` call in the written `validate`, and delete the other")
 }
 
 has_marker: fn(ast_names: names.NameTable, definition: foundation.StructDef) -> Bool {

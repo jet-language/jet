@@ -8,8 +8,11 @@ use {
 }
 use {
     items: jet_foundation.items
+    marker_names: jet_foundation.marker_names
+    names_mod: jet_foundation.names
     owned_traits: jet_foundation.owned_traits
     syntax_registry: jet_foundation.syntax_registry
+    views: jet_foundation.views
 }
 
 // `(a.b)` ending the item, each word of the path a value name: a re-export
@@ -95,6 +98,74 @@ DistinctRangeBound: struct {
 
 type_declaration_error: fn(state: ^shared.State, code: String, span: foundation.Span, what: String, why: String, fix: String) {
     shared.add_error_code(^state, code, span, what, why, fix)
+}
+
+TypeLimitBound: struct {
+    value: Float,
+    text: String,
+    expr: foundation.ExprNode,
+    span: foundation.Span,
+}
+
+// One end of a limit: a number, with `-` before it for a decimal's, or a
+// count of characters.
+type_limit_bound: fn(state: ^shared.State, characters: Bool) -> TypeLimitBound {
+    first: shared.current2(^state)
+    minus: !characters && first.kind == lexer.TOKEN_MINUS
+    if minus { shared.bump(^state) }
+    token: shared.current2(^state)
+    whole: token.kind == lexer.TOKEN_INT
+    if !whole && (characters || token.kind != lexer.TOKEN_FLOAT) {
+        found: shared.describe_token(state, token)
+        wanted: if characters { "a whole number of characters" } else { "a number" }
+        example: if characters { "String(1..80)" } else { "Float(0.0..1.0)" }
+        shared.add_error(^state, token.span, "expected {wanted} in this limit, found {found}", "a limit is written with its lowest and highest value as plain numbers", "write it as in `{example}`")
+        if token.kind != lexer.TOKEN_EOF && token.kind != lexer.TOKEN_RPAREN && token.kind != lexer.TOKEN_DOT_DOT { shared.bump(^state) }
+        zero: shared.intern(^state, "0")
+        id: shared.node_id(^state)
+        return TypeLimitBound{value: 0.0, text: "0", expr: views.ast_add_expr_int(^state.ast[0], 0, token.span, None, zero, id), span: token.span.copy()}
+    }
+    shared.bump(^state)
+    if characters {
+        count: shared.integer(state, token) ?? 0
+        id: shared.node_id(^state)
+        return TypeLimitBound{value: Float.from_int(count), text: "{count}", expr: views.ast_add_expr_int(^state.ast[0], count, token.span, None, token.decoded, id), span: token.span.copy()}
+    }
+    size: if whole { Float.from_int(shared.integer(state, token) ?? 0) } else { shared.decimal(state, token) ?? 0.0 }
+    written: shared.text2(state, token)
+    digits: if whole { "{written}.0" } else { written }
+    raw: shared.intern(^state, digits)
+    id: shared.node_id(^state)
+    number: views.ast_add_expr_float(^state.ast[0], size, token.span, false, raw, id)
+    if !minus { return TypeLimitBound{value: size, text: digits.copy(), expr: number, span: token.span.copy()} }
+    span: shared.cover(first.span, token.span)
+    minus_id: shared.node_id(^state)
+    TypeLimitBound{value: -size, text: "-{digits}", expr: views.ast_add_expr_unary(^state.ast[0], foundation.UnOp.Neg, number, span, minus_id), span: span}
+}
+
+// `self.<field> <op> <bound>`, `self.raw() <op> <bound>` for a distinct
+// type, each with `.len()` before the operator for text. `at` is the
+// punctuation before the bound: the calls stand there and on the bound.
+type_limit_side: fn(state: ^shared.State, op: foundation.BinOp, bound: foundation.ExprNode, field: names_mod.Name?, characters: Bool, at: foundation.Span, bound_span: foundation.Span) -> foundation.ExprNode {
+    self_name: shared.intern(^state, "self")
+    raw_name: shared.intern(^state, "raw")
+    len_name: shared.intern(^state, "len")
+    self_id: shared.node_id(^state)
+    value: foundation.ast_add_expr_ident(^state.ast[0], self_name, at, self_id)
+    subject_id: shared.node_id(^state)
+    subject: if field == {
+        .Val(name) -> views.ast_add_expr_field(^state.ast[0], value, name, at, subject_id)
+        .None -> foundation.ast_add_expr_method_call(^state.ast[0], value, raw_name, at, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, subject_id)
+    }
+    len_id: shared.node_id(^state)
+    measured: if characters { foundation.ast_add_expr_method_call(^state.ast[0], subject, len_name, bound_span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, len_id) } else { subject }
+    id: shared.node_id(^state)
+    views.ast_add_expr_binary(^state.ast[0], op, measured, bound, shared.cover(at, bound_span), id)
+}
+
+// `?`, `|` or another type continues the type a limit was just written on.
+type_limit_nested: fn(kind: Int) -[]> Bool {
+    kind == lexer.TOKEN_QUESTION || kind == lexer.TOKEN_QUESTION_QUESTION || kind == lexer.TOKEN_PIPE
 }
 
 ParsedUnitScale: struct {
@@ -350,11 +421,14 @@ parse_distinct: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.
     expect(^state, lexer.TOKEN_COLON, "`:` after a distinct type name")
     // parser_distinct_ahead has seen the `distinct` keyword.
     bump(^state)
+    state.limit_site = true
     parsed: parse_type(^state, 0)
+    state.limit_site = false
     // The type grammar owns the `Int(lo..hi)` spelling of every type
     // position; a named distinct keeps that interval in its declaration, so
     // its base is never already an inline range.
     ^range_value: items.IntegerRange?{None}
+    limit: parse_type_limit(^state, parsed.ty, None)
     base: if parsed.ty == {
         .InlineRange(inner, lo, hi) -> {
             range_value = Val(items.IntegerRange{lo: lo, hi: hi, span: parsed.span.copy()})
@@ -376,12 +450,65 @@ parse_distinct: fn(state: ^State, modifiers: ParsedItemModifiers) -> foundation.
     }
     // The declaration ends at its last significant token; the statement
     // terminator is consumed but never widens the span.
-    end: if range_value == .Val(value) { value.span } else { base.span.copy() }
+    end: if {
+        range_value == .Val(value) -> value.span.copy()
+        limit == .Val(written) -> written.span.copy()
+        else -> base.span.copy()
+    }
     expect(^state, lexer.TOKEN_SEMI, "after a distinct type declaration")
-    markers: modifiers.markers
+    ^markers: modifiers.markers.copy()
+    if limit == .Val(written) { markers.push(written) }
     derives: distinct_marker_derives(^state, markers)
     value: foundation.DistinctDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, type_markers: markers.copy(), derives: derives, auto_derive_default: true, quantity: None, name: name.decoded.copy(), name_span: name.span.copy(), base: base.ty.copy(), base_span: base.span.copy(), range: range_value.move(), span: cover(start, end)}
     foundation.Item.Distinct{value: value}
+}
+
+// The limit written behind the type of a struct field or a distinct type,
+// at its `(`: the values of `Float(0.0..1.0)`, both ends included, or the
+// characters of `String(1..80)`. It is read as the `#Check` it abbreviates,
+//
+//     #Check(self.volume >= 0.0 && self.volume <= 1.0, "must be from 0.0 to 1.0")
+//
+// (`field` is the field's name, None for a distinct type, whose check reads
+// `self.raw()`), so every reader of a type's rules reads limits too. The
+// marker's span starts after the declared name, where no written marker
+// stands (type_limit_marker). None when no limit follows.
+parse_type_limit: fn(state: ^State, ty: foundation.Type, field: names_mod.Name?) -> foundation.Marker? {
+    if ty != foundation.Type.Float && ty != foundation.Type.String { return None }
+    if state.pending_type_gt || current_kind(^state) != lexer.TOKEN_LPAREN { return None }
+    text: ty == foundation.Type.String
+    open: bump(^state)
+    lower: type_limit_bound(^state, text)
+    dots: expect(^state, lexer.TOKEN_DOT_DOT, "between the limit's lowest and highest value")
+    upper: type_limit_bound(^state, text)
+    close: expect(^state, lexer.TOKEN_RPAREN, "to close the limit")
+    if lower.value > upper.value {
+        type_declaration_error(^state, "E0137", cover(lower.span, upper.span), "this limit leaves no value: {lower.text} is after {upper.text}", "a limit runs from its lowest to its highest value", "write `{upper.text}..{lower.text}` (swap the two), or fix the values")
+    }
+    if type_limit_nested(current_kind(^state)) {
+        rest: current2(^state).span.copy()
+        type_declaration_error(^state, "E0137", rest, "a limit can't be part of a larger type here", "a limit belongs to one field's whole value or to a named type", "name the limited type, as `Volume: distinct Float(0.0..1.0)`, and write `Volume?` here")
+        if bump(^state).kind == lexer.TOKEN_PIPE { parse_type(^state, 0) }
+    }
+    message: if text { "must be {lower.text} to {upper.text} characters" } else { "must be from {lower.text} to {upper.text}" }
+    span: cover(open.span, close.span)
+    // Each call in the check has a place of its own in the source.
+    low: type_limit_side(^state, foundation.BinOp.Ge, lower.expr, field, text, open.span, lower.span)
+    high: type_limit_side(^state, foundation.BinOp.Le, upper.expr, field, text, dots.span, upper.span)
+    message_name: intern(^state, message)
+    check_name: intern(^state, marker_names.MARKER_CHECK)
+    both_id: node_id(^state)
+    both: views.ast_add_expr_binary(^state.ast[0], foundation.BinOp.And, low, high, span, both_id)
+    message_id: node_id(^state)
+    told: views.ast_add_expr_str(^state.ast[0], [foundation.StrPart]{foundation.StrPart.Lit{text: message_name}}, span, message_id)
+    args: [foundation.MarkerCallArg]{foundation.MarkerCallArg.Expr{value: both}, foundation.MarkerCallArg.Expr{value: told}}
+    Val(foundation.Marker{name: check_name, negated: false, name_span: open.span.copy(), args: args, arg_labels: [foundation.CallLabel?]{None, None}, span: span, ct: None})
+}
+
+// Whether `marker` is the limit written behind the type of the declaration
+// named at `name_span` (parse_type_limit).
+type_limit_marker: fn(marker: foundation.Marker, name_span: foundation.Span) -[]> Bool {
+    !marker.inside && marker.span.start >= name_span.end
 }
 
 distinct_range_bound: fn(state: ^State, context: String) -> DistinctRangeBound {

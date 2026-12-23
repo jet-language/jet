@@ -951,8 +951,20 @@ priv sema_scope_item_field: fn(type_delta: ^[foundation.InternerDelta], program:
     if item == .Struct(definition) {
         return Val(sema_scope_find_field(^type_delta, program, context, definition.type_params, definition.fields, definition.inline_module, false, member, arity, getter))
     }
-    if item == .Enum(definition) && definition.fields.len() > 0 {
-        return Val(sema_scope_find_field(^type_delta, program, context, definition.type_params, definition.fields, None, true, member, arity, getter))
+    if item == .Enum(definition) {
+        // A computed field of an enum is the getter the parser made for it;
+        // it has no storage, so only the read and write sites that ask
+        // without an arity find it.
+        if arity < 0 {
+            wanted: if getter { member.copy() } else { shared3.computed_field_getter(member) }
+            loop method in definition.methods {
+                if !method.compiler_generated || !shared3.name_is(program, context, method.name, wanted) { skip }
+                return Val(ScopeFieldLookup{shared_field: false, parameter_count: definition.type_params.len(), inline_module: None, name: Val(method.name), computed: true})
+            }
+        }
+        if definition.fields.len() > 0 {
+            return Val(sema_scope_find_field(^type_delta, program, context, definition.type_params, definition.fields, None, true, member, arity, getter))
+        }
     }
     None
 }
@@ -2907,6 +2919,20 @@ program_tables_snapshot: fn(type_delta: ^[foundation.InternerDelta]) -> ProgramT
     tables
 }
 
+// Whether an enum of `graph` declares a computed field: a getter of the parser.
+priv enum_has_computed_field: fn(graph: RegistrationGraph) -> Bool {
+    loop module_index in 0..<graph.modules.len() {
+        loop row in 0..<graph.modules[module_index].nominals.len() {
+            if graph.modules[module_index].nominals[row].source == .SourceAST(item) && item == .Enum(definition) {
+                loop method in definition.methods {
+                    if shared3.computed_field_getter_function(graph.interner.names, method) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
 // The tables over `graph` whose boxed edges and copy facts were already
 // computed from it (sema_checked_program_boxed_edges, sema_copy_facts_table).
 program_tables_with: fn(graph: ^^RegistrationGraph, checked_types: [foundation.TTypeDef], boxed_edges: ^^[U32:[String]], copy_facts: ^^FactsTable) -> ProgramTables {
@@ -2926,6 +2952,7 @@ program_tables_with: fn(graph: ^^RegistrationGraph, checked_types: [foundation.T
             }
         }
     }
+    if !has_computed { has_computed = enum_has_computed_field(graph) }
     program_tables_with_cached(^^graph, checked_types.copy(), ^^names, ^^name_rows, has_computed, ^^boxed_edges, ^^copy_facts)
 }
 

@@ -1482,9 +1482,12 @@ PredicateBinding: struct {
 /// - else is computed when it reads only literals (a value built from
 ///   literals, `Person{name: "Ada"}` for `.name.len() > 0`), as `holds`
 ///   computes it (predicate_fold);
-/// - else is decided when it is a linear comparison of Int literals and local
-///   names: each guard conjunct with one name bounds that name, and the
-///   conjunct's sum is bounded over those bounds;
+/// - else is decided when it compares one name with a decimal, or a decimal
+///   name with a number, and a guard conjunct bounds that name
+///   (`.volume <= 1.0` under `v <= 0.5`);
+/// - else is decided when it is a linear comparison of Int literals, local
+///   names and their lengths: each guard conjunct with one name bounds that
+///   name, and the conjunct's sum is bounded over those bounds;
 /// - else is Unknown.
 /// Unknown is the sound answer whenever the facts can't decide, and a field
 /// the rule reads but `fields` doesn't build is Unknown too.
@@ -1496,12 +1499,18 @@ PredicateBinding: struct {
 /// prove(rule, fields, guards) == .Holds // => true
 /// ```
 prove: fn(rule: PredicateExpr, fields: [PredicateBinding], guards: [PredicateExpr]) -> PredicateVerdict {
-    built: predicate_substituted(rule, fields) ?? return PredicateVerdict.Unknown
+    built: predicate_lengths(predicate_substituted(rule, fields) ?? return PredicateVerdict.Unknown)
     ^facts: [PredicateLinear]{}
     ^known: [String]{}
+    ^bounds: [PredicateRealBound]{}
     loop guard in guards {
-        opened: guard.opened(PREDICATE_LOCAL)
-        loop fact in linear_facts(opened) { facts.push(fact) }
+        opened: predicate_lengths(guard.opened(PREDICATE_LOCAL))
+        loop fact in linear_facts(opened) {
+            if !fact.paths.any(fn(path) { predicate_is_decimal(path) }) { facts.push(fact) }
+        }
+        loop conjunct in predicate_conjuncts(opened, opened.root) {
+            if predicate_real_bound(opened, conjunct) == .Val(bound) { bounds.push(bound) }
+        }
         loop conjunct in predicate_conjuncts(opened, opened.root) { known.push(predicate_render(opened, conjunct)) }
     }
     ^verdict: PredicateVerdict.Holds
@@ -1516,10 +1525,18 @@ prove: fn(rule: PredicateExpr, fields: [PredicateBinding], guards: [PredicateExp
             verdict = PredicateVerdict.Unknown
             skip
         }
+        if predicate_real_bound(built, conjunct) == .Val(wanted) && (wanted.decimal || predicate_is_decimal(wanted.path)) {
+            if predicate_real_decide(bounds, wanted) == {
+                .Fails -> return PredicateVerdict.Fails
+                .Unknown -> verdict = PredicateVerdict.Unknown
+                .Holds -> {}
+            }
+            skip
+        }
         ^terms: {paths: [String]{}, coefficients: [Int]{}, constant: 0, linear: true}
         predicate_linear_terms(built, node.left, 1, ^terms)
         predicate_linear_terms(built, node.right, -1, ^terms)
-        if !terms.linear {
+        if !terms.linear || terms.paths.any(fn(path) { predicate_is_decimal(path) }) {
             verdict = PredicateVerdict.Unknown
             skip
         }
@@ -1531,6 +1548,93 @@ prove: fn(rule: PredicateExpr, fields: [PredicateBinding], guards: [PredicateExp
         }
     }
     verdict
+}
+
+// The mark at the front of a local path that may hold a decimal
+// (`$~volume`). The compiler sets it, since a predicate carries no types:
+// `v > 0` leaves an Int at 1 or more, but a decimal at 0.5.
+priv PREDICATE_DECIMAL: "$~"
+
+priv predicate_is_decimal: fn(path: String) -> Bool { path.starts_with(PREDICATE_DECIMAL) }
+
+// `expr` with the length of each named value read as an Int name of its own
+// (`$guest.len()`), so a bound on it proves a looser one.
+priv predicate_lengths: fn(expr: PredicateExpr) -> PredicateExpr {
+    ^nodes: expr.nodes.copy()
+    loop index in 0..<expr.nodes.len() {
+        node: expr.nodes[index]
+        if node.kind != .Len || expr.nodes[node.left].kind != .Path { skip }
+        nodes[index] = predicate_node(PredicateKind.Path, "{expr.nodes[node.left].text}.len()", 0, -1, -1)
+    }
+    PredicateExpr{nodes: nodes, root: expr.root}
+}
+
+// One comparison of a name with a number, the name on the left. `decimal`
+// when the number is written as one.
+priv PredicateRealBound: struct {
+    path: String,
+    op: String,
+    limit: Float,
+    decimal: Bool,
+}
+
+// The number node `index` writes. None past 2^53, where an Int has no exact
+// Float.
+priv predicate_real: fn(expr: PredicateExpr, index: Int) -> Float? {
+    node: expr.nodes[index]
+    if node.kind == .Float { return Val(node.float) }
+    if node.kind == .Int && node.int >= -9007199254740992 && node.int <= 9007199254740992 { return Val(Float{node.int}) }
+    if node.kind == .Neg {
+        value: predicate_real(expr, node.left) ?? return None
+        return Val(0.0 - value)
+    }
+    None
+}
+
+priv predicate_real_bound: fn(expr: PredicateExpr, index: Int) -> PredicateRealBound? {
+    node: expr.nodes[index]
+    if node.kind != .Compare || node.text == "!=" { return None }
+    left: expr.nodes[node.left]
+    right: expr.nodes[node.right]
+    if left.kind == .Path && predicate_real(expr, node.right) == .Val(limit) {
+        return Val(PredicateRealBound{path: left.text.copy(), op: node.text.copy(), limit: limit, decimal: right.kind != .Int})
+    }
+    if right.kind == .Path && predicate_real(expr, node.left) == .Val(limit) {
+        return Val(PredicateRealBound{path: right.text.copy(), op: predicate_flip(node.text), limit: limit, decimal: left.kind != .Int})
+    }
+    None
+}
+
+// Whether `bounds` decide `wanted`. A bound that holds also says its value is
+// a number, so the opposite comparison of a value outside it holds.
+priv predicate_real_decide: fn(bounds: [PredicateRealBound], wanted: PredicateRealBound) -> PredicateVerdict {
+    if predicate_real_implied(bounds, wanted.path, wanted.op, wanted.limit) { return PredicateVerdict.Holds }
+    broken: if wanted.op == {
+        ">=" -> predicate_real_implied(bounds, wanted.path, "<", wanted.limit)
+        ">" -> predicate_real_implied(bounds, wanted.path, "<=", wanted.limit)
+        "<=" -> predicate_real_implied(bounds, wanted.path, ">", wanted.limit)
+        "<" -> predicate_real_implied(bounds, wanted.path, ">=", wanted.limit)
+        else -> predicate_real_implied(bounds, wanted.path, "<", wanted.limit) || predicate_real_implied(bounds, wanted.path, ">", wanted.limit)
+    }
+    if broken { PredicateVerdict.Fails } else { PredicateVerdict.Unknown }
+}
+
+priv predicate_real_implied: fn(bounds: [PredicateRealBound], path: String, op: String, limit: Float) -> Bool {
+    loop bound in bounds {
+        if bound.path != path { skip }
+        at_least: bound.op == ">=" || bound.op == ">" || bound.op == "=="
+        at_most: bound.op == "<=" || bound.op == "<" || bound.op == "=="
+        implied: if op == {
+            ">=" -> at_least && bound.limit >= limit
+            ">" -> at_least && (bound.limit > limit || (bound.op == ">" && bound.limit == limit))
+            "<=" -> at_most && bound.limit <= limit
+            "<" -> at_most && (bound.limit < limit || (bound.op == "<" && bound.limit == limit))
+            "==" -> bound.op == "==" && bound.limit == limit
+            else -> false
+        }
+        if implied { return true }
+    }
+    false
 }
 
 // A value the fold computes: an Int (`int`), a Text (`text`) or a Bool
@@ -1546,9 +1650,10 @@ priv PredicateConstant: struct {
 priv PREDICATE_FOLD_LIMIT: 1000000000
 
 // Node `index` of `expr` computed from its literals as `holds` computes it:
-// `len()` is UTF-8 bytes, a Text compares only by `==` and `!=`. None when it
-// reads a path, a capture, a Float, `None` or an Opaque leaf, or an operand
-// of `+ - *` is past PREDICATE_FOLD_LIMIT.
+// `len()` counts characters, a Text compares only by `==` and `!=`, and a
+// Float only with a number. None when it reads a path, a capture, `None` or an
+// Opaque leaf, computes with a Float, or an operand of `+ - *` is past
+// PREDICATE_FOLD_LIMIT.
 priv predicate_fold: fn(expr: PredicateExpr, index: Int) -> PredicateConstant? {
     if index < 0 || index >= expr.nodes.len() { return None }
     node: expr.nodes[index]
@@ -1590,6 +1695,17 @@ priv predicate_fold: fn(expr: PredicateExpr, index: Int) -> PredicateConstant? {
             Val(predicate_fold_bool(if node.kind == .And { left.int == 1 && right.int == 1 } else { left.int == 1 || right.int == 1 }))
         }
         .Compare -> {
+            if predicate_real(expr, node.left) == .Val(low) && predicate_real(expr, node.right) == .Val(high) {
+                return Val(predicate_fold_bool(if node.text == {
+                    "==" -> low == high
+                    "!=" -> low != high
+                    "<" -> low < high
+                    "<=" -> low <= high
+                    ">" -> low > high
+                    ">=" -> low >= high
+                    else -> return None
+                }))
+            }
             left: predicate_fold(expr, node.left) ?? return None
             right: predicate_fold(expr, node.right) ?? return None
             if left.kind != right.kind { return None }
@@ -1906,8 +2022,43 @@ priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?,
     named: lift(".name.len() > 0", "", None)
     assert_eq(prove(named, built("name", "guest"), [PredicateExpr]{lift("guest.len() > 0 && guest != \"x\"", "", None)}), PredicateVerdict.Holds)
     assert_eq(prove(named, built("name", "guest"), [PredicateExpr]{lift("other.len() > 0", "", None)}), PredicateVerdict.Unknown)
+    long_enough: lift(".name.len() >= 1 && .name.len() <= 80", "", None)
+    assert_eq(prove(long_enough, built("name", "guest"), [PredicateExpr]{lift("guest.len() > 0 && guest.len() < 20", "", None)}), PredicateVerdict.Holds)
+    assert_eq(prove(long_enough, built("name", "guest"), [PredicateExpr]{lift("guest.len() > 80", "", None)}), PredicateVerdict.Fails)
     assert_eq(prove(adult, [PredicateBinding]{}, [PredicateExpr]{}), PredicateVerdict.Unknown)
     assert_eq(prove(lift(".home.city.len() > 0", "", None), built("home", "place"), [PredicateExpr]{lift("place.city.len() > 0", "", None)}), PredicateVerdict.Unknown)
+}
+
+#Test("the prover decides decimals by their literals and bounds") {
+    volume: lift(".volume >= 0.0 && .volume <= 1.0", "", None)
+    built: fn(field: String, value: String) -> [PredicateBinding] { [PredicateBinding]{PredicateBinding{field: field.copy(), value: lift(value, "", None)}} }
+    decimal: fn(text: String) -> PredicateExpr { lift(text, "", None) }
+    assert_eq(prove(volume, built("volume", "0.5"), [PredicateExpr]{}), PredicateVerdict.Holds)
+    assert_eq(prove(volume, built("volume", "1"), [PredicateExpr]{}), PredicateVerdict.Holds)
+    assert_eq(prove(volume, built("volume", "1.5"), [PredicateExpr]{}), PredicateVerdict.Fails)
+    assert_eq(prove(volume, built("volume", "-0.5"), [PredicateExpr]{}), PredicateVerdict.Fails)
+    assert_eq(prove(volume, built("volume", "v"), [PredicateExpr]{decimal("v >= 0.0 && v <= 1.0")}), PredicateVerdict.Holds)
+    assert_eq(prove(volume, built("volume", "v"), [PredicateExpr]{decimal("0.25 < v && v < 1")}), PredicateVerdict.Holds)
+    assert_eq(prove(volume, built("volume", "v"), [PredicateExpr]{decimal("v >= 0.0")}), PredicateVerdict.Unknown)
+    assert_eq(prove(volume, built("volume", "v"), [PredicateExpr]{decimal("v > 1.0")}), PredicateVerdict.Fails)
+    // The other side of a comparison may be no number at all.
+    assert_eq(prove(volume, built("volume", "v"), [PredicateExpr]{decimal("!(v < 0.0) && !(v > 1.0)")}), PredicateVerdict.Unknown)
+    // A decimal above 0 needn't reach 1.
+    whole: lift(".volume >= 1", "", None)
+    marked: fn(text: String) -> PredicateExpr {
+        ^expr: lift(text, "", None)
+        loop at in 0..<expr.nodes.len() {
+            if expr.nodes[at].kind == .Capture {
+                expr.nodes[at].kind = .Path
+                expr.nodes[at].text = "$~{expr.nodes[at].text}"
+            }
+        }
+        expr
+    }
+    decimal_value: [PredicateBinding]{PredicateBinding{field: "volume", value: marked("v")}}
+    assert_eq(prove(whole, built("volume", "n"), [PredicateExpr]{decimal("n > 0")}), PredicateVerdict.Holds)
+    assert_eq(prove(whole, decimal_value, [PredicateExpr]{marked("v > 0")}), PredicateVerdict.Unknown)
+    assert_eq(prove(whole, decimal_value, [PredicateExpr]{marked("v > 1")}), PredicateVerdict.Holds)
 }
 
 #Test("string escapes for carriage returns and doubled braces round-trip while interpolations stay opaque") {

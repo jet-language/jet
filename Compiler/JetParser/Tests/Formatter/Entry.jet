@@ -650,3 +650,30 @@ run: fn() {
     assert_eq(fmt_core_stable(source), source)
 }
 
+
+// An enum's computed field `name: T -> formula` prints back as it was
+// written, after the cases; its name is the enum's own once.
+#Test("an enum's computed fields keep their formula") {
+    source: "Shape: enum {{\n    Circle(Float),\n    Square(Float),\n\n    area: Float -> if self == {{\n        .Circle(r) -> 3.0 * r * r\n        .Square(s) -> s * s\n    }},\n    priv double: Float -> area * 2.0,\n\n    name: fn(self) -> String {{ \"shape\" }}\n}}\n"
+    formatted: parser.jet_format_source(source, false)
+    assert(formatted.ok)
+    assert_eq(formatted.text, source)
+    moved: parser.jet_format_source("Shape: enum {{ side: Int, area: Int -> side * side, Square }}\n", false)
+    assert_eq(moved.text, "Shape: enum {{\n    side: Int,\n\n    Square,\n\n    area: Int -> side * side,\n}}\n")
+    twice: parser.parse_source("Shape: enum {{\n    Square,\n    area: Int -> 1,\n    area: Int -> 2,\n}}\n".bytes())
+    assert_eq([loop report in twice.diagnostics { report.code }].join(","), "E0105")
+}
+
+#Test("a limit behind a type is read as its check and printed as written") {
+    source: "Volume: distinct Float(-1.0..1.0)\n\nTitle: distinct String(1..80)\n\n#Codable\nSong: struct {{\n    #Rename(\"loudness\") volume: Float(0.0..1.0),\n    title: String(1..80){{\"none\"}},\n}}\n"
+    formatted: parser.jet_format_source(source, false)
+    assert(formatted.ok)
+    assert_eq(formatted.text, source)
+    whole: parser.jet_format_source("Volume: distinct Float(0..1)\n", false)
+    assert_eq(whole.text, "Volume: distinct Float(0.0..1.0)\n")
+    refused: [String]{"Song: struct {{ volume: Float(1.0..0.0) }}\n", "Song: struct {{ volumes: [Float(0.0..1.0)] }}\n", "Song: struct {{ volume: Float(0.0..1.0)? }}\n", "play: fn(volume: Float(0.0..1.0)) {{}}\n"}
+    loop text in refused {
+        parsed: parser.parse_source(text.bytes())
+        assert_eq([loop report in parsed.diagnostics { report.code }].join(","), "E0137")
+    }
+}

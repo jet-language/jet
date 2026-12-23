@@ -352,6 +352,13 @@ priv sema_call_named_ambient: fn(type_delta: ^[foundation.InternerDelta], tables
             member: core_modules.core_prelude_file_member(shared3.name_text2(program, check.context, call.name)) ?? return shared3.SpecialCheck{handled: false, value: None}
             call_ambient_source_alias(^type_delta, tables, call, "core.files", member, expected, program, environment, ^check)
         }
+        // The readable prelude's `ask<T>(prompt)` calls `core.term.__ask`.
+        "ask" -> {
+            if shared3.module_no_prelude(environment, program) {
+                return shared3.SpecialCheck{handled: false, value: None}
+            }
+            call_ambient_source_alias(^type_delta, tables, call, "core.term", "__ask", expected, program, environment, ^check)
+        }
         // The benchmark identity sink `keep(value)` calls `core.prelude.keep`.
         "keep" -> call_ambient_source_alias(^type_delta, tables, call, "core.prelude", "keep", expected, program, environment, ^check)
         // `type_of(p)`: the static type of a name or field path, as a `Type`.
@@ -364,6 +371,11 @@ priv sema_call_named_ambient: fn(type_delta: ^[foundation.InternerDelta], tables
             }
             call_ambient_source_alias(^type_delta, tables, call, "core.prelude", shared3.name_text2(program, check.context, call.name), expected, program, environment, ^check)
         }
+        // The rules of a distinct type, run on the value a conversion made
+        // (sema_call_try_distinct_conversion).
+        "__limit_checked" | "__limit_checked_made" -> call_ambient_source_alias(^type_delta, tables, call, "core.encoding.validate", call_name, expected, program, environment, ^check)
+        // The two calls `xs.para().each(f)` is checked as (Calls/Concurrency.jet).
+        "__para_step" | "__para_put" -> call_ambient_source_alias(^type_delta, tables, call, "core.prelude", call_name, expected, program, environment, ^check)
         // The readable prelude's `swap` and `replace` call `core.mem`.
         "swap" | "replace" -> {
             if shared3.module_no_prelude(environment, program) {
@@ -412,11 +424,11 @@ stmt_emit_mismatch: fn(type_table: foundation.Interner, type_delta: [foundation.
 
 // A readable prelude alias whose Core declaration is source-owned is called as
 // the item import the prelude opens: its checked source declaration is the
-// target.
+// target. A `__` member is Core's own, which only the compiler may name.
 call_ambient_source_alias: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, module_name: String, member: String, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.SpecialCheck {
     module_identity: shared3.call_core_module_identity(environment, program, module_name) ?? return shared3.SpecialCheck{handled: false, value: None}
     type_args_id: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-    target: shared3.call_core_source_target(^type_delta, environment, program, module_identity, member, type_args_id, call.name_span, false, ^check.diagnostics) ?? return shared3.SpecialCheck{handled: false, value: None}
+    target: shared3.call_core_source_target(^type_delta, environment, program, module_identity, member, type_args_id, call.name_span, member.starts_with("__"), ^check.diagnostics) ?? return shared3.SpecialCheck{handled: false, value: None}
     check.scopes.ownership_call_depth += 1
     type_args_id2: [loop each_type in call.type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     value: shared3.call_core_check_source_owned(^type_delta, tables, target, shared3.name_text2(program, check.context, call.name), type_args_id2, call.args, call.name_span, expected, program, environment, ^check)

@@ -570,7 +570,13 @@ The explicit `core.term.print` and `core.term.eprint` operations each take one
 the lines of the files its arguments name, in order, else of standard input
 (`loop line in input { … }`). `core.term.readline(prompt)` reads one line,
 removes its trailing newline, and returns `String IOError!`; use `!!` to
-recover from the error. `panic` is the
+recover from the error. `ask<T>(prompt)` asks for one answer of a type, such as
+`age: ask<Int(0..130)>("How old are you? ")`: it goes through
+`context.interaction`, reads the answer as text or as one plain value by the
+type's `Decode`, and asks again, saying what didn't fit, until it has a `T`.
+After eleven answers that don't fit, or when none can be read, the program
+stops with a panic. `ask` and `input` are ordinary words: a declaration or
+local of that name in a file is used there without a report. `panic` is the
 bug-stop builtin; `assert` and `assert_eq` are registered assertion builtins.
 Other readable aliases are `Instant`, `Date`, `Duration`, `Path`,
 `read_file`, `write_file`, `file_exists`, and `channel`. The comptime-gated
@@ -974,6 +980,11 @@ exactly one receiver; no method name is special, so `.new(…)` and
 call's value is checked against the slot like any call, and with no known
 receiver the call is **E0356**, whose fix writes `Type.name(…)` (see
 [Examples/Types/InferredStaticCall.jet](../../Examples/Types/InferredStaticCall.jet)).
+Where a one-parameter callable is expected, a lower-case member chain is that
+callable: `tasks.filter(.done)` is `tasks.filter(fn(task) { task.done })`, and
+`tasks.filter(!.done)` negates it. `count` on a list or an iterator takes such a
+condition too: `tasks.count(!.done)` is `tasks.count_where(!.done)`, while
+`tasks.count(task)` counts the items equal to `task`.
 Generic receiver arguments may
 also be omitted from `Type.new(…)` when constructor inputs and expected type
 force one answer; otherwise write `Type<Args>.new(…)`.
@@ -1281,6 +1292,27 @@ and `merge` run `validate` on the value they build, so `apply` on such a
 type returns `T ValidationError<T>!` and a `#CLI` argument that breaks a
 rule is refused like any other. A marker from any other module is proved
 like written code.
+
+The two commonest rules have a short form behind the type. A struct field
+writes `volume: Float(0.0..1.0)` for a number between two values, both
+included, and `name: String(1..80)` for a text of 1 to 80 characters. Each
+is the `#Check` it abbreviates (`#Check(.volume >= 0.0 && .volume <= 1.0,
+"must be from 0.0 to 1.0")` on the struct), so all of the above holds for
+it. Anywhere else, in a list, an optional or a parameter, the limited type
+has a name: `Volume: distinct Float(0.0..1.0)`, then `[Volume]` or
+`Volume?`; a limit written there on `Float` or `String` directly is E0137,
+as is one that leaves no value.
+
+`#Check` on a distinct type reads its value as `.raw()`:
+`#Check(.raw() % 2 == 0, "must be even")` above `Even: distinct Int`. A
+conversion into a type with rules or a limit is proved like a construction.
+`Volume.from_float(0.5)`, and `Volume.from_float(v)` under
+`if v >= 0.0 && v <= 1.0`, give a `Volume`; `Volume.from_float(2.0)` is
+E2435; any other value runs the rules, and the conversion gives
+`Volume RangeError!` with the rule's message. A decode reports the message
+at the field. Arithmetic on a `#Numeric` one gives the base type, since a sum
+may leave the limit. A type whose `impl DSL` parses its text takes no `#Check`
+(E2432): `parse` is its check.
 
 Every rule is one `Predicate<T>` value (`core.predicate`): an expression
 written where a `Predicate<T>` is expected, such as `.floor > 1 && .beds >=
@@ -1689,6 +1721,33 @@ Event: enum {
 - **Reflection & derives:** `T.reflect().fields` lists the enum's shared fields
   while `T.reflect().cases` lists its cases. Derived `Equatable`, `Comparable`,
   `Debug`, and `Display` include shared fields automatically.
+
+### Enum computed fields
+
+An enum, with or without shared fields, may declare a computed field as a
+struct does. It stands anywhere in the body and reads like a field on every
+case:
+
+```jet
+Shape: enum {
+    Circle(Float),
+    Square(Float),
+
+    area: Float -> if self == {
+        .Circle(r) -> 3.14 * r * r
+        .Square(side) -> side * side
+    },
+}
+
+run: fn() { print(Shape.Square(2.0).area) }
+```
+
+The formula reads the value as `self` and may name shared fields and other
+computed fields directly. A computed field takes no room, is not supplied when
+a case is constructed, and is not matched by a pattern or listed in
+`T.reflect().fields`; writing it is E0339. Its name must differ from every
+other field of the enum (E0105). `#Memo` and `priv` work as on a struct's
+computed field.
 
 ## Fixed-size lists
 
@@ -3315,6 +3374,18 @@ value-position `#Deadline`'s limit:
 `(#Deadline(20ms) { cache.guard_read().value }) !! -1` gives `-1` when the
 lock stayed taken.
 
+A network call under a held edit lock is an error (E0789): every other task
+that needs the value would wait until the other machine answers. The lock is
+held from the `guard_edit()` or `try_guard_edit()` binding to the end of its
+block, or to the statement that gives the guard away. The call counts however
+deep the network lies below it. Make the call between two short locks:
+
+```jet
+answer: latest_price(address)
+^prices: PRICES.guard_edit()
+prices.value.latest = answer
+```
+
 A guard moves as a read capability: a function may return one and a value may
 store one, and it holds its cell until it is dropped. A lambda that captures a
 guard borrows it in place, so it may be called where it is written, or bound
@@ -4699,6 +4770,21 @@ require `use core.mem` and an audited region. `mem.address_of(x)` produces an
 inert address value and can be named outside the audit gate, but using that
 address as a pointer still requires the gate. `mem.volatile_read(p)` and
 `mem.volatile_write(p, value)` provide explicit typed volatile/MMIO access.
+A number or Bool field reached through a raw pointer reads and writes the same
+way with `.read()` and `.write(value)`, one access of the register each:
+
+```jet
+#Layout(c)
+UART: struct { data: U8, status: U8 }
+
+send: fn(port: *UART, byte: U8) {
+    #Raw("the driver owns this port") {
+        loop port.status.read() == 0 {}
+        port.data.write(byte)
+    }
+}
+```
+
 Under the memory sentry each is a checked raw access, as a read or write
 through `p.*` is: a misaligned `p` is a located R0803 fault, a value past the
 end of its live storage R0801, and one in released storage R0802, the same
@@ -6120,10 +6206,13 @@ spawn time by reference without copying. See
 ### Parallel collection adapters
 
 `xs.para(limit?)` is the explicit parallel adapter. It takes an optional
-worker limit and is followed by `.map(f)`, `.filter(f)`, `.partition(f)`, or
-`.fold(seed, step, merge)`. `xs.lazy().para(limit?)` starts a fused chain of
-`.map`/`.filter` stages that one chunk walk runs, ended by `.to_list()` or
-`.fold(seed, step, merge)`. Map and filter preserve source order.
+worker limit and is followed by `.map(f)`, `.filter(f)`, `.partition(f)`,
+`.fold(seed, step, merge)`, or `.each(fn(^item) { … })`, which changes each item
+of a list in place: `balls.para().each(fn(^ball) { ball.step(0.016) })`. The
+list must be a changeable name, or a field or element of one, and the function
+can't fail. In that function's header the last `^name` is the item.
+`xs.lazy().para(limit?)` starts a fused chain of `.map`/`.filter` stages that
+one chunk walk runs, ended by `.to_list()` or `.fold(seed, step, merge)`. Map and filter preserve source order.
 `.para().partition` returns `{false_: [T], true_: [T]}` with source order
 within each side. `.para()` alone is an adapter, not a value.
 

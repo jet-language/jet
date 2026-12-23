@@ -11,6 +11,7 @@ use {
     core_heads
     core_modules: jet_foundation.core_modules
     diagnostic_mod: jet_foundation.diagnostic
+    expressions: jet_foundation.expressions
     layout: jet_foundation.layout
     marker_args: jet_foundation.marker_args
     names_mod: jet_foundation.names
@@ -21,7 +22,12 @@ use {
     type_id_ops: jet_foundation.type_id_ops
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
+    views: jet_foundation.views
 }
+
+// The front of a conversion's name in a generated call that leaves the
+// type's `#Check` rules to the call around it; no source can write it.
+UNCHECKED_CONVERSION: "__unchecked_"
 
 call_static_registered_method_exists: fn(graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, method: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     call_registered_method_names(graph, nominal, true, program, environment, check).contains(method)
@@ -2446,7 +2452,74 @@ call_distinct_base_method: fn(type_table: foundation.Interner, type_delta: [foun
 // from its base (`UserID.from_int(42)`). A literal is proved against a range
 // type's bounds here (E0135); a runtime value makes the range type's
 // conversion fallible, which a binding then reports (E0136).
+// A type with `#Check` rules is proved to keep them (Refinement.jet
+// conversion_needs_check); a conversion the prover can't decide runs the
+// generated `validate` on the value it made and fails with a RangeError:
+//
+//     __limit_checked(Volume.__unchecked_from_float(v))     // core.encoding.validate
 call_try_distinct_conversion: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owner: types_mod.Symbol, display_name: String, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
+    plain: method.removeprefix(UNCHECKED_CONVERSION)
+    graph: program.registration_graph
+    // A Core or compiler-generated body, a decode, validates what it builds.
+    generated: check.context.compiler_generated && !check.context.generated_by_package
+    if plain != method || generated || args.len() != 1 {
+        return call_distinct_conversion_built(^type_delta, tables, owner, display_name, plain, args, span, expected, program, environment, ^check)
+    }
+    row: type_graph_nominal_row(graph, owner.id) ?? return call_distinct_conversion_built(^type_delta, tables, owner, display_name, plain, args, span, expected, program, environment, ^check)
+    ruled: graph.modules[row.module_index].check_rules.any(fn(rule) { rule.type_name == graph.modules[row.module_index].nominals[row.row].symbol.name })
+    if !ruled {
+        return call_distinct_conversion_built(^type_delta, tables, owner, display_name, plain, args, span, expected, program, environment, ^check)
+    }
+    named_id: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: display_name.copy()})
+    facts: expr_declared_distinct_facts(^type_delta, named_id, true, program, environment, ^check) ?? return call_distinct_conversion_unhandled()
+    numeric_row: call_distinct_numeric_row(graph.interner, type_delta, facts.base, plain)
+    if numeric_row == None && (expr_is_numeric(graph.interner, type_delta, facts.base) || plain != call_distinct_base_method(graph.interner, type_delta, facts.base)) {
+        return call_distinct_conversion_unhandled()
+    }
+    // The failure of the conversion itself, before any rule.
+    // A whole number written out is checked against the range right here.
+    literal: expression_typed_literal_written_integer(graph.interner.names, tables, check.tables_own, args[0].expr) != None
+    ^failure: if facts.range != None && !literal { Val("RangeError") } else { String?{None} }
+    ^exact: true
+    if numeric_row == .Val(numeric) {
+        source: foundation.types_intern_syntax(graph.interner, ^type_delta, numeric.parameters[0])
+        exact = source == facts.base || expr_is_integer(graph.interner, type_delta, source)
+        if foundation.types_view(graph.interner, type_delta, foundation.types_intern_syntax(graph.interner, ^type_delta, numeric.return_type)) == .Result(_, base_failure) {
+            exact = false
+            failure = Val(foundation.type_name(foundation.types_syntax(graph.interner, type_delta, base_failure)))
+        }
+    }
+    diagnostics_before: check.diagnostics.len()
+    if !conversion_needs_check(^type_delta, tables, row, args[0].expr, exact, span, program, environment, ^check) {
+        if check.diagnostics.len() > diagnostics_before { return call_distinct_conversion_failed() }
+        return call_distinct_conversion_built(^type_delta, tables, owner, display_name, plain, args, span, expected, program, environment, ^check)
+    }
+    if failure != None && failure != Val("RangeError") {
+        base_name: foundation.type_name(foundation.types_syntax(graph.interner, type_delta, facts.base))
+        base_method: call_distinct_base_method(graph.interner, type_delta, facts.base)
+        check.diagnostics.push(error2("E0136", span, "`{display_name}.{plain}` can fail in two ways: the number may not be {base_name}, and the {base_name} may break `{display_name}`'s check", "one conversion reports one failure", "convert to `{base_name}` first and handle that failure, then write `{display_name}.{base_method}(value)`"))
+        return call_distinct_conversion_failed()
+    }
+    // Each generated call has a span of its own: call facts are filed by it.
+    at: foundation.Span{start: span.start, end: span.start}
+    parts: display_name.split(".").to_list()
+    ^receiver: foundation.ast_add_expr_ident(^check.tables_own, intern_name(program, ^check.context, parts[0]), at, foundation.AST_NODE_GENERATED)
+    loop part in parts.slice(1, parts.len()) {
+        receiver = views.ast_add_expr_field(^check.tables_own, receiver, intern_name(program, ^check.context, part), at, foundation.AST_NODE_GENERATED)
+    }
+    made: foundation.ast_add_expr_method_call(^check.tables_own, receiver, intern_name(program, ^check.context, "{UNCHECKED_CONVERSION}{plain}"), at, [foundation.Type]{}, [foundation.Type]{}, args.copy(), foundation.AST_NODE_GENERATED)
+    helper: if failure == None { "__limit_checked" } else { "__limit_checked_made" }
+    checked: foundation.Call{name: intern_name(program, ^check.context, helper), name_span: span, type_args: [foundation.Type]{foundation.Type.Named{name: display_name.copy()}}, args: [foundation.CallArg]{
+        foundation.CallArg{convention: foundation.AccessConvention.Read, expr: made, span: at, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false},
+    }}
+    call: foundation.ast_add_expr_call(^check.tables_own, checked, foundation.AST_NODE_GENERATED)
+    // The failure stays on the value: the written call owes the `!`.
+    value: check_expression_carrier(^type_delta, tables, call, foundation.type_none(), program, environment, ^check) ?? return call_distinct_conversion_failed()
+    MethodSpecialCheck{handled: true, value: expression_call_expected(^type_delta, value, expected, program, environment, ^check)}
+}
+
+// The conversion itself, without the type's `#Check` rules.
+call_distinct_conversion_built: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, owner: types_mod.Symbol, display_name: String, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
     named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: display_name.copy()})
     facts: expr_declared_distinct_facts(^type_delta, named_id, true, program, environment, ^check) ?? return call_distinct_conversion_unhandled()
     numeric_row: call_distinct_numeric_row(program.registration_graph.interner, type_delta, facts.base, method)

@@ -6259,6 +6259,29 @@ derive_computed_getters: fn(type_table: foundation.Interner, type_delta: ^[found
             }
             loop getter in getters { definition.methods.push(getter) }
         }
+        // An enum's getters come from the parser; their formulas read the
+        // shared and computed fields they name the same way.
+        if items[index].in_place() == .Enum(definition) {
+            ^rewrite: inline_rewrite_empty()
+            ^computed: false
+            loop method in definition.methods {
+                if !computed_field_getter_function(ast_names, method) { skip }
+                computed = true
+                field_text: names_mod.ast_name_text(ast_names, method.name).removeprefix(computed_field_getter(""))
+                field_name: names_mod.name_intern(^ast_names, field_text)
+                receiver: foundation.ast_add_expr_ident(^tables, names_mod.NAME_SELF, method.name_span, foundation.AST_NODE_GENERATED)
+                inline_value_put(tables, ^rewrite.values, field_text, views.ast_add_expr_field(^tables, receiver, field_name, method.name_span, foundation.AST_NODE_GENERATED))
+            }
+            if !computed { skip }
+            loop field in definition.fields {
+                receiver: foundation.ast_add_expr_ident(^tables, names_mod.NAME_SELF, field.name_span, foundation.AST_NODE_GENERATED)
+                inline_value_put(tables, ^rewrite.values, names_mod.ast_name_text(ast_names, field.name), views.ast_add_expr_field(^tables, receiver, field.name, field.name_span, foundation.AST_NODE_GENERATED))
+            }
+            loop row in 0..<definition.methods.len() {
+                if !computed_field_getter_function(ast_names, definition.methods[row]) { skip }
+                definition.methods[row].body = inline_rewrite_stmts(^ast_names, ^tables, ^rewrite, definition.methods[row].body)
+            }
+        }
     }
 }
 }

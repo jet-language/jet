@@ -48,9 +48,18 @@ expr_replace_bare_subject: fn(type_table: foundation.Interner, type_delta: ^[fou
             owner_type_args_id: [loop each_type in owner_type_args { foundation.types_intern_syntax(type_table, ^type_delta, each_type) }]
             foundation.ast_add_expr_method_call(^check.tables_own, rebuilt_receiver, method, method_span, [loop each_type in owner_type_args_id { foundation.types_syntax(type_table, type_delta, each_type) }], [loop each_type in type_args_id { foundation.types_syntax(type_table, type_delta, each_type) }], args, node)
         }
+        .Unary -> {
+            unary_view: foundation.ast_over_expr_unary(tables, check.tables_own, expr)
+            op: unary_view.op
+            operand: unary_view.operand
+            span: unary_view.span
+            node: unary_view.id
+            rebuilt_operand: expr_replace_bare_subject(type_table, ^type_delta, ast_names, tables, operand, subject, ^check)
+            views.ast_add_expr_unary(^check.tables_own, op, rebuilt_operand, span, node)
+        }
         // copy: the rewritten guard is a new owned Expr. Other kinds stay as written, and `expr` is
         // the caller's AST node (a read parameter), which the caller keeps.
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> expr.copy()
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> expr.copy()
     }
 }
 
@@ -89,6 +98,16 @@ expr_is_inferred_static_call: fn(tables: foundation.ASTTables, own: foundation.A
     false
 }
 
+// What a one-parameter callable's slot reads as subject shorthand: a bare
+// member chain, or one negated (`!.done`).
+expr_is_subject_shorthand: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, expr) == .Unary {
+        unary_view: foundation.ast_over_expr_unary(tables, own, expr)
+        return unary_view.op == foundation.UnOp.Not && expr_is_subject_shorthand(tables, own, unary_view.operand)
+    }
+    expr_is_bare_member_chain(tables, own, expr)
+}
+
 expr_bare_member_chain_text: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
@@ -108,16 +127,24 @@ expr_bare_member_chain_text: fn(ast_names: names.NameTable, tables: foundation.A
             method: method_call_view.method
             "{expr_bare_member_chain_text(ast_names, tables, own, receiver)}.{foundation.ast_over_name_text(ast_names, own, method)}(…)"
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ".member"
+        .Unary -> "!{expr_bare_member_chain_text(ast_names, tables, own, foundation.ast_over_expr_unary(tables, own, expr).operand)}"
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ".member"
     }
+}
+
+// The shorthand text `chain` with its subject named: `!item.done`.
+expr_shorthand_named: fn(chain: String, subject: String) -> String {
+    parts: chain.partition(".")
+    "{parts.head}{subject}.{parts.tail}"
 }
 
 // Where a one-parameter callable is expected, a bare member chain is that
 // callable's subject shorthand, the ordinary lambda
-// `(__jet_subject: T) -> __jet_subject.chain`. None when the expectation is no
-// unary callable or a bindingless loop owns the subject.
+// `(__jet_subject: T) -> __jet_subject.chain`, and a negated one its negation.
+// None when the expectation is no unary callable or a bindingless loop owns the
+// subject.
 expr_subject_shorthand: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, expected: foundation.TypeID, check: ^BodyCheck) -> foundation.Lambda? {
-    if check.context.implicit_loop_subject_depth > 0 || !expr_is_bare_member_chain(tables, check.tables_own, expr) {
+    if check.context.implicit_loop_subject_depth > 0 || !expr_is_subject_shorthand(tables, check.tables_own, expr) {
         return None
     }
     required: foundation.TypeID{id: expected.id}
@@ -127,7 +154,7 @@ expr_subject_shorthand: fn(type_table: foundation.Interner, type_delta: ^[founda
         span: overlay.ast_over_expr_span(tables, check.tables_own, expr)
         chain: expr_bare_member_chain_text(ast_names, tables, check.tables_own, expr)
         if check.context.subject_shorthand_depth > 0 {
-            check.diagnostics.push(lint2("L0512", span, "subject shorthand `{chain}` is nested inside another subject shorthand", "implicit subjects become hard to track when shorthand scopes nest", "rewrite it with a named binding: `fn(item) {{ item{chain} }}`"))
+            check.diagnostics.push(lint2("L0512", span, "subject shorthand `{chain}` is nested inside another subject shorthand", "implicit subjects become hard to track when shorthand scopes nest", "rewrite it with a named binding: `fn(item) {{ {expr_shorthand_named(chain, "item")} }}`"))
         }
         // A nested shorthand's subject is its own parameter: Jet names never
         // shadow, so each nesting depth spells a distinct generated name.
@@ -145,10 +172,13 @@ expr_subject_shorthand: fn(type_table: foundation.Interner, type_delta: ^[founda
 
 // Inside a bindingless loop a bare member chain reads the internal loop item;
 // where a one-parameter callable is expected it is subject shorthand; elsewhere
-// it is no value. Unhandled when `expr` is not a bare member chain.
+// it is no value. Unhandled when `expr` is no bare member chain and, for a
+// callable, no negated one.
 expr_check_bare_member_chain: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
     if !expr_is_bare_member_chain(tables, check.tables_own, expr) {
-        return MethodSpecialCheck{handled: false, value: None}
+        // A negated chain is an ordinary `!` but where a callable is expected.
+        takes_callable: check.context.implicit_loop_subject_depth == 0 && !foundation.type_is_none(expected) && foundation.types_kind(program.registration_graph.interner, type_delta, expected) == .Fn
+        if !takes_callable || !expr_is_subject_shorthand(tables, check.tables_own, expr) { return MethodSpecialCheck{handled: false, value: None} }
     }
     if check.context.implicit_loop_subject_depth > 0 {
         replaced: expr_replace_bare_subject(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, expr, name_text2(program, check.context, expressions.INTERNAL_LOOP_ITEM), ^check)
@@ -167,7 +197,7 @@ expr_check_bare_member_chain: fn(type_delta: ^[foundation.InternerDelta], tables
         return MethodSpecialCheck{handled: true, value: value}
     }
     if foundation.types_view(program.registration_graph.interner, type_delta, required) == .Fn(params, _, _, _, _, _) {
-        check.diagnostics.push(error2("E-SUBJECT-CALL-ARITY", span, "a bare member chain cannot supply a {params.len()}-parameter callable here", "lower-case `.member` shorthand supplies exactly one subject; a callable with {params.len()} parameters needs all parameters named", "write the full lambda, for example `fn(first, second) {{ first{chain} }}`"))
+        check.diagnostics.push(error2("E-SUBJECT-CALL-ARITY", span, "a bare member chain cannot supply a {params.len()}-parameter callable here", "lower-case `.member` shorthand supplies exactly one subject; a callable with {params.len()} parameters needs all parameters named", "write the full lambda, for example `fn(first, second) {{ {expr_shorthand_named(chain, "first")} }}`"))
         return MethodSpecialCheck{handled: true, value: None}
     }
     if expr_is_inferred_static_call(tables, check.tables_own, expr) {

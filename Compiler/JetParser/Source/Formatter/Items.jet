@@ -11,6 +11,7 @@ use {
     marker_names: jet_foundation.marker_names
     names_mod: jet_foundation.names
     overlay: jet_foundation.overlay
+    spellings: jet_foundation.spellings
     syntax_registry: jet_foundation.syntax_registry
     type_constraints: jet_foundation.type_constraints
 }
@@ -885,13 +886,36 @@ jfmt_fmt_written_privacy: fn(f: ^shared.JetFmt, is_pub: Bool, name_start_value: 
     if privacy.len() > 0 { shared.jfmt_write(^f, privacy) }
 }
 
+// The limit read behind a declared type (parse_type_limit): `(0.0..1.0)`,
+// its two bounds from the check it stands for.
+jfmt_fmt_type_limit: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^shared.JetFmt, markers: [foundation.Marker], name_span: foundation.Span) {
+    loop marker in markers {
+        if !shared.type_limit_marker(marker, name_span) { skip }
+        both: if marker.args[0] == .Expr(condition) { foundation.ast_over_expr_binary(tables, own, condition) } else { return }
+        shared.jfmt_write(^f, "(")
+        shared.jfmt_fmt_expr(tables, own, ^f, foundation.ast_over_expr_binary(tables, own, both.left).right, shared.JFMT_PREC_OR_FALLBACK)
+        shared.jfmt_write(^f, "..")
+        shared.jfmt_fmt_expr(tables, own, ^f, foundation.ast_over_expr_binary(tables, own, both.right).right, shared.JFMT_PREC_OR_FALLBACK)
+        shared.jfmt_write(^f, ")")
+    }
+}
+
+// The markers written before the declared name.
+jfmt_written_markers: fn(markers: [foundation.Marker], name_span: foundation.Span) -> [foundation.Marker] {
+    [loop marker in markers {
+        if shared.type_limit_marker(marker, name_span) { skip }
+        marker.copy()
+    }]
+}
+
 jfmt_fmt_distinct: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^shared.JetFmt, d: foundation.DistinctDef) {
-    jfmt_fmt_type_markers(tables, own, ^f, d.type_markers, true)
+    jfmt_fmt_type_markers(tables, own, ^f, jfmt_written_markers(d.type_markers, d.name_span), true)
     jfmt_fmt_written_privacy(^f, d.is_pub, d.name_span.start)
     shared.jfmt_write(^f, shared.jfmt_name(f, d.name))
     shared.jfmt_write(^f, ": distinct ")
     shared.jfmt_fmt_type_at(^f, d.base, Val(d.base_span))
     if d.range == .Val(range) { shared.jfmt_write(^f, "({range.lo}..{range.hi})") }
+    jfmt_fmt_type_limit(tables, own, ^f, d.type_markers, d.name_span)
 }
 
 jfmt_fmt_type_alias: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^shared.JetFmt, a: foundation.TypeAliasDef) {
@@ -2038,7 +2062,13 @@ jfmt_fmt_enum: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^s
     loop index in 0..<e.trait_impls.len() {
         members.push(JetFmtMember{kind: JFMT_MEMBER_TRAIT_IMPL, index: index, start: e.trait_impls[index].trait_span.start})
     }
+    ^computed: [foundation.Field]{}
     loop index in 0..<e.methods.len() {
+        if jfmt_computed_enum_field(tables, own, f, e.methods[index]) == .Val(field) {
+            members.push(JetFmtMember{kind: JFMT_MEMBER_FIELD, index: computed.len(), start: field.name_span.start})
+            computed.push(field)
+            skip
+        }
         members.push(JetFmtMember{kind: JFMT_MEMBER_METHOD, index: index, start: e.methods[index].span.start})
     }
     if e.effect_impl == .Val(declared) {
@@ -2052,10 +2082,20 @@ jfmt_fmt_enum: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^s
             members.push(JetFmtMember{kind: JFMT_MEMBER_MARKER, index: index, start: e.type_markers[index].span.start})
         }
     }
-    body: JetFmtTypeBody{state: e.state.copy(), fields: [foundation.Field]{}, cli_bindings: [foundation.CLICommandBinding]{}, trait_impls: e.trait_impls.copy(), methods: e.methods.copy(), effect_impl: e.effect_impl.copy(), markers: e.type_markers.copy()}
+    body: JetFmtTypeBody{state: e.state.copy(), fields: computed.move(), cli_bindings: [foundation.CLICommandBinding]{}, trait_impls: e.trait_impls.copy(), methods: e.methods.copy(), effect_impl: e.effect_impl.copy(), markers: e.type_markers.copy()}
     jfmt_fmt_type_body_members(tables, own, ^f, jfmt_sort_members(members), body, [foundation.StructFieldLoop]{}, e.variants.len() > 0 || e.fields.len() > 0)
     f.indent -= 1
     shared.jfmt_end_block(^f)
+}
+
+// The computed field `name: T -> formula` an enum's getter `method` was read
+// from (parser `enum_computed_getter`). None for a written method.
+jfmt_computed_enum_field: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: shared.JetFmt, method: foundation.Func) -> foundation.Field? {
+    if !method.compiler_generated || !shared.jfmt_name(f, method.name).starts_with(spellings.COMPUTED_FIELD_GETTER_STEM) || method.body.len() != 1 { return None }
+    ty: method.return_type ?? return None
+    ty_span: method.return_type_span ?? return None
+    formula: foundation.ast_over_stmt_return(tables, own, method.body[0]).value ?? return None
+    Val(foundation.Field{is_pub: method.is_pub, is_package_pub: method.is_package_pub, name: method.name, name_span: method.name_span.copy(), ty: ty.copy(), ty_span: ty_span.copy(), serde_markers: method.markers.copy(), redact: false, computed: Val(formula), default: None, default_ct: None, effect_edit_span: None, effect_edit_replaces_arrow: false})
 }
 
 jfmt_fmt_variant: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^shared.JetFmt, v: foundation.Variant) {
@@ -2496,15 +2536,16 @@ jfmt_import_alias_written: fn(imp: foundation.ImportDecl, path_span: foundation.
 jfmt_fmt_field: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^shared.JetFmt, field: foundation.Field) {
     // Field rules share one inline `#[…]` group. `Redact` stays in that group
     // where it was written; the parser also sets the field's `redact` bit.
-    if field.serde_markers.len() > 0 {
+    markers: jfmt_written_markers(field.serde_markers, field.name_span)
+    if markers.len() > 0 {
         shared.jfmt_write(^f, "#")
-        count: field.serde_markers.len()
-        if count == 1 { shared.jfmt_fmt_marker(tables, own, ^f, field.serde_markers[0]) } else {
+        count: markers.len()
+        if count == 1 { shared.jfmt_fmt_marker(tables, own, ^f, markers[0]) } else {
             shared.jfmt_write(^f, "[")
             source: shared.jfmt_source_marker_group_span(f, field.name_span.start)
             multiline: shared.jfmt_comma_begin(^f, count, source)
             ^position: 0
-            loop marker in field.serde_markers {
+            loop marker in markers {
                 shared.jfmt_comma_before(^f, position, multiline, marker.span.start)
                 shared.jfmt_fmt_marker(tables, own, ^f, marker)
                 shared.jfmt_comma_after(^f, multiline, marker.span.end)
@@ -2516,9 +2557,10 @@ jfmt_fmt_field: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^
         shared.jfmt_write(^f, " ")
     }
     if !field.is_pub { shared.jfmt_write(^f, "priv ") }
-    shared.jfmt_write(^f, shared.jfmt_name(f, field.name))
+    shared.jfmt_write(^f, shared.jfmt_name(f, field.name).removeprefix(spellings.COMPUTED_FIELD_GETTER_STEM))
     shared.jfmt_write(^f, ": ")
     shared.jfmt_fmt_type_at(^f, field.ty, Val(field.ty_span))
+    jfmt_fmt_type_limit(tables, own, ^f, field.serde_markers, field.name_span)
     // `name: T -> expr` — a computed field.
     if field.computed == .Val(expr) {
         shared.jfmt_write(^f, " ")

@@ -166,9 +166,12 @@ parse_union_case: fn(state: ^shared.State, depth: Int) -> shared.ParsedType {
 // `?` follows the type it marks and binds tightly, so
 // `[Int?]`, `[Int]?`, `Box<Int?>`, and `Box<Int>?` all differ. `T??` is E0309.
 parse_type_atom: fn(state: ^shared.State, depth: Int) -> shared.ParsedType {
+    // Only the declared type itself carries a limit, never a type inside it.
+    limit_site: state.limit_site
+    state.limit_site = false
     if union_case_ahead(^state, false) { return parse_union_case(^state, depth + 1) }
     parsed: parse_type_base(^state, depth + 1)
-    base: parse_inline_range(^state, parsed) ?? parsed
+    base: parse_inline_range(^state, parsed, limit_site) ?? parsed
     kind: shared.current_kind(^state)
     if kind != lexer.TOKEN_QUESTION && kind != lexer.TOKEN_QUESTION_QUESTION { return base }
     mark: shared.bump(^state)
@@ -184,12 +187,30 @@ parse_type_atom: fn(state: ^shared.State, depth: Int) -> shared.ParsedType {
     shared.ParsedType{ty: foundation.Type.Option{inner: base.ty.copy()}, span: span.move()}
 }
 
+// `(` then one number, signed or not, then `..`.
+limit_ahead: fn(state: ^shared.State) -> Bool {
+    number: if shared.kind_at(^state, 1) == lexer.TOKEN_MINUS { 2 } else { 1 }
+    kind: shared.kind_at(^state, number)
+    (kind == lexer.TOKEN_INT || kind == lexer.TOKEN_FLOAT) && shared.kind_at(^state, number + 1) == lexer.TOKEN_DOT_DOT
+}
+
 // An inline range `Int(lo..hi)` may follow a type in every type position;
 // its carrier is always `Int`. A consumed `>>` leaves one virtual outer `>`
 // pending, and the `(` after it belongs to the enclosing call. None when no
-// range follows `base`.
-parse_inline_range: fn(state: ^shared.State, base: shared.ParsedType) -> shared.ParsedType? {
+// range follows `base`. A limit on `Float` or `String` stays for the struct
+// field or distinct type that declares it (parse_type_limit); every other
+// position names such a type.
+parse_inline_range: fn(state: ^shared.State, base: shared.ParsedType, limit_site: Bool) -> shared.ParsedType? {
     if state.pending_type_gt || shared.current_kind(^state) != lexer.TOKEN_LPAREN { return None }
+    if base.ty == foundation.Type.Float || base.ty == foundation.Type.String {
+        if !limit_ahead(^state) || limit_site { return None }
+        open: shared.current2(^state)
+        loop shared.current_kind(^state) != lexer.TOKEN_RPAREN && shared.current_kind(^state) != lexer.TOKEN_EOF { shared.bump(^state) }
+        close: shared.expect(^state, lexer.TOKEN_RPAREN, "to close the limit")
+        example: if base.ty == foundation.Type.String { "Title: distinct String(1..80)" } else { "Volume: distinct Float(0.0..1.0)" }
+        shared.add_error_code(^state, "E0137", shared.cover(open.span, close.span), "a limit on `{foundation.type_name(base.ty)}` needs a named type here", "a struct field carries its own limit; anywhere else the value is checked where it is made, which a named type does", "declare the type once, as `{example}`, and write its name here")
+        return Val(shared.ParsedType{ty: base.ty.copy(), span: shared.cover(base.span, close.span)})
+    }
     if shared.kind_at(^state, 1) != lexer.TOKEN_INT && shared.kind_at(^state, 1) != lexer.TOKEN_MINUS {
         return None
     }
