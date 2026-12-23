@@ -43,6 +43,11 @@ flat_mode: fn(names: [String], row: Int) -> Int {
     mode
 }
 
+flat_lists: fn(names: [String]) -> Bool {
+    loop name in names { if name == "flat:lists" { return true } }
+    false
+}
+
 // Whether any entry of the list speaks to this path at all.
 flat_wanted: fn(names: [String]) -> Bool {
     loop name in names { if name.starts_with("flat:") { return true } }
@@ -535,13 +540,18 @@ flat_text: fn(m: Module, f: Function, row: Int) -> String {
 
 flat_texts: fn(w: ^flat.Work, m: Module, f: Function) {
     w.data.clear()
-    w.texts.clear()
     loop row in 0..<6 {
-        text: flat_text(m, f, row)
-        use_at: flat_use(^w, TEXT_USE, row)
-        w.texts.push(flat.symbol(use_at, flat.SYM_DATA))
-        w.texts.push(text.bytes().len())
+        w.data.push(TEXT_USE)
+        w.data.push(row)
     }
+    if w.texts.len() == 0 {
+        loop row in 0..<6 {
+            w.texts.push(flat.symbol(X64_LOCAL_DATA + row, flat.SYM_DATA))
+            w.texts.push(flat_text(m, f, row).bytes().len())
+        }
+    }
+    // only the first, the function's file, isn't the same for all of them
+    w.texts[1] = m.names.texts[Int{f.source_file.id}].bytes().len()
 }
 
 // Function `row` through the second path: its bytes stay in `w`. The reason
@@ -565,12 +575,23 @@ flat_make: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int, points:
     flat.NO_NOTHING
 }
 
-// The old path's result shape from what `w` holds.
-flat_result: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int) -> IRX64FunctionResult {
+// The debug information of what `w` holds, in its sections' own coding.
+flat_finished: fn(made: ^flat.Made, w: flat.Work, m: Module, fast: IRX64FastModule, f: Function) -> emission.X64Finished {
+    flat.finish(^made, w, f.call_sites, CALL_SITE_WORDS)
+    loop slot in 0..<f.slot_name.len() {
+        name: f.slot_name[slot]
+        if name < 0 || !flat.finish_name(^made, m.names.texts[name]) { skip }
+        indirect: fast.type_kind[f.slot_type[slot]] == O0_KIND_AGGREGATE && !flat.stands_in_frame(w, slot)
+        flat.finish_variable(^made, w, slot, f.slot_line[slot], f.slot_type[slot], slot < f.param_count || f.slot_formal[slot], indirect, f.slot_site[slot])
+    }
+    emission.X64Finished{rows: made.rows.copy(), steps: made.steps.copy(), frame: made.frame, lines: made.lines, named: made.named}
+}
+
+// The old path's result shape from what `w` holds. `lists` (`flat:lists`)
+// makes the debug information as the old path does, to compare the two.
+flat_result: fn(w: flat.Work, made: ^flat.Made, m: Module, fast: IRX64FastModule, row: Int, lists: Bool) -> IRX64FunctionResult {
     f: m.functions[row]
-    ^code: [U8]{}
-    code.try_reserve(w.code.len()) !! ()
-    code.extend(w.code[0..<w.code.len()])
+    code: w.code.copy()
     // uses, in the order the relocations first name them
     ^uses: IRX64Uses{}
     ^renamed: [Int]{}
@@ -615,7 +636,7 @@ flat_result: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int) -> IR
     }
     ^variables: [emission.X64DebugVariable]{}
     ^ranges: [emission.X64VariableRange]{}
-    flat_variables(w, m, fast, f, ^variables, ^ranges)
+    if lists { flat_variables(w, m, fast, f, ^variables, ^ranges) }
     named: if {
         f.symbol.id != U32{0} -> f.symbol
         f.key.id != U32{0} -> f.key
@@ -623,7 +644,16 @@ flat_result: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int) -> IR
     }
     IRX64FunctionResult{
         function: emission.X64CompiledFunction{id: emission.X64FunctionID{value: row}, name: name2(m, named), code: code.move(), relocs: relocs.move(), align: link.X64_FUNCTION_ALIGN},
-        debug: emission.X64FunctionDebug{lines: flat_lines(w, f), body: w.marks[2], cfi: flat_frame(w), ranges: ranges.move(), stack: 32 + w.total, dynamic: w.indirect, inlines: flat_inlines(w, f), allocs: [emission.X64AllocSite]{}, calls: [emission.X64CallSite]{}},
+        debug: emission.X64FunctionDebug{
+            lines: if lists { flat_lines(w, f) } else { [emission.X64LineRow]{} },
+            body: w.marks[2],
+            cfi: if lists { flat_frame(w) } else { [U8]{} },
+            ranges: ranges.move(),
+            stack: 32 + w.total,
+            dynamic: w.indirect,
+            inlines: flat_inlines(w, f),
+            finished: if lists { emission.X64Finished{} } else { flat_finished(^made, w, m, fast, f) },
+        },
         variables: variables.move(),
         errors: [String]{},
         log: [String]{},

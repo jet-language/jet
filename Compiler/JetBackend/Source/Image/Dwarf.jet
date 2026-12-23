@@ -142,6 +142,20 @@ eh_frame: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [I
     eh_frame_threads(debug_value, offsets, sizes, symbols, threads_mod.compiler_threads_single())
 }
 
+// Bytes `from..<to` of `src` onto `dst`; most pieces are short.
+append: fn(dst: ^[U8], src: [U8], from: Int, to: Int) {
+    if to - from > 16 { return dst.extend(src[from..<to]) }
+    loop k in from..<to { dst.push(src[k]) }
+}
+
+// The function's call frame instructions.
+frame_rows: fn(eh: ^[U8], row: emission.X64FunctionDebug) {
+    if row.finished.frame > 0 { append(^eh, row.finished.rows, 0, row.finished.frame) } else { eh.extend(row.cfi.copy()) }
+}
+
+// About how many line rows the function has.
+line_weight: fn(row: emission.X64FunctionDebug) -> Int { row.lines.len() + row.finished.steps.len() /% 3 }
+
 EhChunk: struct {
     bytes: [U8],
     relas: [common.X64ObjectRela],
@@ -166,7 +180,7 @@ eh_chunk: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], sizes: [I
         common.elf64_u32(^eh, 0)
         common.elf64_u32(^eh, sizes[index])
         common.uleb(^eh, 0)
-        eh.extend(debug_value[index].cfi.copy())
+        frame_rows(^eh, debug_value[index])
         eh_finish(^eh, f_start)
     }
     EhChunk{bytes: eh.move(), relas: relas.move(), patches: patches.move()}
@@ -220,7 +234,7 @@ eh_frame_threads: fn(debug_value: [emission.X64FunctionDebug], offsets: [Int], s
             common.elf64_u32(^eh, 0)
             common.elf64_u32(^eh, size)
             common.uleb(^eh, 0)
-            eh.extend(debug_value[index].cfi.copy())
+            frame_rows(^eh, debug_value[index])
             eh_finish(^eh, start)
         }
         return SectionRows{bytes: eh.move(), relas: relas.move()}
@@ -929,7 +943,7 @@ info2: fn(sections: ^common.X64DwarfSections, program: emission.X64ObjectModule,
     ^runs: 0
     loop (index, function) in functions {
         source: function_debug(program, function)
-        named: if source < 0 { 0 } else { program.functions[source].variables.len() }
+        named: if source < 0 { 0 } else { program.functions[source].variables.len() + debug_value[index].finished.named }
         weight: 1 + named + debug_value[index].ranges.len() + debug_value[index].inlines.len() + debug_value[index].allocs.len() + debug_value[index].calls.len()
         weights.push(weight)
         total += weight
@@ -1231,6 +1245,9 @@ info_function: fn(info: ^[U8], relas: ^[common.X64ObjectRela], refs: ^[Int], lis
     u8(^info, 0x56)
     // The location lists first, in variable order: a variable of a site
     // with several runs is in each run's DIE, all naming its one list.
+    // Finished variables have theirs coded; `finished` is where each starts.
+    ^finished: [Int]{}
+    ^sites: [Int]{}
     buckets: variable_buckets(debug_value.ranges, facts.variables.len())
     ^places: [Int]{}
     loop (variable, row) in facts.variables {
@@ -1256,8 +1273,19 @@ info_function: fn(info: ^[U8], relas: ^[common.X64ObjectRela], refs: ^[Int], lis
         }
         u8(^lists.bytes, 0)
     }
-    // Per site, the variables it holds (site 0: the subprogram).
     count: facts.inlines.len()
+    ^cursor: debug_value.finished.lines
+    loop _ in 0..<debug_value.finished.named {
+        at: cursor
+        place: finished_place(^lists, debug_value.finished.rows, ^cursor, slot, ^sites)
+        if count == 0 {
+            finished_variable(^info, ^lists, debug_value.finished.rows, at, facts.file, place, type_offsets, widths.lists)
+        } else {
+            finished.push(at)
+            places.push(place)
+        }
+    }
+    // Per site, the variables it holds (site 0: the subprogram).
     ^coded: [Bool]{false}
     loop _ in 0..<count { coded.push(false) }
     loop run in debug_value.inlines {
@@ -1279,7 +1307,14 @@ info_function: fn(info: ^[U8], relas: ^[common.X64ObjectRela], refs: ^[Int], lis
         home: if row.site > 0 && row.site <= count { homes[row.site] } else { 0 }
         held[home].push(variable)
     }
+    loop (variable, site) in sites {
+        if count > 0 { held[if site <= count { homes[site] } else { 0 }].push(variable) }
+    }
     loop variable in held[0] {
+        if finished.len() > 0 {
+            finished_variable(^info, ^lists, debug_value.finished.rows, finished[variable], facts.file, places[variable], type_offsets, widths.lists)
+            skip
+        }
         info_variable(^info, ^lists, facts.variables[variable], facts.file, places[variable], type_offsets, widths.lists)
     }
     // The runs, each inside the open run that contains it.
@@ -1309,6 +1344,10 @@ info_function: fn(info: ^[U8], relas: ^[common.X64ObjectRela], refs: ^[Int], lis
         common.uleb(^info, if site.call_line > 0 { site.call_line } else { 0 })
         file: if site.file >= 0 { site.file } else { facts.file }
         loop variable in held[run.site] {
+            if finished.len() > 0 {
+                finished_variable(^info, ^lists, debug_value.finished.rows, finished[variable], file, places[variable], type_offsets, widths.lists)
+                skip
+            }
             info_variable(^info, ^lists, facts.variables[variable], file, places[variable], type_offsets, widths.lists)
         }
         ends.push(run.end)
@@ -1392,22 +1431,63 @@ inline_origins: fn(info: ^[U8], sites: [emission.X64InlineSite]) -> [Int] {
     origins
 }
 
+variable_abbrev: fn(parameter: Bool, located: Bool) -> Int {
+    if {
+        parameter && located -> ABBREV_PARAMETER
+        parameter -> ABBREV_PARAMETER_UNLOCATED
+        located -> ABBREV_VARIABLE
+        else -> ABBREV_VARIABLE_UNLOCATED
+    }
+}
+
 // A variable's DIE, declared in `file`; `place` is its location list's
 // number in the part's `lists`, -1 for none.
 info_variable: fn(info: ^[U8], lists: ^Lists, row: emission.X64DebugVariable, file: Int, place: Int, type_offsets: [Int], width: Int) {
     located: place >= 0
-    abbrev: if {
-        row.parameter && located -> ABBREV_PARAMETER
-        row.parameter -> ABBREV_PARAMETER_UNLOCATED
-        located -> ABBREV_VARIABLE
-        else -> ABBREV_VARIABLE_UNLOCATED
-    }
-    common.uleb(^info, abbrev)
+    common.uleb(^info, variable_abbrev(row.parameter, located))
     string(^info, row.name)
     common.uleb(^info, file + 1)
     common.uleb(^info, row.line)
     common.elf64_u32(^info, type_offsets[row.ty])
     if located { list_ref(^info, ^lists, place, width) }
+}
+
+// Steps `cursor` over a finished variable and writes its location list: the
+// list's number in `lists`, -1 for none. Its inline site goes to `sites`.
+finished_place: fn(lists: ^Lists, rows: [U8], cursor: ^Int, slot: Int, sites: ^[Int]) -> Int {
+    loop rows[cursor] != U8{0} { cursor += 1 }
+    bits: Int{rows[cursor + 1]}
+    cursor += 2
+    loop _ in 0..<2 { ^_: common.link_debug_uleb(rows, ^cursor) }
+    sites.push(if bits & emission.X64_FINISHED_SITE != 0 { common.link_debug_uleb(rows, ^cursor) } else { 0 })
+    if bits & emission.X64_FINISHED_PLACE == 0 { return -1 }
+    size: Int{rows[cursor]}
+    from: cursor + 1
+    cursor = from + size
+    place: lists.offsets.len()
+    lists.offsets.push(lists.bytes.len())
+    // DW_LLE_base_addressx: the function's start.
+    u8(^lists.bytes, 0x01)
+    common.uleb(^lists.bytes, slot)
+    append(^lists.bytes, rows, from, cursor)
+    u8(^lists.bytes, 0)
+    place
+}
+
+// info_variable of the finished variable at `at` of `rows`.
+finished_variable: fn(info: ^[U8], lists: ^Lists, rows: [U8], at: Int, file: Int, place: Int, type_offsets: [Int], width: Int) {
+    ^cursor: at
+    loop rows[cursor] != U8{0} { cursor += 1 }
+    parameter: Int{rows[cursor + 1]} & emission.X64_FINISHED_PARAMETER != 0
+    common.uleb(^info, variable_abbrev(parameter, place >= 0))
+    append(^info, rows, at, cursor + 1)
+    common.uleb(^info, file + 1)
+    cursor += 2
+    line: cursor
+    ^_: common.link_debug_uleb(rows, ^cursor)
+    append(^info, rows, line, cursor)
+    common.elf64_u32(^info, type_offsets[common.link_debug_uleb(rows, ^cursor)])
+    if place >= 0 { list_ref(^info, ^lists, place, width) }
 }
 
 // A list's index (DW_FORM_loclistx, DW_FORM_rnglistx) in `info`: list
@@ -1434,7 +1514,8 @@ line_range: fn(program: emission.X64ObjectModule, functions: [emission.X64Compil
         if source < 0 { skip }
         facts: program.functions[source]
         rows: debug_value[index].lines
-        if facts.file < 0 || rows.len() == 0 { skip }
+        steps: debug_value[index].finished.steps.len()
+        if facts.file < 0 || (rows.len() == 0 && steps == 0) { skip }
         // DW_LNE_set_address.
         u8(^line, 0)
         common.uleb(^line, 9)
@@ -1443,6 +1524,10 @@ line_range: fn(program: emission.X64ObjectModule, functions: [emission.X64Compil
         if facts.file != 0 {
             u8(^line, 0x04)
             common.uleb(^line, facts.file + 1)
+        }
+        if steps > 0 {
+            append(^line, debug_value[index].finished.steps, 0, steps)
+            skip
         }
         ^current_line: 1
         ^current_at: 0
@@ -1606,7 +1691,7 @@ jet_line_chunk: fn(kept: [Int], debug_value: [emission.X64FunctionDebug], start:
     lens.try_reserve(end - start) !! ()
     loop pos in start..<end {
         from: rows.len()
-        common.x64_jetline_rows(^rows, debug_value[kept[pos]].lines)
+        common.x64_jetline_of(^rows, debug_value[kept[pos]])
         lens.push(rows.len() - from)
     }
     JetLineChunk{rows: rows.move(), lens: lens.move()}
@@ -1672,7 +1757,7 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
         facts: program.functions[source]
         if facts.file >= 0 && facts.line > 0 {
             kept.push(index)
-            w: 1 + debug_value[index].lines.len()
+            w: 1 + line_weight(debug_value[index])
             weights.push(w)
             total_rows += w
         }
@@ -1702,7 +1787,7 @@ jet_line_threads: fn(program: emission.X64ObjectModule, functions: [emission.X64
                 common.elf64_u32(^table, facts.line)
                 common.elf64_u32(^table, rows.len())
                 from: rows.len()
-                common.x64_jetline_rows(^rows, debug_value[index].lines)
+                common.x64_jetline_of(^rows, debug_value[index])
                 common.elf64_u32(^table, rows.len() - from)
             }
         }
@@ -2330,7 +2415,7 @@ x64_dwarf_sections: fn(program: emission.X64ObjectModule, functions: [emission.X
         rnglists: [X64ObjectPiece]{},
     }
     ^rows: 0
-    loop row in debug_value { rows += 1 + row.lines.len() }
+    loop row in debug_value { rows += 1 + line_weight(row) }
     ^frame: SectionRows{bytes: [U8]{}, relas: [X64ObjectRela]{}}
     ^line: SectionRows{bytes: [U8]{}, relas: [X64ObjectRela]{}}
     ^jet_line: SectionRows{bytes: [U8]{}, relas: [X64ObjectRela]{}}

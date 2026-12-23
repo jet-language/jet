@@ -43,12 +43,30 @@ span: fn(w: Work, s: I64) -> {from: I64, to: I64}? {
     if to > from { Val({from: from, to: to}) } else { None }
 }
 
-// The same for the arm laid out aside that reads it last.
+// The same for the code laid out aside that reads it last: an arm, or the
+// second copy of a loop. It holds the value from its own start when it came
+// from before it, else from the row that made it.
 span_aside: fn(w: Work, s: I64) -> {from: I64, to: I64}? {
-    if w.vals[s].first < -1 || w.vals[s].last < 0 || w.far.len() == 0 || w.far[w.vals[s].last] == 0 { return None }
-    ^k: w.vals[s].last
-    loop k > w.vals[s].first && !(w.rows[k].op == O_IF && w.rows[k].b == 1 && skip_arm(w, k) >= w.vals[s].last) { k -= 1 }
-    if k < 0 || w.far[w.vals[s].last] <= w.far[k] { return None }
-    Val({from: w.far[k], to: w.far[w.vals[s].last]})
+    last: w.vals[s].last
+    first: w.vals[s].first
+    if first < -1 || last < 0 || w.far.len() == 0 || w.far[last] == 0 { return None }
+    ^from: if first >= 0 { w.far[first] } else { 0 }
+    ^depth: I64{0}
+    ^k: last
+    loop k > first {
+        op: w.rows[k].op
+        if op == O_END && k < last { depth += 1 }
+        if op >= O_BLOCK && op <= O_IF {
+            if depth > 0 { depth -= 1 } else {
+                if op == O_LOOP && w.far[k] > 0 { from = w.far[k] }
+                if op == O_IF && w.rows[k].b == 1 {
+                    from = w.far[k]
+                    break
+                }
+            }
+        }
+        k -= 1
+    }
+    if from > 0 && w.far[last] > from { Val({from: from, to: w.far[last]}) } else { None }
 }
 }
