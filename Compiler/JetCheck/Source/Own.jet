@@ -322,6 +322,10 @@ waits_for: fn(body: Body, program: Program, from: Int, last: Int, place: Int) ->
         loop end in body.write_end { if Int{end} == at { claimed = true } }
         target: at + 1 == body.own_target
         free: if target { body.own_target_op == 0 && !place_indexed(body, at) } else { !claimed && (body.node_root[at] == U32{0} || plain_value(body, body.node_type[at])) }
+        // A function written in place reads its names when the call runs it.
+        if kind == NODE_FN && place < Int{body.node_a[at]} {
+            loop row in Int{body.node_a[at]}..<at { if body.node_kind[row] == NODE_LOCAL && body.node_root[row] == body.node_root[place] { return true } }
+        }
         if !free && body.node_root[at] == body.node_root[place] && places_meet(body, at, place) { return true }
         at = if free || kind == NODE_LOCAL || kind == NODE_FIELD || kind == NODE_INDEX { row_first(body, program, at) - 1 } else { at - 1 }
     }
@@ -339,6 +343,7 @@ row_first: fn(body: Body, program: Program, row: Int) -> Int {
         ty: body.node_type[at]
         ^slot: -1
         ^count: 0
+        if kind == NODE_FN { return a }
         if kind == NODE_FIELD || kind == NODE_INDEX || kind == NODE_CONVERT || kind == NODE_COPY || kind == NODE_MOVE || kind == NODE_OVERFLOW || binary_kind(kind) || (kind == NODE_VALUE && (ty == TYPE_INT || (ty == TYPE_BOOL && b != 0))) {
             if a >= at { return at }
             at = a
