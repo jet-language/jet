@@ -1,6 +1,7 @@
 // Calls of functions of Core's modules: `files.read(path)`. Their rows come
 // from Core's own declarations (MethodTable.jet, core_rows).
 use {
+    core_modules: jet_foundation.core_modules
     foundation: jet_foundation.common
     names_mod: jet_foundation.names
 }
@@ -9,9 +10,10 @@ shared: module {
 // The modules whose functions are called like the program's own. The others
 // have rules beside their signatures (CoreModuleMethods.jet: mem, math, term,
 // reactive, data, ui, perf, vault, http, plugin), so their calls stay refused.
-CORE_CALLED: [String]{"core.files", "core.sys", "core.time", "core.process", "core.text", "core.text.parse", "core.encoding.hex"}
+CORE_CALLED: [String]{"core.files", "core.sys", "core.time", "core.process", "core.text", "core.text.parse", "core.encoding.hex", "core.crypto"}
 
-// Those of them that the program's files import, each once.
+// Those of them that the program's files import, each once, and the module
+// whose types their records hold.
 core_modules_named: fn(sources: [Source], names: names_mod.NameTable) -> [String] {
     ^found: [String]{}
     loop at in 0..<sources.len() {
@@ -22,6 +24,7 @@ core_modules_named: fn(sources: [Source], names: names_mod.NameTable) -> [String
             }
         }
     }
+    if found.contains("core.files") && !found.contains("core.time") { found.push("core.time") }
     found
 }
 
@@ -52,7 +55,7 @@ core_row_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     if program.methods.row_judge[row] != U8{0} { return refuse(^body, 397) }
     shape: program.methods.row_result[row]
     result: shape_type(^program, shape, [U32]{})
-    if result == TYPE_NONE || !core_owned(program, result) { return refuse(^body, 393) }
+    if result == TYPE_NONE || !core_owned(program, result, row) { return refuse(^body, 393) }
     arity: Int{program.methods.row_max[row]}
     start: reserve_children(^body, arity + 1)
     body.list[start] = U32{node_add(^body, NODE_VALUE, TYPE_UNIT, U32{0}, U32{0}, receiver)}
@@ -96,19 +99,145 @@ core_argument: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     if value < 0 { return -1 }
     loop part in Int{program.methods.shape_start[at]}..<Int{program.methods.shape_start[at + 1]} {
         member: program.methods.shape_part[part]
-        // Only a text: a number's width or a list's form could mean another.
+        // Only a text or a list that has the very type: a number's width
+        // could mean another.
         if member == TYPE_STRING && body.node_type[value] == TYPE_STRING { return value }
+        if member >= SHAPE_FIRST && program.methods.shape_kind[Int{member - SHAPE_FIRST}] == SHAPE_LIST && shape_type(^program, member, [U32]{}) == body.node_type[value] { return value }
     }
     refuse(^body, 391)
 }
 
-// Whether a value of type `ty` that a Core function gives back is the
-// caller's own whatever it was given: no view, and no iterator, can be in it.
-core_owned: fn(program: Program, ty: U32) -> Bool {
+// Whether a value of type `ty` that the Core function of `row` gives back is
+// the caller's own whatever it was given: no view, and no iterator, can be in it.
+core_owned: fn(program: Program, ty: U32, row: Int) -> Bool {
     kind: program.type_kind[Int{ty}]
-    if kind == KIND_RESULT || kind == KIND_OPTION || kind == KIND_LIST { return core_owned(program, program.type_row[Int{ty}]) }
-    type_plain(ty) || ty == TYPE_STRING
+    if kind == KIND_RESULT || kind == KIND_OPTION { return core_owned(program, program.type_row[Int{ty}], row) }
+    if type_plain(ty) || ty == TYPE_STRING { return true }
+    // A text owns what it shares; a list or a record may be an argument's part.
+    !program.methods.row_lent[row] && core_held(program, ty)
 }
+
+core_held: fn(program: Program, ty: U32) -> Bool {
+    kind: program.type_kind[Int{ty}]
+    if kind == KIND_OPTION || kind == KIND_LIST { return core_held(program, program.type_row[Int{ty}]) }
+    type_plain(ty) || ty == TYPE_STRING || program.core_home.get(ty) != None
+}
+
+// Asks the table of what Core lends, by name, for each row of a Core module.
+// No list and no record is a part of a number or a text, whatever the name.
+core_kept: fn(program: ^Program, lends: [U8]) {
+    loop row in program.methods.static_end..<program.methods.row_owner.len() {
+        name: Int{program.methods.row_name[row]} * 2
+        ^bare: program.core_types.get(program.methods.row_owner[row] - OWNER_NAMED) == None
+        loop at in Int{program.methods.row_start[row]}..<Int{program.methods.row_start[row + 1]} { if !shape_bare(program, program.methods.arg_shape[at]) { bare = false } }
+        if bare || (name + 1 < lends.len() && lends[name] == U8{0} && lends[name + 1] == U8{0}) { program.methods.row_lent[row] = false }
+    }
+}
+
+// Whether every argument the walk takes for `shape` is a number, a word or a text.
+shape_bare: fn(program: Program, shape: U32) -> Bool {
+    if shape < SHAPE_FIRST { return true }
+    at: Int{shape - SHAPE_FIRST}
+    kind: program.methods.shape_kind[at]
+    first: Int{program.methods.shape_start[at]}
+    end: Int{program.methods.shape_start[at + 1]}
+    if kind == SHAPE_NAMED { return first == end && program.core_types.get(program.methods.shape_name[at]) == None }
+    if kind != SHAPE_OPTION && kind != SHAPE_UNION { return false }
+    loop part in first..<end { if !shape_bare(program, program.methods.shape_part[part]) { return false } }
+    true
+}
+
+// The records Core's modules declare, as records of the program: read, held,
+// copied and given away like its own, never made or compared here. Only those
+// count whose every part has a type the walk can hold and that owe nothing.
+core_records: fn(program: ^Program, names: ^names_mod.NameTable, modules: [String], parsed: [foundation.ParseResult]) {
+    ^heads: [U32]{}
+    ^types: [U32]{}
+    ^homes: [Int]{}
+    ^items: [Int]{}
+    loop at in 0..<modules.len() {
+        own: parsed[at].names
+        loop (index, item) in parsed[at].program.items {
+            if item == .Struct(def) {
+                leaf: names_mod.name_text(own, def.name)
+                if !core_record(own, def) || !core_modules.core_module_has_type(modules[at], leaf) || core_closes(parsed[at], leaf) { skip }
+                heads.push(owner_named(^names, core_head_text(modules[at], leaf)) - OWNER_NAMED)
+                ty: type_made(^program, KIND_STRUCT, U32{0})
+                types.push(ty)
+                homes.push(at)
+                items.push(index)
+                program.core_types[heads[heads.len() - 1]] = ty
+                program.core_home[ty] = heads[heads.len() - 1]
+            }
+        }
+    }
+    // One that holds a part without a type goes, and so do those that hold it.
+    ^parts: [[U32]]{}
+    ^changed: true
+    loop changed {
+        changed = false
+        parts.clear()
+        loop at in 0..<types.len() {
+            ^held: [U32]{}
+            if program.core_types.get(heads[at]) != None && parsed[homes[at]].program.items[items[at]] == .Struct(def) {
+                where: written_in(modules[homes[at]], parsed[homes[at]])
+                loop field in def.fields {
+                    shape: shape_written(^program.methods, ^names, where, field.ty)
+                    ty: if shape == U32{0} { TYPE_NONE } else { shape_type(^program, shape, [U32]{}) }
+                    if ty == TYPE_NONE || !core_held(program, ty) {
+                        _: program.core_types.remove(heads[at])
+                        _: program.core_home.remove(types[at])
+                        changed = true
+                        break
+                    }
+                    held.push(ty)
+                }
+            }
+            parts.push(held)
+        }
+    }
+    loop at in 0..<types.len() {
+        known: program.core_types.get(heads[at]) != None
+        program.record_type.push(types[at])
+        program.record_core.push(true)
+        if known && parsed[homes[at]].program.items[items[at]] == .Struct(def) {
+            loop (index, field) in def.fields {
+                // A private part has no name here.
+                program.record_name.push(if field_hidden(field) { U32{0} } else { names_mod.name_intern(^names, names_mod.name_text(parsed[homes[at]].names, field.name)).id })
+                program.record_part.push(parts[at][index])
+            }
+            program.denied_equality[types[at]] = true
+            module_name: names_mod.name_intern(^names, modules[homes[at]]).id
+            leaf: names_mod.name_intern(^names, names_mod.name_text(parsed[homes[at]].names, def.name)).id
+            program.members[(Int{MODULE_CORE | module_name} << 32) | Int{leaf}] = types[at] * U32{8} + DECL_OPAQUE
+        }
+        program.record_start.push(U32{program.record_name.len()})
+    }
+}
+
+// Whether a record's declaration asks nothing beyond its fields.
+core_record: fn(names: names_mod.NameTable, def: foundation.StructDef) -> Bool {
+    loop marker in def.type_markers { if !marker.negated || (names_mod.name_text(names, marker.name) != "Equatable" && names_mod.name_text(names, marker.name) != "Comparable") { return false } }
+    def.is_pub && def.fields.len() > 0 && def.type_params.len() == 0 && def.derives.len() == 0 && def.serde_markers.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.layout == None && def.marker == None && def.effect_impl == None && def.tag == None && def.fact == None && def.cap == None && def.field_loops.len() == 0 && core_impls(names, def.trait_impls)
+}
+
+// Equality, order, texts and encodings of a Core record are never asked here.
+core_impls: fn(names: names_mod.NameTable, impls: [foundation.TraitImplBlock]) -> Bool {
+    loop block in impls { if !(["Display", "Debug", "From", "Equatable", "Comparable", "Encode", "Decode", "DSL"]).contains(names_mod.name_text(names, block.trait_name)) { return false } }
+    true
+}
+
+// Whether an `impl` beside the record `leaf` does more than show it.
+core_closes: fn(parsed: foundation.ParseResult, leaf: String) -> Bool {
+    loop item in parsed.program.items {
+        if item == .Impl(def) && names_mod.name_text(parsed.names, def.type_name) == leaf {
+            text: names_mod.name_text(parsed.names, def.trait_name)
+            if text != "" && !(["Display", "Debug", "Encode", "Decode"]).contains(text) { return true }
+        }
+    }
+    false
+}
+
 
 // Whether two arguments are bare names of each other's parameters. Any name
 // that is another parameter's counts, whatever its type.

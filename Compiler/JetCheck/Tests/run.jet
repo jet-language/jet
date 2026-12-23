@@ -64,6 +64,19 @@ sweep: fn(listing: String, repeats: Int, mode: String, kept: String) -> [Verdict
         sources.push(walk.Source{path: parts[0].copy(), package: parts[1].copy(), module_number: number, parsed: parsed, items: items, owners: owners, imports: imports})
     }
     ^program: walk.program_new(^names)
+    // Core's own files, from the pinned toolchain, after the user's names.
+    // Without a tree the methods of its modules stay unresolved.
+    ^core_names: [String]{}
+    ^core_files: [foundation.ParseResult]{}
+    if sys.get("JET_TOOLCHAIN_ROOT") == .Val(root) {
+        core_names = ["core.collections.map", "core.collections.set"]
+        core_names.extend(walk.core_modules_named(sources, names))
+        loop module_name in core_names {
+            path: core_modules.core_module_source_path(module_name) ?? panic("no source of {module_name}")
+            core_files.push(entry.parse_generated_source(files.read_bytes("{root}/{path}")!))
+        }
+        walk.core_records(^program, ^names, core_names, core_files)
+    }
     ^own: [[U32:U32]]{}
     loop at in 0..<sources.len() {
         own.push(walk.declare(^program, names, sources[at]))
@@ -92,18 +105,7 @@ sweep: fn(listing: String, repeats: Int, mode: String, kept: String) -> [Verdict
         walk.copy_words(^program, entry.parse_generated_source(files.read_bytes("{root}/Core/Collections/Collections.jet")!))
     }
     walk.finish_payloads(^program, ^columns, names, linked, sources)
-    // Read the pinned toolchain's declarations after interning user names.
-    // Standalone runs without a tree leave the source methods unresolved.
-    if sys.get("JET_TOOLCHAIN_ROOT") == .Val(root) {
-        map_module: entry.parse_generated_source(files.read_bytes("{root}/Core/Collections/Map.jet")!)
-        set_module: entry.parse_generated_source(files.read_bytes("{root}/Core/Collections/Set.jet")!)
-        walk.core_rows(^program.methods, ^names, "core.collections.map", map_module)
-        walk.core_rows(^program.methods, ^names, "core.collections.set", set_module)
-        loop module_name in walk.core_modules_named(sources, names) {
-            path: core_modules.core_module_source_path(module_name) ?? skip
-            walk.core_rows(^program.methods, ^names, module_name, entry.parse_generated_source(files.read_bytes("{root}/{path}")!))
-        }
-    }
+    loop at in 0..<core_names.len() { walk.core_rows(^program.methods, ^names, core_names[at], core_files[at]) }
     loop at in 0..<sources.len() { linked[at].spots = walk.marker_spots(program, names, linked[at], sources[at]) }
     lending(^program, ^names, linked, sources, mode == "lent", kept)
     program.field_type = columns.field_type.move()

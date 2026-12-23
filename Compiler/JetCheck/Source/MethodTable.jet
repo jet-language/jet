@@ -71,6 +71,9 @@ MethodTable: struct {
     // The result is a part of the receiver's text (JetSema StringViews.jet,
     // string_view_slice_method): 1, or 2 for `slice`, whose name is an owner.
     row_lends: [U8],
+    // Whether a Core function's result may be a place of an argument's: true
+    // until the table of what Core lends says no (core_kept).
+    row_lent: [Bool],
     // Effect numbers are zero-based. An open row may still have known effects.
     effect_start: [U32],
     effect_index: [U32],
@@ -102,7 +105,7 @@ MethodTable: struct {
 
 // The rows every program has.
 method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
-    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1, concat_row: -1, index_row: -1, order_row: -1, test_rows: [Int]{}, static_first: 0, static_end: 0}
+    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, row_lent: [Bool]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1, concat_row: -1, index_row: -1, order_row: -1, test_rows: [Int]{}, static_first: 0, static_end: 0}
     loop row in collections.COLLECTION_OPERATIONS { collection_row(^table, ^names, row) }
     loop row in builtin_methods.BUILTIN_METHOD_ROWS { value_row(^table, ^names, row) }
     table.static_first = table.row_owner.len()
@@ -214,6 +217,7 @@ row_end: fn(table: ^MethodTable, owner: U32, name: U32, least: Int, access: U8, 
     }
     table.row_judge.push(if defer_call { U8{1} } else { U8{0} })
     table.row_lends.push(U8{0})
+    table.row_lent.push(true)
     table.row_next.push(U32{0})
     number: U32{table.row_owner.len()}
     key: (Int{owner} << 32) | Int{name}
@@ -249,6 +253,7 @@ shape_type: fn(program: ^Program, shape: U32, args: [U32]) -> U32 {
     start: Int{program.methods.shape_start[at]}
     end: Int{program.methods.shape_start[at + 1]}
     if kind == SHAPE_NAMED {
+        if end == start && program.core_types.get(head) == .Val(known) { return known }
         // These are the Core heads and key constraints that type_written
         // understands. A raw head is never itself a program type number.
         if head == program.heads.range && end == start { return TYPE_RANGE }
@@ -626,10 +631,13 @@ shape_name: fn(table: ^MethodTable, names: ^names_mod.NameTable, at: Written, te
     shape_named(^table, ^names, head, parts)
 }
 
-// The public functions and methods one Core file declares. A function belongs
-// to its module, a method to its type.
-core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
-    tables: parsed.program.tables
+// The name under which the program's types and rows know a Core type.
+core_head_text: fn(module_name: String, leaf: String) -> String {
+    if foundation.core_export_is_bare_declaration(module_name, leaf) { leaf.copy() } else { "{names_mod.MODULE_CORE_PREFIX}{module_name}.{leaf}" }
+}
+
+// What the names in a Core file's types mean.
+written_in: fn(module_name: String, parsed: foundation.ParseResult) -> Written {
     ^at: Written{module_name: module_name.copy(), params: [String]{}, own: [String]{}, own_type: U32{0}, aliases: [String:String]{}}
     loop row in parsed.program.imports {
         if row.kind == .Module(name, _) { at.aliases[names_mod.name_text(parsed.names, row.alias)] = names_mod.name_text(parsed.names, name) }
@@ -644,6 +652,14 @@ core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: Str
             .Func(_) | .Const(_) | .UnitFamily(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
+    at
+}
+
+// The public functions and methods one Core file declares. A function belongs
+// to its module, a method to its type.
+core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
+    tables: parsed.program.tables
+    ^at: written_in(module_name, parsed)
     loop item in parsed.program.items {
         if item == {
             .Func(func) -> core_row(^table, ^names, parsed.names, tables, at, func, OWNER_LIST, false)
@@ -651,8 +667,7 @@ core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: Str
                 if !def.is_pub { skip }
                 leaf: names_mod.name_text(parsed.names, def.name)
                 if !core_modules.core_module_has_type(module_name, leaf) { skip }
-                head: if foundation.core_export_is_bare_declaration(module_name, leaf) { leaf.copy() } else { "{names_mod.MODULE_CORE_PREFIX}{module_name}.{leaf}" }
-                owner: owner_named(^names, head)
+                owner: owner_named(^names, core_head_text(module_name, leaf))
                 bound: core_params(^at, parsed.names, def.type_params, 0)
                 loop func in def.methods { core_row(^table, ^names, parsed.names, tables, at, func, owner, bound) }
                 at.params = [String]{}

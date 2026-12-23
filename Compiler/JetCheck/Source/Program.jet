@@ -109,6 +109,11 @@ Program: struct {
     record_name: [U32],
     record_part: [U32],
     record_type: [U32],
+    // One of Core's own records (CoreCalls.jet, core_records), which is no
+    // other's equal. Its head's name to its type, and back.
+    record_core: [Bool],
+    core_types: [U32:U32],
+    core_home: [U32:U32],
     records_live: Bool,
     type_row: [U32],
     // A type's list and option, 0 until made.
@@ -197,6 +202,8 @@ File: struct {
     decl: [U32:U32],
     // The number of the module a name imports, 0 for none.
     alias: [U32:U32],
+    // Names in `decl` that `use module.[Name]` brought: another file's.
+    brought: [U32:Bool],
     // Its package's shared blocks, read where the file itself says nothing.
     blocks: [U32],
     // Only for type lookups. A file import is not an unqualified value.
@@ -205,7 +212,7 @@ File: struct {
     spots: [U32],
 }
 
-file_new: fn(source: ^^[U8]) -> File { File{source: source, decl: [U32:U32]{}, alias: [U32:U32]{}, blocks: [U32]{}, file_types: [U32:U32]{}, spots: [U32]{}} }
+file_new: fn(source: ^^[U8]) -> File { File{source: source, decl: [U32:U32]{}, alias: [U32:U32]{}, brought: [U32:Bool]{}, blocks: [U32]{}, file_types: [U32:U32]{}, spots: [U32]{}} }
 
 // What `name` declares in the file before any local, 0 for nothing known.
 file_decl: fn(program: Program, file: File, name: U32) -> U32 {
@@ -295,13 +302,14 @@ type_record: fn(program: ^Program, names: [U32], parts: [U32]) -> U32 {
     // ponytail: a walk over all of them; src0/ has a few hundred. A map by the first field when that shows.
     loop known in 0..<program.record_type.len() {
         first: Int{program.record_start[known]}
-        if Int{program.record_start[known + 1]} - first != names.len() { skip }
+        if program.record_core[known] || Int{program.record_start[known + 1]} - first != names.len() { skip }
         ^same: true
         loop at in 0..<names.len() { if program.record_name[first + at] != names[at] || program.record_part[first + at] != parts[at] { same = false } }
         if same { return program.record_type[known] }
     }
     made: type_made(^program, KIND_STRUCT, U32{0})
     program.record_type.push(made)
+    program.record_core.push(false)
     loop at in 0..<names.len() {
         program.record_name.push(names[at])
         program.record_part.push(parts[at])
