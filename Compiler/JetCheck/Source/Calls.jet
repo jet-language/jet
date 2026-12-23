@@ -206,6 +206,34 @@ call_overflow: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
 
 argument_plain: fn(argument: foundation.CallArg) -> Bool { !argument.spread && argument.label == None && argument.mark == None && argument.convention == foundation.AccessConvention.Read }
 
+// Whether `count` statements of `list` from `first`, or the value at `node`
+// after them, end in a written `Ok(…)` or `Err(…)`; of an `if`, one arm does.
+ends_settled: fn(names: names_mod.NameTable, tables: foundation.ASTTables, list: [foundation.StmtNode], first: Int, count: Int, node: U32) -> Bool {
+    ^at: node
+    if at == foundation.AST_NO_RANGE || at == U32{0} {
+        if count == 0 { return false }
+        last: Int{list[first + count - 1].id - tables.stmt_base}
+        if tables.stmt_tag[last] == .Switch {
+            base: Int{tables.stmt_a[last]}
+            loop nth in Int{tables.extra[base + 1]}..<Int{tables.extra[base + 1] + tables.extra[base + 2]} {
+                arm: tables.list_switch_arm[nth].body
+                if ends_settled(names, tables, arm, 0, arm.len(), U32{0}) { return true }
+            }
+            return false
+        }
+        if tables.stmt_tag[last] != .Expr { return false }
+        at = tables.stmt_a[last]
+    }
+    row: Int{at - tables.expr_base}
+    if tables.expr_tag[row] == .Call {
+        text: names_mod.name_text(names, tables.calls[Int{tables.expr_a[row]}].name)
+        return text == "Ok" || text == "Err"
+    }
+    if tables.expr_tag[row] != .If { return false }
+    base: Int{tables.expr_a[row]}
+    ends_settled(names, tables, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, tables.extra[base + 3]) || ends_settled(names, tables, tables.list_stmt, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]}, tables.extra[base + 6])
+}
+
 // `panic(text)`, also after `??` and `!!`.
 call_panic: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, text: U32, node: U32) -> Int {
     value: expr(^body, ^program, file, names, tables, text, TYPE_NONE)
