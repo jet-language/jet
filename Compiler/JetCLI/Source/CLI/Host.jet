@@ -139,8 +139,9 @@ compile_check: fn(file: String, source: String, color: Bool, quiet: Bool, thread
     }
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     // With `finish` the process ends below with `compiled` still held, so the
-    // check's compile state need not drop first (jet_cli_compile_prepared).
-    compiled: shared5.compile_entry(file, color, threads, shared4.CompileMode.Check, None, trace_sink, settings, profile, target_machine, hold_check_state: finish)!
+    // check's compile state need not drop first (jet_cli_compile_prepared);
+    // without it, the state drops on tasks of its own beside the report.
+    compiled: shared5.compile_entry(file, color, threads, shared4.CompileMode.Check, None, trace_sink, settings, profile, target_machine, hold_check_state: finish, release_state_aside: !finish)!
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal.move() }
         .Compiled(result, snapshot) -> {
@@ -266,7 +267,7 @@ check_workspace: fn(files: [String], sources: [String], color: Bool, quiet: Bool
         pending = [Int]{}
         if members.len() == 0 { break }
         prepared: shared5.prepare_request(merged, color, threads, shared4.CompileMode.Check)
-        compiled: shared5.compile_prepared(prepared, trace_sink, settings, profile, hold_check_state: true)!
+        compiled: shared5.compile_prepared(prepared, trace_sink, settings, profile, hold_check_state: finish, release_state_aside: !finish)!
         if compiled.move() == {
             // The request every member shares was refused: it is said once.
             .Refused(refusal) -> { outputs[members[0]] = Val(refusal.move()) }
@@ -2297,7 +2298,8 @@ run_build: fn(file: String, source: String, color: Bool, options: build_options.
         shared5.status_line("jet run: effects used: {listed}")
         loop designation in designations { shared5.status_line(designation.verbose) }
     }
-    built: shared5.build_binary(file, shared5.stem2(file), "run", color, options, result, inputs, snapshot, invocation, source_digests.build_digests(snapshot, options))
+    ^written_sha256: ""
+    built: shared5.build_binary(file, shared5.stem2(file), "run", color, options, result, inputs, snapshot, invocation, source_digests.build_digests(snapshot, options), ^written_sha256)
     if built == .Failed(_) { return built }
     if !remote {
         if run_receipt_and_notice(file, source, authority, invocation, color, json, designations, result, snapshot) == .Val(output) {
@@ -5610,6 +5612,31 @@ native_with_command: fn(executable: ^^backend.X64Executable, record: [U8]) -> ba
     exe
 }
 
+// What native_write_hashed wrote: the failure that stopped it, and the
+// SHA-256 of the file's bytes ("" where the file isn't `executable.tail`).
+NativeWritten: struct {
+    failure: NativeFailure?,
+    sha256: String,
+}
+
+// native_write, with the file's SHA-256 taken on a thread of its own beside
+// the write when the file is `executable.tail` whole (`image_end` 0).
+native_write_hashed: fn(path: String, executable: backend.X64Executable) -[FS, Env]> NativeWritten {
+    ^written: NativeWritten{failure: None, sha256: ""}
+    if executable.image_end != 0 {
+        written.failure = native_write(path, executable)
+        return written
+    }
+    native_writing: #Task(.Group) {
+        hashing: #Task native_tail_sha256(executable)
+        written.failure = native_write(path, executable)
+        written.sha256 = threads_mod.compiler_threads_joined(hashing)
+    }
+    written
+}
+
+native_tail_sha256: fn(executable: backend.X64Executable) -> String { plugin_crypto.sha256(executable.tail).hex() }
+
 // Write the linked executable `executable` as the file `path`, and a split
 // link's side debug file as `path`.debug. The image is written to a new file
 // beside `path` and renamed over it: a program still running from the old
@@ -6159,8 +6186,9 @@ Built: enum {
 // step writes the image it links itself (jet_cli_link_step), and the
 // `post_link` steps then turn it into the executable written
 // (jet_cli_post_link_steps), with the effects `invocation` grants. The
-// image records the sources `recorded` (jet_cli_build_digests).
-build_binary: fn(file: String, name: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource]) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
+// image records the sources `recorded` (jet_cli_build_digests). An image
+// written as linked leaves its SHA-256 in `written_sha256`, for the receipt.
+build_binary: fn(file: String, name: String, command: String, color: Bool, options: build_options.BuildOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, invocation: InvocationAuthority?, recorded: [emission.X64DebugSource], written_sha256: ^String) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
     if result.internal_problem == .Val(problem) {
         return Built.Failed{output: ice2(problem)}
     }
@@ -6189,9 +6217,10 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
     built: build_native(file, command, options, result, ^^checked, snapshot, binary, invocation, color, recorded)
     if built == .Image(executable, path) && !link_hooked(options) {
         if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
-        written: native_write(path, executable)
+        written: native_write_hashed(path, executable)
+        written_sha256 = written.sha256.copy()
         if result.trace_sink == .Val(sink) { sink.end("native.write", executable.tail.len()) }
-        if written == .Val(failure) {
+        if written.failure == .Val(failure) {
             return Built.Failed{output: native_report(file, command, failure, color)}
         }
         if symbols_file(snapshot.roots[0].canonical_path, executable, path) == .Val(failure) {
@@ -6328,7 +6357,8 @@ build_result: fn(file: String, name: String, source: String, color: Bool, option
                 log = "[build] runtime   -> packaged {runtime_key2(runtime_dir2()) ?? "missing"}\n"
             }
             recorded: source_digests.build_digests(snapshot, options)
-            if build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded) == {
+            ^written_sha256: ""
+            if build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256) == {
                 .Failed(failure) -> return failure
                 .Image(executable, path) -> {
                     if use_json {
@@ -6348,7 +6378,7 @@ build_result: fn(file: String, name: String, source: String, color: Bool, option
                     // Only the direct, unpatched write publishes tail verbatim.
                     // A linker or a hook may have replaced the file.
                     if executable.image_end == 0 && !link_hooked(options) && build_options.options_value(options, "post_link") == "" && hooks.len() == 0 {
-                        build_receipt_bytes(file, path, options, snapshot, executable.tail, recorded)
+                        build_receipt_bytes(file, path, options, snapshot, executable.tail, recorded, written_sha256)
                     } else {
                         build_receipt_record(file, path, options, snapshot, recorded)
                     }

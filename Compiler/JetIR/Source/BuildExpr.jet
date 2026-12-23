@@ -1293,14 +1293,130 @@ task_group: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, grou
     shared3.scope_open(^b)
     shared3.bind_local(^m, p, ^b, group, handle, span)
     binding: shared3.lookup_local(b, group) ?? return shared3.fail(^b, span, "task group {group.name} without its binding")
+    outer_lends: replace(^b.lends, ir_group_lends(^m, p, b, binding.slot, span))
     b.groups.push(binding.slot)
     shared3.stmts2(^m, p, ^b, body)
     if shared3.failed2(b) {
         return
     }
     _: b.groups.pop()
+    b.lends = outer_lends
     _: shared3.runtime3(^m, ^b, "jet_rt_native_task_group_close", [Int]{binding.slot}, -1)
     shared3.scope_close(^m, ^b)
+}
+
+// The slots of the variables a child of the task group at `span` may read
+// where they lie instead of taking a copy (ir_lambda_box). Such a variable is
+// bound outside the group, which joins every child before it closes, and owns
+// a value with a drop on every path. Nothing in the group writes it, moves it
+// or takes it apart, so a child reads the bytes its copy would have held.
+// A changeable variable is left out when the group names it outside a child.
+priv ir_group_lends: fn(m: ^shared3.Module, p: shared3.Program, b: shared3.Builder, handle: Int, span: foundation.Span) -> [Int] {
+    ^lends: [Int]{}
+    if b.row == None { return lends }
+    ^kept: [String]{}
+    if !ir_group_changes(p, b, shared3.builder_body(p, b.row)[0].tree, span, ^kept) { return lends }
+    ^at: b.bindings.len() - 1
+    loop at >= 0 {
+        binding: b.bindings[at].copy()
+        at -= 1
+        if binding.name == "" || binding.slot == handle || kept.contains(binding.name) { skip }
+        // An outer variable of the same name is not the one the group names.
+        kept.push(binding.name.copy())
+        if !binding.owned || binding.write || binding.moved || binding.indirect >= 0 || binding.live >= 0 || binding.cleanup >= 0 || shared3.lent2(b, binding.slot) { skip }
+        row: b.f.slot_type[binding.slot]
+        if !shared3.has_drop2(m, b, binding.slot) || m.types[row].clone.id == U32{0} || shared3.row_lacks_clone(^m, p, row) { skip }
+        lends.push(binding.slot)
+    }
+    lends
+}
+
+// The names of the variables that code of `tree` inside `span` changes, moves
+// or takes apart, into `names`. False when a payload moves out of a matched
+// subject there, since that subject is not named at the move.
+priv ir_group_changes: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, span: foundation.Span, names: ^[String]) -> Bool {
+    ^children: [foundation.Span]{}
+    loop (row, node) in tree.nodes {
+        if !ir_span_meets(node.span, span) { skip }
+        if body_mod.kind_at(tree, row) == .CoreClosureCall(.Spawn(_, _, _, executable)) { children.push(executable.source_span) }
+    }
+    loop (row, node) in tree.nodes {
+        if !ir_span_meets(node.span, span) { skip }
+        if body_mod.kind_at(tree, row) == {
+            .Local(local) -> {
+                if local.payload_take { return false }
+                if local.mutable || local.deref {
+                    ^in_child: false
+                    loop child in children {
+                        if child.start <= node.span.start && node.span.end <= child.end && node.span.start < node.span.end { in_child = true }
+                    }
+                    if !in_child { names.push(local.name.copy()) }
+                }
+            }
+            .Move(value) | .Drop(value) | .Close(value) | .RawOf(value) -> { ir_group_change(p, b, value, ^names) }
+            .Borrow(value, access) -> {
+                if access == .Write { ir_group_change(p, b, value, ^names) }
+            }
+            .RawAddressOf(place) -> { ir_group_change_place(p, b, place, ^names) }
+            .Lambda(lambda) -> { ir_group_change_captures(lambda, ^names) }
+            .CoreClosureCall(kind) -> {
+                if kind == {
+                    .Spawn(_, _, _, lambda) | .UIClickSlot(lambda) | .UIDropSlot(lambda) | .ReactiveDerived(lambda) | .ReactiveEffect(lambda) | .UIReactiveRender(lambda) -> { ir_group_change_captures(lambda, ^names) }
+                }
+            }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> {}
+        }
+    }
+    loop row in 0..<tree.stmts.len() {
+        if !ir_span_meets(shared3.body_stmt_span(p, b, row), span) { skip }
+        if body_mod.stmt_at(tree, row) == {
+            .Assign(place, _, _, _, _) -> { ir_group_change_place(p, b, place, ^names) }
+            .TupleDestructure(_, value, _, _, _) | .StructDestructure(_, value, _, _, _) | .ListDestructure(_, value, _, _, _, _) | .BreakValue(_, value, _) | .DeferClose(value, _, _) -> { ir_group_change(p, b, value, ^names) }
+            .Return(value, _) -> {
+                if value == .Val(returned) { ir_group_change(p, b, returned, ^names) }
+            }
+            .Transact(snapshots, _, _, _) -> {
+                loop snapshot in snapshots { names.push(snapshot.local.name.copy()) }
+            }
+            .Reactive(lambda, _) -> { ir_group_change_captures(lambda, ^names) }
+            .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .ExprStmt(_, _) | .TaskGroup(_, _, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) -> {}
+        }
+    }
+    true
+}
+
+// Whether code at `inner` may run inside `outer`: all but code whose place in
+// the source lies wholly before or after it.
+priv ir_span_meets: fn(inner: foundation.Span, outer: foundation.Span) -> Bool {
+    inner.start >= inner.end || inner.start >= foundation.TEMPLATE_SPAN_BASE || (inner.start < outer.end && inner.end > outer.start)
+}
+
+priv ir_group_change_captures: fn(lambda: foundation.Lambda2, names: ^[String]) {
+    loop name in lambda.capture_facts.moved { names.push(name.copy()) }
+    loop name in lambda.capture_facts.mutable { names.push(name.copy()) }
+}
+
+priv ir_group_change_place: fn(p: shared3.Program, b: shared3.Builder, place: foundation.Place, names: ^[String]) {
+    if place == {
+        .Local(local) -> { names.push(local.name.copy()) }
+        .Expr(value) -> { ir_group_change(p, b, value, ^names) }
+    }
+}
+
+// Adds the variable at the root of place `node`, seen through the carrier a
+// return wraps it in.
+priv ir_group_change: fn(p: shared3.Program, b: shared3.Builder, node: Int, names: ^[String]) {
+    ^at: node
+    loop {
+        if shared3.body_node2(p, b, at).kind == {
+            .Local(local) -> {
+                names.push(local.name.copy())
+                return
+            }
+            .Field(inner, _) | .Index(inner, _, _, _, _, _) | .Slice(inner, _, _, _, _) | .OptField(inner, _, _) | .Borrow(inner, _) | .Deref(inner) | .Move(inner) | .SharedGuardValue(inner) | .Ok(inner) | .Err(inner) | .Present(inner) -> { at = inner }
+            .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .NumberParam(_) | .CopyPhase(_, _, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Absent | .OrFallback(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) -> return
+        }
+    }
 }
 
 // A task-group argument as the runtime's i64 word.
@@ -2886,6 +3002,7 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             }
             // A valued block: its statements, then its last expression's value.
             shared3.scope_open(^b)
+            mark: b.bindings.len()
             loop index in 0..<(body.len() - 1) {
                 if shared3.failed2(b) { break }
                 shared3.stmt2(^m, p, ^b, body[index])
@@ -2896,6 +3013,7 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
                 // The value outlives the block's variables: a variable it
                 // moves out of no longer closes it at the block's end.
                 tail_value: shared3.expr2(^m, p, ^b, tail)
+                if !shared3.failed2(b) && shared3.ir_block_gives(p, b, tail, tail_value, mark) { b.moving = tail_value }
                 value = shared3.own3(^m, p, ^b, tail_value)
                 shared3.close_handed(^m, p, ^b, tail_value, value)
             } else if tail_stmt == .Loop(label, loop_body, _) {
@@ -7372,7 +7490,8 @@ hold_closing: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, va
 }
 
 // Moving a pattern-bound payload (`v.move()`) out of a hidden owned carrier
-// (a fresh or `.move()`d Option, Result, or enum subject): an inline enum
+// (a fresh or `.move()`d Option, Result, or enum subject), or out of a
+// variable sema marked moved there (TLocal.payload_take): an inline enum
 // or a uniquely owned box transfers the payload bytes and disarms only
 // that member's drop in place. A shared box falls back to a copy,
 // leaving the box untouched for its other owners. Answers the fresh slot
@@ -7386,7 +7505,11 @@ move_carrier_payload: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     }
     carrier: binding.carrier
     inline_enum: shared3.enum_inline(m, p, b.f.slot_type[carrier])
-    if (!inline_enum && !shared3.box_row2(m, b.f.slot_type[carrier])) || !shared3.hidden_owned_binding(b, carrier) {
+    // Sema marks the subject variable moved where `payload_take` is set, so
+    // nothing reads the payload there again: the subject a match of several
+    // arms names (`jet.table.subject`), or the program's own variable.
+    given: shared3.hidden_owned_binding(b, carrier) || (local.payload_take && shared3.owned_binding(b, carrier))
+    if (!inline_enum && !shared3.box_row2(m, b.f.slot_type[carrier])) || !given {
         return -2
     }
     row: b.f.slot_type[binding.slot]
@@ -12226,11 +12349,22 @@ copy_word: fn(m: Module, b: ^Builder, slot: Int, row: Int) -> Int {
     bits
 }
 
+// Whether `value`, the last line of a valued block, names a variable the block
+// itself declares (bound at `mark` or later) that owns the value in `slot` on
+// every path. The block's end is that variable's last use, so its own value
+// leaves as `x.move()` would move it, instead of a deep copy the scope's end
+// then outlives. An open `#Defer` body runs after this read and may read or
+// assign the variable, so there the block keeps a copy (as ir_return_value does).
+priv(package) ir_block_gives: fn(p: Program, b: Builder, value: Int, slot: Int, mark: Int) -> Bool {
+    slot >= 0 && body_node_is_local(p, b, value) && b.transactions.len() == 0 && !defers_open(b) && owned_binding_index(b, slot) >= mark
+}
+
 // The arm of a valued `if`: its statements, then its value into `result`.
 // A guard the value's temporaries take ends with the arm, once its value is
 // stored: the other arm's path never holds it.
 branch_value: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], value: Int, result: Int) {
     scope_open(^b)
+    mark: b.bindings.len()
     loop statement in body {
         if failed2(b) { break }
         stmt2(^m, p, ^b, statement)
@@ -12239,7 +12373,10 @@ branch_value: fn(m: ^Module, p: Program, b: ^Builder, body: [Int], value: Int, r
     target_row: if result >= 0 { b.f.slot_type[result] } else { -1 }
     value_span: body_node_span(p, b, value)
     slot: if result >= 0 { value_as(^m, p, ^b, value, target_row, value_span) } else { expr2(^m, p, ^b, value) }
-    if !failed2(b) && result >= 0 && slot >= 0 { store2(^m, p, ^b, result, slot) }
+    if !failed2(b) && result >= 0 && slot >= 0 {
+        if ir_block_gives(p, b, value, slot, mark) { b.moving = slot }
+        store2(^m, p, ^b, result, slot)
+    }
     if !failed2(b) && result < 0 { release3(m, ^b, slot) }
     release_statement_guards(m, ^b, guards)
     ir_close_value_scope(^m, ^b, if slot >= 0 { result } else { -1 })
@@ -13308,7 +13445,7 @@ closure_key: fn(m: Module, b: ^Builder, kind: String) -> String {
 // what it does not move on, on every path (ir_build_lambda), and the box's
 // release helper ends those captures only when the body never started
 // (IR_TASK_STARTED, the word before the box's captures).
-lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambda: foundation.Lambda2, task_body: Bool, span: foundation.Span, once_body: Bool{false}) -> Int {
+lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambda: foundation.Lambda2, task_body: Bool, span: foundation.Span, once_body: Bool{false}, group_child: Bool{false}) -> Int {
     row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
     ^captures: [CaptureSlot]{}
     ^takes: [Bool]{}
@@ -13326,7 +13463,10 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         // (`by_ref`), and a scalar or handle holds the borrowed value directly
         // (`borrowed`) without cloning, disowning, or dropping it.
         guard_capture: !lambda.capture_facts.escapes && (lambda.capture_facts.guards.contains(capture.source) || lambda.capture_facts.guards.contains(capture.local.name))
-        lent_capture: !moved && (lambda.capture_facts.lent.contains(index) || guard_capture)
+        // A group child reads a variable nothing in the group changes where it
+        // lies (ir_group_lends), as if sema had lent it.
+        group_lent: group_child && binding.indirect < 0 && b.lends.contains(binding.slot) && !lambda.frozen_captures.contains(capture.source) && !lambda.capture_facts.frozen.contains(capture.source) && !lambda.materialized_captures.contains(capture.source) && !lambda.capture_facts.materialized.contains(capture.source)
+        lent_capture: !moved && (lambda.capture_facts.lent.contains(index) || guard_capture || group_lent)
         lent: lent_capture && m.types[value_row].kind == .Aggregate
         by_ref: shares_cell || lent || (!moved && (!lambda.capture_facts.escapes || binding.write) && (lambda.capture_facts.mutable.contains(capture.source) || lambda.capture_facts.mutable.contains(capture.local.name)))
         borrowed: lent_capture && !by_ref

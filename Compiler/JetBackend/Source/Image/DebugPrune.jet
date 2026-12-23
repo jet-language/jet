@@ -771,8 +771,9 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
         }
     }
     if live.len() == 0 { return true }
-    // Each inline entry's start past its record index, by record index.
-    ^entries: [Int:Int]{}
+    // Each inline entry's start past its record index, by record index
+    // (0: none, as the block's header comes before every entry).
+    ^entries: [loop _ in 0..<(if inlines < end { count } else { 0 }) { 0 }]
     ^cursor: inlines
     loop cursor < end {
         index: common.link_debug_uleb(table, ^cursor)
@@ -783,9 +784,10 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
     order: if sorted { live.move() } else { common.link_sort_by(live, starts) }
     ^texts: [U8]{}
     if rows > strings { texts.try_reserve(rows - strings) !! () }
-    // The string offsets, old to new: each string is kept once.
-    ^moved: [Int:Int]{}
-    if !link_jetline_string(^texts, ^moved, table, strings, rows) { return false }
+    // The new offset of the string at each old offset, plus one (0: not
+    // kept yet): each string is kept once.
+    ^moved: [loop _ in 0..<(rows - strings) { U32{0} }]
+    if !link_jetline_string(^texts, ^moved, table, strings, strings, rows) { return false }
     ^body: [U8]{}
     if inlines > rows { body.try_reserve(inlines - rows + order.len() * 16) !! () }
     ^appendix: [U8]{}
@@ -797,21 +799,22 @@ link_jetline_block: fn(linked: ^[U8], table: [U8], records: Int, count: Int, str
         size: common.link_debug_le(table, record + 8, 4)
         name: strings + common.link_debug_le(table, record + 12, 4)
         file: strings + common.link_debug_le(table, record + 16, 4)
-        if !link_jetline_string(^texts, ^moved, table, name, rows) || !link_jetline_string(^texts, ^moved, table, file, rows) {
+        if !link_jetline_string(^texts, ^moved, table, name, strings, rows) || !link_jetline_string(^texts, ^moved, table, file, strings, rows) {
             return false
         }
         from: rows + common.link_debug_le(table, record + 24, 4)
         to: from + common.link_debug_le(table, record + 28, 4)
         if from > inlines || to > inlines { return false }
-        if entries.get((record - records) /% 32) == .Val(entry) {
+        entry: if entries.len() > 0 { entries[(record - records) /% 32] } else { 0 }
+        if entry > 0 {
             if !link_jetline_inline_entry(^appendix, ^texts, ^moved, table, entry, position, strings, rows) { return false }
         }
         // Sorted by start, a start is never below the previous start; it is
         // below the previous end only where two records overlap.
         common.sleb(^body, start - previous)
         common.uleb(^body, size)
-        common.uleb(^body, moved.get(name) ?? 0)
-        common.uleb(^body, moved.get(file) ?? 0)
+        common.uleb(^body, Int{moved[name - strings]} - 1)
+        common.uleb(^body, Int{moved[file - strings]} - 1)
         common.uleb(^body, common.link_debug_le(table, record + 20, 4))
         common.uleb(^body, to - from)
         link_debug_append_range(^body, table, from, to)
@@ -849,7 +852,7 @@ link_jetline_inline_end: fn(table: [U8], at: ^Int, limit: Int) -> Bool {
 // link_jetline_inline_end, onto `out` as the linked block's entry of the
 // record at `position`: its names and paths move into `texts` as the
 // records' do.
-link_jetline_inline_entry: fn(out: ^[U8], texts: ^[U8], moved: ^[Int:Int], table: [U8], entry: Int, position: Int, strings: Int, rows: Int) -> Bool {
+link_jetline_inline_entry: fn(out: ^[U8], texts: ^[U8], moved: ^[U32], table: [U8], entry: Int, position: Int, strings: Int, rows: Int) -> Bool {
     ^at: entry
     sites: common.link_debug_uleb(table, ^at)
     common.uleb(^out, position)
@@ -857,11 +860,11 @@ link_jetline_inline_entry: fn(out: ^[U8], texts: ^[U8], moved: ^[Int:Int], table
     loop _ in 0..<sites {
         name: strings + common.link_debug_uleb(table, ^at)
         file: strings + common.link_debug_uleb(table, ^at)
-        if !link_jetline_string(^texts, ^moved, table, name, rows) || !link_jetline_string(^texts, ^moved, table, file, rows) {
+        if !link_jetline_string(^texts, ^moved, table, name, strings, rows) || !link_jetline_string(^texts, ^moved, table, file, strings, rows) {
             return false
         }
-        common.uleb(^out, moved.get(name) ?? 0)
-        common.uleb(^out, moved.get(file) ?? 0)
+        common.uleb(^out, Int{moved[name - strings]} - 1)
+        common.uleb(^out, Int{moved[file - strings]} - 1)
         // The site it sits in, its call's line and its declaration line.
         loop _ in 0..<3 { common.uleb(^out, common.link_debug_uleb(table, ^at)) }
     }
@@ -871,13 +874,15 @@ link_jetline_inline_entry: fn(out: ^[U8], texts: ^[U8], moved: ^[Int:Int], table
     true
 }
 
-// The string at `at` (ending before `limit`) into `texts` unless `moved`
-// has it already; false when it has no NUL before `limit`.
-link_jetline_string: fn(texts: ^[U8], moved: ^[Int:Int], table: [U8], at: Int, limit: Int) -> Bool {
-    if moved.get(at) != .None { return true }
+// The string at `at` of the strings from `strings` (ending before `limit`)
+// into `texts` unless `moved` has it already; false when it starts outside
+// them or has no NUL before `limit`.
+link_jetline_string: fn(texts: ^[U8], moved: ^[U32], table: [U8], at: Int, strings: Int, limit: Int) -> Bool {
+    if at < strings || at >= limit { return false }
+    if moved[at - strings] != (U32{0}) { return true }
     end: common.link_debug_cstr_end(table, at)
     if end > limit { return false }
-    moved.add(at, texts.len()).drop("checked absent above")
+    moved[at - strings] = U32{texts.len() + 1}
     link_debug_append_range(^texts, table, at, end)
     true
 }
