@@ -1,0 +1,82 @@
+use {
+    files: core.files
+    process: core.process
+    infra
+}
+
+priv box: fn(label: String, name: String) -> infra.Resource {
+    ^fields: infra.fields()
+    fields.put("name", name)
+    infra.Resource{provider: "test/fake", kind: "fake_box", label: label.copy(), fields: fields}
+}
+
+// Runs the deployment in Fixtures/Granted, or one of its cases.
+priv run_fixture: fn(case: String, deny: String{""}) -> process.ProcessReceipt {
+    jet: process.env_nonempty("JET_BIN") ?? (process.env_nonempty("JET") ?? "jet")
+    ^args: [String]{jet, "run"}
+    if deny != "" { args.extend([String]{"--deny", deny.copy()}) }
+    args.push(
+        if files.is_file("Jetpack/Infra/infra.jet") {
+            "Jetpack/Infra/Fixtures/Granted"
+        } else {
+            "Fixtures/Granted"
+        },
+    )
+    if case != "" { args.extend([String]{"--", case.copy()}) }
+    process.cmd(args).run() !! panic("run the fixture: {err}")
+}
+
+#Test("Infra/plan_value_and_grants") {
+    db: box("db", "data")
+    app: box("app", "app for {infra.Ref{to: "fake_box.db", path: "id"}.text()}")
+    change: infra.plan([app, db]) !! panic("{err.message()}")
+    // the database first, because the app refers to it
+    assert_eq([loop step in change.steps { "{step.action:Debug} {step.address}" }].join(", "), "Create fake_box.db, Create fake_box.app")
+    assert_eq(change.text(), "+ create fake_box.db\n    name: \"data\"\n+ create fake_box.app\n    name: \"app for <fake_box.db.id>\"\n")
+    if infra.plan([box("a", "x"), box("a", "y")]) == .Err(.Duplicate(address)) {
+        assert_eq(address, "fake_box.a")
+    } else {
+        panic("two with one address")
+    }
+    if infra.plan([box("A b", "x")]) == .Err(.Label(_)) {} else { panic("a bad label") }
+    loop effect in [String]{"Net", "Secret"} {
+        denied: run_fixture("", effect)
+        assert(!denied.success && denied.output == "" && denied.errors.contains("Jet.ApplicationAuthorityDenied") && denied.errors.contains(effect), denied.errors)
+    }
+    granted: run_fixture("")
+    assert(granted.success, granted.errors)
+    assert(granted.output.contains("token: (secret)") && granted.output.contains("name: \"app for data-1\""), granted.output)
+    assert(!granted.output.contains("fixture-only-token") && !granted.errors.contains("fixture-only-token"))
+}
+
+#Test("Infra/references_are_checked") {
+    to: fn(label: String) -> String { infra.Ref{to: "fake_box.{label}", path: "id"}.text() }
+    if infra.plan([box("a", to("gone"))]) == .Err(.Missing(address, needs)) {
+        assert_eq("{address} {needs}", "fake_box.a fake_box.gone")
+    } else {
+        panic("a missing resource")
+    }
+    if infra.plan([box("a", to("b")), box("b", to("a"))]) == .Err(.Cycle(_)) {} else {
+        panic("a cycle")
+    }
+}
+
+#Test("Infra/change_replace_and_delete") {
+    done: run_fixture("change_replace_and_delete")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_failed_apply_orphans_nothing") {
+    done: run_fixture("a_failed_apply_orphans_nothing")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_lost_answer_stops_the_next_plan") {
+    done: run_fixture("a_lost_answer_stops_the_next_plan")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/state_lock_hides_secrets") {
+    done: run_fixture("state_lock_hides_secrets")
+    assert(done.success, done.errors)
+}

@@ -1,0 +1,150 @@
+// What an apply does, checked against the fake provider's own list of what
+// exists. A `#Test` can't be granted Secret, so each case is a function that
+// tests.jet runs as a program.
+use {
+    crypto: core.crypto
+    files: core.files
+    fake
+    infra
+}
+
+priv TOKEN: "fixture-only-token"
+
+priv world: fn() -> Shared<fake.World> { Shared{fake.World{boxes: [String]{}, made: 0}} }
+
+priv quiet: fn(_: infra.State) {}
+
+priv planned: fn(wanted: ^^[infra.Described], prior: infra.State{infra.nothing()}) -> infra.Plan {
+    infra.plan(wanted, prior) !! panic("{err.message()}")
+}
+
+steps: fn(change: infra.Plan) -> String {
+    [loop step in change.steps { "{step.action:Debug} {step.address}" }].join(", ")
+}
+
+priv problem: fn(done: infra.Applied) -> String {
+    if done.problem == .Val(found) { found.message() } else { "" }
+}
+
+// The boxes that exist and the ones the state knows, which must be the same.
+priv boxes: fn(real: Shared<fake.World>, state: infra.State) -> String {
+    ^known: [loop address in state.addresses() {
+        if state.value(address, "id") == .Val(.Text(id)) { id.copy() } else { "?" }
+    }]
+    ^there: real.boxes.copy()
+    there.sort()
+    known.sort()
+    assert_eq(there, known)
+    there.join(" ")
+}
+
+change_replace_and_delete: fn() -[FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    real: world()
+    ^workers: [infra.Provider]{fake.Fake{world: real.copy()}}
+    first: infra.apply(planned([fake.box("a", "one"), fake.box("b", "two")]), ^workers, quiet).state
+    assert_eq(boxes(real, first), "one-1 two-2")
+    assert_eq(planned([fake.box("b", "two"), fake.box("a", "one")], first).steps.len(), 0)
+    // in place, with the id it had
+    renamed: infra.apply(planned([fake.box("a", "other"), fake.box("b", "two")], first), ^workers, quiet).state
+    assert_eq(renamed.value("fake_box.a", "name"), Val(Dyn.Text("other")))
+    assert_eq(boxes(real, renamed), "one-1 two-2")
+    // only the provider knows that another size needs another box
+    bigger: planned([fake.box("a", "other", 2), fake.box("b", "two")], renamed)
+    assert(problem(infra.apply(bigger, ^workers, quiet, destroy: true)).contains("can only be replaced, because of size"))
+    exact: infra.preview(bigger, ^workers) !! panic("{err.message()}")
+    assert_eq(steps(exact), "Replace fake_box.a")
+    refused: infra.apply(exact, ^workers, quiet)
+    assert(problem(refused).contains("would destroy fake_box.a"))
+    assert_eq(boxes(real, refused.state), "one-1 two-2")
+    replaced: infra.apply(exact, ^workers, quiet, destroy: true).state
+    assert_eq(boxes(real, replaced), "other-3 two-2")
+    fewer: infra.apply(planned([fake.box("b", "two")], replaced), ^workers, quiet, destroy: true).state
+    assert_eq(boxes(real, fewer), "two-2")
+    // deleted by someone else: found by `refresh` and made again
+    real.boxes = [String]{}
+    seen: infra.refresh(fewer, ^workers) !! panic("{err.message()}")
+    assert_eq(steps(planned([fake.box("b", "two")], seen)), "Create fake_box.b")
+}
+
+a_failed_apply_orphans_nothing: fn() -[FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    real: world()
+    ^workers: [infra.Provider]{fake.Fake{world: real.copy()}}
+    // a mistake in the last resource stops the plan before the first
+    early: infra.apply(planned([fake.box("a", "one"), fake.box("b", "invalid")]), ^workers, quiet)
+    assert(problem(early).contains("isn't allowed"))
+    assert_eq(boxes(real, early.state), "")
+    // the second create is refused: the first is on record and isn't made again
+    ^saved: 0
+    second: infra.apply(planned([fake.box("a", "one"), fake.box("b", "refused")]), ^workers, fn(^saved, _: infra.State) {
+        saved += 1
+    })
+    assert(problem(second).contains("fake_box.b: fake_box: no room"))
+    assert_eq(boxes(real, second.state), "one-1")
+    assert(saved >= 2)
+    retry: infra.apply(planned([fake.box("a", "one"), fake.box("b", "two")], second.state), ^workers, quiet)
+    assert_eq(boxes(real, retry.state), "one-1 two-2")
+    // half made: on record, and replaced the next time
+    half: infra.apply(planned([fake.box("a", "one"), fake.box("b", "two"), fake.box("c", "half")], retry.state), ^workers, quiet)
+    assert(problem(half).contains("its lid is missing"))
+    assert_eq(boxes(real, half.state), "half-3 one-1 two-2")
+    mended: planned([fake.box("a", "one"), fake.box("b", "two"), fake.box("c", "whole")], half.state)
+    assert_eq(steps(mended), "Replace fake_box.c")
+    assert_eq(boxes(real, infra.apply(mended, ^workers, quiet, destroy: true).state), "one-1 two-2 whole-4")
+}
+
+a_lost_answer_stops_the_next_plan: fn() -[FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    real: world()
+    ^workers: [infra.Provider]{fake.Fake{world: real.copy()}}
+    ^saved: [infra.State]{}
+    lost: infra.apply(planned([fake.box("a", "lost")]), ^workers, fn(^saved, state: infra.State) { saved.push(state.copy()) })
+    if lost.problem == .Val(.Unknown(address, _)) {
+        assert_eq(address, "fake_box.a")
+    } else {
+        panic("a lost answer isn't a refusal")
+    }
+    // the box may exist, so nothing makes a second one unasked
+    loop state in [infra.State]{lost.state.copy(), saved[0].copy()} {
+        if infra.plan([fake.box("a", "lost")], state) == .Err(.Unknown(_, _)) {} else {
+            panic("planned over an unknown resource")
+        }
+    }
+    ^known: lost.state.copy()
+    known.forget("fake_box.a")
+    assert_eq(steps(planned([fake.box("a", "fine")], known)), "Create fake_box.a")
+}
+
+state_lock_hides_secrets: fn() -[FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    dir: files.temp_dir("infra-lock") !! panic("{err}")
+    real: world()
+    ^workers: [infra.Provider]{fake.Fake{world: real.copy()}}
+    // the second box repeats the secret in an attribute that isn't sensitive
+    wanted: fn() -> [infra.Described] {
+        [fake.box("a", "one", token: Val(crypto.Secret.from_text(TOKEN))), fake.box("b", "with {infra.Ref{to: "fake_box.a", path: "token"}.text()}")]
+    }
+    change: planned(wanted())
+    assert(change.text().contains("token: (secret)") && !change.text().contains(TOKEN))
+    state: infra.apply(change, ^workers, quiet).state
+    assert(!state.text().contains(TOKEN), state.text())
+    assert(state.value("fake_box.a", "token") == None)
+    if infra.store(dir.path, state) == .Err(.KeyNeeded) {} else {
+        panic("stored secrets without a key")
+    }
+    key: fn() -> crypto.Secret { crypto.Secret.from_text("lock key") }
+    address: infra.store(dir.path, state, key()) !! panic("{err.message()}")
+    path: files.join(dir.path, "{address}.lock")
+    body: files.read(path) !! panic("{err}")
+    assert_eq(address, crypto.sha256(body).hex())
+    assert(!body.contains(TOKEN) && body.contains("fake_box.a"))
+    kept: infra.load(dir.path, address, key()) !! panic("{err.message()}")
+    assert_eq(kept.text(), state.text())
+    assert_eq(planned(wanted(), kept).steps.len(), 0)
+    if infra.load(dir.path, address, crypto.Secret.from_text("another")) == .Err(.BadLock) {} else {
+        panic("opened with a wrong key")
+    }
+    if infra.load(dir.path, address) == .Err(.KeyNeeded) {} else { panic("opened without a key") }
+    files.write(path, body.replace("fake_box.a", "fake_box.z")) !! panic("{err}")
+    if infra.load(dir.path, address, key()) == .Err(.BadLock) {} else {
+        panic("took a changed lock")
+    }
+    if infra.load(dir.path, "../outside") == .Err(.BadLock) {} else { panic("left the directory") }
+}

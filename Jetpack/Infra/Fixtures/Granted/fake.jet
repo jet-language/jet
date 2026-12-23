@@ -1,0 +1,132 @@
+// A provider in memory. Its `world` lists what really exists, so a test can
+// compare that with what the state says.
+use {
+    crypto: core.crypto
+    json: core.encoding.json
+    infra
+}
+
+World: struct {
+    boxes: [String],
+    made: Int,
+}
+
+// A box is refused, half made or its answer lost by its name.
+Fake: struct {
+    world: Shared<World>,
+
+    impl infra.Provider {
+        name: fn(self) -> String { "test/fake" }
+
+        schema: fn(self) -> infra.Schema {
+            infra.Schema{
+                provider: infra.Block{attributes: [], blocks: [], description: ""},
+                kinds: [
+                    infra.Kind{
+                        name: "fake_box",
+                        version: 0,
+                        block: infra.Block{
+                            attributes: [attribute("id", computed: true), attribute("name"), attribute("size"), attribute("token", sensitive: true)],
+                            blocks: [],
+                            description: "",
+                        },
+                    },
+                ],
+            }
+        }
+
+        validate: fn(^self, kind: String, config: Dyn) infra.Trouble! {
+            if kind != "fake_box" { return Err(infra.Trouble.Refused("no {kind}")) }
+            if text(config, "name") == "invalid" {
+                return Err(infra.Trouble.Refused("name: `invalid` isn't allowed"))
+            }
+            Ok()
+        }
+
+        upgrade: fn(^self, kind: String, version: Int, state: String) -> Dyn infra.Trouble! {
+            if kind != "fake_box" || version != 0 {
+                return Err(infra.Trouble.Refused("no such state"))
+            }
+            json.parse(state) !! return Err(infra.Trouble.Refused("a broken state"))
+        }
+
+        read: fn(^self, kind: String, state: Dyn, private: [U8]) -> infra.Outcome infra.Trouble! {
+            there: kind == "fake_box" && self.world.boxes.contains(text(state, "id"))
+            Ok(infra.Outcome{state: if there { state.copy() } else { Dyn.Null }, private: private.copy(), refusal: None})
+        }
+
+        plan: fn(^self, kind: String, prior: Dyn, proposed: Dyn, config: Dyn, private: [U8]) -> infra.Planned infra.Trouble! {
+            moved: kind == "fake_box" && prior != Dyn.Null && text(prior, "size") != text(config, "size")
+            Ok(infra.Planned{
+                state: proposed.copy(),
+                private: private.copy(),
+                replaces: if moved { ["size"] } else { [String]{} },
+            })
+        }
+
+        apply: fn(^self, kind: String, prior: Dyn, planned: Dyn, config: Dyn, private: [U8]) -> infra.Outcome infra.Trouble! {
+            if planned == Dyn.Null {
+                id: text(prior, "id")
+                self.world.boxes = [loop other in self.world.boxes if other != id { other.copy() }]
+                return Ok(infra.Outcome{state: Dyn.Null, private: [U8]{}, refusal: None})
+            }
+            name: text(config, "name")
+            if name == "refused" {
+                return Ok(infra.Outcome{state: prior.copy(), private: private.copy(), refusal: Val("{kind}: no room")})
+            }
+            if prior != Dyn.Null {
+                return Ok(infra.Outcome{state: planned.copy(), private: private.copy(), refusal: None})
+            }
+            self.world.made += 1
+            id: "{name}-{self.world.made}"
+            self.world.boxes.push(id.copy())
+            if name == "lost" { return Err(infra.Trouble.Lost("the line went dead")) }
+            Ok(infra.Outcome{
+                state: with_id(planned, id),
+                private: [U8]{1},
+                refusal: if name == "half" { Val("made, but its lid is missing") } else { None },
+            })
+        }
+    }
+}
+
+box: fn(label: String, name: String, size: Int{1}, token: ^^crypto.Secret?{None}) -> infra.Resource {
+    ^fields: infra.fields()
+    fields.put("name", name)
+    fields.number("size", size)
+    if token == .Val(secret) { fields.secret("token", Val(secret.move())) }
+    infra.Resource{provider: "test/fake", kind: "fake_box", label: label.copy(), fields: fields}
+}
+
+priv attribute: fn(name: String, computed: Bool{false}, sensitive: Bool{false}) -> infra.Attribute {
+    infra.Attribute{
+        name: name.copy(),
+        type: Dyn.Text(if name == "size" { "number" } else { "string" }),
+        nested: [],
+        description: "",
+        required: name == "name",
+        optional: !computed,
+        computed: computed,
+        sensitive: sensitive,
+    }
+}
+
+priv text: fn(value: Dyn, key: String) -> String {
+    if value == .Object(entries) {
+        loop entry in entries {
+            if entry.key != key { skip }
+            if entry.value == .Text(found) { return found.copy() }
+            return json.stringify(entry.value)
+        }
+    }
+    ""
+}
+
+priv with_id: fn(value: Dyn, id: String) -> Dyn {
+    if value == .Object(entries) {
+        ^all: [loop entry in entries if entry.key != "id" { entry.copy() }]
+        all.push({key: "id", value: Dyn.Text(id.copy())})
+        return Dyn.Object(all)
+    }
+    value.copy()
+}

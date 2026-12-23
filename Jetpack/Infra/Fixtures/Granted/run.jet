@@ -1,32 +1,31 @@
+// A deployment in a package of its own, as a user writes one: a plan, then an
+// apply under Net and Secret. With an argument it runs that case instead.
 use {
-    infra
     crypto: core.crypto
+    process: core.process
+    cases
+    fake
+    infra
 }
 
-Fake: struct {
-    impl infra.Provider {
-        apply_resource_change: fn(self, request: infra.ApplyResourceChange, credential: crypto.Secret) -[Net, Secret]> Int? {
-            if !crypto.constant_time_equal(credential, crypto.Secret.from_text("fixture-only-token")) { return None }
-            assert_eq(request.type_name, "null_resource")
-            assert_eq(request.prior_state, "null")
-            assert_eq(request.config, "{{\"id\":null,\"triggers\":{{\"revision\":\"{request.resource.revision}\"}}}}")
-            Val(request.resource.revision)
-        }
+run: fn() -[Exec, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    case: process.args().first() ?? ""
+    if case == {
+        "change_replace_and_delete" -> cases.change_replace_and_delete()
+        "a_failed_apply_orphans_nothing" -> cases.a_failed_apply_orphans_nothing()
+        "a_lost_answer_stops_the_next_plan" -> cases.a_lost_answer_stops_the_next_plan()
+        "state_lock_hides_secrets" -> cases.state_lock_hides_secrets()
+        else -> deploy()
     }
 }
 
-run: fn() -[Net, Secret, IO]> {
-    app: infra.Resource{name: "app", revision: 1}
-    db: infra.Resource{name: "db", revision: 2}
-    change: infra.plan([infra.Resource]{db.copy(), app.copy()}) !! panic("plan")
-    if infra.apply(change, Fake{}, crypto.Secret.from_text("wrong")) == .Err(problem) {
-        assert_eq(problem, infra.Problem.ProviderFailed)
-    } else { panic("accepted a bad credential") }
-    state: infra.apply(change, Fake{}, crypto.Secret.from_text("fixture-only-token")) !! panic("apply")
-    assert_eq(state.instances, [infra.Instance]{infra.Instance{resource: app.copy(), id: 1}, infra.Instance{resource: db.copy(), id: 2}})
-    replay: infra.plan([infra.Resource]{db, app}, state) !! panic("replay")
-    assert_eq(replay.creates.len(), 0)
-    assert_eq(infra.apply(replay, Fake{}, crypto.Secret.from_text("unused")) !! panic("noop"), state)
+deploy: fn() -[IO, Net, Secret, State, Time.Wait]> {
+    db: fake.box("db", "data", token: Val(crypto.Secret.from_text("fixture-only-token")))
+    app: fake.box("app", "app for {infra.Ref{to: "fake_box.db", path: "id"}.text()}")
+    change: infra.plan([app, db]) !! panic("{err.message()}")
     print(change.text())
-    print(state.text())
+    ^providers: [infra.Provider]{fake.Fake{world: Shared{fake.World{boxes: [String]{}, made: 0}}}}
+    done: infra.apply(change, ^providers, fn(_: infra.State) {})
+    if done.problem == .Val(problem) { panic(problem.message()) }
+    print(done.state.text())
 }
