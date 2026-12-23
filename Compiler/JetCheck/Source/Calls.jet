@@ -1,0 +1,176 @@
+// Calls of functions and what their arguments must be. Methods are in Methods.jet.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// Read the wide parser argument once. A written place mark takes
+// precedence over the convention used for synthetic arguments.
+checked_argument: fn(body: ^Body, argument: foundation.CallArg, into: U32) -> U32 {
+    if into == TYPE_NONE || into & PARAM_NAMED != U32{0} || argument.spread || argument.label != None {
+        ^_: refuse(^body, 131)
+        return U32{0}
+    }
+    access: if argument.mark == .Val(mark) {
+        if mark.access == foundation.PlaceAccess.Write { PARAM_WRITE } else if mark.access == foundation.PlaceAccess.Take { PARAM_TAKE } else {
+            ^_: refuse(^body, 132)
+            return U32{0}
+        }
+    } else if argument.convention == {
+        .Read -> U32{0}
+        .Write -> PARAM_WRITE
+        .Move -> PARAM_TAKE
+    }
+    if access != (into & (PARAM_WRITE | PARAM_TAKE)) {
+        ^_: refuse(^body, 132)
+        return U32{0}
+    }
+    argument.expr.id
+}
+
+// Match the source name before any implicit conversions. A projection or
+// parenthesised expression is not a bare argument in JetSema.
+argument_name: fn(file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> U32 {
+    if tables.expr_tag[row] == .Ident { return tables.expr_a[row] }
+    // .Copy is currently refused by expr. Accepted explicit copies use .MethodCall.
+    if tables.expr_tag[row] != .MethodCall { return U32{0} }
+    base: Int{tables.expr_a[row]}
+    if tables.extra[base + 7] != U32{0} { return U32{0} }
+    receiver: Int{tables.extra[base] - tables.expr_base}
+    if tables.expr_tag[receiver] != .Ident { return U32{0} }
+    method: names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]})
+    if method != "copy" && method != "move" && method != "freeze" { return U32{0} }
+    tables.expr_a[receiver]
+}
+
+// E0773. Follow same-type label edges without allocating a graph. Only
+// the smallest index in a cycle must find its way back to itself.
+crossed_arguments: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, arguments: [foundation.CallArg], offset: Int, first: Int, count: Int) -> Bool {
+    loop start in 0..<(count - 1) {
+        ty: program.param_type[first + start] & PARAM_TYPE
+        ^cursor: start
+        loop _ in 0..<count {
+            label: program.param_label[first + cursor]
+            if label == U32{0} { break }
+            name: argument_name(file, names, tables, Int{arguments[offset + cursor].expr.id - tables.expr_base})
+            if name == U32{0} || name == label { break }
+            ^next: -1
+            loop other in start..<count {
+                if program.param_label[first + other] == name && (program.param_type[first + other] & PARAM_TYPE) == ty {
+                    next = other
+                    break
+                }
+            }
+            if next < 0 { break }
+            if next == start { return true }
+            cursor = next
+        }
+    }
+    false
+}
+
+// The arguments of function `function`; -1 or the node of the call.
+expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32) -> Int {
+    result: program.func_result[function]
+    first: Int{program.func_start[function]}
+    if result == TYPE_NONE { return refuse(^body, 129) }
+    if program.func_extended[function] { body.extended_signature = true }
+    if !marker_call(^body, program, function) { return -1 }
+    // An omitted default needs its own checked value and effects.
+    // The argument slice currently represents written arguments only.
+    if count != Int{program.func_start[function + 1]} - first { return refuse(^body, 130) }
+    before: body.node_kind.len()
+    // Reserve the final argument range first. Nested calls append after
+    // it, so recursive checking cannot invalidate an earlier argument.
+    start: reserve_children(^body, count)
+    ^written: false
+    ^displaced: 0
+    loop index in 0..<count {
+        into: program.param_type[first + index]
+        argument: checked_argument(^body, arguments[offset + index], into)
+        if argument == U32{0} { return refuse(^body, 131) }
+        ty: into & PARAM_TYPE
+        label: program.param_label[first + index]
+        if label != U32{0} {
+            row: Int{argument - tables.expr_base}
+            // Preserve the opt-in positional Bool lint, including its label edits.
+            if ty == TYPE_BOOL && tables.expr_tag[row] == .Bool && !body.replay_bool {
+                lint_due(^body, 141)
+            }
+            if count > 1 && displaced < 2 {
+                name: argument_name(file, names, tables, row)
+                if name != U32{0} && name != label { displaced += 1 }
+            }
+        }
+        writes: into & PARAM_WRITE != U32{0}
+        // Taking a plain name also ends its lifetime. The full checker
+        // handles it until ownership tracks moves of plain values.
+        if into & PARAM_TAKE != U32{0} && plain_value(body, ty) { return refuse(^body, 136) }
+        value: expr(^body, ^program, file, names, tables, argument, ty)
+        if value < 0 { return -1 }
+        if !fits(program, ^body, tables, value, ty) { return refuse(^body, 133) }
+        if writes {
+            from: if index == 0 { before } else { Int{body.list[start + index - 1]} + 1 }
+            own_add(^body, OWN_CHANGE, 137, U32{from}, U32{value}, U32{body.first_node})
+            body.step_writes = true
+            // Handing a place over to be changed is no read of it.
+            changes(^body, value, 134)
+            written = true
+        }
+        if into & PARAM_TAKE != U32{0} { takes(^body, value, 136) }
+        body.list[start + index] = U32{value}
+    }
+    if displaced >= 2 && crossed_arguments(program, file, names, tables, arguments, offset, first, count) { return refuse(^body, 140) }
+    // No other argument may name what the call may change.
+    if written { own_add(^body, OWN_ARGUMENTS, 137, U32{start}, U32{before}, U32{function}) }
+    fact(^body, FACT_CALLS, U32{function}, node)
+    node_add(^body, NODE_CALL, result, U32{start}, U32{function}, node)
+}
+
+expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, want: U32) -> Int {
+    at: Int{tables.expr_a[row]}
+    name: Int{tables.calls[at].name.id}
+    if tables.calls[at].type_args.len() > 0 || body.name_local[name] != U32{0} { return refuse(^body, 138) }
+    decl: file_decl(program, file, U32{name})
+    if decl & U32{7} == DECL_FUNC { return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.calls[at].args, 0, tables.calls[at].args.len(), node) }
+    if decl == U32{0} && tables.calls[at].args.len() == 1 && names_mod.name_text(names, tables.calls[at].name) == "Val" {
+        inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
+        return option_val(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node, inner)
+    }
+    refuse(^body, 139)
+}
+
+expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
+    base: Int{tables.expr_a[row]}
+    if tables.extra[base + 3] != U32{0} || tables.extra[base + 5] != U32{0} { return generic_expr(^body, ^program, file, names, tables, node, TYPE_NONE) }
+    count: Int{tables.extra[base + 7]}
+    first: Int{tables.extra[base + 6]}
+    receiver: Int{tables.extra[base] - tables.expr_base}
+    if tables.expr_tag[receiver] == .Ident && body.name_local[Int{tables.expr_a[receiver]}] == U32{0} && file_alias(file, tables.expr_a[receiver]) != U32{0} {
+        // `module.function(…)`
+        decl: decl_member(program, file, tables.expr_a[receiver], tables.extra[base + 1])
+        if decl & U32{7} != DECL_FUNC { return core_call(^body, ^program, file, names, tables, node) }
+        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.list_call_arg, first, count, node)
+    }
+    owner: decl_at(program, body, file, tables, tables.extra[base])
+    if owner & U32{7} == DECL_TYPE {
+        // `Shape.Box(side)`
+        variant: variant_row(program, owner >> 3, tables.extra[base + 1])
+        if variant < 0 { return refuse(^body, 142) }
+        payload: Int{program.payload_start[variant]}
+        if count != Int{program.payload_start[variant + 1]} - payload { return refuse(^body, 116) }
+        start: reserve_children(^body, count)
+        loop index in 0..<count {
+            if program.payload_name[payload + index] != U32{0} || tables.list_call_arg[first + index].mark != None || tables.list_call_arg[first + index].convention != foundation.AccessConvention.Read || tables.list_call_arg[first + index].spread || tables.list_call_arg[first + index].label != None { return refuse(^body, 116) }
+            if program.late_payload[payload + index] { body.extended_literal = true }
+            if !handed_at(^body, ^program, file, names, tables, tables.list_call_arg[first + index].expr.id, program.payload_type[payload + index], start + index) { return -1 }
+        }
+        return node_add(^body, NODE_VALUE, owner >> 3, U32{start}, U32{variant}, node)
+    }
+    if owner != U32{0} && owner & U32{7} != DECL_CONST { return refuse(^body, 143) }
+    place: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
+    if place < 0 { return -1 }
+    method_call(^body, ^program, file, names, tables, node, place, tables.extra[base + 1], first, count)
+}
+}

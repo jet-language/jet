@@ -1,0 +1,107 @@
+// Names given a value, places changed, and values on a line of their own.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// A `name: value` or `^name: value` with none of the forms that change its meaning.
+binding_plain: fn(binding: foundation.Binding) -> Bool {
+    binding.markers.len() == 0 && !binding.reactive_upgrade && binding.meta == None && binding.pattern == None && !binding.is_comptime && binding.ct == None && !binding.uninit && !binding.arena_view && !binding.string_view
+}
+
+// `name: value` and `^name: value`.
+statement_let: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
+    at: Int{tables.stmt_a[row]}
+    if !binding_plain(tables.bindings[at]) { return refuse(^body, 162) }
+    want: if tables.bindings[at].ty == .Val(written) { type_written(^program, file, names, written) } else { TYPE_NONE }
+    if tables.bindings[at].ty != None && want == TYPE_NONE { return refuse(^body, 163) }
+    if !tables.bindings[at].mutable { body.binding_expr = tables.bindings[at].init.id }
+    value: expr(^body, ^program, file, names, tables, tables.bindings[at].init.id, want)
+    body.binding_expr = foundation.AST_NO_RANGE
+    if value < 0 { return -1 }
+    if want != TYPE_NONE && !fits(program, ^body, tables, value, want) { return refuse(^body, 164) }
+    ty: body.node_type[value]
+    if ty == TYPE_UNIT || ty == TYPE_NEVER || ty == TYPE_ABSENT { return refuse(^body, 164) }
+    flags: if {
+        tables.bindings[at].mutable -> LOCAL_CHANGEABLE
+        want == TYPE_NONE && type_number(ty) && number_constant(body, value) -> LOCAL_NUMBER
+        else -> U8{0}
+    }
+    // Whether the name owns the value or views a place is the second pass's.
+    if !local_add(^body, program, file, tables.bindings[at].name.id, ty, flags, U32{0}) { return -1 }
+    own_add(^body, OWN_BIND, 192, U32{value}, U32{body.local_name.len() - 1}, body.block)
+    stmt_add(^body, STMT_LET, value, body.local_name.len() - 1)
+    0
+}
+
+// `place = value` and `place += value`.
+statement_set: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
+    base: Int{tables.stmt_a[row]}
+    op: Int{tables.extra[base + 1]}
+    place_node: tables.extra[base]
+    place_row: Int{place_node - tables.expr_base}
+    if tables.expr_tag[place_row] != .Ident && tables.expr_tag[place_row] != .Field && tables.expr_tag[place_row] != .Index { return refuse(^body, 166) }
+    ^slot_read: false
+    ^slot_row: 0
+    if tables.expr_tag[place_row] == .Ident {
+        slot_row = Int{body.name_local[Int{tables.expr_a[place_row]}]}
+        if slot_row == 0 { return refuse(^body, 166) }
+        slot_read = body.local_flags[slot_row - 1] & LOCAL_READ != U8{0}
+    }
+    place: expr(^body, ^program, file, names, tables, place_node, TYPE_NONE)
+    if place < 0 { return -1 }
+    // Being written is no read.
+    if slot_row > 0 && !slot_read { body.local_flags[slot_row - 1] = body.local_flags[slot_row - 1] & (U8{255} - LOCAL_READ) }
+    ty: body.node_type[place]
+    shift: op == 12 || op == 13
+    rhs: expr(^body, ^program, file, names, tables, tables.extra[base + 4], if shift { TYPE_NONE } else { ty })
+    if rhs < 0 { return -1 }
+    value: if {
+        shift -> number_shift_assign(^body, tables, op, ty, rhs)
+        op > 0 -> number_compound(^body, tables, op, ty, rhs)
+        else -> rhs
+    }
+    if value < 0 { return -1 }
+    if !shift && !fits(program, ^body, tables, value, ty) { return refuse(^body, 167) }
+    if body.node_kind[value] == NODE_LOCAL && body.node_kind[place] == NODE_LOCAL && body.node_a[value] == body.node_a[place] { return refuse(^body, 169) }
+    takes(^body, value, 169)
+    changes(^body, place, 134)
+    stmt_add(^body, STMT_SET, value, place)
+    0
+}
+
+// An expression on a line of its own.
+statement_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, tail: Bool, last: Bool) -> Int {
+    node: tables.stmt_a[row]
+    if tail { return value_of(^body, ^program, file, names, tables, node) }
+    value: expr(^body, ^program, file, names, tables, node, TYPE_NONE)
+    if value < 0 { return -1 }
+    if body.node_type[value] == TYPE_NEVER { return refuse(^body, 161) }
+    // A discarded result may owe a use regardless of call syntax.
+    ty: body.node_type[value]
+    shape: program.type_kind[Int{ty}]
+    if shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY { return refuse(^body, 171) }
+    if body.node_kind[value] == NODE_METHOD {
+        if ty != TYPE_UNIT {
+            if program.methods.row_access[Int{body.node_a[value]}] != ACCESS_CHANGE || (last && body.depth == 0) || !type_plain(ty) { lint_due(^body, 171) }
+        }
+        stmt_add(^body, STMT_CALL, value, 0)
+        return 0
+    }
+    if body.node_kind[value] != NODE_CALL { return refuse(^body, 171) }
+    // L0508 applies to a lost function tail and to pure calls. A
+    // direct call with a write parameter cannot be pure. A discarded
+    // non-scalar needs a drop rule before handover.
+    if body.node_type[value] != TYPE_UNIT {
+        target: Int{body.node_b[value]}
+        ^writes: false
+        loop param in Int{program.func_start[target]}..<Int{program.func_start[target + 1]} {
+            if program.param_type[param] & PARAM_WRITE != U32{0} { writes = true }
+        }
+        if !writes || (last && body.depth == 0) || !type_plain(body.node_type[value]) { lint_due(^body, 171) }
+    }
+    stmt_add(^body, STMT_CALL, value, 0)
+    0
+}
+}

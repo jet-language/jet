@@ -14,54 +14,13 @@ own_rows: fn(body: ^Body, program: Program, end: Int) -> Bool {
         if program.marked_type[Int{body.node_type[node]}] { return refuse(^body, 198) > 0 }
         if kind == NODE_METHOD || kind == NODE_MOVE { return refuse(^body, 396) > 0 }
         if kind == NODE_LIST || kind == NODE_MAP { return refuse(^body, 397) > 0 }
-        ^root: U32{0}
-        if kind == NODE_LOCAL {
-            // Given away on some way here.
-            if body.local_flags[Int{body.node_a[node]}] & LOCAL_MOVED != U8{0} { return refuse(^body, 102) > 0 }
-            root = body.node_a[node] + U32{1}
-        } else if kind == NODE_FIELD {
-            root = body.node_root[Int{body.node_a[node]}]
-            // A scalar field survives a temporary receiver. A view would
-            // expire with that receiver and still needs the full checker.
-            if root == U32{0} && !plain_value(body, body.node_type[node]) { return refuse(^body, 105) > 0 }
-        } else if kind == NODE_INDEX {
-            root = body.node_root[Int{body.node_a[node]}]
-            if root == U32{0} { return refuse(^body, 307) > 0 }
-        } else if kind == NODE_COPY {
-            // Nominal copies also need their user copy and drop rules.
-            if body.node_type[node] != TYPE_STRING && program.type_kind[Int{body.node_type[node]}] != KIND_LIST { return refuse(^body, 396) > 0 }
-            // A copy of a value just made owes a message.
-            if body.node_root[Int{body.node_a[node]}] == U32{0} { return refuse(^body, 304) > 0 }
-        } else if kind == NODE_CHOICE {
-            // Each arm transfers its own result only when selected. Neither
-            // may give a local away or drop the temporary as well.
-            if !plain_value(body, body.node_type[node]) && !own_fresh(^body, Int{body.node_a[node]}, Int{body.node_b[node]}) { return refuse(^body, 108) > 0 }
-        } else if kind == NODE_FALLBACK {
-            // The payload of an option in a place still belongs to the place.
-            // A fresh option gives its payload to the result instead.
-            if !type_plain(body.node_type[node]) && !own_fresh(^body, Int{body.node_a[node]}, Int{body.node_b[node]} - 1) { return refuse(^body, 145) > 0 }
-        } else if kind == NODE_CALL && !result_without_view(program, body, body.node_type[node]) && program.func_fresh[Int{body.node_b[node]}] == U8{0} {
-            // It may hand back a view of what it was given. `push` and
-            // `clear` have no result, so this row names a function.
-            function: Int{body.node_b[node]}
-            start: Int{body.node_a[node]}
-            count: Int{program.func_start[function + 1] - program.func_start[function]}
-            loop index in start..<(start + count) {
-                value: Int{body.list[index]}
-                if body.node_root[value] != U32{0} && !plain_value(body, body.node_type[value]) { return refuse(^body, 186) > 0 }
-            }
-        }
-        body.node_root.push(root)
+        root: view_row(^body, program, node, kind)
+        if root < 0 { return false }
+        body.node_root.push(U32{root})
         body.node_taken.push(U8{0})
     }
     if end > body.own_rows { body.own_rows = end }
     true
-}
-
-// Both values were just made and go to the one row that uses them.
-own_fresh: fn(body: ^Body, one: Int, other: Int) -> Bool {
-    if body.node_root[one] != U32{0} || !own_take(^body, one, U32{0}, false) { return false }
-    other < 0 || (body.node_root[other] == U32{0} && own_take(^body, other, U32{0}, false))
 }
 
 // Whether a new owner may take `node`: a plain value, a value just made, or an

@@ -1,0 +1,63 @@
+// Loops.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+statement_loop: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
+    base: Int{tables.stmt_a[row]}
+    if tables.extra[base + 6] != U32{0} { return refuse(^body, 180) }
+    mark: body.local_name.len()
+    if tables.loop_heads[Int{tables.extra[base]}] == {
+        .For(name, _, second, kind, _) -> {
+            if kind == {
+                .In(collection, step, failure_mark) -> {
+                    if step != None || failure_mark != None || second != None { return refuse(^body, 181) }
+                    value: expr(^body, ^program, file, names, tables, collection.id, TYPE_NONE)
+                    if value < 0 { return -1 }
+                    if program.type_kind[Int{body.node_type[value]}] != KIND_LIST { return refuse(^body, 181) }
+                    if !local_add(^body, program, file, name.id, program.type_row[Int{body.node_type[value]}], LOCAL_BORROWED, U32{value + 1}) { return -1 }
+                    stmt_add(^body, STMT_LOOP, value, mark)
+                }
+                .Range(start, end, step, _) -> {
+                    if step != None || second != None { return refuse(^body, 181) }
+                    from: expr(^body, ^program, file, names, tables, start.id, TYPE_INT)
+                    if from < 0 { return -1 }
+                    to: expr(^body, ^program, file, names, tables, end.id, TYPE_INT)
+                    if to < 0 { return -1 }
+                    if body.node_type[from] != TYPE_INT || body.node_type[to] != TYPE_INT { return refuse(^body, 181) }
+                    if !local_add(^body, program, file, name.id, TYPE_INT, U8{0}, U32{0}) { return -1 }
+                    pair: body.list.len()
+                    body.list.push(U32{from})
+                    body.list.push(U32{to})
+                    stmt_add(^body, STMT_RANGE, pair, mark)
+                }
+                .InMut(_, _, _) -> { return refuse(^body, 181) }
+            }
+        }
+        .While(cond) -> {
+            before: apart(^body)
+            value: expr(^body, ^program, file, names, tables, cond.id, TYPE_BOOL)
+            body.block = before
+            if value < 0 { return -1 }
+            if body.node_type[value] != TYPE_BOOL || tables.expr_tag[Int{cond.id - tables.expr_base}] == .Bool { return refuse(^body, 151) }
+            stmt_add(^body, STMT_LOOP, value, 0)
+        }
+        // Whether a loop with no end is left at all is the full checker's.
+        .Forever | .Counted(_, _, _) -> { return refuse(^body, 182) }
+    }
+    outer: body.loop_depth
+    outer_mark: body.loop_mark
+    body.loop_mark = mark
+    body.loop_depth = body.depth + 1
+    left: scope(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[base + 1]}, Int{tables.extra[base + 2]}, false, mark)
+    body.loop_depth = outer
+    body.loop_mark = outer_mark
+    if left < 0 { return -1 }
+    // A loop whose body always leaves runs once: that owes a message.
+    if left > 0 { return refuse(^body, 183) }
+    stmt_add(^body, STMT_END, 0, 0)
+    0
+}
+}
