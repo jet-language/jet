@@ -16,13 +16,13 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
         root = body.node_a[node] + U32{1}
     } else if kind == NODE_FIELD {
         root = body.node_root[Int{body.node_a[node]}]
-        // A scalar field survives a temporary receiver. A view would
-        // expire with that receiver and still needs the full checker.
-        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) { return refuse(^body, 105) }
+        // A field of a value just made is read before that is freed, or taken
+        // out of it (node_taken 1), and the rest is freed.
+        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) && !made_part(body, program, node) { return refuse(^body, 105) }
     } else if kind == NODE_INDEX {
         root = body.node_root[Int{body.node_a[node]}]
         // A plain item is read before the list it came from is freed.
-        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) { return refuse(^body, 307) }
+        if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) && !made_part(body, program, node) { return refuse(^body, 307) }
         // An item of a place that has no name gets none, nor does a part of it (E0120).
         if !plain_value(body, body.node_type[node]) && root != U32{0} && !place_has_name(body, node) && part_named(body, node) { return refuse(^body, 145) }
     } else if kind == NODE_SLICE {
@@ -34,7 +34,7 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
         }
     } else if kind == NODE_COPY {
         // A copy of a value just made owes a message.
-        if body.node_root[Int{body.node_a[node]}] == U32{0} { return refuse(^body, 304) }
+        if body.node_root[Int{body.node_a[node]}] == U32{0} && body.node_kind[Int{body.node_a[node]}] != NODE_FIELD { return refuse(^body, 304) }
     } else if kind == NODE_CHOICE {
         // Each arm transfers its own result only when selected.
         if !plain_value(body, body.node_type[node]) && !arms_made(^body, program, node, Int{body.node_a[node]}, Int{body.node_b[node]}) { return refuse(^body, 108) }
@@ -191,6 +191,33 @@ lent_leaves: fn(body: Body, node: Int, root: U32) -> Bool {
 }
 
 names_local: fn(body: Body, node: Int, local: Int) -> Bool { body.node_kind[node] == NODE_LOCAL && Int{body.node_a[node]} == local }
+
+// Whether part `node` of a value just made may be used as it is: a field in any
+// way, an item or a part of one only read (E0120). What closes stays whole.
+made_part: fn(body: Body, program: Program, node: Int) -> Bool {
+    if program.external_close || view_inside(program, body.node_type[node], 4) { return false }
+    ^at: node
+    ^item: false
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX {
+        if body.node_kind[at] == NODE_INDEX { item = true }
+        at = Int{body.node_a[at]}
+    }
+    !item || only_read(body, node)
+}
+
+// Whether nothing names row `node`, takes it, hands it back or makes it an arm.
+only_read: fn(body: Body, node: Int) -> Bool {
+    loop step in 0..<body.own_op.len() {
+        op: body.own_op[step] & U32{255}
+        if (op == OWN_TAKE || op == OWN_BIND || op == OWN_LEAVE) && Int{body.own_a[step]} == node { return false }
+    }
+    loop at in (node + 1)..<body.node_kind.len() {
+        kind: body.node_kind[at]
+        if kind == NODE_CHOICE && (Int{body.node_a[at]} == node || Int{body.node_b[at]} == node) { return false }
+        if kind == NODE_FALLBACK && (Int{body.node_a[at]} == node || Int{body.node_b[at]} == node + 1) { return false }
+    }
+    true
+}
 
 // Whether the place `node` begins with a name.
 place_has_name: fn(body: Body, node: Int) -> Bool {
