@@ -96,6 +96,8 @@ MethodTable: struct {
     index_row: Int,
     // Rows whose callback gives an Ordering or a Bool.
     order_row: Int,
+    // `Int.pow`, exact whatever the power, unless that is written `-n`.
+    pow_row: Int,
     test_rows: [Int],
     // The rows from here up to `static_end` are functions of a built-in type
     // itself, `Int.parse(text)`; their owner is the type's name.
@@ -105,7 +107,7 @@ MethodTable: struct {
 
 // The rows every program has.
 method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
-    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, row_lent: [Bool]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1, concat_row: -1, index_row: -1, order_row: -1, test_rows: [Int]{}, static_first: 0, static_end: 0}
+    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, row_lent: [Bool]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1, concat_row: -1, index_row: -1, order_row: -1, pow_row: -1, test_rows: [Int]{}, static_first: 0, static_end: 0}
     loop row in collections.COLLECTION_OPERATIONS { collection_row(^table, ^names, row) }
     loop row in builtin_methods.BUILTIN_METHOD_ROWS { value_row(^table, ^names, row) }
     table.static_first = table.row_owner.len()
@@ -213,7 +215,8 @@ row_end: fn(table: ^MethodTable, owner: U32, name: U32, least: Int, access: U8, 
     // even if this caller omits the argument with the unknown shape.
     ^defer_call: judge || result == TYPE_NONE
     loop index in first..<table.arg_shape.len() {
-        if table.arg_shape[index] == TYPE_NONE { defer_call = true }
+        // One that can be left out says so itself when it is written.
+        if table.arg_shape[index] == TYPE_NONE && !table.arg_fixed[index] { defer_call = true }
     }
     table.row_judge.push(if defer_call { U8{1} } else { U8{0} })
     table.row_lends.push(U8{0})
@@ -520,6 +523,7 @@ value_row_for: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: builtin
     if owner == TYPE_STRING && row.name == "bytes" && row.lowering == .Builtin(operation) && operation == .Bytes(takes_text) && !takes_text {
         table.bytes_row = table.row_owner.len()
     }
+    if owner == TYPE_INT && row.name == "pow" { table.pow_row = table.row_owner.len() }
     // MethodRoutes tries data encoding before the value-method registry.
     // The two routes can even return different types (Dyn versus [U8]).
     routed: row.name == "encode" || row.name == "encode_stored"
@@ -697,6 +701,8 @@ core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_
     ^judge: core_params(^at, own_names, func.type_params, keep) || bound || !core_marked(own_names, func) || func.pre.len() > 0 || func.post.len() > 0 || func.is_unsafe || !marker_plain(func) || func.head_pattern != None || func.declared_return_view_provenance != None || func.diverges || func.undo != None || func.is_reactive || func.max_depth != 0
     name: names_mod.name_text(own_names, func.name)
     if name.starts_with("__") { judge = true }
+    // `print` and `progress` take any count and any type (CoreCalls).
+    if owner == OWNER_LIST && at.module_name == "core.term" && (name == "print" || name == "progress") { judge = true }
     if owner == OWNER_LIST && (!core_modules.core_module_has_member(at.module_name, name) || core_unbuilt.unbuilt_call(at.module_name, name) != None) { judge = true }
     method: owner != OWNER_LIST && func.params.len() > 0 && func.params[0].name == names_mod.NAME_SELF
     // A type's function without `self` is called on the type, `Map.new()`.
@@ -731,10 +737,14 @@ core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_
     row_end(^table, home, names_mod.name_intern(^names, if static { "Self.{name}" } else { name }).id, needs, access, result, judge, func.declared_effects, func.declared_effects == None)
 }
 
-// Whether a Core parameter's default is a word, a number or a text, which
-// nothing has to run for.
+// Whether a Core parameter's default is a word, a number, a text or a call
+// without arguments, `Limits.safe()`: right whatever the call says.
 default_fixed: fn(tables: foundation.ASTTables, node: U32) -> Bool {
     row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] == .MethodCall {
+        base: Int{tables.expr_a[row]}
+        return tables.expr_tag[Int{tables.extra[base] - tables.expr_base}] == .Ident && tables.extra[base + 5] == U32{0} && tables.extra[base + 7] == U32{0}
+    }
     if tables.expr_tag[row] == .EnumLit { return tables.extra[Int{tables.expr_a[row]} + 5] == U32{0} }
     if tables.expr_tag[row] == .Str { return tables.expr_b[row] == U32{0} || (tables.expr_b[row] == U32{1} && (tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(_))) }
     tables.expr_tag[row] == .Absent || tables.expr_tag[row] == .Bool || tables.expr_tag[row] == .Int
