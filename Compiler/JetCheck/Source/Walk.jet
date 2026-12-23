@@ -21,6 +21,8 @@ decl_at: fn(program: Program, body: Body, file: File, tables: foundation.ASTTabl
 // The row of the checked expression, or -1. `want` is the type its place asks
 // for, TYPE_NONE when nothing does; only `None`, `.Case` and `Val` read it.
 expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    // Every arm of a table names its subject, which runs once.
+    if node == body.table_expr { return Int{body.table_row} }
     row: Int{node - tables.expr_base}
     if tables.expr_tag[row] == {
         .Ident -> {
@@ -43,11 +45,15 @@ expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable,
         .Bool -> { return node_add(^body, NODE_VALUE, TYPE_BOOL, tables.expr_a[row], U32{0}, node) }
         .Absent -> { return node_add(^body, NODE_VALUE, TYPE_ABSENT, U32{0}, U32{0}, node) }
         .Paren -> {
-            // The parser shares this subject across table arms. Jet evaluates
-            // it once, so recursing here would repeat calls and their effects.
-            if tables.expr_fact_id[row] == foundation.AST_NODE_GENERATED { return refuse(^body, 195) }
             value: expr(^body, ^program, file, names, tables, tables.expr_a[row], want)
             if value < 0 { return -1 }
+            // The parser shares this subject across table arms: from here on
+            // table_expr answers for it.
+            if tables.expr_fact_id[row] == foundation.AST_NODE_GENERATED {
+                body.table_expr = node
+                body.table_row = U32{value}
+                return value
+            }
             // Keep a direct call tied to its call fact. Other values
             // inherit the parenthesised expression's identity.
             if body.node_kind[value] != NODE_CALL {
@@ -75,13 +81,12 @@ expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable,
         .OrFallback -> { return option_else(^body, ^program, file, names, tables, node) }
         .TypedLit -> { return expr_literal(^body, ^program, file, names, tables, row, node) }
         .Str -> { return text_literal(^body, ^program, file, names, tables, node) }
-        .If -> { return choice(^body, ^program, file, names, tables, row, node, want) }
+        .If -> { return if_value(^body, ^program, file, names, tables, node, want, false) }
         .PatternTest -> {
-            mark: pattern_test(^body, ^program, file, names, tables, row)
-            if mark < 0 { return -1 }
+            mark: body.local_name.len()
+            value: pattern_value(^body, ^program, file, names, tables, node)
             // A name bound here would end before anything could read it.
-            if body.local_name.len() != mark { return refuse(^body, 37) }
-            return pattern_node(^body, program, mark, node)
+            return if body.local_name.len() != mark { refuse(^body, 37) } else { value }
         }
         .Slice | .ListLit | .MapLit | .Spread | .MemberSpread | .StrMatchLit | .BinMatchLit -> { return collection_expr(^body, ^program, file, names, tables, node, want) }
         .Char | .Range | .CompareChain | .UnitLit -> { return number_expr(^body, ^program, file, names, tables, node, want) }
