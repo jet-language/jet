@@ -1,0 +1,174 @@
+// One checked value, from its row down, to the walk (see FromRows.jet).
+use {
+    check: jet_check.shared
+    flat: jet_flat.shared
+    foundation: jet_foundation.common
+}
+
+shared: module {
+// Works out row `node` and answers its value, -1 for none. An Int made here is
+// left on `owned`, so at most one more value stands there afterwards; a name's
+// value is the name itself.
+eval: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int) -> Int {
+    kind: body.node_kind[node]
+    d: f.value[node]
+    if kind == check.NODE_LOCAL { return d }
+    a: Int{body.node_a[node]}
+    if kind == check.NODE_LITERAL {
+        magnitude: tables.ints[a]
+        flat.w_constant(^w, d, if body.node_b[node] & check.NUMBER_MINUS != U32{0} { 0 - magnitude } else { magnitude })
+        return d
+    }
+    if kind == check.NODE_CALL { return call(^f, ^w, body, program, tables, node, d) }
+    if check.binary_kind(kind) {
+        op: Int{kind - check.NODE_BINARY}
+        if op >= 20 { return both(^f, ^w, body, program, tables, node, op, d) }
+        mark: f.owned.len()
+        x: eval(^f, ^w, body, program, tables, a)
+        y: eval(^f, ^w, body, program, tables, Int{body.node_b[node]})
+        math(^f, ^w, op, d, x, y, mark)
+        if w.kind[d] == flat.KIND_INT { f.owned.push(d) }
+        return d
+    }
+    if kind == check.NODE_CHOICE {
+        if w.kind[d] == flat.KIND_INT { f.owned.push(d) }
+        return d
+    }
+    if kind == check.NODE_CONVERT { return convert(^f, ^w, body, program, tables, node, a, d) }
+    // what is left is NODE_VALUE: `true`, `!x`, `-x` and `~x`
+    b: Int{body.node_b[node]}
+    if b == 0 && w.kind[d] == flat.KIND_BOOL {
+        flat.w_constant(^w, d, a)
+        return d
+    }
+    mark: f.owned.len()
+    x: eval(^f, ^w, body, program, tables, a)
+    if b == 2 {
+        // `~x` is `x ~| -1`; `!x` needs no number
+        flat.w_constant(^w, d + 1, -1)
+        flat.w_math(^w, flat.O_BITXOR, d, x, d + 1, 0)
+    } else if b == 1 { flat.w_unary(^w, flat.O_NOT, d, x, 0) } else {
+        flat.w_unary(^w, flat.O_NEG, d, x, 0)
+        if w.kind[d] == flat.KIND_WORD {
+            routine: f.trap
+            stop(^f, ^w, flat.ASK_NUMBER, routine)
+        }
+    }
+    let_go(^f, ^w, mark)
+    if w.kind[d] == flat.KIND_INT { f.owned.push(d) }
+    d
+}
+
+operation: fn(op: Int) -> Int {
+    if op == {
+        0 -> flat.O_ADD
+        1 -> flat.O_SUB
+        2 -> flat.O_MUL
+        3 -> flat.O_DIV
+        4 -> flat.O_FLOORDIV
+        5 -> flat.O_MOD
+        6 -> flat.O_REM
+        8 -> flat.O_BITAND
+        9 -> flat.O_BITOR
+        10 -> flat.O_BITXOR
+        11 -> flat.O_SHL
+        12 -> flat.O_SHR
+        13 -> flat.O_EQ
+        14 -> flat.O_NE
+        15 -> flat.O_LT
+        16 -> flat.O_GT
+        17 -> flat.O_LE
+        else -> flat.O_GE
+    }
+}
+
+// d = x op y (the parser's code), its stop, and the end of what the step made
+// for it from `mark` on.
+math: fn(f: ^Feed, w: ^flat.Work, op: Int, d: Int, x: Int, y: Int, mark: Int) {
+    row: operation(op)
+    flat.w_math(^w, row, d, x, y, 0)
+    // an exact Int grows; it stops only at a zero divisor or a bad count
+    if op <= 12 && (op < 8 || op > 10) && (op > 2 || w.kind[x] != flat.KIND_INT) {
+        routine: f.trap
+        stop(^f, ^w, flat.ASK_NUMBER, routine)
+    }
+    let_go(^f, ^w, mark)
+}
+
+// `a && b` and `a || b`: b runs only when it still counts.
+both: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, op: Int, d: Int) -> Int {
+    x: eval(^f, ^w, body, program, tables, Int{body.node_a[node]})
+    flat.w_transfer(^w, d, x, false, false, 0)
+    ^test: x
+    if op == 21 {
+        test = d + 1
+        flat.w_unary(^w, flat.O_NOT, test, x, 0)
+    }
+    if flat.w_branch(^w, test, false, false) {
+        y: eval(^f, ^w, body, program, tables, Int{body.node_b[node]})
+        flat.w_transfer(^w, d, y, false, false, 0)
+        flat.w_close(^w)
+    }
+    d
+}
+
+convert: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, a: Int, d: Int) -> Int {
+    mark: f.owned.len()
+    x: eval(^f, ^w, body, program, tables, a)
+    if w.kind[d] == flat.KIND_INT {
+        // only a signed word of 64 bits may not fit an Int's own word
+        wide: w.bits[x] == 64
+        routine: f.from_word
+        flat.w_transfer(^w, d, x, false, wide, routine)
+        f.owned.push(d)
+        return d
+    }
+    if w.kind[x] == flat.KIND_INT {
+        step: Int{body.node_type[node] - check.TYPE_SIZED}
+        sort: (step >> 1) + (if step & 1 == 1 { 0 } else { 4 })
+        line: flat.source_line(w.code_line)
+        flat.w_constant(^w, d + 1, sort)
+        flat.w_constant(^w, d + 2, line)
+        flat.w_argument(^w, x)
+        flat.w_argument(^w, d + 1)
+        flat.w_argument(^w, f.path)
+        flat.w_argument(^w, f.path_len)
+        flat.w_argument(^w, d + 2)
+        flat.w_fixed(^w, d, x, sort, f.to_fixed, 5)
+        routine: f.poll
+        stop(^f, ^w, flat.ASK_COLD, routine)
+        let_go(^f, ^w, mark)
+        return d
+    }
+    flat.w_transfer(^w, d, x, false, false, 0)
+    d
+}
+
+// A call: it borrows its arguments, and what the step made for it ends after it.
+call: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tables: foundation.ASTTables, node: Int, d: Int) -> Int {
+    mark: f.owned.len()
+    first: Int{body.node_a[node]}
+    callee: Int{body.node_b[node]}
+    count: Int{program.func_start[callee + 1] - program.func_start[callee]}
+    loop at in first..<first + count { ^_: eval(^f, ^w, body, program, tables, Int{body.list[at]}) }
+    // a call inside an argument lists its own first
+    loop at in first..<first + count {
+        v: f.value[Int{body.list[at]}]
+        flat.w_argument(^w, v)
+    }
+    // the statement's line, and this call's row of the place table
+    line: w.code_line
+    start: Int{tables.expr_span_start[Int{body.node_expr[node] - tables.expr_base}]}
+    row: line_of(^f, start)
+    f.sites.push(row)
+    f.sites.push(start - f.lines[row - 1] + 1)
+    w.code_line = line | ((f.sites.len() >> 1) << 24)
+    flat.w_call(^w, d, flat.symbol(callee, flat.SYM_FUNCTION), count)
+    routine: f.poll
+    stop(^f, ^w, flat.ASK_EDX, routine)
+    w.code_line = line
+    let_go(^f, ^w, mark)
+    if d >= 0 && w.kind[d] == flat.KIND_INT { f.owned.push(d) }
+    d
+}
+}
