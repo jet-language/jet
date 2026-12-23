@@ -5,5 +5,158 @@ use {
 }
 
 shared: module {
-task_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, tail: Bool) -> Int { refuse(^body, 498) }
+// `name: #Task(.Group) { … }`, up to its STMT_END. Every task its body starts
+// has ended by then: the group joins the ones that nobody did.
+STMT_GROUP: U8{46}
+
+// `name: #Task call(…)` in a group: a is the row of the call, which runs beside
+// the rest of the group. A `^^name` moves into the task; a parameter stays
+// where it is, as nothing can change it meanwhile; a plain value is copied
+// when the task starts. The value is the task's handle.
+NODE_TASK: U8{51}
+
+// A task group that starts its tasks at its own level and hands every handle
+// to a function that takes it. `defer` and the rest are the full checker's.
+task_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, tail: Bool) -> Int {
+    if tables.stmt_tag[row] != .TaskGroup || tail { return refuse(^body, 498) }
+    base: Int{tables.stmt_a[row]}
+    args: Int{tables.extra[base + 3]}
+    if tables.task_group_args[args].limit != None || tables.task_group_args[args].stack != None { return refuse(^body, 470) }
+    mark: body.local_name.len()
+    first_node: body.node_kind.len()
+    first_step: body.own_op.len()
+    first_stmt: body.stmt_kind.len()
+    // The group's name is taken inside it. Nothing here may read it.
+    if !local_add(^body, program, file, tables.extra[base], TYPE_INT, LOCAL_READ, U32{0}) { return -1 }
+    refined: body.refined.len()
+    hide(^body, mark + 1)
+    stmt_add(^body, STMT_GROUP, row, mark)
+    // Its body always runs, once: what it gives away is gone after it.
+    ways_part(^body, FRAME_FORK, body.local_name.len())
+    outer: body.group_depth
+    body.group_depth = body.depth + 1
+    left: scope(^body, ^program, file, names, tables, tables.list_stmt, Int{tables.extra[base + 4]}, Int{tables.extra[base + 5]}, false, body.local_name.len())
+    body.group_depth = outer
+    if left < 0 { return -1 }
+    ways_join(^body, true)
+    // Whoever leaves early owes the join, all but the `!` of a call that fails.
+    ^leaves: 0
+    loop at in first_stmt..<body.stmt_kind.len() {
+        if body.stmt_kind[at] == STMT_JUMP { return refuse(^body, 471) }
+        if body.stmt_kind[at] == STMT_RETURN { leaves += 1 }
+    }
+    loop node in first_node..<body.node_kind.len() { if body.node_kind[node] == NODE_FALLBACK && body.node_b[node] == U32{0} && tables.expr_tag[Int{body.node_expr[node] - tables.expr_base}] == .Try { leaves -= 1 } }
+    if leaves != 0 { return refuse(^body, 471) }
+    if !handles_given(body, program, first_node, first_step) { return refuse(^body, 472) }
+    refine_back(^body, refined)
+    locals_end(^body, mark)
+    stmt_add(^body, STMT_END, 0, 0)
+    left
+}
+
+// Whether every handle named since row `from` goes to a parameter that takes it.
+handles_given: fn(body: Body, program: Program, from: Int, step: Int) -> Bool {
+    ^next: step
+    loop node in from..<body.node_kind.len() {
+        ty: Int{body.node_type[node]}
+        if body.node_kind[node] != NODE_LOCAL || program.type_kind[ty] != KIND_CORE || program.core_head[Int{program.type_row[ty]}] != program.heads.task { skip }
+        // The steps stand in the order of their rows.
+        loop next < body.own_op.len() && !(body.own_op[next] == OWN_TAKE | (U32{136} << 8) && Int{body.own_a[next]} == node) { next += 1 }
+        // Joined on one way only it owes the join on the other (E0920).
+        if next == body.own_op.len() || body.own_b[next] != body.local_block[Int{body.node_a[node]}] { return false }
+    }
+    true
+}
+
+// `#Task call(…)`, the whole value of a name in a group.
+task_spawn: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, base: Int, node: U32) -> Int {
+    if tables.extra[base + 1] != names_mod.NAME_TASK_SPAWN.id || node != body.binding_expr || body.depth != body.group_depth { return refuse(^body, 473) }
+    held: Int{tables.list_call_arg[Int{tables.extra[base + 6]}].expr.id - tables.expr_base}
+    if tables.expr_tag[held] != .Lambda { return refuse(^body, 473) }
+    at: Int{tables.expr_a[held]}
+    if tables.lambdas[at].take_names.len() + tables.lambdas[at].write_names.len() + tables.lambdas[at].params.len() != 0 || tables.lambdas[at].effects != None { return refuse(^body, 473) }
+    inner: if tables.lambdas[at].body == {
+        .Expr(value) -> value.id
+        .Block(_) -> { return refuse(^body, 474) }
+    }
+    first: body.node_kind.len()
+    step: body.own_op.len()
+    value: expr(^body, ^program, file, names, tables, inner, TYPE_NONE)
+    if value < 0 { return -1 }
+    result: body.node_type[value]
+    if body.node_kind[value] != NODE_CALL || result == TYPE_UNIT || program.type_kind[Int{result}] == KIND_RESULT { return refuse(^body, 475) }
+    if !task_reads(body, program, first, value, step) { return refuse(^body, 476) }
+    ^seen: [U32:Bool]{}
+    if program.type_kind[Int{result}] == KIND_FN || !crosses(program, result, ^seen) { return refuse(^body, 477) }
+    loop row in first..<value {
+        if body.node_kind[row] == NODE_LOCAL {
+            ty: body.node_type[row]
+            if program.type_kind[Int{ty}] == KIND_FN || !crosses(program, ty, ^seen) { return refuse(^body, 477) }
+        }
+    }
+    takes(^body, value, 478)
+    // What the task does counts as the function's own doing.
+    fact(^body, FACT_OPEN, U32{0}, node)
+    node_add(^body, NODE_TASK, type_core(^program, program.heads.task, [U32]{result}), U32{value}, U32{0}, node)
+}
+
+// Whether the rows `first` to `call`, and the call itself, only read plain
+// values and parameters that nothing can change, or take a whole name marked
+// `^^` (its step stands behind `step`).
+task_reads: fn(body: Body, program: Program, first: Int, call: Int, step: Int) -> Bool {
+    loop at in step..<body.own_op.len() {
+        op: body.own_op[at] & U32{255}
+        if op != OWN_TAKE || body.own_c[at] != U32{1} || body.node_kind[Int{body.own_a[at]}] != NODE_LOCAL { return false }
+    }
+    head: Int{program.func_start[Int{body.function}]}
+    given: Int{program.func_start[Int{body.function} + 1]} - head
+    loop row in first..<call {
+        kind: body.node_kind[row]
+        if kind == NODE_LOCAL {
+            local: Int{body.node_a[row]}
+            // An option known to hold a value is the option again in the task.
+            ^slot: 0
+            loop slot < body.refined.len() {
+                if Int{body.refined[slot]} == local { return false }
+                slot += 2
+            }
+            ^taken: false
+            loop at in step..<body.own_op.len() { if Int{body.own_a[at]} == row { taken = true } }
+            if taken || type_plain(body.node_type[row]) { skip }
+            if local >= given || program.param_type[head + local] & (PARAM_WRITE | PARAM_TAKE) != U32{0} { return false }
+        } else if kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_LITERAL && kind != NODE_CONVERT && kind != NODE_CONST && kind != NODE_CHAR && !(kind == NODE_VALUE && type_plain(body.node_type[row])) && !binary_kind(kind) { return false }
+    }
+    true
+}
+
+// Whether another thread may have a value of type `ty`: nothing in it stays
+// with the thread that made it or looks into somebody's value (JetSema
+// Ownership/Crossings.jet). A function in a field may, one by itself is not asked.
+crosses: fn(program: Program, ty: U32, seen: ^[U32:Bool]) -> Bool {
+    if type_plain(ty) && ty != TYPE_DYN && ty != TYPE_NEVER { return true }
+    if ty == TYPE_STRING || seen.get(ty) != None { return true }
+    if ty < TYPE_USER { return false }
+    seen[ty] = true
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_LIST || kind == KIND_OPTION { return crosses(program, U32{row}, ^seen) }
+    if kind == KIND_FN { return true }
+    // Core says of its own types elsewhere which thread may have them.
+    if program.core_home.get(ty) != None { return false }
+    if kind == KIND_STRUCT {
+        loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} { if !crosses(program, program.field_type[field], ^seen) { return false } }
+        return true
+    }
+    if kind == KIND_ENUM {
+        first: Int{program.payload_start[Int{program.enum_start[row]}]}
+        end: Int{program.payload_start[Int{program.enum_start[row + 1]}]}
+        loop part in first..<end { if !crosses(program, program.payload_type[part], ^seen) { return false } }
+        return true
+    }
+    if kind != KIND_CORE { return false }
+    head: program.core_head[row]
+    if head != program.heads.map && head != program.heads.set && head != program.heads.shared { return false }
+    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { if !crosses(program, program.core_part[part], ^seen) { return false } }
+    true
+}
 }
