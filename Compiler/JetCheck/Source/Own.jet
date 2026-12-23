@@ -68,7 +68,7 @@ of_constant: fn(body: Body, node: Int) -> Bool {
 // Whether a new owner may take `node`: a plain value, a value just made, or an
 // owned local that nothing views, from a place in block `block` that every way
 // here passes. `leaving` is a `return`, whose caller keeps the local's state.
-own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
+own_take: fn(body: ^Body, program: Program, node: Int, block: U32, leaving: Bool) -> Bool {
     if plain_value(body, body.node_type[node]) { return true }
     // A constant's value stays the program's.
     if of_constant(body, node) { return false }
@@ -86,8 +86,8 @@ own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
         return true
     }
     if body.node_kind[node] != NODE_LOCAL { return false }
-    if body.local_flags[local] & LOCAL_BORROWED != U8{0} || body.local_pins[local] != U32{0} { return false }
-    if !leaving && !own_reach(body, local, block) { return false }
+    if body.local_flags[local] & LOCAL_BORROWED != U8{0} || (!leaving && !own_reach(body, local, block)) { return false }
+    if body.local_pins[local] != U32{0} && !(if leaving { own_unseen(body, local) } else { own_loosen(^body, program, node, U32{root}, true) }) { return false }
     if leaving { flow_mark(^body, local, GONE) } else { flow_set(^body, local, GONE) }
     body.node_taken[node] = U8{1}
     true
@@ -97,7 +97,7 @@ own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
 // `copies`: a new name, an assignment or a literal, which gets a copy of a part
 // whose whole is read again; a call, `push` and `.move()` take it for good (E0121).
 own_give: fn(body: ^Body, program: Program, node: Int, block: U32, leaving: Bool, once: Bool, copies: Bool) -> Bool {
-    if own_take(^body, node, block, leaving) { return true }
+    if own_take(^body, program, node, block, leaving) { return true }
     if body.node_kind[node] == NODE_CONST {
         // An owner gets a copy. After a call, a name or a place took one,
         // naming it again owes E0121 or E0209 (`once`); a literal's part doesn't.
@@ -188,10 +188,7 @@ own_last: fn(body: Body, node: Int, local: Int) -> Bool {
     true
 }
 
-own_read_after: fn(body: Body, node: Int, local: Int) -> Bool {
-    loop row in node + 1..<body.node_kind.len() { if body.node_kind[row] == NODE_LOCAL && body.node_a[row] == U32{local} { return true } }
-    false
-}
+own_read_after: fn(body: Body, node: Int, local: Int) -> Bool { read_between(body, node, body.node_kind.len() - 1, local) }
 
 // Whether this place may run again, or later, while `local` lives.
 own_looped: fn(body: Body, local: Int) -> Bool {
@@ -233,11 +230,12 @@ own_copy: fn(body: ^Body, program: Program, node: Int) -> Bool {
 FOR_CALL: U8{1}
 FOR_LEAVE: U8{2}
 FOR_KEEP: U8{4}
+FOR_GIVE: U8{8}
 
 own_copy_owed: fn(body: ^Body, program: Program, node: Int, why: Int) -> Bool {
     param: own_param(body, program, node)
     uses: if {
-        param && (why == 114 || why == 119) -> FOR_CALL | FOR_LEAVE | FOR_KEEP
+        param && (why == 114 || why == 119) -> FOR_CALL | FOR_LEAVE | FOR_KEEP | FOR_GIVE
         why == 114 || (param && why == 118) -> FOR_CALL
         why == 118 -> FOR_CALL | FOR_LEAVE
         else -> U8{0}
@@ -346,7 +344,8 @@ own_loosen: fn(body: ^Body, program: Program, node: Int, root: U32, header: Bool
         if body.own_live[local] == U8{0} || body.local_views[local] != root || !places_meet(body, Int{body.local_whole[local]}, node) { skip }
         holds: body.local_holds[local]
         if holds != HOLDS_ITEM && own_dead(body, program, local, node) {
-            flow_set(^body, local, GONE)
+            // A value that only holds a view is still to be freed.
+            if body.local_flags[local] & LOCAL_BORROWED != U8{0} { flow_set(^body, local, GONE) }
             skip
         }
         whole: body.node_kind[Int{body.local_whole[local]}]
@@ -364,6 +363,13 @@ own_loosen: fn(body: ^Body, program: Program, node: Int, root: U32, header: Bool
         if later { return false }
         flow_set(^body, local, GONE)
     }
+    true
+}
+
+// Whether only names, items and payloads view `local`, which leaves the body:
+// they end with it. A value that holds a view may be freed after it.
+own_unseen: fn(body: Body, local: Int) -> Bool {
+    loop other in 0..<body.own_live.len() { if body.own_live[other] != U8{0} && body.local_views[other] == U32{local + 1} && body.local_flags[other] & LOCAL_BORROWED == U8{0} { return false } }
     true
 }
 
@@ -449,7 +455,7 @@ own_pass: fn(body: ^Body, program: Program) -> Bool {
         why: Int{body.own_op[step] >> 8}
         a: Int{body.own_a[step]}
         b: Int{body.own_b[step]}
-        c: Int{body.own_c[step]}
+        ^c: Int{body.own_c[step]}
         if op == OWN_LOCAL {
             if !own_rows(^body, program, b) { return false }
             body.own_live.push(U8{1})
@@ -486,7 +492,8 @@ own_pass: fn(body: ^Body, program: Program) -> Bool {
                         // The payload itself where nothing reads the option
                         // again; a copy for a name that changes or goes on.
                         ^mine: false
-                        if !own_looped(body, Int{body.node_a[option]}) && !own_read_after(body, option, Int{body.node_a[option]}) { mine = own_take(^body, option, U32{c}, false) }
+                        if !own_looped(body, Int{body.node_a[option]}) && !own_read_after(body, option, Int{body.node_a[option]}) { mine = own_take(^body, program, option, U32{c}, false) }
+                        if body.own_again { return false }
                         if mine { body.node_root[a] = U32{0} } else if (body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} || body.own_kept.contains(U32{b})) && own_copy(^body, program, a) { mine = true }
                         if mine { skip }
                     }
@@ -503,6 +510,13 @@ own_pass: fn(body: ^Body, program: Program) -> Bool {
             if !own_used(^body, a, FOR_KEEP) { return refuse(^body, 119) > 0 }
         } else if op == OWN_TAKE {
             if !own_rows(^body, program, a + 1) { return false }
+            ^first: c - 2
+            if why == 136 {
+                // An argument, with what waits before its call: in any order.
+                first = c /% 2
+                c = c % 2
+            }
+            if first >= 0 { body.own_step = first + 1 }
             if c == 1 && body.node_kind[a] == NODE_LOCAL && plain_value(body, body.node_type[a]) {
                 // `^^name` ends a plain name too, a parameter's as well.
                 local: Int{body.node_a[a]}
@@ -511,13 +525,16 @@ own_pass: fn(body: ^Body, program: Program) -> Bool {
                 body.node_taken[a] = U8{1}
             } else if why == 303 && c > 1 && body.node_kind[a] == NODE_FIELD && !plain_value(body, body.node_type[a]) {
                 if !own_part(^body, program, a, b, c - 2) { return refuse(^body, why) > 0 }
+            } else if why == 114 && own_val_owed(^body, program, step, a, first) {
             } else if why == 112 {
                 // A pattern's name leaves its arm: given away or copied.
                 if !own_give(^body, program, a, U32{b}, false, false, true) && !own_copy(^body, program, a) { return refuse(^body, 114) > 0 }
             } else if why == 113 {
                 if !own_copy(^body, program, a) { return refuse(^body, 145) > 0 }
             } else if !own_give(^body, program, a, U32{b}, false, c < 2 || (why != 119 && why != 114), why == 169 || (c > 1 && (why == 119 || why == 114))) && !own_copy_owed(^body, program, a, why) { return refuse(^body, why) > 0 }
-            if (why == 169 || why == 136) && !own_used(^body, a, FOR_KEEP) { return refuse(^body, 119) > 0 }
+            if first >= 0 && given_waits(body, program, step, first, a) { return refuse(^body, why) > 0 }
+            body.own_step = 0
+            if (why == 169 || why == 136) && !own_used(^body, a, if why == 136 { FOR_GIVE } else { FOR_KEEP }) { return refuse(^body, 119) > 0 }
         } else if op == OWN_LEAVE {
             if !own_rows(^body, program, a + 1) { return false }
             root: Int{body.node_root[a]}
@@ -602,6 +619,91 @@ own_arguments: fn(body: ^Body, program: Program, before: Int, end: Int) -> Bool 
         if waits_for(body, program, before, row_first(body, program, place) - 1, place, false) || waits_for(body, program, place + 1, end - 1, place, false) { return false }
     }
     true
+}
+
+// Whether a row from `first` on waits to be read in what `node` gave away, or
+// in the whole that was a part of (E0204).
+given_waits: fn(body: Body, program: Program, step: Int, first: Int, node: Int) -> Bool {
+    if body.node_taken[node] == U8{2} || plain_value(body, body.node_type[node]) { return false }
+    last: row_first(body, program, node) - 1
+    ^at: node
+    loop body.node_root[at] != U32{0} {
+        if waits_for(body, program, first, last, at, false) && way_waits(body, program, step, first, last, at) { return true }
+        local: Int{body.node_root[at]} - 1
+        if body.local_views[local] == U32{0} || body.local_flags[local] & LOCAL_BORROWED == U8{0} { return false }
+        at = Int{body.local_whole[local]}
+    }
+    false
+}
+
+// As waits_for, without the other arms of the ways that step `step` stands in,
+// and without what this way drops by leaving the body.
+way_waits: fn(body: Body, program: Program, step: Int, first: Int, last: Int, place: Int) -> Bool {
+    ^end: last
+    ^at: step - 1
+    ^out: own_leaving(body, step) >= 0
+    loop {
+        // The arm around it, then the first arm of the same ways.
+        ^enter: way_before(body, at, OWN_ENTER)
+        if enter < 0 || Int{body.own_a[enter]} <= first { return waits_for(body, program, first, end, place, false) }
+        if waits_for(body, program, Int{body.own_a[enter]}, end, place, false) { return true }
+        if out { return false }
+        out = false
+        fork: way_before(body, enter - 1, OWN_FORK)
+        if fork < 0 { return true }
+        loop next in fork + 1..<enter {
+            if body.own_op[next] & U32{255} == OWN_ENTER {
+                enter = next
+                break
+            }
+        }
+        end = Int{body.own_a[enter]} - 1
+        at = fork - 1
+    }
+    true
+}
+
+// The last `op` up to `from` whose ways are still open, or -1.
+way_before: fn(body: Body, from: Int, op: U32) -> Int {
+    ^at: from
+    ^closed: 0
+    loop at >= 0 {
+        here: body.own_op[at] & U32{255}
+        if here == OWN_JOIN || (here == OWN_EXIT && op == OWN_ENTER) { closed += 1 }
+        if closed == 0 && here == op { return at }
+        if here == OWN_FORK || (here == OWN_ENTER && op == OWN_ENTER) { closed -= 1 }
+        at -= 1
+    }
+    -1
+}
+
+// The row this way leaves the body with, where nothing parts it from `step`; or -1.
+own_leaving: fn(body: Body, step: Int) -> Int {
+    loop at in step + 1..<body.own_op.len() {
+        op: body.own_op[at] & U32{255}
+        if op == OWN_LEAVE { return Int{body.own_a[at]} }
+        if op == OWN_FORK || op == OWN_ENTER || op == OWN_EXIT || op == OWN_JOIN || op == OWN_ENDS { return -1 }
+    }
+    -1
+}
+
+// `Val(name)` of a name this body owns copies it where it is used again (E0209
+// for a new owner that isn't a name, a list or a call).
+own_val_owed: fn(body: ^Body, program: Program, step: Int, node: Int, first: Int) -> Bool {
+    if body.node_kind[node] != NODE_LOCAL || body.flow.closed != 0 || plain_value(body, body.node_type[node]) { return false }
+    local: Int{body.node_a[node]}
+    if body.local_flags[local] & LOCAL_BORROWED != U8{0} { return false }
+    left: own_leaving(body, step)
+    again: if left < 0 { own_looped(body, local) || own_read_after(body, node, local) } else { read_between(body, node, left, local) }
+    if !(again || (first >= 0 && waits_for(body, program, first, node - 1, node, false))) || !own_copy(^body, program, node) { return false }
+    body.own_waits.push(U32{node})
+    body.own_wait_for.push(FOR_CALL | FOR_KEEP)
+    true
+}
+
+read_between: fn(body: Body, node: Int, last: Int, local: Int) -> Bool {
+    loop row in node + 1..<last + 1 { if body.node_kind[row] == NODE_LOCAL && body.node_a[row] == U32{local} { return true } }
+    false
 }
 
 // `local.field.move()`: that field goes, on this way, and the others stay with
