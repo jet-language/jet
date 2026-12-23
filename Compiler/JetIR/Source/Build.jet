@@ -3708,7 +3708,7 @@ recursion_drop_slots: fn(f: ^shared3.Function, written: [Int]) {
         a: f.a[at]
         b: f.b[at]
         c: f.c[at]
-        if op == .Call || op == .CallRuntime || op == .CallIndirect {
+        if op == .Call || op == .CallRuntime || op == .CallIndirect || op == .DropList {
             if d >= min_w && d <= max_w { dropped[d] = false }
             if op == .CallIndirect && a >= min_w && a <= max_w { dropped[a] = false }
             loop k in b..<(b + c) {
@@ -3734,7 +3734,7 @@ recursion_drop_slots: fn(f: ^shared3.Function, written: [Int]) {
                 if a >= min_w && a <= max_w { dropped[a] = false }
                 if b >= min_w && b <= max_w { dropped[b] = false }
             }
-            .Drop | .Close | .If | .BrIf | .Return -> {
+            .Drop | .DropList | .Close | .If | .BrIf | .Return -> {
                 if a >= min_w && a <= max_w { dropped[a] = false }
             }
             .CopyBytes -> {
@@ -3803,7 +3803,7 @@ recursion_drop_slots: fn(f: ^shared3.Function, written: [Int]) {
                 b: f.b[at]
                 if b >= min_w { f.b[at] = renamed[b] }
             }
-            .Drop | .Close | .If | .BrIf | .Return -> {
+            .Drop | .DropList | .Close | .If | .BrIf | .Return -> {
                 a: f.a[at]
                 if a >= min_w { f.a[at] = renamed[a] }
             }
@@ -4576,6 +4576,8 @@ Builder: struct {
     lambdas: [ClosureOrdinal]{[ClosureOrdinal]{}},
     // Building a stop edge (ir_stop_return): its cleanup checks for no stop.
     stopping: Bool{false},
+    // Whether that edge's neighbouring drops join in DropLists (ir_drop_emit).
+    drop_lists: Bool{false},
     // A body the runtime calls for a status word and trusts without a stop
     // check of its own (a line source's next: IterSources.jet
     // iter_source_pull): its stop edges return -1, the stopped status, not
@@ -4803,6 +4805,10 @@ Checks: struct {
     // jet_rt_timing_admit, which ends the program on an unconfirmed host
     // (ir_timing_admitted).
     harden: Bool{false},
+    // Whether stop edges may hold DropLists (IRModule.drop_lists): JetCLI
+    // Host.jet sets it for a native build, whose optimizer expands them. Any
+    // other reader of the built bodies gets single Drops.
+    drop_lists: Bool{false},
     // A release build (the `release` or `hardened` profile): an
     // `#Off(.Release)` body emits no code (ir_stmt).
     release: Bool{false},
@@ -5476,6 +5482,7 @@ module_for: fn(p: Program) -> Module {
     m.ids.try_reserve(count) !! ()
     loop _ in 0..<count { m.ids.push(-1) }
     m.stop_points = p.stop_points
+    m.drop_lists = p.checks.drop_lists
     m.user_values = p.user_values
     m.alloc_types = p.checks.checked_alloc
     m.zones_stripped = p.checks.zones_stripped
@@ -6539,8 +6546,32 @@ exit_statement_guards: fn(b: ^Builder, mark: Int, exit: Int{-1}, returning: Int{
         if restored.contains(guard.slot) { skip }
         if guard.reload >= 0 { emit2(^b.f, Op2.Load, guard.slot, guard.reload, 0, -1, b.line) }
         if guard.glue >= 0 { close_call(^b, guard.glue, guard.slot) }
-        if guard.drops { emit2(^b.f, Op2.Drop, -1, guard.slot, -1, -1, b.line) }
+        if guard.drops { drop_emit(^b, guard.slot) }
     }
+}
+
+// Drops `slot`. In a stop edge a drop right after another one joins it in a
+// DropList where the build expands those (IRChecks.drop_lists): every edge
+// drops all that is live, so most of a body is drops.
+// One the ledger already read (ir_ledger_follow) takes no further slot.
+drop_emit: fn(b: ^Builder, slot: Int) {
+    last: b.f.op.len() - 1
+    if b.drop_lists && b.stopping && last >= b.ledger_at && last >= 0 && b.f.code_line[last] == b.line {
+        if b.f.op[last] == .Drop {
+            start: args2(^b.f, [Int]{b.f.a[last], slot})
+            b.f.op[last] = Op2.DropList
+            b.f.a[last] = -1
+            b.f.b[last] = start
+            b.f.c[last] = 2
+            return
+        }
+        if b.f.op[last] == .DropList && b.f.b[last] + b.f.c[last] == b.f.args.len() {
+            b.f.args.push(slot)
+            b.f.c[last] += 1
+            return
+        }
+    }
+    _: emit2(^b.f, Op2.Drop, -1, slot, -1, -1, b.line)
 }
 
 // Whether the code being emitted runs after `guard` was taken on every
@@ -6578,7 +6609,7 @@ drop_binding: fn(m: Module, b: ^Builder, binding: Binding) {
     if !ir_binding_drops(m, b, binding) { return }
     if binding.live >= 0 { open_if(^b.f, binding.live, b.line) }
     value: if binding.indirect < 0 { binding.slot } else { ir_take_word_at(m, ^b, binding.slot, 0, binding.indirect) }
-    emit2(^b.f, Op2.Drop, -1, value, -1, -1, b.line)
+    drop_emit(^b, value)
     if binding.live >= 0 { end2(^b.f, b.line) }
 }
 
@@ -7854,7 +7885,7 @@ op_can_stop: fn(m: Module, f: Function, at: Int) -> Bool {
         .Div | .Rem | .FloorDiv | .Mod -> kind == .Int || kind == .Word
         .Shl | .Shr -> kind == .Int || trap
         .Add | .Sub | .Mul | .Neg -> trap
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
 }
 
@@ -7978,6 +8009,7 @@ stop_return: fn(m: ^Module, b: ^Builder) {
     unwind: b.transactions.len() > 0 || b.closes.len() > 0 || has_active_gaps(m, b) || defer_has_any_open(b)
     if stop_cleans(m, b, unwind) {
         b.stopping = true
+        b.drop_lists = m.drop_lists
         word_row: word_row2(^m)
         saved: runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
         if b.scopes_closed {
@@ -8002,6 +8034,7 @@ stop_return: fn(m: ^Module, b: ^Builder) {
         }
         _: runtime3(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
         b.stopping = false
+        b.drop_lists = false
     }
     if b.stop_status {
         stopped: word_const(^m, ^b, -1)

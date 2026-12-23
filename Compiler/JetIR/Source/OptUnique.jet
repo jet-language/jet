@@ -156,7 +156,7 @@ loop_fresh_stack: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, candi
     if op == {
         .StackAddress -> true
         .Offset | .Copy | .Move -> loop_fresh_stack(f, facts, f.a[def], candidate, def)
-        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
 }
 
@@ -174,7 +174,7 @@ loop_fresh: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, candidate: 
         .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> {
             loop_fresh(f, facts, f.a[def], candidate, def) && loop_fresh(f, facts, f.b[def], candidate, def)
         }
-        .Nop | .Drop | .Close | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
+        .Nop | .Drop | .DropList | .Close | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
     }
 }
 
@@ -208,7 +208,7 @@ outer_touched: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], sta
         }
         touched: if op == {
             .Drop | .Close | .Move -> !loop_fresh(f, facts, f.a[k], candidate, k)
-            .Call | .CallIndirect | .CallRuntime -> true
+            .Call | .CallIndirect | .CallRuntime | .DropList -> true
             .Store | .StreamStore -> !loop_local_stack(f, facts, f.a[k], candidate, k) || !loop_fresh(f, facts, f.c[k], candidate, k)
             .CopyBytes -> !loop_local_stack(f, facts, f.a[k], candidate, k) || !loop_local_stack(f, facts, f.b[k], candidate, k)
             .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .FunctionAddress | .DataAddress | .Load | .StackAddress | .Offset | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> false
@@ -246,7 +246,7 @@ edges_same: fn(f: shared3.Function, facts: shared3.Facts, a_start: Int, a_end: I
             .Loop -> f.a[ia] - a_start == f.a[ib] - b_start && f.b[ia] == f.b[ib]
             .If -> (f.b[ia] < 0) == (f.b[ib] < 0) && (f.b[ia] < 0 || f.b[ia] - a_start == f.b[ib] - b_start) && f.c[ia] - a_start == f.c[ib] - b_start
             .Return -> (f.a[ia] < 0) == (f.a[ib] < 0)
-            .Nop | .Copy | .Move | .Drop | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Unreachable | .Sqrt -> true
+            .Nop | .Copy | .Move | .Drop | .DropList | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Unreachable | .Sqrt -> true
         }
         if !same_imm { return false }
         shared3.x64_reads_into(f, ia, ^ra)
@@ -344,7 +344,7 @@ opt_base_escaped: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Fact
                 }
                 .Call -> header2(f, keys, root, disp, at) >= 0
                 .CallRuntime -> shared3.calls_route(m, f, at, "jet_rt_alloc_value_grow")
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> false
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig -> false
             }
             if !safe { return true }
         }
@@ -402,7 +402,7 @@ opt_reshares: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, k
             derived: if op == {
                 .Offset | .Copy | .Move -> f.a[k] >= 0 && buffer.contains(f.a[k])
                 .Add | .Sub -> (f.a[k] >= 0 && buffer.contains(f.a[k])) || (f.b[k] >= 0 && buffer.contains(f.b[k]))
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
             }
             if derived {
                 buffer.push(dst)
@@ -426,7 +426,7 @@ opt_reshares: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, k
                     dst < f.param_count || dst >= count || facts.defs[dst] != 1 || !buffer.contains(dst)
                 }
                 .Load | .CopyBytes | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> false
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> true
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> true
             }
             if pre_bad { return "the buffer may escape before the Loop" }
         }
@@ -463,7 +463,7 @@ opt_reshares: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, k
                             return "the Loop hands the buffer on by its {shared3.op_name(op)}"
                         }
                     }
-                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
+                    .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Neg | .Not | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig -> return "the Loop hands the buffer on by its {shared3.op_name(op)}"
                 }
             }
         }
@@ -1774,7 +1774,7 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
                         grew = true
                     }
                 }
-                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
+                .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
             }
         }
     }

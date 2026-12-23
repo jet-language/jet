@@ -124,6 +124,9 @@ module_start: fn(m: ^shared3.Module, options: shared3.Options, threads: threads_
     if trace_sink == .Val(sink) { sink.begin("ir.opt.verify_own", "", -1, -1) }
     report.lint = shared3.module4(^m, "ir.build", threads)
     if trace_sink == .Val(sink) { sink.end("ir.opt.verify_own", m.functions.len()) }
+    if trace_sink == .Val(sink) { sink.begin("ir.opt.drop_lists", "", -1, -1) }
+    shared3.drop_lists_module(^m, options, threads)
+    if trace_sink == .Val(sink) { sink.end("ir.opt.drop_lists", m.functions.len()) }
     dump2(m, dump_names(options), "before", ^report)
     if report.lint.len() > 0 { return report }
     if trace_sink == .Val(sink) { sink.begin("ir.opt.start", "", -1, -1) }
@@ -236,6 +239,9 @@ BodyWork: struct {
     licm: Bool,
     strength: Bool,
     strip_mine: Bool,
+    // The one step before all others: the builder's DropLists become the
+    // Drops they stand for (ir_drop_lists_expand).
+    expand: Bool{false},
     serial: Bool,
     poll: Int,
     trap: Int,
@@ -358,6 +364,7 @@ bodies_part_run: fn(view: shared3.Module, functions: ^^[shared3.Function], work:
 
 // One body through `work` (IROptBodyWork).
 body_run: fn(view: shared3.Module, work: BodyWork, options: shared3.Options, lint: shared3.Context2, pass: String, f: ^shared3.Function, data_cache: ^[U8], report: ^shared3.Report, found: ^[shared3.Finding]) {
+    if work.expand { shared3.drop_lists_expand(^f) }
     if work.versions { version_body(view, ^f, options, lint, ^report) }
     if work.facts { ^_: ssa_facts(view, ^f, options, lint, ^report, work.facts_loops_only) }
     if work.licm && shared3.with(view, work.stop_keys, work.safe_routes, work.routes, ^f) > 0 {
@@ -3206,6 +3213,88 @@ compact_facts: fn(f: ^Function, facts: ^Facts) {
         ^_: f.code_line.pop()
         ^_: facts.region.pop()
     }
+}
+
+// Every DropList of `m` as the Drops it stands for (ir_drop_lists_expand),
+// each body on its own; a module without them (IRModule.drop_lists) stays as
+// it is. Whatever reads bodies after the ownership check calls it first: no
+// pass and no selector takes a list.
+drop_lists_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerThreads) {
+    if !m.drop_lists { return }
+    m.drop_lists = false
+    work: BodyWork{facts: false, versions: false, lint: false, drop: false, licm: false, strength: false, strip_mine: false, expand: true, serial: false, poll: -1, trap: -1, turn: -1, stop_keys: [Bool]{}, safe_routes: [Int]{}, routes: licm_routes_none()}
+    ^report: report2(options.level)
+    ^found: [Finding]{}
+    module_bodies(^m, work, options, context_none(), "", threads, ^report, ^found)
+}
+
+// Each DropList of `f` as single Drops in its place, in its order and on its
+// line; every other instruction moves down with its links and ownership rows.
+drop_lists_expand: fn(f: ^Function) {
+    ^grown: 0
+    ^top: -1
+    loop at in 0..<f.op.len() {
+        if f.op[at] != .DropList { skip }
+        if top < 0 { top = at }
+        grown += f.c[at] - 1
+    }
+    if top < 0 { return }
+    old_n: f.op.len()
+    if ir_opt_has_own_meta(f) {
+        ^moved: [Int]{}
+        moved.try_reserve(old_n + 1) !! ()
+        ^next: 0
+        loop at in 0..<old_n {
+            moved.push(next)
+            next += if f.op[at] == .DropList { f.c[at] } else { 1 }
+        }
+        moved.push(next)
+        ir_opt_remap_own_meta(^f, moved, old_n, next)
+    }
+    f.op.try_reserve(grown) !! ()
+    f.dst.try_reserve(grown) !! ()
+    f.a.try_reserve(grown) !! ()
+    f.b.try_reserve(grown) !! ()
+    f.c.try_reserve(grown) !! ()
+    f.code_line.try_reserve(grown) !! ()
+    loop _ in 0..<grown {
+        f.op.push(.Nop)
+        f.dst.push(-1)
+        f.a.push(-1)
+        f.b.push(-1)
+        f.c.push(-1)
+        f.code_line.push(0)
+    }
+    // From the end, so no row is written before it moved.
+    ^to: old_n + grown
+    ^at: old_n - 1
+    loop at >= top {
+        line: f.code_line[at]
+        if f.op[at] == .DropList {
+            first: f.b[at]
+            ^index: first + f.c[at] - 1
+            loop index >= first {
+                to -= 1
+                f.op[to] = .Drop
+                f.dst[to] = -1
+                f.a[to] = f.args[index]
+                f.b[to] = -1
+                f.c[to] = -1
+                f.code_line[to] = line
+                index -= 1
+            }
+        } else {
+            to -= 1
+            f.op[to] = f.op[at]
+            f.dst[to] = f.dst[at]
+            f.a[to] = f.a[at]
+            f.b[to] = f.b[at]
+            f.c[to] = f.c[at]
+            f.code_line[to] = line
+        }
+        at -= 1
+    }
+    compact_links(^f)
 }
 
 // Turns instruction `at` into a Nop.

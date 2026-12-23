@@ -303,11 +303,13 @@ priv ir_verify_own_collect_struct_drop: fn(m: shared3.Module, g: shared3.Functio
             if g.a[i] == 0 && g.dst[i] >= 0 && g.dst[i] < sc {
                 loaded_off[g.dst[i]] = g.b[i]
             }
-        } else if op == .Drop {
-            a: g.a[i]
-            if a == 0 { return 0 }
-            if a >= 0 && a < sc && loaded_off[a] >= 0 {
-                ir_verify_own_push_unique_int(^offs, loaded_off[a])
+        } else if op == .Drop || op == .DropList {
+            loop k in 0..<ir_verify_own_ends(g, i) {
+                a: ir_verify_own_ended(g, i, k)
+                if a == 0 { return 0 }
+                if a >= 0 && a < sc && loaded_off[a] >= 0 {
+                    ir_verify_own_push_unique_int(^offs, loaded_off[a])
+                }
             }
         } else if op == .Call {
             callee: g.a[i]
@@ -335,6 +337,20 @@ priv ir_verify_own_collect_struct_drop: fn(m: shared3.Module, g: shared3.Functio
     if offs.len() == 0 || offs.len() > 60 { return 0 }
     loop off in offs { out_offsets.push(off) }
     (1 << offs.len()) - 1
+}
+
+// How many slots instruction `at` drops or closes: a DropList's `c`, one for
+// a Drop or Close, else none.
+priv ir_verify_own_ends: fn(f: shared3.Function, at: Int) -> Int {
+    op: f.op[at]
+    if op == .Drop || op == .Close { return 1 }
+    if op == .DropList { return f.c[at] }
+    0
+}
+
+// The slot instruction `at` drops or closes as its `k`th (ir_verify_own_ends).
+priv ir_verify_own_ended: fn(f: shared3.Function, at: Int, k: Int) -> Int {
+    if f.op[at] == .DropList { f.args[f.b[at] + k] } else { f.a[at] }
 }
 
 priv ir_verify_own_push_unique_int: fn(xs: ^[Int], value: Int) {
@@ -466,7 +482,9 @@ priv ir_verify_own_is_param_consumed: fn(owned_types: [Bool], key: String, f: sh
     }
     loop i in 0..<n {
         op: f.op[i]
-        if (op == .Drop || op == .Close) && f.a[i] == param { return true }
+        loop k in 0..<ir_verify_own_ends(f, i) {
+            if ir_verify_own_ended(f, i, k) == param { return true }
+        }
         if op == .Move && f.a[i] == param && f.dst[i] != param { return true }
         if op == .Return && f.a[i] == param { return true }
     }
@@ -536,9 +554,12 @@ priv ir_verify_own_prescan: fn(context: Context3, f: shared3.Function, owned_slo
                 if owned_slot[dst] { loaded_owned[a] = true }
                 if op == .Load && b == 0 && stored_from[a] == dst { reloaded_to[a] = true }
             }
-        } else if op == .Drop || op == .Close {
-            if a >= 0 && a < slot_count && derived_from_cell[a] >= 0 {
-                cell_has_drop[derived_from_cell[a]] = true
+        } else if op == .Drop || op == .DropList || op == .Close {
+            loop k in 0..<ir_verify_own_ends(f, i) {
+                ended: ir_verify_own_ended(f, i, k)
+                if ended >= 0 && ended < slot_count && derived_from_cell[ended] >= 0 {
+                    cell_has_drop[derived_from_cell[ended]] = true
+                }
             }
         } else if op == .Call || op == .CallIndirect {
             if b >= 0 && c > 0 && b + c <= f.args.len() {
@@ -2315,11 +2336,13 @@ priv ir_verify_own_inert: fn(m: shared3.Module, context: Context3, row: Int, at:
     g: m.functions[glue]
     loop i in 0..<g.op.len() {
         if g.op[i] == .Call || g.op[i] == .CallRuntime || g.op[i] == .CallIndirect || g.op[i] == .Close { return false }
-        if g.op[i] != .Drop { skip }
-        ^from: i - 1
-        loop from >= 0 && g.dst[from] != g.a[i] { from -= 1 }
-        if from < 0 || g.a[from] != 0 || (g.op[from] != .Load && g.op[from] != .Offset) { return false }
-        if !ir_verify_own_inert(m, context, g.slot_type[g.a[i]], at + g.b[from], zeroed, steps - 1) { return false }
+        loop k in 0..<ir_verify_own_ends(g, i) {
+            slot: ir_verify_own_ended(g, i, k)
+            ^from: i - 1
+            loop from >= 0 && g.dst[from] != slot { from -= 1 }
+            if from < 0 || g.a[from] != 0 || (g.op[from] != .Load && g.op[from] != .Offset) { return false }
+            if !ir_verify_own_inert(m, context, g.slot_type[slot], at + g.b[from], zeroed, steps - 1) { return false }
+        }
     }
     true
 }
@@ -2378,7 +2401,7 @@ priv ir_verify_own_closes_nothing: fn(g: shared3.Function, armed: Int) -> Bool {
                 known[dst] = 0
                 inside[dst] = if op == .Offset { 1 } else { 0 }
             }
-            .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitOr | .BitXor | .Shl | .Shr | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
+            .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitOr | .BitXor | .Shl | .Shr | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .Br | .BrIf | .Unreachable | .Sqrt | .IntBig | .StreamStore -> return false
         }
         at += 1
     }
@@ -2642,7 +2665,7 @@ priv ir_verify_own_op_touches_slot: fn(f: shared3.Function, at: Int, slot: Int) 
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf | .Return -> f.a[at] == slot
         .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> f.a[at] == slot || f.b[at] == slot
         .Store | .StreamStore -> f.a[at] == slot || f.c[at] == slot
-        .Call | .CallRuntime | .CallIndirect -> {
+        .Call | .CallRuntime | .CallIndirect | .DropList -> {
             if op == .CallIndirect && f.a[at] == slot { return true }
             b: f.b[at]
             c: f.c[at]
@@ -2664,7 +2687,7 @@ priv ir_verify_own_is_post_call_cleanup: fn(context: Context3, f: shared3.Functi
     if ir_verify_own_op_touches_slot(f, at, call_slot) { return false }
     op: f.op[at]
     if op == {
-        .Nop | .Const | .ConstText | .FunctionAddress | .DataAddress | .Load | .Offset | .Store | .CopyBytes | .Drop | .Close -> true
+        .Nop | .Const | .ConstText | .FunctionAddress | .DataAddress | .Load | .Offset | .Store | .CopyBytes | .Drop | .DropList | .Close -> true
         .StackAddress -> {
             dst: f.dst[at]
             dst < 0 || dst >= owned_slot.len() || !owned_slot[dst]
@@ -2947,6 +2970,83 @@ priv ir_verify_own_fold_word: fn(m: shared3.Module, f: shared3.Function, owned_s
     if op == .BitAnd { return left & right }
     if op == .BitOr { return left | right }
     if left <= 1 || right <= 1 { left * right } else { -1 }
+}
+
+// Ends the value slot `a` holds at instruction `at`, a Drop, a Close or one
+// slot of a DropList; each slot of a list passes the same checks as a Drop.
+priv ir_verify_own_end: fn(
+    m: shared3.Module,
+    context: Context3,
+    f: shared3.Function,
+    owned_slot: [Bool],
+    a: Int,
+    at: Int,
+    end_pos: Int,
+    is_unsafe: Bool,
+    state: ^State2,
+    frames: ^FrameList,
+    pass: String,
+    out: ^[shared3.Finding],
+) {
+    op: f.op[at]
+    slot_count: owned_slot.len()
+    if a >= 0 && a < slot_count && owned_slot[a] {
+        if is_unsafe {
+            ir_verify_own_touch(^state, a)
+            state.rows[a].own = OWN_UNSAFE
+            state.rows[a].guards = [Int]{}
+            state.rows[a].parts_left = 0
+            return
+        }
+        st: state.rows[a].own
+        if op != .Close && ir_verify_own_disarmed(m, context, f, state, a) {
+            // Only once: a second drop finds an ordinary dead slot.
+            ir_verify_own_forget_zeroed(^state, a)
+        } else if st == OWN_DEAD {
+            label: ir_verify_own_slot_label(m, f, a)
+            ir_verify_own_report(f, at, pass, DOUBLE_DROP, "{label} dropped or closed when already dead", ^out)
+        } else if st == OWN_UNINIT {
+            label: ir_verify_own_slot_label(m, f, a)
+            ir_verify_own_report(f, at, pass, DOUBLE_DROP, "{label} dropped or closed before initialization", ^out)
+        } else if st == OWN_MAYBE {
+            label: ir_verify_own_slot_label(m, f, a)
+            ir_verify_own_report(f, at, pass, shared3.BRANCH_SKEW, "{label} dropped or closed unconditionally when live on only some paths", ^out)
+            ir_verify_own_touch(^state, a)
+            state.rows[a].own = OWN_DEAD
+            state.rows[a].guards = [Int]{}
+            state.rows[a].parts_left = 0
+        } else if st == OWN_LIVE || st == OWN_IMMORTAL {
+            // V1: dropping IMMORTAL transitions to DEAD so post-drop use is caught.
+            ir_verify_own_touch(^state, a)
+            ir_verify_own_forget_zeroed(^state, a)
+            state.rows[a].own = OWN_DEAD
+            if op != .Close && ir_verify_own_header_reset(m, f, state, a, at + 1, end_pos) {
+                state.rows[a].own = OWN_UNINIT
+            }
+            state.rows[a].guards = [Int]{}
+            state.rows[a].parts_left = 0
+        } else if st == OWN_BORROWED {
+            // V15: dropping a borrowed member of a destructured fresh struct temp clears its part bit.
+            if state.rows[a].offset_root >= 0 {
+                subj: state.rows[a].offset_root
+                if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
+                    off: state.rows[a].offset_delta
+                    ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
+                }
+            } else if state.rows[a].load_source >= 0 && !ir_verify_own_release_shared(m, f, ^state, a, at, pass, ^out) {
+                subj: state.rows[a].load_source
+                if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
+                    off: state.rows[a].load_offset
+                    ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
+                }
+                // The load was consumed. Freeing its container must only
+                // hand over payloads that were not already dropped.
+                ir_verify_own_touch(^state, a)
+                state.rows[a].own = OWN_DEAD
+                state.rows[a].load_source = -1
+            }
+        }
+    }
 }
 
 // Applies a single straight-line instruction at `at` to `state`.
@@ -3242,63 +3342,9 @@ priv ir_verify_own_step: fn(
                 }
             }
         }
-        .Drop | .Close -> {
-            if a >= 0 && a < slot_count && owned_slot[a] {
-                if is_unsafe {
-                    ir_verify_own_touch(^state, a)
-                    state.rows[a].own = OWN_UNSAFE
-                    state.rows[a].guards = [Int]{}
-                    state.rows[a].parts_left = 0
-                    return
-                }
-                st: state.rows[a].own
-                if op == .Drop && ir_verify_own_disarmed(m, context, f, state, a) {
-                    // Only once: a second drop finds an ordinary dead slot.
-                    ir_verify_own_forget_zeroed(^state, a)
-                } else if st == OWN_DEAD {
-                    label: ir_verify_own_slot_label(m, f, a)
-                    ir_verify_own_report(f, at, pass, DOUBLE_DROP, "{label} dropped or closed when already dead", ^out)
-                } else if st == OWN_UNINIT {
-                    label: ir_verify_own_slot_label(m, f, a)
-                    ir_verify_own_report(f, at, pass, DOUBLE_DROP, "{label} dropped or closed before initialization", ^out)
-                } else if st == OWN_MAYBE {
-                    label: ir_verify_own_slot_label(m, f, a)
-                    ir_verify_own_report(f, at, pass, shared3.BRANCH_SKEW, "{label} dropped or closed unconditionally when live on only some paths", ^out)
-                    ir_verify_own_touch(^state, a)
-                    state.rows[a].own = OWN_DEAD
-                    state.rows[a].guards = [Int]{}
-                    state.rows[a].parts_left = 0
-                } else if st == OWN_LIVE || st == OWN_IMMORTAL {
-                    // V1: dropping IMMORTAL transitions to DEAD so post-drop use is caught.
-                    ir_verify_own_touch(^state, a)
-                    ir_verify_own_forget_zeroed(^state, a)
-                    state.rows[a].own = OWN_DEAD
-                    if op == .Drop && ir_verify_own_header_reset(m, f, state, a, at + 1, end_pos) {
-                        state.rows[a].own = OWN_UNINIT
-                    }
-                    state.rows[a].guards = [Int]{}
-                    state.rows[a].parts_left = 0
-                } else if st == OWN_BORROWED {
-                    // V15: dropping a borrowed member of a destructured fresh struct temp clears its part bit.
-                    if state.rows[a].offset_root >= 0 {
-                        subj: state.rows[a].offset_root
-                        if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
-                            off: state.rows[a].offset_delta
-                            ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
-                        }
-                    } else if state.rows[a].load_source >= 0 && !ir_verify_own_release_shared(m, f, ^state, a, at, pass, ^out) {
-                        subj: state.rows[a].load_source
-                        if subj < slot_count && ir_verify_own_tracks_parts(f, state, subj) {
-                            off: state.rows[a].load_offset
-                            ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, frames.fixup_offsets)
-                        }
-                        // The load was consumed. Freeing its container must only
-                        // hand over payloads that were not already dropped.
-                        ir_verify_own_touch(^state, a)
-                        state.rows[a].own = OWN_DEAD
-                        state.rows[a].load_source = -1
-                    }
-                }
+        .Drop | .DropList | .Close -> {
+            loop k in 0..<ir_verify_own_ends(f, at) {
+                ir_verify_own_end(m, context, f, owned_slot, ir_verify_own_ended(f, at, k), at, end_pos, is_unsafe, ^state, ^frames, pass, ^out)
             }
         }
         .StackAddress -> {

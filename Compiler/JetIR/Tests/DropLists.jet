@@ -1,0 +1,70 @@
+// A stop edge's cleanup as one DropList must come back as exactly the single
+// Drops it stands for (Opt.jet ir_drop_lists_expand): same order, same line,
+// the constructs around it linked and the ownership rows moved along.
+use {
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+}
+
+// Two edges of three and two Drops, one in an If arm and one after an Else,
+// with a Load that owns what it reads between them; `listed` writes each
+// edge's Drops as one DropList.
+priv edges: fn(m: ^shared3.Module, listed: Bool) -> shared3.Function {
+    word: shared3.word_row2(^m)
+    ^f: shared3.function_new(^m, "edges", "test:lists.jet.edges", "", "lists.jet", 1)
+    slots: [loop _ in 0..<4 { shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 0) }]
+    loop slot in slots { ^_: shared3.emit2(^f, shared3.Op2.Const, slot, slot, -1, -1, 2) }
+    ^_: shared3.open_if(^f, slots[0], 3)
+    ends(^f, [Int]{slots[3], slots[2], slots[1]}, listed, 4)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 4)
+    shared3.else2(^f, 5)
+    owned: shared3.emit2(^f, shared3.Op2.Load, slots[1], slots[0], 0, -1, 6)
+    f.owned_loads.push(owned)
+    ends(^f, [Int]{slots[1], slots[2]}, listed, 7)
+    shared3.end2(^f, 8)
+    last: shared3.emit2(^f, shared3.Op2.Load, slots[2], slots[0], 8, -1, 9)
+    f.owned_loads.push(last)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 9)
+    f
+}
+
+priv ends: fn(f: ^shared3.Function, slots: [Int], listed: Bool, line: Int) {
+    if listed {
+        start: shared3.args2(^f, slots)
+        ^_: shared3.emit2(^f, shared3.Op2.DropList, -1, -1, start, slots.len(), line)
+        return
+    }
+    loop slot in slots { ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, slot, -1, -1, line) }
+}
+
+#Test("a drop list comes back as the single drops it stands for") {
+    ^m: shared3.module_new()
+    single: edges(^m, false)
+    ^list: edges(^m, true)
+    assert(list.op.len() < single.op.len())
+    ^reads: [Int]{}
+    at: 5
+    assert(list.op[at] == .DropList)
+    shared3.x64_reads_into(list, at, ^reads)
+    assert_eq(reads.len(), 3)
+    shared3.drop_lists_expand(^list)
+    assert_eq(shared3.function_text2(m, list), shared3.function_text2(m, single))
+    assert_eq(list.code_line, single.code_line)
+    assert_eq(list.owned_loads, single.owned_loads)
+    // A body without a list stays as it is.
+    shared3.drop_lists_expand(^list)
+    assert_eq(shared3.function_text2(m, list), shared3.function_text2(m, single))
+}
+
+#Test("a module's lists are expanded once, and only where it says it has them") {
+    loop said in ([Bool]{true, false}) {
+        ^m: shared3.module_new()
+        m.drop_lists = said
+        m.functions.push(edges(^m, true))
+        rows: m.functions[0].op.len()
+        shared3.drop_lists_module(^m, shared3.options2(0), threads.compiler_threads_single())
+        assert(!m.drop_lists)
+        assert_eq(m.functions[0].op.contains(shared3.Op2.DropList), !said)
+        assert_eq(m.functions[0].op.len() > rows, said)
+    }
+}

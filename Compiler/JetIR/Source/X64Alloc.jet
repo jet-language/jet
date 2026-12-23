@@ -164,7 +164,7 @@ x64_int_calls: fn(m: shared3.Module, f: shared3.Function, consts: [Bool], at: In
     exact: if op == {
         .Add | .Sub | .Mul | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> !shared3.overflow_wraps(f.c[at])
         .Neg -> true
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
     exact && f.a[at] >= 0 && m.types[f.slot_type[f.a[at]]].kind == .Int
 }
@@ -2005,7 +2005,7 @@ x64_read_form: fn(op: Op2) -> Int {
         .Nop | .Const | .ConstText | .ConstBigInt | .FunctionAddress | .DataAddress | .StackAddress | .Block | .Loop | .Else | .End | .Br | .Unreachable -> return X64_READS_NONE
         .Copy | .Move | .Drop | .Close | .Neg | .Not | .Sqrt | .IntBig | .Convert | .Load | .Offset | .If | .BrIf -> return X64_READS_A
         .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .CopyBytes -> return X64_READS_AB
-        .Call | .CallRuntime -> return X64_READS_ARGS
+        .Call | .CallRuntime | .DropList -> return X64_READS_ARGS
         .Store | .StreamStore -> return X64_READS_AC
         .Return -> return X64_READS_RESULT
         .CallIndirect -> return X64_READS_A_ARGS
@@ -2054,7 +2054,7 @@ x64_quiet: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) ->
     // The rest read slot `a`; any other instruction is no quiet value.
     reads_slot: if op == {
         .Copy | .Move | .Add | .Sub | .Mul | .Div | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not -> true
-        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Rem | .FloorDiv | .Mod | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Rem | .FloorDiv | .Mod | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
     if !reads_slot || f.a[at] < 0 { return false }
     if op == .Move { return true }
@@ -2080,7 +2080,7 @@ x64_quiet: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) ->
         }
         .Neg -> float || (kind == .Word && wrap)
         .Not -> kind == .Bool || kind == .Word
-        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Rem | .FloorDiv | .Mod | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Rem | .FloorDiv | .Mod | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> false
     }
 }
 
@@ -2129,7 +2129,7 @@ x64_silent: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) -
         .Nop | .Const | .Load | .Store | .StreamStore | .Offset | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Unreachable | .IntBig -> true
         .Return -> f.b[at] != TAIL_JUMP || (at > 0 && x64_tail_silent(m, f, at - 1))
         .Call -> x64_tail_silent(m, f, at) || x64_asm_silent(m, f, at) || x64_poll_silent(m, f, at)
-        .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Sqrt -> x64_quiet(m, f, consts, values, at)
+        .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Sqrt -> x64_quiet(m, f, consts, values, at)
     }
 }
 
@@ -2180,7 +2180,7 @@ x64_scratch: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) 
             if x64_asm_silent(m, f, at) { return X64_ASM_SCRATCH }
             X64_CALL_SCRATCH
         }
-        .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Sqrt -> {
+        .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Sqrt -> {
             if !x64_quiet(m, f, consts, values, at) { return X64_CALL_SCRATCH }
             if op == .Mul { X64_QUIET_SCRATCH + 0x4 } else { X64_QUIET_SCRATCH }
         }

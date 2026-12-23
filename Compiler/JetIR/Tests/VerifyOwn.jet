@@ -280,6 +280,33 @@ priv vo_expect_lowering_leak: fn(m: ^shared3.Module) {
     }
 }
 
+// Every slot of a DropList is checked as a Drop of its own: a slot listed
+// twice, one dropped before the list, and one the list leaves out.
+#Test("verify_own_checks_each_slot_of_a_drop_list") {
+    loop shape in 0..<4 {
+        { m: ^m, t: t }: vo_module()
+        ^f: vo_fn(^m, "drop_list")
+        a: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 1)
+        b: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 2)
+        c: shared3.slot2(^f, t.handle, shared3.SlotKind.Local, shared3.intern_name(^m, "c"), 3)
+        loop slot in ([Int]{a, b, c}) { _: shared3.emit2(^f, shared3.Op2.Call, slot, t.make_handle, 0, 0, 4) }
+        if shape == 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, b, -1, -1, 5) }
+        slots: if {
+            shape == 1 -> [Int]{c, b, b, a}
+            shape == 3 -> [Int]{c, a}
+            else -> [Int]{c, b, a}
+        }
+        start: shared3.args2(^f, slots)
+        _: shared3.emit2(^f, shared3.Op2.DropList, -1, -1, start, slots.len(), 6)
+        _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 7)
+        _: vo_add(^m, f)
+        findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
+        assert_eq(findings.len(), if shape == 0 { 0 } else { 1 })
+        if shape == 1 || shape == 2 { assert_eq(findings[0].rule, verify_own.DOUBLE_DROP) }
+        if shape == 3 { assert_eq(findings[0].rule, shared3.LEAK) }
+    }
+}
+
 #Test("verify_own_catches_double_drop_and_use_after_move") {
     { m: ^m, t: t }: vo_module()
     // Double drop

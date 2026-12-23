@@ -58,6 +58,13 @@
 //                c=IR_LOAD_LENGTH when it reads a List header's length
 //                (OptRange.jet), else -1
 //   Store        a=base pointer slot b=byte offset c=value slot
+//   DropList     b=args c=count                the Drops of the `count` slots, in
+//                                              order: one stop edge's cleanup as
+//                                              one row. Build emits it, the
+//                                              ownership check reads it, and
+//                                              ir_drop_lists_expand (Opt.jet)
+//                                              writes the single Drops back
+//                                              before any pass or selection
 //   StreamStore  a=base pointer slot b=byte offset c=value slot
 //                                              Store's write without filling the
 //                                              cache (non-temporal) where the
@@ -234,6 +241,7 @@ Op2: enum {
     Sqrt,
     IntBig,
     StreamStore,
+    DropList,
 }
 
 // Overflow policy of an arithmetic op on a fixed-width integer (`c`).
@@ -815,6 +823,9 @@ Module: struct {
     helper_errors_keys: names.NameTable{names.name_column_table()},
     helper_errors: [Int]{names.name_column()},
     stop_points: Bool{false},
+    // Whether bodies may hold DropLists (IRChecks.drop_lists); whoever expands
+    // them (Opt.jet ir_drop_lists_module) clears it.
+    drop_lists: Bool{false},
     quiet_routes: names.NameTable{names.name_table_sized(2)},
     quiet_exports: [U8]{[U8]{}},
     quiet_stops: [U8]{[U8]{}},
@@ -1605,6 +1616,7 @@ op_name: fn(op: Op2) -> String {
         .Sqrt -> "sqrt"
         .IntBig -> "int_big"
         .StreamStore -> "stream_store"
+        .DropList -> "drop_list"
     }
 }
 
@@ -1662,6 +1674,7 @@ op_code: fn(op: Op2) -> Int {
         .Sqrt -> 48
         .IntBig -> 49
         .StreamStore -> 50
+        .DropList -> 51
     }
 }
 
@@ -1701,7 +1714,7 @@ function_text2: fn(m: Module, f: Function) -> String {
         if op == .CallRuntime { text = "{text} {name_at(m, f.a[at])}" } else {
             text = "{text} {f.a[at]} {f.b[at]} {f.c[at]}"
         }
-        if op == .Call || op == .CallRuntime || op == .CallIndirect {
+        if op == .Call || op == .CallRuntime || op == .CallIndirect || op == .DropList {
             ^operands: [String]{}
             loop index in f.b[at]..<(f.b[at] + f.c[at]) { operands.push("s{f.args[index]}") }
             text = "{text} ({operands.join(", ")})"

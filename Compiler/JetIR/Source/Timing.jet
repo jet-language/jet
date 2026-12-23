@@ -50,7 +50,7 @@ flows2: fn(f: shared3.Function, fixed: [Bool], at: Int) -> Bool {
     if f.op[at] == {
         .Copy | .Move | .Neg | .Not | .Convert | .Sqrt | .IntBig | .Offset | .Load -> timing_check.timing_at(fixed, f.a[at])
         .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge -> timing_check.timing_at(fixed, f.a[at]) || timing_check.timing_at(fixed, f.b[at])
-        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .Close | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
+        .Nop | .Const | .ConstText | .ConstBigInt | .Drop | .DropList | .Close | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Store | .StackAddress | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .StreamStore -> false
     }
 }
 
@@ -73,7 +73,7 @@ op3: fn(op: shared3.Op2) -> timing_check.TimingOp {
         .ConstBigInt -> .ConstBigInt
         .Copy -> .Copy
         .Move -> .Move
-        .Drop -> .Drop
+        .Drop | .DropList -> .Drop
         .Close -> .Close
         .Add -> .Add
         .Sub -> .Sub
@@ -245,7 +245,13 @@ facts4: fn(m: Module, f: Function) -> timing_check.TimingFacts {
         } else {
             facts_mod.TimingDst.Other
         }
-        plain_drop: op == .Drop && a >= 0 && a < f.slot_type.len() && m.types[f.slot_type[a]].drop.id == U32{0}
+        // A list's row is one Drop's: plain when every Drop in it is.
+        ^plain_drop: op == .Drop || op == .DropList
+        if plain_drop {
+            loop slot in reads {
+                if slot < 0 || slot >= f.slot_type.len() || m.types[f.slot_type[slot]].drop.id != U32{0} { plain_drop = false }
+            }
+        }
         asm_callee: op == .Call && a >= 0 && a < m.functions.len() && m.functions[a].asm
         rows.push(timing_check.TimingRow{op: op3(op), a: timing_check.timing_at(fixed, a), b: timing_check.timing_at(fixed, f.b[at]), operand: operand, wraps: f.c[at] == OVERFLOW_WRAP, dst: kind, plain_drop: plain_drop, asm_callee: asm_callee})
     }
