@@ -97,16 +97,26 @@ flat_refuses: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, p
     if f.asm { return flat.NO_ASM }
     if f.frame_bound >= 0 { return flat.NO_FRAME_BOUND }
     if marked2(f) { return flat.NO_FIXED_TIME }
-    flat.w_begin(^w, f.line)
+    flat.w_begin(^w, f.line, f.param_count)
     loop slot in 0..<f.slot_type.len() {
         ty: f.slot_type[slot]
         kind: Int{fast.type_kind[ty]}
         how: flat_drop(fast, ty)
         flat.w_value(^w, kind, fast.type_size[ty], fast.type_bits[ty], if fast.type_signed[ty] { 1 } else { 0 }, how)
     }
+    ^turn_end: -1
     loop at in 0..<f.op.len() {
-        flat.w_made(^w, f.dst[at])
-        if f.op[at] == {
+        op: f.op[at]
+        if op == .Loop {
+            flat.w_turns(^w, at)
+            turn_end = f.a[at]
+        } else if at == turn_end {
+            flat.w_turned(^w)
+            k: w.f.turning.len()
+            turn_end = if k > 0 { f.a[w.f.turns[w.f.turning[k - 1]]] } else { -1 }
+        }
+        if f.dst[at] >= 0 { flat.w_writes(^w, flat_says(fast, f, at), f.dst[at], f.a[at], f.b[at]) }
+        if op == {
             .Convert -> { if flat_convert(fast, f, at) == flat.O_NOP { return flat.NO_CONVERT } }
             .Sqrt -> { if !flat_is_float(fast, f, f.a[at]) { return flat.NO_CONVERT } }
             .StreamStore -> return flat.NO_STREAM
@@ -141,6 +151,20 @@ flat_refuses: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, p
         }
     }
     flat.NO_NOTHING
+}
+
+// What instruction `at` tells about the number it writes: a constant, a copy,
+// a sum that can't wrap (O_CONST, O_MOVE, O_ADD, O_SUB) or nothing (O_NOP).
+flat_says: fn(fast: IRX64FastModule, f: Function, at: Int) -> Int {
+    if flat_is_float(fast, f, f.dst[at]) { return flat.O_NOP }
+    if f.op[at] == {
+        .Const -> flat.O_CONST
+        .Copy | .Move -> flat.O_MOVE
+        .Add | .Sub -> {
+            if f.c[at] == OVERFLOW_WRAP && fast.type_kind[f.slot_type[f.a[at]]] != O0_KIND_INT { flat.O_NOP } else if f.op[at] == .Add { flat.O_ADD } else { flat.O_SUB }
+        }
+        .Nop | .ConstText | .ConstBigInt | .Drop | .Close | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore | .DropList -> flat.O_NOP
+    }
 }
 
 flat_is_float: fn(fast: IRX64FastModule, f: Function, slot: Int) -> Bool {
@@ -360,8 +384,8 @@ flat_feed: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, f: Function, poin
             }
             .CallIndirect -> flat_call(^w, fast, f, at, -1 - a, f.c[at])
             .CallRuntime -> { if flat_runtime(^w, fast, f, at) { routed = at } }
-            .Block -> flat.w_open(^w, flat.O_BLOCK)
-            .Loop -> flat.w_open(^w, flat.O_LOOP)
+            .Block -> flat.w_open(^w, flat.O_BLOCK, at)
+            .Loop -> flat.w_open(^w, flat.O_LOOP, at)
             .If -> {
                 aside: flat_leaves(f, at) && fast.type_kind[f.slot_type[a]] == O0_KIND_BOOL && f.op[f.c[at] - 1] == .Unreachable
                 if !flat.w_branch(^w, a, f.b[at] >= 0, aside) { at = f.c[at] }
@@ -532,7 +556,7 @@ flat_make: fn(w: ^flat.Work, m: Module, fast: IRX64FastModule, row: Int, points:
     w.stops = m.stop_points
     w.own = if f.stack_check { flat.symbol(row, flat.SYM_FUNCTION) } else { -1 }
     kind: if f.result >= 0 { Int{fast.type_kind[f.result]} } else { flat.KIND_UNIT }
-    flat.w_start(^w, f.param_count, kind, if f.result >= 0 { fast.type_size[f.result] } else { 0 })
+    flat.w_start(^w, kind, if f.result >= 0 { fast.type_size[f.result] } else { 0 })
     flat_feed(^w, m, fast, f, points)
     if w.found > 0 || w.maybe > 0 { return flat.NO_OWNER }
     flat.prune(^w)
@@ -736,12 +760,14 @@ flat_inlines: fn(w: flat.Work, f: Function) -> [emission.X64InlineRange] {
     runs
 }
 
+slot_value: fn(w: flat.Work, slot: Int) -> Int { if w.known[slot] == flat.KNOWN_ALIAS { w.val[slot] } else { slot } }
+
 flat_variables: fn(w: flat.Work, m: Module, fast: IRX64FastModule, f: Function, variables: ^[emission.X64DebugVariable], ranges: ^[emission.X64VariableRange]) {
     loop slot in 0..<f.slot_type.len() {
         name: f.slot_name[slot]
         if name < 0 || name_internal(m, name) { skip }
         id: variables.len()
-        variables.push(emission.X64DebugVariable{name: name_at(m, name), ty: f.slot_type[slot], parameter: slot < f.param_count || f.slot_formal[slot], line: f.slot_line[slot], indirect: fast.type_kind[f.slot_type[slot]] == O0_KIND_AGGREGATE, site: f.slot_site[slot]})
+        variables.push(emission.X64DebugVariable{name: name_at(m, name), ty: f.slot_type[slot], parameter: slot < f.param_count || f.slot_formal[slot], line: f.slot_line[slot], indirect: fast.type_kind[f.slot_type[slot]] == O0_KIND_AGGREGATE && !flat.in_frame(w, slot_value(w, slot)), site: f.slot_site[slot]})
         if w.known[slot] == flat.KNOWN_CONST {
             from: w.fin[if w.born[slot] > 0 { w.born[slot] - 1 } else { 0 }]
             if w.marks[3] > from {
@@ -749,10 +775,12 @@ flat_variables: fn(w: flat.Work, m: Module, fast: IRX64FastModule, f: Function, 
             }
             skip
         }
-        s: if w.known[slot] == flat.KNOWN_ALIAS { w.val[slot] } else { slot }
-        if w.known[s] != 0 || w.place[s] < 0 { skip }
-        frame: w.place[s] >= 100
-        location: emission.X64DebugLocation{kind: if frame { emission.X64DebugLocationKind.Frame } else { emission.X64DebugLocationKind.Register }, value: if frame { w.place[s] - 100 - w.total } else if w.place[s] >= flat.XMM { 16 + w.place[s] - flat.XMM } else { w.place[s] }}
+        s: slot_value(w, slot)
+        // a part of the frame stands where its address says
+        part: flat.in_frame(w, s)
+        if w.known[s] != 0 || (w.place[s] < 0 && !part) { skip }
+        frame: part || w.place[s] >= 100
+        location: emission.X64DebugLocation{kind: if frame { emission.X64DebugLocationKind.Frame } else { emission.X64DebugLocationKind.Register }, value: if part { flat.frame_part(w, s) } else if frame { w.place[s] - 100 - w.total } else if w.place[s] >= flat.XMM { 16 + w.place[s] - flat.XMM } else { w.place[s] }}
         if flat.span(w, s) == .Val(run) {
             born: if w.born[slot] > 0 { w.fin[w.born[slot] - 1] } else { 0 }
             from: if born > run.from { born } else { run.from }

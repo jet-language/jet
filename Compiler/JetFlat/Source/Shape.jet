@@ -1,0 +1,262 @@
+// Between the walk and the places: one backward pass over the rows that takes
+// out copies, jumps around empty arms and the jump at the end of a turn. It
+// moves no operation and drops no test.
+shared: module {
+
+// An If or BrIf whose column c has this bit goes the other way round.
+TURNED: 1
+
+fuse: fn(w: ^Work) {
+    // per open construct its End, and the last row that jumps back to it
+    w.stack.clear()
+    ^i: w.op.len() - 1
+    loop i >= 0 {
+        op: w.op[i]
+        if op == O_MOVE { copy_of(^w, i) } else if op == O_ADD { sum_of(^w, i) } else if op == O_LOAD || op == O_STORE { address_of(^w, i) } else if op >= O_BLOCK && op <= O_BR_IF { shaped(^w, op, i) }
+        d: w.d[i]
+        // the next row that writes d, from here on up
+        if d >= 0 && w.seen[d] > -2 && w.op[i] != O_NOP { w.seen[d] = i }
+        i -= 1
+    }
+}
+
+shaped: fn(w: ^Work, op: Int, i: Int) {
+    if op == {
+        O_END -> {
+            w.stack.push(i)
+            w.stack.push(-1)
+        }
+        O_BR -> {
+            k: w.stack.len() - 2 * w.a[i] - 1
+            if k > 0 && w.stack[k] < 0 { w.stack[k] = i }
+        }
+        // an empty second arm
+        O_ELSE -> { if below(w, i) == w.stack[w.stack.len() - 2] { w.op[i] = O_NOP } }
+        O_BLOCK | O_LOOP | O_IF -> {
+            back: w.stack.pop() ?? -1
+            end: w.stack.pop() ?? -1
+            if op == O_IF && w.b[i] == 0 { if_of(^w, i, end) }
+            if op == O_BLOCK { jump_over(^w, end) }
+            if op == O_LOOP && back >= 0 && w.op[back] == O_BR { rotate(^w, i, back) }
+        }
+        else -> {}
+    }
+}
+
+// the next row that does something
+below: fn(w: Work, i: Int) -> Int {
+    ^k: i + 1
+    loop k < w.op.len() && w.op[k] == O_NOP { k += 1 }
+    k
+}
+
+above: fn(w: Work, i: Int) -> Int {
+    ^k: i - 1
+    loop k >= 0 && w.op[k] == O_NOP { k -= 1 }
+    k
+}
+
+// A block's last rows `brif s 0; br k; end`: a jump to k when s does not hold.
+jump_over: fn(w: ^Work, end: Int) {
+    i: above(w, end)
+    q: above(w, i)
+    if q < 0 || w.op[i] != O_BR || w.op[q] != O_BR_IF || w.b[q] != 0 || w.a[i] == 0 { return }
+    w.b[q] = w.a[i]
+    w.c[q] = w.c[q] ~ TURNED
+    w.op[i] = O_NOP
+}
+
+if_of: fn(w: ^Work, i: Int, end: Int) {
+    n: below(w, i)
+    if n >= w.op.len() { return }
+    if w.op[n] == O_ELSE {
+        w.c[i] = w.c[i] ~ TURNED
+        w.op[n] = O_NOP
+        return
+    }
+    if w.op[n] != O_BR || w.a[n] == 0 { return }
+    after: below(w, n)
+    if after == end { w.op[end] = O_NOP } else if w.op[after] == O_ELSE { w.op[after] = O_BLOCK } else { return }
+    depth: w.a[n] - 1
+    w.op[i] = O_BR_IF
+    w.b[i] = depth
+    w.op[n] = O_NOP
+}
+
+// The loop at row h begins with a few plain rows and the jump that leaves it:
+// the jump back at row `back` does them itself and goes on after them.
+rotate: fn(w: ^Work, h: Int, back: Int) {
+    ^q: h + 1
+    ^n: 0
+    loop q < back && n < 9 {
+        op: w.op[q]
+        if op == O_BR_IF {
+            if w.b[q] == 0 { return }
+            w.c[q] = w.c[q] | 2
+            w.c[back] = q
+            return
+        }
+        if op != O_NOP {
+            fine: op <= O_WIDE || op == O_LOAD || op == O_OFFSET || (op == O_STOP && w.a[q] >= 0)
+            if !fine || (op == O_DROP && w.b[q] != 1) { return }
+            n += 1
+        }
+        q += 1
+    }
+}
+
+// The address of a load or a store, when the rows right above make it for
+// nobody else: a constant goes into the offset, and a sum of a base and an
+// index (that may be a small multiple) into the row itself.
+address_of: fn(w: ^Work, i: Int) {
+    ^q: i
+    loop {
+        p: w.a[i]
+        if is_made(w, p) || w.uses[p] != 1 || w.defs[p] != 1 { return }
+        q = above(w, q)
+        if q < 0 || w.d[q] != p { return }
+        op: w.op[q]
+        base: w.a[q]
+        by: w.b[q]
+        offset: w.b[i]
+        if op == O_OFFSET || (op == O_ADD && is_const(w, by)) {
+            add: if op == O_OFFSET { by } else { w.val[by] }
+            if !fits(add) || !fits(offset + add) || !word_sum(w, q, op) { return }
+            w.b[i] = offset + add
+        } else {
+            if op != O_ADD || !word_sum(w, q, op) || is_made(w, by) { return }
+            w.uses[p] = 0
+            index_of(^w, q, by)
+            x: w.b[q]
+            w.a[i] = base
+            if !is_made(w, base) && w.last[base] < i { w.last[base] = i }
+            if w.last[x] < i { w.last[x] = i }
+            return
+        }
+        w.uses[p] = 0
+        w.op[q] = O_NOP
+        w.a[i] = base
+        if !is_made(w, base) && w.last[base] < i { w.last[base] = i }
+    }
+}
+
+// `t = x * 3; d = t + 1` and `t = x + y; d = t + 1` in words that wrap: one row,
+// a sum of a base, an index and an offset.
+sum_of: fn(w: ^Work, i: Int) {
+    t: w.a[i]
+    if is_made(w, t) || w.uses[t] != 1 || w.defs[t] != 1 || !word_row(w, i) || !is_const(w, w.b[i]) || !fits(w.val[w.b[i]]) { return }
+    q: above(w, i)
+    if q < 0 || w.d[q] != t || !word_row(w, q) { return }
+    x: w.a[q]
+    y: w.b[q]
+    v: if is_const(w, y) { w.val[y] } else { 0 }
+    if is_made(w, x) { return }
+    if w.op[q] == O_MUL && (v == 3 || v == 5 || v == 9) {
+        w.b[q] = x
+        w.c[q] = power(v - 1)
+    } else if w.op[q] == O_ADD && !is_made(w, y) {
+        w.c[q] = 0
+        if w.last[y] < i { w.last[y] = i }
+    } else { return }
+    w.op[q] = O_INDEX
+    w.d[q] = -1
+    w.uses[t] = 0
+    w.op[i] = O_OFFSET
+    w.a[i] = x
+    w.b[i] = w.val[w.b[i]]
+    w.c[i] = 0
+    if w.last[x] < i { w.last[x] = i }
+}
+
+// a row on whole words, or on numbers known to fit one, that asks nothing
+word_row: fn(w: Work, q: Int) -> Bool {
+    a: w.a[q]
+    w.c[q] == MODE_WRAP && (w.kind[a] == KIND_INT || w.kind[a] == KIND_POINTER || (w.kind[a] == KIND_WORD && w.bits[a] == 64))
+}
+
+// whether row q works on whole words that wrap
+word_sum: fn(w: Work, q: Int, op: Int) -> Bool {
+    a: w.a[q]
+    op == O_OFFSET || (w.c[q] == MODE_WRAP && ((w.kind[a] == KIND_WORD && w.bits[a] == 64) || w.kind[a] == KIND_POINTER || w.kind[a] == KIND_AGGREGATE))
+}
+
+// Row q becomes the index of the row below: `by`, or what `by` is 2, 4 or 8 times of.
+index_of: fn(w: ^Work, q: Int, by: Int) {
+    w.op[q] = O_INDEX
+    w.d[q] = -1
+    w.c[q] = 0
+    k: above(w, q)
+    if k < 0 || w.d[k] != by || w.uses[by] != 1 || w.defs[by] != 1 || (w.op[k] != O_MUL && w.op[k] != O_SHL) || !is_const(w, w.b[k]) || is_made(w, w.a[k]) || !word_sum(w, k, w.op[k]) { return }
+    v: w.val[w.b[k]]
+    shift_by: if w.op[k] == O_SHL { v } else if v == 1 || v == 2 || v == 4 || v == 8 { power(v) } else { -1 }
+    if shift_by < 0 || shift_by > 3 { return }
+    x: w.a[k]
+    w.b[q] = x
+    w.c[q] = shift_by
+    w.uses[by] = 0
+    w.op[k] = O_NOP
+    if w.last[x] < q { w.last[x] = q }
+}
+
+// The If right above row i makes t at the end of each arm: they make x at once.
+both_arms: fn(w: ^Work, i: Int, x: Int, t: Int) -> Bool {
+    end: above(w, i)
+    if end < 0 || w.op[end] != O_END { return false }
+    second: made_above(w, end, t)
+    if second < 0 { return false }
+    ^depth: 0
+    ^k: second - 1
+    loop k > end - 40 && k >= 0 {
+        op: w.op[k]
+        if op == O_END { depth += 1 }
+        if op == O_ELSE && depth == 0 { break }
+        if op == O_BLOCK || op == O_LOOP || op == O_IF {
+            if depth == 0 { return false }
+            depth -= 1
+        }
+        k -= 1
+    }
+    if k < 0 || k <= end - 40 { return false }
+    first: made_above(w, k, t)
+    if first < 0 { return false }
+    w.d[first] = x
+    w.d[second] = x
+    if w.first[x] > first { w.first[x] = first }
+    true
+}
+
+// the row above k that makes t, with nothing after it but drops it covers
+made_above: fn(w: Work, k: Int, t: Int) -> Int {
+    ^q: above(w, k)
+    loop q >= 0 && w.op[q] == O_DROP && w.b[q] == 1 { q = above(w, q) }
+    if q >= 0 && w.d[q] == t && w.op[q] != O_BR_IF { q } else { -1 }
+}
+
+// Row i gives x the number of t. Made by the row before and read by nobody
+// else, t is x at once. Else, when nobody writes the source while the copy
+// lives, both may stand in one register (Place.jet): the copy's `seen` says so.
+copy_of: fn(w: ^Work, i: Int) {
+    x: w.d[i]
+    t: w.a[i]
+    if is_made(w, t) { return }
+    alike: w.kind[x] == w.kind[t] && w.bits[x] == w.bits[t] && w.sign[x] == w.sign[t] && w.size[x] == w.size[t] && w.kind[x] != KIND_AGGREGATE
+    if alike && w.uses[t] == 1 && w.defs[t] == 1 {
+        owner: w.kind[x] != KIND_WORD && w.kind[x] != KIND_BOOL && w.kind[x] != KIND_CHAR
+        ^k: i - 1
+        loop k >= 0 && k > i - 5 && (w.op[k] == O_NOP || (w.op[k] == O_DROP && w.b[k] == 1) || (w.op[k] == O_STOP && w.a[k] >= 0 && !owner)) { k -= 1 }
+        if k >= 0 && w.d[k] == t {
+            w.d[k] = x
+            w.op[i] = O_NOP
+            w.uses[t] = 0
+            if w.first[x] > k { w.first[x] = k }
+            return
+        }
+    }
+    if alike && w.uses[t] == 1 && w.defs[t] == 2 && both_arms(^w, i, x, t) {
+        w.op[i] = O_NOP
+        w.uses[t] = 0
+        return
+    }
+    if w.defs[x] == 1 && w.first[x] == i && w.seen[t] > -2 && (w.seen[t] < i || w.seen[t] >= w.last[x]) { w.seen[x] = -2 - t }
+}
+}

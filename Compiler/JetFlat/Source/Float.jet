@@ -48,7 +48,7 @@ sse: fn(w: ^Work, prefix: Int, wide: Bool, op: Int, reg: Int, rm: Int) {
 }
 sse_mem: fn(w: ^Work, prefix: Int, op: Int, reg: Int, base: Int, disp: Int) {
     if prefix > 0 { b1(^w, prefix) }
-    rex: 64 | (reg >> 3 << 2) | (base >> 3)
+    rex: 64 | (reg >> 3 << 2) | (base >> 3) | (if w.index > 7 { 2 } else { 0 })
     if rex != 64 { b1(^w, rex) }
     b1(^w, 15)
     b1(^w, op)
@@ -63,7 +63,11 @@ in_xmm: fn(w: ^Work, s: Int, scratch: Int) -> Int {
     if p >= 100 {
         h: home(w, p - 100)
         one: single(w, s)
+        // a memory operand under way keeps its index
+        kept: w.index
+        w.index = -1
         sse_mem(^w, sd(one), 16, scratch, RBP, h)
+        w.index = kept
         return scratch
     }
     if p >= XMM { p - XMM } else { scratch }
@@ -102,6 +106,7 @@ float_load: fn(w: ^Work, d: Int, base: Int, disp: Int) {
     x: xmm_target(w, d)
     one: single(w, d)
     sse_mem(^w, sd(one), 16, x, base, disp)
+    w.index = -1
     xmm_put(^w, d, x)
 }
 float_store: fn(w: ^Work, s: Int, base: Int, disp: Int) {
@@ -196,7 +201,7 @@ widen: fn(w: ^Work, i: Int) {
     a: w.a[i]
     r: in_reg(^w, a, RAX)
     bits: if w.b[i] & 1 == 1 { 24 } else { 53 }
-    sure: w.b[i] & 2 != 0 || (w.lo[a] >= 0 - (1 << bits) && w.hi[a] <= 1 << bits)
+    sure: w.b[i] & 2 != 0 || (w.lo[a] >= 0 - (1 << bits) && w.hi[a] < 1 << bits)
     d: w.d[i]
     if sure { return from_word(^w, d, r) }
     l: note(^w, i, C_WIDEN, a, w.c[i], d)

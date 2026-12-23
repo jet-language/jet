@@ -1,0 +1,99 @@
+// What a loop writes, known before its first row. The caller tells every
+// instruction once before the walk (`w_writes`) and where the loops are; at a
+// loop's row each value written inside it takes the bounds that hold in every
+// turn. One that is only counted up keeps its lower bound, one that is only
+// counted down its upper bound.
+shared: module {
+
+WRITE_WORDS: 4
+
+// Instruction `op` writes d. Only a constant, a move of a, and a + b or a - b
+// say something; `op` is O_NOP for the others and for a sum that may wrap.
+w_writes: fn(w: ^Work, op: Int, d: Int, a: Int, b: Int) {
+    if d < 0 { return }
+    w.defs[d] += 1
+    if op == {
+        O_CONST -> {
+            w.f.from[d] = -2
+            w.f.by[d] = a
+        }
+        O_ADD | O_SUB -> {
+            w.f.from[d] = a
+            w.f.by[d] = if op == O_ADD { b } else { -1 - b }
+        }
+        else -> w.f.from[d] = -1
+    }
+    // a value's first write needs no note: before it, it has no bounds
+    if w.f.turning.len() == 0 || (w.defs[d] < 2 && d >= w.params) { return }
+    through: if op == O_MOVE { a } else { -1 }
+    source: if op == O_MOVE { a } else { d }
+    from: w.f.from[source]
+    by: w.f.by[source]
+    w.f.writes.push(d)
+    w.f.writes.push(from)
+    w.f.writes.push(by)
+    w.f.writes.push(through)
+}
+
+// one write, for a caller that says nothing more and opens its loops at -1
+w_made: fn(w: ^Work, d: Int) { w_writes(^w, O_NOP, d, -1, -1) }
+
+// a loop begins at instruction `at`, or the innermost open one ends
+w_turns: fn(w: ^Work, at: Int) {
+    w.f.turning.push(w.f.turns.len())
+    w.f.turns.push(at)
+    w.f.turns.push(w.f.writes.len())
+    w.f.turns.push(0)
+}
+w_turned: fn(w: ^Work) {
+    k: w.f.turning.pop() ?? 0
+    w.f.turns[k + 2] = w.f.writes.len()
+}
+
+// The loop at instruction `at` opens: what it writes loses what a turn may change.
+facts_turn: fn(w: ^Work, at: Int) {
+    if at < 0 {
+        loop d in 0..<w.kind.len() {
+            if w.defs[d] > 1 {
+                lo: w.lo[d]
+                hi: w.hi[d]
+                written(^w, d, lo, hi)
+            }
+        }
+        return
+    }
+    loop w.f.turn < w.f.turns.len() && w.f.turns[w.f.turn] < at { w.f.turn += 3 }
+    if w.f.turn >= w.f.turns.len() || w.f.turns[w.f.turn] != at { return }
+    ^q: w.f.turns[w.f.turn + 1]
+    end: w.f.turns[w.f.turn + 2]
+    loop q < end {
+        d: w.f.writes[q]
+        from: w.f.writes[q + 1]
+        by: w.f.writes[q + 2]
+        through: w.f.writes[q + 3]
+        q += WRITE_WORDS
+        if w.defs[d] < 2 { skip }
+        sure: through < 0 || w.defs[through] == 1
+        ^lo: w.f.lo[d]
+        ^hi: w.f.hi[d]
+        step: if sure && from == d { step_of(w, by) } else { 0 }
+        if sure && from == -2 && by > LO && by < HI && (by >= 0 || !unsigned_word(w, d)) {
+            if by < lo { lo = by }
+            if by > hi { hi = by }
+        } else if step > 0 { hi = w.hi[d] } else if step < 0 { lo = w.lo[d] } else {
+            lo = w.lo[d]
+            hi = w.hi[d]
+        }
+        written(^w, d, lo, hi)
+    }
+}
+
+// which way a step goes: 1 up, -1 down, 0 unknown
+step_of: fn(w: Work, by: Int) -> Int {
+    k: if by >= 0 { by } else { -1 - by }
+    if w.defs[k] != 1 || w.f.from[k] != -2 || k < w.params { return 0 }
+    v: w.f.by[k]
+    if v == 0 || (v < 0 && w.sign[k] == 0 && w.kind[k] != KIND_INT) { return 0 }
+    if (v > 0) == (by >= 0) { 1 } else { -1 }
+}
+}

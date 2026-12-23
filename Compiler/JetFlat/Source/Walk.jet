@@ -1,12 +1,18 @@
 // The forward walk, one call per kind of row. Each call checks who owns what
 // it reads, folds what is known, and appends the operations that are left.
-// The caller opens a function with `w_begin`, adds its values, says with `w_made`
+// The caller opens a function with `w_begin`, adds its values, says with `w_writes`
 // which values each instruction writes, then calls `w_start`.
 //
 // Nothing here refuses: what this path can't do yet the caller refuses first.
 shared: module {
 
-w_begin: fn(w: ^Work, line: Int) {
+w_begin: fn(w: ^Work, line: Int, params: Int) {
+    w.params = params
+    w.f.from.clear()
+    w.f.by.clear()
+    w.f.writes.clear()
+    w.f.turns.clear()
+    w.f.turning.clear()
     w.kind.clear()
     w.size.clear()
     w.bits.clear()
@@ -32,15 +38,16 @@ w_value: fn(w: ^Work, kind: Int, size: Int, bits: Int, sign: Int, drop: Int) {
     w.lo.push(if kind == KIND_BOOL { 0 } else if !narrow { LO } else if sign == 1 { 0 - (1 << (bits - 1)) } else { 0 })
     w.hi.push(if kind == KIND_BOOL { 1 } else if !narrow { HI } else if sign == 1 { (1 << (bits - 1)) - 1 } else { (1 << bits) - 1 })
     w.defs.push(0)
+    w.f.from.push(-1)
+    w.f.by.push(0)
 }
 
-w_made: fn(w: ^Work, d: Int) { if d >= 0 { w.defs[d] += 1 } }
-
-w_start: fn(w: ^Work, params: Int, result_kind: Int, result_size: Int) {
+w_start: fn(w: ^Work, result_kind: Int, result_size: Int) {
     ns: w.kind.len()
     // one more value: where an aggregate result goes
     w_value(^w, KIND_AGGREGATE - 1, 8, 64, 0, DROP_NONE)
-    w.params = params
+    params: w.params
+    facts_start(^w)
     w.result_kind = result_kind
     w.result_size = result_size
     wipe(^w.known, ns + 1, 0)
@@ -56,6 +63,7 @@ w_start: fn(w: ^Work, params: Int, result_kind: Int, result_size: Int) {
     stretch(^w.keep, ns + 1)
     stretch(^w.node_of, ns + 1)
     stretch(^w.stamp, ns + 1)
+    stretch(^w.met, ns + 1)
     w.stamps += 1
     w.log.clear()
     w.order.clear()
@@ -66,7 +74,8 @@ w_start: fn(w: ^Work, params: Int, result_kind: Int, result_size: Int) {
     w.c.clear()
     w.line.clear()
     w.open.clear()
-    w.joins.clear()
+    w.comes.clear()
+    w.notes.clear()
     w.loops.clear()
     w.ext.clear()
     fill(^w.parent, 2, -1)
@@ -77,6 +86,7 @@ w_start: fn(w: ^Work, params: Int, result_kind: Int, result_size: Int) {
     w.fresh = false
     w.left = false
     w.side = -1
+    w.side_calls = 0
     w.sides.clear()
     w.out_args = 0
     w.found = 0
@@ -105,8 +115,8 @@ touch: fn(w: ^Work, s: Int, at: Int) {
         return
     }
     if w.last[s] < at { w.last[s] = at }
-    // the innermost arm laid out aside runs calls that the rows before it don't
-    if w.side >= 0 && w.first[s] < w.side { w.keep[s] = 1 }
+    // the arms laid out aside ran calls that the rows before them didn't
+    if w.side_calls > 0 && w.side >= 0 && w.first[s] < w.side { w.keep[s] = 1 }
     n: w.loops.len()
     if n > 0 && w.first[s] < w.loops[n - 1] && w.seen[s] != w.loops[n - 1] {
         w.seen[s] = w.loops[n - 1]
@@ -123,20 +133,6 @@ read: fn(w: ^Work, s: Int) {
 
 real: fn(w: Work, s: Int) -> Int { if s >= 0 && w.known[s] == KNOWN_ALIAS { w.val[s] } else { s } }
 
-set_state: fn(w: ^Work, s: Int, v: Int) {
-    if w.state[s] == v { return }
-    w.log.push(s)
-    w.log.push(w.state[s])
-    w.state[s] = v
-}
-
-check_read: fn(w: ^Work, s: Int) {
-    if s < 0 { return }
-    v: w.state[s]
-    if v == 0 || v == 2 { w.found += 1 }
-    if v == 3 { w.maybe += 1 }
-}
-
 // checks a read and gives the value it really is
 from: fn(w: ^Work, s: Int) -> Int {
     check_read(^w, s)
@@ -151,7 +147,15 @@ row: fn(w: ^Work, op: Int, d: Int, a: Int, b: Int, c: Int) {
     w.c.push(c)
     w.line.push(w.code_line)
     w.fresh = true
+    if w.side >= 0 && (op == O_CALL || (op == O_DROP && c != DROP_INT && c != DROP_TEXT)) { w.side_calls += 1 }
     if d >= 0 {
+        if w.defs[d] != 1 {
+            lo: w.f.next_lo
+            hi: w.f.next_hi
+            written(^w, d, lo, hi)
+        }
+        w.f.next_lo = LO
+        w.f.next_hi = HI
         at: w.op.len() - 1
         touch(^w, d, at)
     }
@@ -165,10 +169,18 @@ define: fn(w: ^Work, d: Int, how: Int, v: Int) {
     w.born[d] = w.op.len()
 }
 
+// d is about to get a number inside these bounds. A value with one write has
+// them wherever it is read.
 bound: fn(w: ^Work, d: Int, lo: Int, hi: Int) {
-    if w.defs[d] != 1 || lo <= LO || hi >= HI { return }
+    if w.defs[d] != 1 {
+        w.f.next_lo = lo
+        w.f.next_hi = hi
+        return
+    }
     if lo > w.lo[d] { w.lo[d] = lo }
     if hi < w.hi[d] { w.hi[d] = hi }
+    w.f.lo[d] = w.lo[d]
+    w.f.hi[d] = w.hi[d]
 }
 
 w_constant: fn(w: ^Work, d: Int, v: Int) {
@@ -181,7 +193,13 @@ w_constant: fn(w: ^Work, d: Int, v: Int) {
         plain: v > LO && v < HI && (v >= 0 || w.kind[d] == KIND_INT || w.sign[d] == 1)
         w.lo[d] = if plain { v } else { LO }
         w.hi[d] = if plain { v } else { HI }
-    } else { row(^w, O_CONST, d, v, 0, 0) }
+        w.f.lo[d] = w.lo[d]
+        w.f.hi[d] = w.hi[d]
+    } else {
+        plain: v > LO && v < HI && (v >= 0 || w.kind[d] == KIND_INT || w.sign[d] == 1)
+        if plain { bound(^w, d, v, v) }
+        row(^w, O_CONST, d, v, 0, 0)
+    }
 }
 
 w_address: fn(w: ^Work, d: Int, sym: Int) {
@@ -200,16 +218,22 @@ w_stack: fn(w: ^Work, d: Int, size: Int, align: Int) {
 w_transfer: fn(w: ^Work, d: Int, a: Int, moved: Bool, clones: Bool, routine: Int) {
     w.fresh = false
     s: from(^w, a)
-    if moved { set_state(^w, a, 2) }
     set_state(^w, d, 1)
-    plain: !clones || small(w, s)
+    // a number known to fit a word owns nothing: two numbers, not two names
+    if moved && a != d && !(w.kind[s] == KIND_INT && small_here(w, s)) { shared_by(^w, d, a) }
+    plain: !clones || small_here(w, s)
     if plain && once(w, d) && is_const(w, s) {
         define(^w, d, KNOWN_CONST, w.val[s])
         w.lo[d] = w.lo[s]
         w.hi[d] = w.hi[s]
+        w.f.lo[d] = w.lo[s]
+        w.f.hi[d] = w.hi[s]
         return
     }
-    bound(^w, d, w.lo[s], w.hi[s])
+    if counts(w, d) && counts(w, s) && unsigned_word(w, d) == unsigned_word(w, s) {
+        bound(^w, d, w.f.lo[s], w.f.hi[s])
+        twins(^w, d, s)
+    }
     if w.known[s] == KNOWN_SYMBOL && once(w, d) {
         define(^w, d, KNOWN_SYMBOL, w.val[s])
         return
@@ -223,7 +247,7 @@ w_transfer: fn(w: ^Work, d: Int, a: Int, moved: Bool, clones: Bool, routine: Int
 }
 
 // whether ending s does anything
-drops: fn(w: Work, s: Int, how: Int) -> Bool { how != DROP_NONE && !(how == DROP_INT && small(w, s)) }
+drops: fn(w: Work, s: Int, how: Int) -> Bool { how != DROP_NONE && !(how == DROP_INT && small_here(w, s)) }
 
 // Whether the row before tests s and its slow path can end it: an exact
 // operation on s, or another such drop after one.
@@ -243,7 +267,7 @@ covers: fn(w: Work, s: Int) -> Bool {
 
 w_drop: fn(w: ^Work, a: Int, how: Int) {
     s: from(^w, a)
-    set_state(^w, a, 2)
+    ended(^w, a)
     after: how == DROP_INT && covers(w, s)
     if !drops(w, s, how) { return }
     read(^w, s)
@@ -268,38 +292,47 @@ fold: fn(op: Int, x: Int, y: Int) -> Int? {
 
 FAR: 1152921504606846976
 
-w_math: fn(w: ^Work, op: Int, d: Int, a: Int, b: Int, mode_in: Int) {
+constant_here: fn(w: ^Work, d: Int, v: Int) {
+    define(^w, d, KNOWN_CONST, v)
+    w.lo[d] = v
+    w.hi[d] = v
+    w.f.lo[d] = v
+    w.f.hi[d] = v
+}
+
+w_math: fn(w: ^Work, op_in: Int, d: Int, a: Int, b: Int, mode_in: Int) {
     w.fresh = false
-    x: from(^w, a)
-    y: from(^w, b)
+    ^x: from(^w, a)
+    ^y: from(^w, b)
+    ^op: op_in
+    ^given: mode_in
+    // a constant stands on the right wherever the two may change places
+    if is_const(w, x) && !is_const(w, y) && (op == O_ADD || op == O_MUL || (op >= O_BITAND && op <= O_BITXOR) || (op >= O_EQ && op <= O_GE)) {
+        kept: x
+        x = y
+        y = kept
+        if op >= O_LT && op <= O_GE { op = if op <= O_LE { op + 2 } else { op - 2 } }
+        if given == MODE_SMALL_LEFT { given = MODE_SMALL_RIGHT } else if given == MODE_SMALL_RIGHT { given = MODE_SMALL_LEFT }
+    }
     set_state(^w, d, 1)
     one: once(w, d)
     unsigned: w.kind[x] != KIND_INT && w.sign[x] == 0
     if one && is_const(w, x) && is_const(w, y) && !(unsigned && (w.val[x] < 0 || w.val[y] < 0)) {
         if fold(op, w.val[x], w.val[y]) == .Val(v) {
             if v >= w.lo[d] && v <= w.hi[d] && !(unsigned && v < 0) {
-                define(^w, d, KNOWN_CONST, v)
-                w.lo[d] = v
-                w.hi[d] = v
-                return
+                return constant_here(^w, d, v)
             }
         }
     }
-    ^mode: mode_in
-    if op == O_ADD || op == O_SUB {
-        xl: w.lo[x]
-        xh: w.hi[x]
-        yl: w.lo[y]
-        yh: w.hi[y]
-        if xl > 0 - FAR && xh < FAR && yl > 0 - FAR && yh < FAR {
-            lo: if op == O_ADD { xl + yl } else { xl - yh }
-            hi: if op == O_ADD { xh + yh } else { xh - yl }
-            fit: w.kind[x] == KIND_INT || (w.kind[x] == KIND_WORD && w.bits[x] == 64 && !(unsigned && lo < 0))
-            if fit {
-                if mode == MODE_TRAP || w.kind[x] == KIND_INT { mode = MODE_WRAP }
-                bound(^w, d, lo, hi)
-            }
-        }
+    if one && op >= O_EQ {
+        v: decided(w, op, x, y)
+        if v >= 0 { return constant_here(^w, d, v) }
+    }
+    mode: settle_mode(^w, op, d, x, y, given)
+    if one {
+        lo: w.f.next_lo
+        hi: w.f.next_hi
+        bound(^w, d, lo, hi)
     }
     read(^w, x)
     read(^w, y)
@@ -318,6 +351,7 @@ w_load: fn(w: ^Work, d: Int, a: Int, offset: Int) { w_unary(^w, O_LOAD, d, a, of
 w_offset: fn(w: ^Work, d: Int, a: Int, by: Int) { w_unary(^w, O_OFFSET, d, a, by) }
 
 w_store: fn(w: ^Work, a: Int, offset: Int, v: Int) {
+    refilled(^w, a)
     x: from(^w, a)
     y: from(^w, v)
     read(^w, x)
@@ -413,7 +447,7 @@ w_way_begin: fn(w: ^Work) { w.stamps += 1 }
 w_way_drop: fn(w: ^Work, node: Int, s: Int, how: Int) -> Int {
     check_read(^w, s)
     if w.stamp[s] == w.stamps { w.found += 1 }
-    w.stamp[s] = w.stamps
+    stamp_names(^w, s)
     v: real(w, s)
     if !drops(w, v, how) { return node }
     w.edge_drops += 1
@@ -445,12 +479,20 @@ w_stop_arm: fn(w: ^Work, ask: Int, routine: Int) -> Bool {
     if (ask == ASK_COLD || ask == ASK_NUMBER) && !w.fresh { return false }
     row(^w, O_STOP, -1, -1, ask, routine)
     open_arm(^w, -1, true)
+    h: w.open.len()
+    w.open[h - 2] = STOPPING
+    // the slow path that sends us here has made a call and restored nothing
+    w.side_calls += 1
     true
 }
 
 // ---- shape
 
-w_open: fn(w: ^Work, op: Int) {
+// opens a block or the loop at instruction `at`
+w_open: fn(w: ^Work, op: Int, at: Int) {
+    if op == O_LOOP { facts_turn(^w, at) }
+    facts_open(^w, op, -1)
+    owners_open(^w)
     w.open.push(op)
     w.open.push(w.log.len())
     w.open.push(0)
@@ -474,6 +516,8 @@ w_branch: fn(w: ^Work, a: Int, has_else: Bool, aside: Bool) -> Bool {
 }
 
 open_arm: fn(w: ^Work, s: Int, aside: Bool) {
+    facts_open(^w, O_IF, s)
+    owners_open(^w)
     w.open.push(O_IF)
     w.open.push(w.log.len())
     w.open.push(-1)
@@ -481,41 +525,37 @@ open_arm: fn(w: ^Work, s: Int, aside: Bool) {
     row(^w, O_IF, -1, s, if aside { 1 } else { 0 }, 0)
     if aside {
         w.sides.push(w.side)
+        w.sides.push(w.side_calls)
         w.side = w.op.len() - 1
     }
 }
 
 w_otherwise: fn(w: ^Work) {
     h: w.open.len()
-    w.open[h - 2] = w.joins.len()
-    w.open[h - 1] = if w.left { 1 } else { 0 }
+    w.open[h - 2] = 0
     mark: w.open[h - 3]
-    comes: !w.left
-    roll_back(^w, mark, comes)
-    w.left = false
+    facts_else(^w)
+    // the first arm goes to the End
+    owners_jump(^w, 0)
+    roll_back(^w, mark)
+    w.left = w.comes[w.comes.len() - 1] == 1
     row(^w, O_ELSE, -1, 0, 0, 0)
 }
 
 w_close: fn(w: ^Work) {
-    was: w.open.pop() ?? 0
-    joined: w.open.pop() ?? 0
+    facts_close(^w)
+    aside: (w.open.pop() ?? 0) == 2
+    no_else: (w.open.pop() ?? 0) < 0
     mark: w.open.pop() ?? 0
     kind: w.open.pop() ?? 0
-    if kind == O_IF {
-        // laid out aside, it has clobbered what the main line holds
-        if was == 2 && !w.left { w.found += 1 }
-        if joined < 0 {
-            if w.left || was == 2 { roll_back(^w, mark, false) } else { half_join(^w, mark) }
-            w.left = false
-        } else {
-            left: w.left
-            if left { roll_back(^w, mark, false) }
-            join(^w, joined, mark, left || was == 1, left)
-            w.left = left && was == 1
-        }
-    } else { w.left = false }
+    // laid out aside, it has clobbered what the main line holds
+    if aside && !w.left { w.found += 1 }
+    owners_close(^w, mark, kind == O_IF && no_else)
     row(^w, O_END, -1, 0, 0, 0)
-    if was == 2 { w.side = w.sides.pop() ?? -1 }
+    if aside {
+        w.side_calls = w.sides.pop() ?? 0
+        w.side = w.sides.pop() ?? -1
+    }
     if kind == O_LOOP { loop_end(^w) }
 }
 
@@ -538,6 +578,8 @@ loop_end: fn(w: ^Work) {
 }
 
 w_jump: fn(w: ^Work, depth: Int) {
+    facts_jump(^w, depth, -1)
+    owners_jump(^w, depth)
     row(^w, O_BR, -1, depth, 0, 0)
     w.left = true
 }
@@ -545,6 +587,8 @@ w_jump: fn(w: ^Work, depth: Int) {
 w_jump_if: fn(w: ^Work, a: Int, depth: Int) {
     s: from(^w, a)
     read(^w, s)
+    facts_jump(^w, depth, s)
+    owners_jump(^w, depth)
     row(^w, O_BR_IF, -1, s, depth, 0)
 }
 
@@ -567,46 +611,4 @@ w_unreachable: fn(w: ^Work) {
 
 // ---- what a branch found out, taken back at its end
 
-roll_back: fn(w: ^Work, mark: Int, hold: Bool) {
-    loop w.log.len() > mark {
-        old: w.log.pop() ?? 0
-        s: w.log.pop() ?? 0
-        if hold {
-            w.joins.push(s)
-            w.joins.push(w.state[s])
-        }
-        w.state[s] = old
-    }
-}
-
-// after an if without else that comes back: what it changed is only maybe so
-half_join: fn(w: ^Work, mark: Int) {
-    w.stamps += 1
-    ^k: mark
-    end: w.log.len()
-    loop k < end {
-        s: w.log[k]
-        old: w.log[k + 1]
-        k += 2
-        // only the oldest entry of a value says what it was before the arm
-        if w.stamp[s] == w.stamps { skip }
-        w.stamp[s] = w.stamps
-        // Written only in this arm: fine to read after it on the arm's word, but
-        // in a loop it would have to live from turn to turn, which no range says.
-        if old != w.state[s] && (old != 0 || w.loops.len() > 0) { set_state(^w, s, 3) }
-    }
-}
-
-join: fn(w: ^Work, joined: Int, mark: Int, one: Bool, second_left: Bool) {
-    if !one { half_join(^w, mark) }
-    loop w.joins.len() > joined {
-        v: w.joins.pop() ?? 0
-        s: w.joins.pop() ?? 0
-        if second_left { set_state(^w, s, v) } else if !one {
-            if v == w.state[s] { skip }
-            next: if w.state[s] == 0 || (w.state[s] == 3 && v == 1) { v } else { 3 }
-            set_state(^w, s, next)
-        }
-    }
-}
 }

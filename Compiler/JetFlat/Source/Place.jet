@@ -35,6 +35,9 @@ prune: fn(w: ^Work) {
                 if ((op >= O_ADD && op <= O_GE) || (op >= O_FADD && op <= O_FGE)) && !is_made(w, w.b[i]) { w.uses[w.b[i]] -= 1 }
             }
             w.op[i] = O_NOP
+            // it can't stop any more, and nobody else's slow path is meant
+            next: i + 1
+            if next < w.op.len() && w.op[next] == O_STOP && w.a[next] >= 0 && (w.b[next] == ASK_COLD || w.b[next] == ASK_NUMBER) { w.op[next] = O_NOP }
         }
         i -= 1
     }
@@ -71,10 +74,11 @@ prune: fn(w: ^Work) {
 }
 
 settle: fn(w: ^Work) {
-    fill(^w.place, w.kind.len(), -1)
+    fuse(^w)
+    wipe(^w.place, w.kind.len(), -1)
     fill(^w.free_at, if w.floats { XMM + 16 } else { 16 }, -3)
     w.live_xmm.clear()
-    fill(^w.busy, w.op.len() + 2, 0)
+    wipe(^w.busy, w.op.len() + 2, 0)
     w.spill.clear()
     w.live.clear()
     w.area.clear()
@@ -88,15 +92,39 @@ settle: fn(w: ^Work) {
         if w.uses[s] == 0 || w.known[s] != 0 || w.kind[s] == KIND_UNIT { skip }
         start: w.first[s]
         to: w.last[s]
+        // the address of a part of the frame needs no place: it is rbp and a number
+        if start >= 0 && w.defs[s] == 1 && w.d[start] == s && (w.op[start] == O_STACK || (w.op[start] == O_CALL && w.kind[s] == KIND_AGGREGATE)) {
+            w.place[s] = -2 - start
+            skip
+        }
         ^reg: -1
         float: w.floats && is_float(w, s)
+        short: w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1])
+        // a copy whose source stays as it is while the copy lives (Shape.jet)
+        x: -2 - w.seen[s]
+        if x >= 0 {
+            held: w.place[x]
+            if held >= 0 && held < 100 && w.last[x] >= start && (short || held < 6 || (held > 11 && held < 16)) {
+                was: w.free_at[held]
+                if was < to {
+                    if !KEPT.contains(held) {
+                        bit: if held >= XMM { 1 << (held - XMM + 16) } else { 1 << held }
+                        w.busy[was] = w.busy[was] ~ bit
+                        w.busy[to] = w.busy[to] ~ bit
+                    }
+                    w.free_at[held] = to
+                }
+                w.place[s] = held
+                skip
+            }
+        }
         if float {
             // arguments still stand in xmm0 to xmm7 when a parameter finds its place
-            if w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1]) {
-                loop x in XMM_ORDER { if reg < 0 && w.free_at[XMM + x] <= start && (start >= 0 || x > 7) { reg = XMM + x } }
+            if short {
+                loop r in XMM_ORDER { if reg < 0 && w.free_at[XMM + r] <= start && (start >= 0 || r > 7) { reg = XMM + r } }
             }
             if reg >= 0 && w.free_at[reg] == -3 { w.live_xmm.push(reg - XMM) }
-        } else if w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1]) {
+        } else if short {
             if start < 0 {
                 loop r in 10..<12 { if reg < 0 && w.free_at[r] <= start { reg = r } }
             } else {
