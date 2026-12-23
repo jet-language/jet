@@ -245,16 +245,16 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
             // call or after it.
             if !own_rows(^body, program, b + 1) { return false }
             root: body.node_root[b]
-            loop other in c..<a { if body.node_root[other] == root && own_clash(body, other, b, a) { return refuse(^body, why) > 0 } }
+            loop other in c..<a { if body.node_root[other] == root && own_clash(body, program, other, b, a) { return refuse(^body, why) > 0 } }
             loop index in 0..<body.write_root.len() {
-                if body.write_root[index] == root && !places_apart(body, Int{body.write_end[index]}, b) { return refuse(^body, why) > 0 }
+                if body.write_root[index] == root && !places_apart(body, Int{body.write_end[index]}, b) && !own_used(body, program, Int{body.write_end[index]}, b) { return refuse(^body, why) > 0 }
             }
             body.write_root.push(root)
             body.write_end.push(U32{b})
         } else if op == OWN_STEP {
             if !own_rows(^body, program, a) { return false }
             loop index in 0..<body.write_root.len() {
-                loop other in Int{body.write_end[index]} + 1..<a { if body.node_root[other] == body.write_root[index] && own_clash(body, other, Int{body.write_end[index]}, a) { return refuse(^body, why) > 0 } }
+                loop other in Int{body.write_end[index]} + 1..<a { if body.node_root[other] == body.write_root[index] && !own_used(body, program, Int{body.write_end[index]}, a) && own_clash(body, program, other, Int{body.write_end[index]}, a) { return refuse(^body, why) > 0 } }
             }
             body.write_root.clear()
             body.write_end.clear()
@@ -308,8 +308,8 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
 // Whether row `other` still holds a part of the place `changed` when a call
 // changes it. A plain value was read out before; so was one made from the place
 // by a row before `end`. Two fields of one value have nothing in common.
-own_clash: fn(body: Body, other: Int, changed: Int, end: Int) -> Bool {
-    if type_plain(body.node_type[other]) || places_apart(body, other, changed) { return false }
+own_clash: fn(body: Body, program: Program, other: Int, changed: Int, end: Int) -> Bool {
+    if type_plain(body.node_type[other]) || places_apart(body, other, changed) || own_used(body, program, other, end) { return false }
     loop user in other + 1..<end {
         kind: body.node_kind[user]
         // The longer place has a row of its own.
@@ -320,6 +320,20 @@ own_clash: fn(body: Body, other: Int, changed: Int, end: Int) -> Bool {
         if kind == NODE_METHOD && Int{body.list[Int{body.node_b[user]}]} == other { return false }
     }
     true
+}
+
+// Whether a call before row `end` that got row `node` is over and gave back
+// nothing that belongs to a place: neither its reads nor its changes go on.
+own_used: fn(body: Body, program: Program, node: Int, end: Int) -> Bool {
+    loop user in node + 1..<end {
+        if body.node_kind[user] != NODE_CALL || (body.node_root[user] != U32{0} && !type_plain(body.node_type[user])) { skip }
+        function: Int{body.node_b[user]}
+        start: Int{body.node_a[user]}
+        loop slot in start..<start + Int{program.func_start[function + 1] - program.func_start[function]} {
+            if Int{body.list[slot]} == node { return true }
+        }
+    }
+    false
 }
 
 // Whether two places of one name part at a field: `b.f` and `b.line.n`.
@@ -371,7 +385,7 @@ own_arguments: fn(body: ^Body, program: Program, start: Int, before: Int, functi
         from: if index == 0 { before } else { Int{body.list[start + index - 1]} + 1 }
         loop other in before..<end {
             if other >= from && other <= mine { skip }
-            if body.node_root[other] == body.node_root[mine] && own_clash(body, other, mine, end) { return false }
+            if body.node_root[other] == body.node_root[mine] && own_clash(body, program, other, mine, end) { return false }
         }
         loop later in index + 1..<count {
             place: Int{body.list[start + later]}
