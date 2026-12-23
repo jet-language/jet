@@ -35,6 +35,8 @@ G_MOVE: 105
 G_AREA: 106
 G_ARM: 107
 G_LEAVE: 108
+// a small function read in: kid c with the arguments lists[a..<a + b]
+G_INLINE: 109
 WORDS: 7
 
 // The places of the runtime's symbols: functions 0 to 15 are the callees.
@@ -64,6 +66,9 @@ Gen: struct {
     left: Int{0},
     line: Int{1},
     result: Int{INT},
+    // the functions read into this one, and how deep it is one itself
+    kids: [Gen]{[Gen]{}},
+    level: Int{0},
 }
 
 random: fn(g: ^Gen, n: Int) -> Int {
@@ -131,7 +136,7 @@ stop: fn(g: ^Gen, ask: Int) {
     // what the stopping row makes isn't there on its way out
     made: g.rows[g.rows.len() - WORDS + 1]
     if made >= 0 && (ask == flat.ASK_NUMBER || ask == flat.ASK_EDX || ask == flat.ASK_COLD) { g.ready[made] = 0 }
-    if g.arms.len() < 3 && g.left > 4 && random(^g, if g.arms.len() > 0 { 2 } else { 5 }) == 0 { return arm(^g, ask) }
+    if g.level == 0 && g.arms.len() < 3 && g.left > 4 && random(^g, if g.arms.len() > 0 { 2 } else { 5 }) == 0 { return arm(^g, ask) }
     at: g.lists.len()
     loop s in g.owned { g.lists.push(s) }
     n: g.owned.len()
@@ -164,6 +169,14 @@ finish: fn(g: ^Gen) {
     if g.arms.len() > 0 {
         let_go(^g, 0)
         say(^g, G_LEAVE, -1, -1, 0, 0, 0)
+        return
+    }
+    if g.result == OWNED {
+        s: pick(^g, INT)
+        d: value(^g, OWNED)
+        say(^g, G_CLONE, d, s, 0, 0, 0)
+        let_go(^g, 0)
+        say(^g, flat.O_RETURN, -1, d, 0, 0, 0)
         return
     }
     if g.result == AREA {
@@ -223,8 +236,10 @@ own_here: fn(g: Gen) -> Bool { g.owned.len() > (if g.scopes.len() > 0 { g.scopes
 
 statement: fn(g: ^Gen, depth: Int) {
     g.left -= 1
-    r: random(^g, 24)
-    if r < 6 {
+    r: random(^g, 26)
+    if r >= 24 {
+        if g.level < 2 { read_in(^g) }
+    } else if r < 6 {
         sort: word(^g)
         a: pick(^g, sort)
         b: pick(^g, sort)
@@ -248,7 +263,7 @@ statement: fn(g: ^Gen, depth: Int) {
         by: value(^g, sort)
         ^v: [Int]{1, 2, 3, 7, 8, 16, 100, -1}[random(^g, 8)]
         if v < 0 && (sort == INT || sort == BYTE || sort == U64) { v = 5 }
-        if v < 0 && random(^g, 2) == 0 { say(^g, flat.O_CONST, a, if sort == I32 { -2147483648 } else { -9223372036854775807 - 1 }, 0, 0, 0) }
+        if v < 0 && a >= g.params && random(^g, 2) == 0 { say(^g, flat.O_CONST, a, if sort == I32 { -2147483648 } else { -9223372036854775807 - 1 }, 0, 0, 0) }
         say(^g, flat.O_CONST, by, v, 0, 0, 0)
         if random(^g, 3) == 0 { say(^g, flat.O_CONST, by, v, 0, 0, 0) }
         g.ready[by] = 1
@@ -363,6 +378,38 @@ statement: fn(g: ^Gen, depth: Int) {
     } else if depth < 5 { choice(^g, depth) }
 }
 
+// A call of a small function made for this place, whose rows the walk reads in.
+read_in: fn(g: ^Gen) {
+    seed: random(^g, 1000000)
+    kid: make_at(seed, g.level + 1)
+    ^taken: [Int]{}
+    loop p in 0..<kid.params {
+        if kid.sort[p] == OWNED {
+            s: pick(^g, INT)
+            d: value(^g, OWNED)
+            say(^g, G_CLONE, d, s, 0, 0, 0)
+            taken.push(d)
+        } else {
+            s: pick(^g, kid.sort[p])
+            taken.push(s)
+        }
+    }
+    d: if kid.result == OWNED || kid.result == AREA { value(^g, kid.result) } else { fresh(^g, kid.result) }
+    at: g.lists.len()
+    g.lists.extend(taken.copy())
+    say(^g, G_INLINE, d, at, kid.params, g.kids.len(), 0)
+    gives: kid.result
+    g.kids.push(kid)
+    g.ready[d] = 0
+    from: g.lists.len()
+    loop s in g.owned { g.lists.push(s) }
+    n: g.owned.len()
+    root: if n > 0 { random(^g, 2) } else { 0 }
+    say(^g, G_STOP, root, flat.ASK_EDX, from, n, 0)
+    g.ready[d] = 1
+    if gives == OWNED { g.owned.push(d) }
+}
+
 body: fn(g: ^Gen, depth: Int) {
     n: 1 + random(^g, 6)
     loop _ in 0..<n { if g.left > 0 { statement(^g, depth) } }
@@ -429,14 +476,27 @@ turns: fn(g: ^Gen, depth: Int) {
     shut(^g)
 }
 
-make: fn(seed: Int) -> Gen {
-    ^g: Gen{seed: seed * 7919 + 13, bare: seed % 10 == 0}
+make: fn(seed: Int) -> Gen { make_at(seed, 0) }
+
+make_at: fn(seed: Int, level: Int) -> Gen {
+    ^g: Gen{seed: seed * 7919 + 13, bare: seed % 10 == 0, level: level}
     ^_: random(^g, 5)
     g.params = random(^g, 9)
-    g.left = 8 + random(^g, 60)
+    g.left = if level == 0 { 8 + random(^g, 60) } else { 1 + random(^g, 8) }
     loop _ in 0..<g.params {
         sort: word(^g)
         s: value(^g, sort)
+        g.ready[s] = 1
+    }
+    if level > 0 && random(^g, 2) == 0 {
+        g.params += 1
+        s: value(^g, OWNED)
+        g.ready[s] = 1
+        g.owned.push(s)
+    }
+    if level > 0 && random(^g, 3) == 0 {
+        g.params += 1
+        s: value(^g, AREA)
         g.ready[s] = 1
     }
     loop sort in [Int]{INT, I32, BYTE, I64, U64} {
@@ -454,7 +514,7 @@ make: fn(seed: Int) -> Gen {
         }
         g.ready[s] = 1
     }
-    g.result = [Int]{INT, INT, I64, I32, AREA}[random(^g, 5)]
+    g.result = [Int]{INT, INT, I64, I32, AREA, OWNED}[random(^g, if level == 0 { 5 } else { 6 })]
     loop g.left > 0 { statement(^g, 0) }
     finish(^g)
     g
@@ -475,7 +535,7 @@ bits_of: fn(sort: Int) -> Int { if sort == I32 { 32 } else if sort == BYTE || so
 signed: fn(sort: Int) -> Int { if sort == BYTE || sort == U64 || sort == BOOL || sort >= OBJECT { 0 } else { 1 } }
 
 NAMES: [String]{"nop", "const", "address", "stack", "move", "clone", "drop", "add", "sub", "mul", "div", "rem", "floordiv", "mod", "and", "or", "xor", "shl", "shr", "eq", "ne", "lt", "le", "gt", "ge", "neg", "not", "wide", "load", "store", "offset", "copy", "block", "loop", "if", "else", "end", "br", "brif", "return", "unreachable", "call", "stop", "unique", "blocktest", "fixed"}
-OWN: [String]{"call", "stop", "drop", "clone", "fixed", "move", "area", "arm", "leave"}
+OWN: [String]{"call", "stop", "drop", "clone", "fixed", "move", "area", "arm", "leave", "inline"}
 
 // the rows as they were made, and as the walk left them
 show: fn(g: Gen, w: flat.Work) {
@@ -489,7 +549,18 @@ show: fn(g: Gen, w: flat.Work) {
     print("places {w.place}")
 }
 
-feed: fn(w: ^flat.Work, g: Gen) {
+// the rows of `g`, after those of the functions it reads in
+feed: fn(w: ^flat.Work, arena: ^flat.Kept, g: Gen) {
+    ^ids: [Int]{}
+    loop kid in g.kids {
+        feed(^w, ^arena, kid)
+        flat.prune(^w)
+        id: flat.keep(w, ^arena, [Int]{})
+        if id < 0 || w.found > 0 || w.maybe > 0 { print("a small function isn't kept: {id}, {w.found} and {w.maybe} mistakes") }
+        ids.push(id)
+    }
+    ^bases: [Int]{}
+    ^vars: [Int]{}
     flat.w_begin(^w, 1)
     loop s in 0..<g.sort.len() {
         sort: g.sort[s]
@@ -501,6 +572,12 @@ feed: fn(w: ^flat.Work, g: Gen) {
         d: g.rows[i * WORDS + 1]
         if op != G_STOP { flat.w_made(^w, d) }
         if op == G_AREA { w.defs[d] = 1 }
+    }
+    loop i in 0..<n {
+        if g.rows[i * WORDS] == G_INLINE {
+            base: flat.reserve(^w, arena, ids[g.rows[i * WORDS + 4]], g.rows[i * WORDS + 1])
+            bases.push(base)
+        }
     }
     flat.w_start(^w, g.params, kind_of(g.result), 40)
     ^i: 0
@@ -540,19 +617,25 @@ feed: fn(w: ^flat.Work, g: Gen) {
                 loop k in a..<(a + b) { flat.w_argument(^w, g.lists[k]) }
                 flat.w_call(^w, d, flat.symbol(if g.sort[d] == AREA { F_BIG } else { F_MIX + b }, flat.SYM_FUNCTION), b)
             }
+            G_INLINE -> {
+                // the stop point after it is the way out of its own stops
+                s: (i + 1) * WORDS
+                root: g.rows[s + 1]
+                first: g.rows[s + 3]
+                many: g.rows[s + 4]
+                out: way_node(^w, g, root, first, many)
+                clean: if root == 1 { out } else { way_node(^w, g, 1, first, many) }
+                loop q in a..<(a + b) { flat.w_argument(^w, g.lists[q]) }
+                flat.w_inline(^w, ^arena, ids[c], bases[c], b, d, out, clean, 1, 0, ^vars)
+                i += 1
+            }
             G_FIXED -> {
                 flat.w_argument(^w, a)
                 flat.w_fixed(^w, d, a, b, w.routine[flat.R_CLONE], 1)
             }
             G_STOP -> {
                 if (a != flat.ASK_NUMBER && a != flat.ASK_COLD) || w.fresh {
-                    flat.w_way_begin(^w)
-                    ^node: d
-                    loop k in b..<(b + c) {
-                        s: g.lists[k]
-                        how: w.drop[s]
-                        node = flat.w_way_drop(^w, node, s, how)
-                    }
+                    node: way_node(^w, g, d, b, c)
                     flat.w_stop(^w, node, a, flat.symbol(F_POLL, flat.SYM_FUNCTION))
                 }
             }
@@ -560,6 +643,17 @@ feed: fn(w: ^flat.Work, g: Gen) {
         }
         i += 1
     }
+}
+
+way_node: fn(w: ^flat.Work, g: Gen, root: Int, at: Int, n: Int) -> Int {
+    flat.w_way_begin(^w)
+    ^node: root
+    loop k in at..<(at + n) {
+        s: g.lists[k]
+        how: w.drop[s]
+        node = flat.w_way_drop(^w, node, s, how)
+    }
+    node
 }
 
 // ---- the interpreter
@@ -573,26 +667,35 @@ wrap: fn(v: Int, bits: Int, sign: Int) -> Int {
 as_word: fn(v: Int) -> Int { wrap(v, 64, 1) }
 big: fn(v: Int) -> Bool { v >= 4611686018427387904 || v < -4611686018427387904 }
 
-Run: struct { v: [Int]{[Int]{}}, area: [Int:[Int]]{[Int:[Int]]{}}, sum: Int{0}, polls: Int{0}, answer: Int{0}, stopped: Int{0}, steps: Int{0}, notes: [Int]{[Int]{}} }
+Run: struct { v: [Int]{[Int]{}}, area: [Int:[Int]]{[Int:[Int]]{}}, sum: Int{0}, polls: Int{0}, answer: Int{0}, stopped: Int{0}, steps: Int{0}, notes: [Int]{[Int]{}}, inner: Bool{false}, root: Int{0}, cells: [Int]{[Int]{}}, tail: [Int]{[Int]{}} }
 
 note: fn(r: ^Run, x: Int) {
     r.notes.push(x)
     r.sum = as_word(r.sum * 31 + x)
 }
 
+// the note the end of value s leaves, 0 for none
+ending: fn(r: Run, g: Gen, s: Int) -> Int { if g.sort[s] == OBJECT { r.v[s] * 3 + 1 } else if big(r.v[s]) { r.v[s] + 5 } else { 0 } }
+
 end_one: fn(r: ^Run, g: Gen, s: Int) {
-    if g.sort[s] == OBJECT { note(^r, r.v[s] * 3 + 1) } else if big(r.v[s]) { note(^r, r.v[s] + 5) }
+    x: ending(r, g, s)
+    if x != 0 { note(^r, x) }
 }
 
 way_out: fn(r: ^Run, g: Gen, root: Int, at: Int, n: Int) {
-    if root == 1 { note(^r, 1000) }
+    // what a function read in still held ends first, all in one cleanup
+    if root == 1 { r.root = 1 }
     ^k: at + n - 1
     loop k >= at {
-        end_one(^r, g, g.lists[k])
+        x: ending(r, g, g.lists[k])
+        if x != 0 { r.tail.push(x) }
         k -= 1
     }
-    if root == 1 { note(^r, 77) }
     r.stopped = 1
+    if r.inner { return }
+    if r.root == 1 { note(^r, 1000) }
+    loop x in r.tail.copy() { note(^r, x) }
+    if r.root == 1 { note(^r, 77) }
 }
 
 goes: fn(r: ^Run, how: Int, out: Int, slow: Bool) -> Bool {
@@ -636,6 +739,35 @@ math: fn(op: Int, x: Int, y: Int) -> Int {
 interpret: fn(g: Gen, args: [Int]) -> Run {
     ^r: Run{}
     loop s in 0..<g.sort.len() { r.v.push(if s < g.params { wrap(args[s], bits_of(g.sort[s]), signed(g.sort[s])) } else { 0 }) }
+    follow(^r, g)
+    r
+}
+
+// `g` as a part of the function that runs in `r`.
+inside: fn(r: ^Run, caller: Gen, g: Gen, at: Int, d: Int) -> Int {
+    ^k: Run{inner: true, sum: r.sum, polls: r.polls}
+    k.notes = r.notes.copy()
+    ^lent: -1
+    loop s in 0..<g.sort.len() {
+        k.v.push(if s < g.params { r.v[caller.lists[at + s]] } else { 0 })
+        if s < g.params && g.sort[s] == AREA {
+            lent = s
+            k.area[s] = r.area.get(caller.lists[at + s]) ?? [Int]{}
+        }
+    }
+    follow(^k, g)
+    r.sum = k.sum
+    r.polls = k.polls
+    r.steps += k.steps
+    r.notes = k.notes.copy()
+    r.root = k.root
+    r.tail = k.tail.copy()
+    if lent >= 0 { r.area[caller.lists[at + lent]] = k.area.get(lent) ?? [Int]{} }
+    if g.result == AREA { r.area[d] = k.cells.copy() } else { r.v[d] = k.answer }
+    k.stopped
+}
+
+follow: fn(r: ^Run, g: Gen) {
     ^i: 0
     ^slow: false
     ^out: -1
@@ -665,6 +797,7 @@ interpret: fn(g: Gen, args: [Int]) -> Run {
                 r.v[d] = x
             }
             G_DROP -> end_one(^r, g, a)
+            G_INLINE -> out = inside(^r, g, g.kids[c], a, d)
             G_CALL -> {
                 x: mix(r, g, a, b)
                 out = if x & 31 == 0 { 1 } else { 0 }
@@ -677,12 +810,12 @@ interpret: fn(g: Gen, args: [Int]) -> Run {
             G_ARM -> { if !goes(^r, a, out, slow) { next = 1 + (g.end_of.get(i) ?? 0) } }
             G_LEAVE -> {
                 r.stopped = 1
-                return r
+                return
             }
             G_STOP -> {
                 if goes(^r, a, out, slow) {
                     way_out(^r, g, d, b, c)
-                    return r
+                    return
                 }
             }
             flat.O_LOAD -> {
@@ -719,9 +852,10 @@ interpret: fn(g: Gen, args: [Int]) -> Run {
             flat.O_RETURN -> {
                 if g.sort[a] == AREA {
                     cells: r.area.get(a) ?? [Int]{}
-                    r.answer = as_word(cells[0] * 3 + cells[1] + cells[4])
-                } else { r.answer = as_word(r.v[a]) }
-                return r
+                    r.answer = if cells.len() == 5 { as_word(cells[0] * 3 + cells[1] + cells[4]) } else { 0 }
+                    r.cells = cells.copy()
+                } else { r.answer = if r.inner { r.v[a] } else { as_word(r.v[a]) } }
+                return
             }
             else -> {
                 sort: g.sort[a]
@@ -940,6 +1074,7 @@ clock: fn() {
         set.push(g.copy())
     }
     ^w: flat.work_new()
+    ^arena: flat.kept_new()
     ready(^w)
     ^at: [Int]{0, 0, 0, 0}
     ^rows: 0
@@ -947,7 +1082,8 @@ clock: fn() {
     loop _ in 0..<100 {
         loop g in set {
             t0: time.unix_ns()
-            feed(^w, g)
+            arena = flat.kept_new()
+            feed(^w, ^arena, g)
             t1: time.unix_ns()
             flat.prune(^w)
             t2: time.unix_ns()
@@ -989,6 +1125,7 @@ run: fn() {
     cells: BASE + room - 1048576
     ^made: runtime(cells)
     ^w: flat.work_new()
+    ^arena: flat.kept_new()
     ready(^w)
     ^starts: [Int]{}
     ^wanted: [Run]{}
@@ -1003,7 +1140,7 @@ run: fn() {
         ^h: Gen{seed: first + k + 77}
         loop s in 0..<g.params { given_args.push(number(^h, g.sort[s])) }
         wanted.push(interpret(g, given_args))
-        feed(^w, g)
+        feed(^w, ^arena, g)
         if w.found > 0 || w.maybe > 0 {
             print("{first + k}: the walk reports {w.found} and {w.maybe} ownership mistakes in a clean function")
             bad += 1
