@@ -134,10 +134,13 @@ place_borrow_is_window: fn(init: shared3.TExpr, arena: foundation.Tree) -> Bool 
     }
 }
 
-// An immutable user variable with no address, persistence or wrapper, and
-// a string view only when it is a text piece (`piece` has a root).
+// An immutable user variable, or the hoisted subject of a table or an if
+// chain (`if rows[i] == { … }`), with no address, persistence or wrapper, and
+// a string view only when it is a text piece (`piece` has a root). A payload
+// taken out of a subject (`p.move()`) is a census fact, so such a subject
+// still owns its value.
 place_borrow_plain_local: fn(local: foundation.TLocal, let_ty: foundation.TLetTy, piece: PlaceBorrowRoot) -> Bool {
-    if local.mutable || local.generated || local.deref || local.address_lifetime != None || local.persist_key != None {
+    if local.mutable || (local.generated && !place_borrow_subject(local.name)) || local.deref || local.address_lifetime != None || local.persist_key != None {
         return false
     }
     if let_ty == {
@@ -145,6 +148,12 @@ place_borrow_plain_local: fn(local: foundation.TLocal, let_ty: foundation.TLetTy
         .Annotated(_, wrapper) -> wrapper == checked_mod.TLetWrapper.Plain
         .StrView -> !types.symbol_is_none(piece.key)
     }
+}
+
+// The names expression_if_subject_local_name and the statement form give a
+// hoisted subject. Other generated locals may be taken apart after sema.
+place_borrow_subject: fn(name: String) -> Bool {
+    name == "\u{0}jet.table.subject" || name.starts_with("__jet_switch_subject_")
 }
 
 // The root of a text piece Let's text (see the header), or a none id
@@ -1259,4 +1268,16 @@ place_borrow_function: fn(type_delta: [foundation.InternerDelta], body: ^[TStmt]
     }
     place_borrow_statements(type_delta, ^body, walk.census, program, ^context, ^table)
 }
+}
+
+#Test("a hoisted table or if subject may read its place; other generated locals may not") {
+    span: foundation.Span{start: 0, end: 1}
+    none: PlaceBorrowRoot{key: foundation.symbol_none(), name: ""}
+    loop name in [String]{"\u{0}jet.table.subject", "__jet_switch_subject_12", "__jet_record_spread_12"} {
+        plain: !name.contains("record_spread")
+        ^local: checked_mod.generated_local(name, span, foundation.TYPE_ID_STRING)
+        assert(place_borrow_plain_local(local, foundation.TLetTy.Inferred, none) == plain, name)
+        local.mutable = true
+        assert(!place_borrow_plain_local(local, foundation.TLetTy.Inferred, none), name)
+    }
 }
