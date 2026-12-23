@@ -72,13 +72,13 @@ crossed_arguments: fn(program: Program, file: File, names: names_mod.NameTable, 
 }
 
 // The arguments of function `function`; -1 or the node of the call.
-expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32) -> Int {
+expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32, given: [U32:U32]) -> Int {
     ^result: program.func_result[function]
     first: Int{program.func_start[function]}
     // What a generic function's result is made of; the arguments settle it.
     pattern: if result == TYPE_NONE { program.func_pattern.get(U32{function}) ?? TYPE_NONE } else { TYPE_NONE }
     if result == TYPE_NONE && pattern == TYPE_NONE { return refuse(^body, 129) }
-    ^bound: [U32:U32]{}
+    ^bound: given.copy()
     if program.func_extended[function] { body.extended_signature = true }
     if !marker_call(^body, program, function) { return -1 }
     arity: Int{program.func_start[function + 1]} - first
@@ -115,10 +115,6 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         label: program.param_label[first + at]
         if label != U32{0} {
             row: Int{argument - tables.expr_base}
-            // Preserve the opt-in positional Bool lint, including its label edits.
-            if ty == TYPE_BOOL && tables.expr_tag[row] == .Bool && !named && !body.replay_bool {
-                lint_due(^body, 141)
-            }
             if count > 1 && displaced < 2 {
                 name: argument_name(file, names, tables, row)
                 if name != U32{0} && name != label { displaced += 1 }
@@ -178,9 +174,14 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
 expr_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32, want: U32) -> Int {
     at: Int{tables.expr_a[row]}
     name: Int{tables.calls[at].name.id}
-    if tables.calls[at].type_args.len() > 0 || body.name_local[name] != U32{0} { return refuse(^body, 138) }
+    typed: tables.calls[at].type_args.len() > 0
+    if body.name_local[name] != U32{0} { return refuse(^body, 138) }
     decl: file_decl(program, file, U32{name})
-    if decl & U32{7} == DECL_FUNC { return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.calls[at].args, 0, tables.calls[at].args.len(), node) }
+    if decl & U32{7} == DECL_FUNC {
+        given: generic_given(^program, file, names, Int{decl >> 3}, tables.calls[at].type_args) ?? return refuse(^body, 138)
+        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.calls[at].args, 0, tables.calls[at].args.len(), node, given)
+    }
+    if typed { return refuse(^body, 138) }
     if decl == U32{0} && tables.calls[at].args.len() == 1 && names_mod.name_text(names, tables.calls[at].name) == "Val" {
         inner: if program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { TYPE_NONE }
         return option_val(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, node, inner)
@@ -319,16 +320,19 @@ exchange_place: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
 
 expr_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
     base: Int{tables.expr_a[row]}
-    if tables.extra[base + 3] != U32{0} || tables.extra[base + 5] != U32{0} { return generic_expr(^body, ^program, file, names, tables, node, TYPE_NONE) }
+    types: Int{tables.extra[base + 4]}..<Int{tables.extra[base + 4] + tables.extra[base + 5]}
+    if tables.extra[base + 3] != U32{0} { return refuse(^body, 598) }
     count: Int{tables.extra[base + 7]}
     first: Int{tables.extra[base + 6]}
     receiver: Int{tables.extra[base] - tables.expr_base}
     if tables.expr_tag[receiver] == .Ident && body.name_local[Int{tables.expr_a[receiver]}] == U32{0} && file_alias(file, tables.expr_a[receiver]) != U32{0} {
         // `module.function(…)`
         decl: decl_member(program, file, tables.expr_a[receiver], tables.extra[base + 1])
-        if decl & U32{7} != DECL_FUNC { return core_call(^body, ^program, file, names, tables, node) }
-        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.list_call_arg, first, count, node)
+        if decl & U32{7} != DECL_FUNC { return if tables.extra[base + 5] != U32{0} { refuse(^body, 598) } else { core_call(^body, ^program, file, names, tables, node) } }
+        given: generic_given(^program, file, names, Int{decl >> 3}, tables.list_type[types]) ?? return refuse(^body, 138)
+        return expr_arguments(^body, ^program, file, names, tables, Int{decl >> 3}, tables.list_call_arg, first, count, node, given)
     }
+    if tables.extra[base + 5] != U32{0} { return refuse(^body, 598) }
     owner: decl_at(program, body, file, tables, tables.extra[base])
     if owner & U32{7} == DECL_TYPE {
         // `Shape.Box(side)`
