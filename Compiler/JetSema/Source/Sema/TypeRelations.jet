@@ -3671,6 +3671,33 @@ type_impl_names_nothing: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
     false
 }
 
+// The bits of the yes and no answers a body pass keeps for a type seen from
+// one module (InternerDelta.facts), each question with a "known" bit.
+TYPE_FACT_NAMES_KNOWN: 1
+TYPE_FACT_COPY_KNOWN: 2
+TYPE_FACT_COPY: 4
+TYPE_FACT_VIEW_KNOWN: 8
+TYPE_FACT_VIEW: 16
+
+type_fact_key: fn(ty: foundation.TypeID, module_row: Int) -> Int { Int{ty.id} * 16777216 + module_row + 1 }
+
+// The answers kept for `ty` seen from `module_row`; 0 for none.
+type_facts_kept: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, module_row: Int) -> Int {
+    if type_delta.len() == 0 || !type_delta[0].keeps_resolved { return 0 }
+    if Int{ty.id} < type_delta[0].settled.base { return type_delta[0].settled.facts.get(type_fact_key(ty, module_row)) ?? 0 }
+    type_delta[0].facts.get(type_fact_key(ty, module_row)) ?? 0
+}
+
+type_fact_keep: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, module_row: Int, bits: Int) {
+    if type_delta.len() == 0 || !type_delta[0].keeps_resolved { return }
+    key: type_fact_key(ty, module_row)
+    if Int{ty.id} < type_delta[0].settled.base {
+        type_delta[0].settled.facts[key] = (type_delta[0].settled.facts.get(key) ?? 0) | bits
+    } else {
+        type_delta[0].facts[key] = (type_delta[0].facts.get(key) ?? 0) | bits
+    }
+}
+
 type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, ty: foundation.TypeID, caller: Int, generic_params: [foundation.TGenericParam], def_row: Int{-1}, site_names: [String]{[String]{}}) -> foundation.TypeID {
     // Snapshot: a lone program declares no registered type; a type reads as
     // written.
@@ -3682,10 +3709,16 @@ type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], gra
         .Never | .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 | .Measure -> return ty
         .Named | .Apply | .List | .Shared | .Option | .InlineRange | .Tagged | .Quantity | .Result | .Map | .Case | .Fn | .Tuple | .Union | .TraitObject | .FixedList -> {}
     }
-    key: Int{ty.id} * 16777216 + caller + 1
+    key: type_fact_key(ty, caller)
+    settled_base: type_delta[0].settled.base
+    if Int{ty.id} < settled_base && type_delta[0].settled.resolved.get(key) == .Val(known) { return known }
     if type_delta[0].resolved.get(key) == .Val(known) { return known }
     resolved: type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params, def_row, site_names)
-    type_delta[0].resolved[key] = resolved
+    if Int{ty.id} < settled_base && Int{resolved.id} < settled_base {
+        type_delta[0].settled.resolved[key] = resolved
+    } else {
+        type_delta[0].resolved[key] = resolved
+    }
     resolved
 }
 

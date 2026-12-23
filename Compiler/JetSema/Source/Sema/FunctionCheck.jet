@@ -365,6 +365,15 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     // An earlier pass may still own rows. Only lend an empty vector.
     if scopes.type_delta.len() == 0 { swap(^type_delta, ^scopes.type_delta) }
     sema_function_pass_rebind_scope(program.registration_graph.interner, caller_delta, ^type_delta, ^scopes)
+    // The graph stays as it is until the pass ends, so what a type resolves
+    // to is kept with the pass's own types.
+    if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(program.registration_graph.interner)) }
+    type_delta[0].keeps_resolved = true
+    // Code of another module's definition reads its names there.
+    if updated.definition_module == "" {
+        if scopes.settled.base != type_delta[0].base.types { scopes.settled = foundation.SettledTypes{base: type_delta[0].base.types} }
+        type_delta[0].settled = replace(^scopes.settled, foundation.SettledTypes{})
+    }
     function_kind: function_pass_rebind_kind(program.registration_graph.interner, caller_delta, ^type_delta, raw_function_kind)
     diagnostics_start: diagnostics.len()
     module_identity: updated.module_identity
@@ -1126,7 +1135,14 @@ function_marked_block_wrap: fn(tables: foundation.ASTTables, own: foundation.AST
 // out. A pass that ends without a body hands them over too: its requests
 // (a checked text's tree) still name them.
 function_pass_hand_delta: fn(scopes: ^shared3.ScopeTable, type_delta: ^[foundation.InternerDelta]) {
-    if type_delta.len() > 0 && !type_id_ops.delta_has_rows(type_delta[0]) { type_delta.clear() }
+    if type_delta.len() > 0 {
+        type_delta[0].resolved = [Int:foundation.TypeID]{}
+        type_delta[0].facts = [Int:Int]{}
+        type_delta[0].keeps_resolved = false
+        kept: replace(^type_delta[0].settled, foundation.SettledTypes{})
+        if kept.base > 0 { scopes.settled = kept.move() }
+        if !type_id_ops.delta_has_rows(type_delta[0]) { type_delta.clear() }
+    }
     swap(^scopes.type_delta, ^type_delta)
 }
 

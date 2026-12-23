@@ -3498,13 +3498,16 @@ registration_resolve_export_from: fn(type_delta: ^[foundation.InternerDelta], gr
 }
 
 registration_resolve_export_indirect: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index_value: Int, name: String, requester_module: names_mod.ModuleID, requester_package: String, next_seen: [RegistrationExportStep], known_hash: Int{-1}) -> shared3.RegistrationExport? {
+    // An import's alias is a row of the run's names, so a name without a row
+    // there is no import's.
+    alias_id: names_mod.name_find_hashed(graph.interner.names, name, if known_hash < 0 { names_mod.name_text_hash(name) } else { known_hash })
     loop import in graph.modules[module_index_value].imports {
         if !import.declaration.is_pub && !import.declaration.is_package_pub { skip }
-        target_index: shared3.registration_module_index2(graph, import.target_module_identity) ?? skip
         if import.declaration.kind == {
             .Unqualified(_, _, items, _, _) -> {
                 loop item in items {
                     if !sema_registration_import_matches(graph.interner.names, item, name) { skip }
+                    target_index: shared3.registration_module_index2(graph, import.target_module_identity) ?? skip
                     selected: shared3.registration_child_member(graph, target_index, import.declaration.inline_child, shared3.graph_name_text(graph, item.original))
                     resolved: registration_resolve_export_from(^type_delta, graph, target_index, selected, graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity, next_seen) ?? skip
                     if !shared3.registration_visible(resolved.visibility, graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity, resolved.source_module_identity, graph.modules[target_index].package_identity) {
@@ -3514,9 +3517,10 @@ registration_resolve_export_indirect: fn(type_delta: ^[foundation.InternerDelta]
                 }
             }
             .File(_, _) | .Module(_, _) -> {
-                if !shared3.graph_name_is(graph, import.declaration.alias, name) || shared3.registration_file_import_taken_over(graph.interner.names, graph.modules[module_index_value], import) {
+                if Val(import.declaration.alias) != alias_id || shared3.registration_file_import_taken_over(graph.interner.names, graph.modules[module_index_value], import) {
                     skip
                 }
+                if shared3.registration_module_index2(graph, import.target_module_identity) == None { skip }
                 visibility: if import.declaration.is_pub { 2 } else { 1 }
                 if !shared3.registration_visible(visibility, requester_module, requester_package, graph.modules[module_index_value].module_identity, graph.modules[module_index_value].package_identity) {
                     return None
