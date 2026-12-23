@@ -3502,19 +3502,17 @@ ProfileChoices: enum {
     Given{choices: [build_options.BuildOptionChoice], identity: String},
 }
 
-profile_choices: fn(name: String, manifest: Manifest?) -> ProfileChoices {
+profile_choices: fn(name: String, profiles: [BuildProfile]) -> ProfileChoices {
     ^declared: BuildProfile?{None}
-    if manifest == .Val(facts) {
-        loop candidate in facts.profiles {
-            if candidate.name == name { declared = Val(candidate.copy()) }
-        }
+    loop candidate in profiles {
+        if candidate.name == name { declared = Val(candidate.copy()) }
     }
     if declared == .Val(found) {
         ^choices: [build_options.BuildOptionChoice]{}
         site: "in profile `{name}` of package.jet"
         loop field in found.fields {
             if build_options.build_option_refusal(field.name) == .Val(refusal) {
-                return ProfileChoices.Refused{code: "E2104", what: "`{field.name}: {field.value}` {site} isn't a build option", why: refusal.law, fix: "remove the `{field.name}` field", exit_code: verbs.EXIT_USAGE2}
+                return ProfileChoices.Refused{code: "E2104", what: "`{field.name}: {field.value}` {site} isn't a build option", why: refusal.law.copy(), fix: "remove the `{field.name}` field", exit_code: verbs.EXIT_USAGE2}
             }
             row: shared4_mod.build_option_row(field.name) ?? skip
             shown: if field.list { build_options.build_option_argument(row, field.value) } else { field.value.copy() }
@@ -3567,14 +3565,16 @@ build_options2: fn(jet_argv: [String], command: String, file: String, source: St
     }
     file_manifest: file_manifest2(file, source)
     ^option_policies: [build_options.BuildOptionPolicyRule]{}
+    ^profiles: [BuildProfile]{}
     if file_manifest == .Val(manifest) {
         option_policies = manifest.option_policies.copy()
+        profiles = manifest.profiles.copy()
     }
     name: profile_name(jet_argv)
     // Stock debug sets O0 but retains the front end's dev identity.
     ^profile: name.copy()
     if name != "" {
-        if profile_choices(name, file_manifest) == {
+        if profile_choices(name, profiles) == {
             .Refused(code, what, why, fix, exit_code) -> return BuildOptions2.Refused{plan: fail2(code, what, why, fix, color, exit_code)}
             .Given(choices, identity) -> {
                 written.extend(choices)
