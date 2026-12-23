@@ -134,7 +134,6 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         if !fits(program, ^body, tables, value, ty) { return refuse(^body, 133) }
         if writes {
             own_add(^body, OWN_CHANGE, 137, U32{previous + 1}, U32{value}, U32{body.first_node})
-            body.step_writes = true
             // Handing a place over to be changed is no read of it.
             changes(^body, value, 134)
             written = true
@@ -153,10 +152,6 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
             body.list[start + at] = U32{value}
         }
     }
-    // The second pass reads the arguments' rows in the order of the parameters.
-    if written && (labelled || count < arity) {
-        loop slot in start + 1..<start + arity { if body.list[slot] < body.list[slot - 1] { return refuse(^body, 131) } }
-    }
     if pattern != TYPE_NONE {
         result = generic_type(^program, pattern, bound)
         if result == TYPE_NONE { return refuse(^body, 125) }
@@ -166,7 +161,7 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     if displaced >= 2 && labelled { return refuse(^body, 140) }
     if displaced >= 2 && crossed_arguments(program, file, names, tables, arguments, offset, first, count) { return refuse(^body, 140) }
     // No other argument may name what the call may change.
-    if written { own_add(^body, OWN_ARGUMENTS, 137, U32{start}, U32{before}, U32{function}) }
+    if written { own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{before}, U32{0}) }
     fact(^body, FACT_CALLS, U32{function}, node)
     node_add(^body, NODE_CALL, result, U32{start}, U32{function}, node)
 }
@@ -277,6 +272,7 @@ comes_back: fn(body: Body) -> Bool {
 // a place and put another one in, so nothing is moved out of it.
 call_exchange: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, first: foundation.CallArg, second: foundation.CallArg, swaps: Bool, node: U32) -> Int {
     start: reserve_children(^body, 2)
+    before: body.node_kind.len()
     place: exchange_place(^body, ^program, file, names, tables, first)
     if place < 0 { return -1 }
     ty: body.node_type[place]
@@ -296,6 +292,7 @@ call_exchange: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
         if !fits(program, ^body, tables, other, ty) { return refuse(^body, 133) }
         takes(^body, other, 136)
     }
+    own_add(^body, OWN_ARGUMENTS, 137, U32{body.node_kind.len()}, U32{before}, U32{0})
     body.list[start] = U32{place}
     body.list[start + 1] = U32{other}
     node_add(^body, NODE_EXCHANGE, if swaps { TYPE_UNIT } else { ty }, U32{start}, if swaps { U32{1} } else { U32{0} }, node)
@@ -312,7 +309,6 @@ exchange_place: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     if place < 0 { return -1 }
     if body.node_kind[place] == NODE_INDEX && program.type_kind[Int{body.node_type[Int{body.node_a[place]}]}] != KIND_LIST { return refuse(^body, 132) }
     own_add(^body, OWN_CHANGE, 137, U32{from}, U32{place}, U32{body.first_node})
-    body.step_writes = true
     changes(^body, place, 134)
     place
 }
