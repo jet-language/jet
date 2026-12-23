@@ -4062,14 +4062,28 @@ stop_cleans: fn(m: shared3.Module, b: shared3.Builder, unwind: Bool) -> Bool {
     shared3.drop_binding(m, ^b, cell)
     assert_eq(b.f.op.len(), 2)
     assert(b.f.op[0] == .Load && b.f.op[1] == .Drop && b.f.a[1] == b.f.dst[0])
-    // In a stop edge the drop names the variable's line, whatever line stops.
-    b.f.slot_line[cell.slot] = 3
-    b.line = 9
-    shared3.drop_binding(m, ^b, cell)
-    b.stopping = true
-    shared3.drop_binding(m, ^b, cell)
-    assert_eq(b.f.code_line[2..<6], [Int]{9, 9, 3, 3})
-    assert_eq(b.line, 9)
+}
+
+#Test("a stop edge's quiet instructions take one line in every edge and what runs program code keeps the stop's") {
+    ^m: shared3.module_new()
+    ^f: shared3.function_new(^m, "stops", "test:stops", "", "stops.jet", 2)
+    word: shared3.word_row2(^m)
+    value: shared3.slot2(^f, word, shared3.SlotKind.Local, 0, 3)
+    none: shared3.args2(^f, [Int]{})
+    leave: shared3.intern_name(^m, "jet_rt_cleanup_leave")
+    other: shared3.intern_name(^m, "jet_rt_unknown_route")
+    _: shared3.emit2(^f, shared3.Op2.Drop, -1, value, -1, -1, 9)
+    _: shared3.emit2(^f, shared3.Op2.Drop, -1, value, -1, -1, 9)
+    _: shared3.emit2(^f, shared3.Op2.Close, -1, value, -1, -1, 9)
+    _: shared3.emit2(^f, shared3.Op2.Call, -1, 0, none, 0, 9)
+    _: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, other, none, 0, 9)
+    _: shared3.emit2(^f, shared3.Op2.Load, value, value, 0, -1, 7)
+    _: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, leave, none, 0, 9)
+    shared3.stop_edge_lines(m, ^f, 1, 9)
+    quiet: shared3.code_line_quiet(2)
+    assert_eq(f.code_line, [Int]{9, quiet, 9, 9, 9, 7, quiet})
+    assert_eq(shared3.code_line_source(quiet), 2)
+    assert_eq(shared3.code_line_site(quiet), 0)
 }
 
 #Test("wrapper cleanup shares equal allocation sizes without conflating payload drops") {
@@ -6559,20 +6573,13 @@ binding_is_alias: fn(b: Builder, index: Int) -> Bool {
 }
 
 // Drops the value the owned variable `binding` holds; one some paths moved
-// drops only where its live flag holds. In a stop edge the drop carries the
-// line the variable is declared on, not the stop's: every edge drops it the
-// same way, so edges of different lines share one layout of it
-// (X64Select.jet ir_x64_pads). What may run a `close` or a `#Defer` body
-// keeps the stop's line, which a backtrace through it names.
+// drops only where its live flag holds.
 drop_binding: fn(m: Module, b: ^Builder, binding: Binding) {
     if !ir_binding_drops(m, b, binding) { return }
-    site: b.line
-    if b.stopping && b.f.slot_line[binding.slot] > 0 { b.line = b.f.slot_line[binding.slot] }
     if binding.live >= 0 { open_if(^b.f, binding.live, b.line) }
     value: if binding.indirect < 0 { binding.slot } else { ir_take_word_at(m, ^b, binding.slot, 0, binding.indirect) }
     emit2(^b.f, Op2.Drop, -1, value, -1, -1, b.line)
     if binding.live >= 0 { end2(^b.f, b.line) }
-    b.line = site
 }
 
 // `slot` as a value its new holder owns: a fresh value moves; a variable's
@@ -7965,19 +7972,14 @@ stack_mark: fn(p: Program, m: ^Module) -> Int {
 // open scope in strict LIFO order (inner scopes, then `#Transact` restores &
 // Stm rollback, then `.Err`/`.Always` `#Defer` bodies, `#Undo` inverses, closes
 // and drops) inside one runtime cleanup scope, then returns the body's
-// stop result (normally none). The edge's own frame, which runs no code of
-// the program, carries the function's line and not the stop's: the poll
-// before the edge names the stop (ir_drop_binding).
+// stop result (normally none).
 stop_return: fn(m: ^Module, b: ^Builder) {
-    site: b.line
-    edge: if b.f.line > 0 { b.f.line } else { site }
+    first: b.f.op.len()
     unwind: b.transactions.len() > 0 || b.closes.len() > 0 || has_active_gaps(m, b) || defer_has_any_open(b)
     if stop_cleans(m, b, unwind) {
         b.stopping = true
         word_row: word_row2(^m)
-        b.line = edge
         saved: runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
-        b.line = site
         if b.scopes_closed {
             ledger_end(^m, ^b, -1, [Int]{})
             exit_statement_guards(^b, 0)
@@ -7998,18 +8000,37 @@ stop_return: fn(m: ^Module, b: ^Builder) {
             initialized: b.memo_initialized
             memo_release(^m, ^b, memo, memo.entry, initialized)
         }
-        b.line = edge
         _: runtime3(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
         b.stopping = false
     }
-    b.line = edge
     if b.stop_status {
         stopped: word_const(^m, ^b, -1)
         emit2(^b.f, Op2.Return, -1, stopped, -1, -1, b.line)
     } else {
         _: emit2(^b.f, Op2.Return, -1, b.stop_handback, -1, -1, b.line)
     }
-    b.line = site
+    stop_edge_lines(m, ^b.f, first, b.line)
+}
+
+// Gives the instructions from `first`, a stop edge just built for a stop on
+// line `site`, that run no code of the program one line in every edge of
+// `f`: the function's, without a call site. Edges of different lines then
+// share the layout of their common tail (X64Select.jet ir_x64_pads). A call
+// that may run a `close`, and the instructions of a `#Defer` body, keep
+// their lines, which a backtrace through them names.
+stop_edge_lines: fn(m: Module, f: ^Function, first: Int, site: Int) {
+    if f.line <= 0 { return }
+    quiet: code_line_quiet(f.line)
+    loop at in first..<f.op.len() {
+        if f.code_line[at] != site { skip }
+        op: f.op[at]
+        if op == .Call || op == .CallIndirect || op == .Close { skip }
+        if op == .CallRuntime {
+            route: name_at(m, f.a[at])
+            if route != "jet_rt_cleanup_enter" && route != "jet_rt_cleanup_leave" && route_can_stop(m, route) { skip }
+        }
+        f.code_line[at] = quiet
+    }
 }
 
 // The static text pair (data address, byte length) of `text`.
