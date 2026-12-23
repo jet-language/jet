@@ -550,6 +550,7 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
                 target: paths.get("{source.package}/{key}") ?? U32{0}
                 unique: (single.get(target) ?? false) && file_alias(files[at], row.alias.id) == U32{0xffffff} && files[at].file_types.get(row.alias.id) == None && row.inline_child == "" && row.inline_version == None && file_decl(program, files[at], row.alias.id) == U32{0}
                 files[at].file_types[row.alias.id] = if unique { target } else { U32{0} }
+                if unique { files[at].alias[row.alias.id] = target }
             }
         }
         loop (item_index, item) in source.items {
@@ -599,7 +600,9 @@ finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[Fi
                     if program.const_type[constant] == TYPE_NONE && def.ty == None && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist && def.ct == None && def.resolved_output == None {
                         tables: source.parsed.program.tables
                         row: Int{def.value.id - tables.expr_base}
-                        inferred: if tables.expr_tag[row] == .TypedLit && tables.expr_a[row] != U32{0} { type_written(^program, files[at], names, tables.list_type[Int{tables.expr_a[row]} - 1]) } else { simple_constant(program, files[at], names, tables, def.value.id, def.is_comptime, 16) }
+                        // `#run f(x)!` stops the build when the call fails.
+                        given: if tables.expr_tag[row] == .Try && def.is_comptime { constant_type(program, files[at], names, tables, tables.extra[Int{tables.expr_a[row]}], true, 16) } else { TYPE_NONE }
+                        inferred: if program.type_kind[Int{given}] == KIND_RESULT { program.type_row[Int{given}] } else if tables.expr_tag[row] == .TypedLit && tables.expr_a[row] != U32{0} { type_written(^program, files[at], names, tables.list_type[Int{tables.expr_a[row]} - 1]) } else { simple_constant(program, files[at], names, tables, def.value.id, def.is_comptime, 16) }
                         if inferred != TYPE_NONE {
                             program.const_type[constant] = inferred
                             program.const_late[constant] = true
@@ -800,8 +803,25 @@ positive_literal: fn(tables: foundation.ASTTables, node: U32) -> Bool {
 // Only syntax with a settled type. An alias never inherits the
 // positive-literal evidence of the declaration it names.
 simple_constant: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, prepared: Bool, budget: Int) -> U32 {
+    ty: constant_type(program, file, names, tables, node, prepared, budget)
+    if program.type_kind[Int{ty}] == KIND_RESULT { TYPE_NONE } else { ty }
+}
+
+// `module.name`: its declaration, also where the module is a file next to
+// this one. Only its type may be asked for then.
+constant_member: fn(program: Program, file: File, base: U32, member: U32) -> U32 {
+    decl: decl_member(program, file, base, member)
+    if decl != U32{0} { return decl }
+    target: file.file_types.get(base) ?? return decl
+    if target == U32{0} { return decl }
+    program.members.get((Int{target} << 32) | Int{member}) ?? U32{0}
+}
+
+// As simple_constant, but a call that can fail gives its result type.
+constant_type: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, prepared: Bool, budget: Int) -> U32 {
     if budget <= 0 { return TYPE_NONE }
     row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] == .Paren { return constant_type(program, file, names, tables, tables.expr_a[row], prepared, budget) }
     if tables.expr_tag[row] == .Int && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} { return TYPE_INT }
     if tables.expr_tag[row] == .Bool { return TYPE_BOOL }
     if tables.expr_tag[row] == .Str {
@@ -815,7 +835,8 @@ simple_constant: fn(program: Program, file: File, names: names_mod.NameTable, ta
     }
     if tables.expr_tag[row] == .Binary {
         at: Int{tables.expr_a[row]}
-        if tables.extra[at] > U32{2} { return TYPE_NONE }
+        // `+`, `-`, `*` and what works on the bits; a division may give another type.
+        if tables.extra[at] > U32{2} && (tables.extra[at] < U32{8} || tables.extra[at] > U32{12}) { return TYPE_NONE }
         if simple_constant(program, file, names, tables, tables.extra[at + 1], prepared, budget - 1) != TYPE_INT { return TYPE_NONE }
         if simple_constant(program, file, names, tables, tables.extra[at + 2], prepared, budget - 1) != TYPE_INT { return TYPE_NONE }
         return TYPE_INT
@@ -830,7 +851,7 @@ simple_constant: fn(program: Program, file: File, names: names_mod.NameTable, ta
     } else if tables.expr_tag[row] == .Field {
         base: Int{tables.expr_a[row] - tables.expr_base}
         if tables.expr_tag[base] == .Ident {
-            decl = decl_member(program, file, tables.expr_a[base], tables.expr_b[row])
+            decl = constant_member(program, file, tables.expr_a[base], tables.expr_b[row])
         }
     }
     if decl & U32{7} == DECL_CONST { return program.const_type[Int{decl >> 3}] }
@@ -852,14 +873,14 @@ simple_constant: fn(program: Program, file: File, names: names_mod.NameTable, ta
         at: Int{tables.expr_a[row]}
         base: Int{tables.extra[at] - tables.expr_base}
         if tables.expr_tag[base] != .Ident || tables.extra[at + 3] != U32{0} || tables.extra[at + 5] != U32{0} { return TYPE_NONE }
-        decl = decl_member(program, file, tables.expr_a[base], tables.extra[at + 1])
+        decl = constant_member(program, file, tables.expr_a[base], tables.extra[at + 1])
         count = Int{tables.extra[at + 7]}
     } else { return TYPE_NONE }
     if decl & U32{7} != DECL_FUNC { return TYPE_NONE }
     target: Int{decl >> 3}
     if program.func_marks[target] != MARK_KNOWN { return TYPE_NONE }
     result: program.func_result[target]
-    if result == TYPE_NONE || result == TYPE_UNIT || result == TYPE_NEVER || program.type_kind[Int{result}] == KIND_RESULT { return TYPE_NONE }
+    if result == TYPE_NONE || result == TYPE_UNIT || result == TYPE_NEVER { return TYPE_NONE }
     first: Int{program.func_start[target]}
     if Int{program.func_start[target + 1]} - first != count { return TYPE_NONE }
     at: Int{tables.expr_a[row]}
