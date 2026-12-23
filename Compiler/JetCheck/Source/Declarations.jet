@@ -461,6 +461,25 @@ default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, t
     false
 }
 
+// Whether a default is empty for a type the walk can't read: `None` for an
+// option, `[T]{}` and `[K:V]{}` whose head is written as the field's type is.
+default_empty: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: foundation.Type, node: U32) -> Bool {
+    row: Int{node - tables.expr_base}
+    tag: tables.expr_tag[row]
+    option: if ty == .Option(_) { true } else { false }
+    if tag == .Absent { return option }
+    if tag == .Ident { return option && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "None" && !name_declared(program, file, names, "None") }
+    if tag == .EnumLit {
+        at: Int{tables.expr_a[row]}
+        return option && tables.extra[at] == U32{0} && tables.extra[at + 5] == U32{0} && tables.extra[at + 6] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.extra[at + 1]}) == "None"
+    }
+    if tag != .TypedLit || tables.expr_a[row] == U32{0} { return false }
+    if tables.list_type[Int{tables.expr_a[row]} - 1] != ty { return false }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return option && default_empty(program, file, names, tables, ty, inner.id) }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty { return if ty == .List(_) | .Map(_, _, _) { true } else { false } }
+    false
+}
+
 // 1 when a default needs nothing but itself, 2 when making it calls
 // something, 0 when that is unknown: also `T{a: 1}` with every other field
 // of `T` settled, and lists of such.
@@ -815,6 +834,8 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
                     }
                     ^settled: U8{0}
                     if field.default == .Val(value) && default_settled(^program, files[at], names, source.parsed.program.tables, columns.field_type[field_index], value.id) { settled = U8{1} }
+                    // Empty whatever its type holds; the declaration checks that.
+                    if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] == TYPE_NONE && !field_hidden(field) && default_empty(program, files[at], names, source.parsed.program.tables, field.ty, value.id) { settled = U8{1} }
                     // A call with plain arguments: whoever writes the literal makes it.
                     if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE && simple_constant(program, files[at], names, source.parsed.program.tables, value.id, true, 4) == columns.field_type[field_index] { settled = U8{2} }
                     program.field_default.push(settled)
