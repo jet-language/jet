@@ -3788,9 +3788,12 @@ InlinePeer: struct {
 
 inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[RegistrationModuleInput], edges: [RegistrationImportEdge], diagnostics: ^[foundation.Diagnostic]) {
     ^rows: [U32:Int]{}
-    ^groups: [String:[Int]]{}
-    ^members: [String:[InlinePeer]]{}
-    ^first: [String:Int]{}
+    // Each package's root name: its row in `tables`, the members of every
+    // file that declares it, and in `first`, each member's place there.
+    ^groups: [String:Int]{}
+    ^tables: [[InlinePeer]]{}
+    ^first: [[String:Int]]{}
+    ^last_owner: [Int]{}
     ^conflicts: [String:Bool]{}
     loop index in 0..<inputs.len() {
         identity: inputs[index].module_identity
@@ -3800,27 +3803,29 @@ inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[Registrat
             if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body == .Val(body) {
                 root: names_mod.ast_name_text(ast_names, definition.name)
                 key: "{inputs[index].package_identity}/{root}"
-                ^owners: groups.get(key) ?? [Int]{}
-                if owners.contains(index) { skip }
-                owners.push(index)
-                groups[key] = owners.move()
-                ^table: members.get(key) ?? [InlinePeer]{}
+                group: groups.get(key) ?? tables.len()
+                if group == tables.len() {
+                    groups[key] = group
+                    tables.push([InlinePeer]{})
+                    first.push([String:Int]{})
+                    last_owner.push(-1)
+                }
+                if last_owner[group] == index { skip }
+                last_owner[group] = index
                 ^incoming: [InlinePeer]{}
                 inline_fragment_members(ast_names, body, root, identity, ^incoming)
-                loop member in incoming {
-                    slot: "{key}:{member.path}.{member.name}"
-                    if first.get(slot) == .Val(position) {
-                        prior: table[position]
-                        if prior.owner == identity || (prior.kind == .Module && member.kind == .Module) { skip }
-                        conflicts["{index}:{member.path}.{member.name}"] = true
+                loop member in incoming.move() {
+                    slot: "{member.path}.{member.name}"
+                    if first[group].get(slot) == .Val(position) {
+                        if tables[group][position].owner == identity || (tables[group][position].kind == .Module && member.kind == .Module) { skip }
+                        conflicts["{index}:{slot}"] = true
                         problem: defined_twice(member.name, "module declarations share one namespace", member.span)
                         diagnostics.push(diagnostic_with_source_location(problem, inputs[index].source_segments))
                         skip
                     }
-                    first[slot] = table.len()
-                    table.push(member.copy())
+                    first[group][slot] = tables[group].len()
+                    tables[group].push(member)
                 }
-                members[key] = table.move()
             }
         }
     }
@@ -3829,10 +3834,9 @@ inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[Registrat
         ^peers: [InlinePeer]{}
         loop item in inputs[index].program.items {
             if item == .Module(definition) && items_mod.ast_module_is_code(definition) && definition.body != None {
-                key: "{inputs[index].package_identity}/{names_mod.ast_name_text(ast_names, definition.name)}"
-                table: members.get(key) ?? skip
-                loop member in table {
-                    if conflicts.get("{index}:{member.path}.{member.name}") == None {
+                group: groups.get("{inputs[index].package_identity}/{names_mod.ast_name_text(ast_names, definition.name)}") ?? skip
+                loop member in tables[group] {
+                    if conflicts.len() == 0 || conflicts.get("{index}:{member.path}.{member.name}") == None {
                         peers.push(member.copy())
                     }
                 }
@@ -3840,6 +3844,8 @@ inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[Registrat
         }
         inputs[index].inline_members = peers.move()
     }
+    // What each imported file declares, read once however many files import it.
+    ^declared: [Int:[String:Bool]]{}
     // Orphan checks need the defining package, not every spelling in it.
     loop edge in edges {
         if edge.source_scope != "" { skip }
@@ -3847,9 +3853,13 @@ inline_collect_fragments: fn(ast_names: names_mod.NameTable, inputs: ^[Registrat
         target: rows.get(edge.target_module_identity.id) ?? skip
         if inputs[source].namespace == "" || inputs[source].package_identity != inputs[target].package_identity { skip }
         if edge.declaration.kind == .Unqualified(_, _, items, _, _) {
-            types: error_conversion_local_types(ast_names, inputs[target].program.items)
+            if !declared.has_key(target) {
+                ^types: [String:Bool]{}
+                loop name in error_conversion_local_types(ast_names, inputs[target].program.items) { types[name] = true }
+                declared[target] = types.move()
+            }
             loop item in items {
-                if types.contains(names_mod.ast_name_text(ast_names, item.original)) {
+                if declared[target].has_key(names_mod.ast_name_text(ast_names, item.original)) {
                     inputs[source].imported_package_types.push(registration_import_local(ast_names, item))
                 }
             }
