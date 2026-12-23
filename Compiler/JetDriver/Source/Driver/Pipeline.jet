@@ -170,19 +170,26 @@ summarize_dependency_reports: fn(load: shared4.LoadResult, diagnostics: ^^[found
     ^held_owners: [Int]{}
     ^failing: [Bool]{}
     loop _ in load.packages { failing.push(false) }
+    // A module's reports stand together: its owner is found once.
+    ^last_source: ""
+    ^last_owner: -1
     loop diagnostic in diagnostics.move() {
         // Diagnostics name a source by its display path; package roots are canonical.
         source_path: diagnostic.source_path.copy() ?? ""
-        path: if source_path.len() == 0 { "" } else { shared4.physical_path2(entry_root, source_path) }
-        ^owner: -1
-        ^owner_length: -1
-        loop (index, package) in load.packages {
-            if path.len() == 0 || package.root_path.len() <= owner_length || !shared4.path_within(path, package.root_path) {
-                skip
+        if source_path != last_source {
+            path: shared4.physical_path2(entry_root, source_path)
+            last_owner = -1
+            ^owner_length: -1
+            loop (index, package) in load.packages {
+                if source_path.len() == 0 || path.len() == 0 || package.root_path.len() <= owner_length || !shared4.path_within(path, package.root_path) {
+                    skip
+                }
+                last_owner = index
+                owner_length = package.root_path.len()
             }
-            owner = index
-            owner_length = package.root_path.len()
+            last_source = source_path.copy()
         }
+        owner: last_owner
         ^row: if owner < 0 || load.packages[owner].identity.starts_with("source-root:") { 0 } else { -1 }
         if owner >= 0 && row < 0 {
             loop (at, root) in roots {
@@ -9152,6 +9159,13 @@ HeldRest: struct {
     run_functions: [shared3.ComptimeFunctionResult],
     run_declared: [shared3.GraphModuleResult],
     trail: shared3.GraphTrail,
+    // The run's carried staging, but for its query host, which can't cross
+    // to a task.
+    rule_caches: [shared3.RuleTargetCache],
+    rule_workers: [shared3.RuleTargetCache],
+    rule_indexes: [shared3.ComptimeRuleIndex],
+    programs: [shared3_mod.Program],
+    declared: [shared3.GraphModuleResult],
 }
 
 // Drops `state` on a detached task, so the host's IR build runs while the
@@ -9160,13 +9174,31 @@ HeldRest: struct {
 // back to the kernel. The state of a compile that checked fewer than
 // JET_DRIVER_RELEASE_ASIDE_MIN_FUNCTIONS functions (`checked`) drops here.
 release_aside: fn(checked: Int, state: ^^shared4.HeldState) {
-    held: state.move()
+    ^held: state.move()
     if checked < RELEASE_ASIDE_MIN_FUNCTIONS {
         return
     }
     dropped_reg: held.registration.move()
     dropped_checked: held.checked.move()
+    ^rule_caches: [shared3.RuleTargetCache]{}
+    ^rule_workers: [shared3.RuleTargetCache]{}
+    ^rule_indexes: [shared3.ComptimeRuleIndex]{}
+    ^programs: [shared3_mod.Program]{}
+    ^declared: [shared3.GraphModuleResult]{}
+    loop {
+        staging: held.run.carried_staging.pop() ?? break
+        rule_caches.extend(staging.rule_cache.move())
+        rule_workers.extend(staging.rule_workers.move())
+        rule_indexes.extend(staging.rule_indexes.move())
+        programs.extend(staging.program.move())
+        declared.extend(staging.declared.move())
+    }
     dropped_rest: HeldRest{
+        rule_caches: rule_caches.move(),
+        rule_workers: rule_workers.move(),
+        rule_indexes: rule_indexes.move(),
+        programs: programs.move(),
+        declared: declared.move(),
         load: held.load.move(),
         facts: held.facts.move(),
         functions: held.functions.move(),
@@ -10547,7 +10579,7 @@ tidy_pass_b_threads: fn(functions: [foundation.FnBody], bodies: [Int?], decls: t
 // Runs the three post-check lint passes (L2511, L0305, L0306) in
 // parallel across `threads`, and filters `#Allow` only across modules that
 // produced a lint.
-run_tidy_lints: fn(load: ^shared4.LoadResult, checked_functions: [foundation.FnBody], registration_graph: shared3.RegistrationGraph, collect_cost: Bool, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?) Err! {
+run_tidy_lints: fn(load: shared4.LoadResult, checked_functions: [foundation.FnBody], registration_graph: shared3.RegistrationGraph, collect_cost: Bool, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?) -> [foundation.Diagnostic] Err! {
     shared4.trace_step_begin(trace_sink, "driver.tidy")
     count: checked_functions.len()
     workers: threads_mod.compiler_threads_admit(threads, count, count, 256, 0, 0)
@@ -10624,10 +10656,36 @@ run_tidy_lints: fn(load: ^shared4.LoadResult, checked_functions: [foundation.FnB
             }
         }
     }
+    ^kept: [foundation.Diagnostic]{}
     loop lint in tidy.move() {
-        if !shared3.lint_allowed(lint, allowances) { load.diagnostics.push(lint) }
+        if !shared3.lint_allowed(lint, allowances) { kept.push(lint) }
     }
     shared4.trace_step_end(trace_sink, "driver.tidy", count)
+    kept
+}
+
+// A check's tidy lints and, on a task beside them, the effect rows its
+// package budget holds against the entry: neither reads what the other
+// makes. The rows are for the entry `key` names; the caller, which reports
+// on the entry only after the lints, takes them when it is the same one.
+BudgetAhead: struct {
+    key: String,
+    rows: PackageEffectRows?,
+}
+
+priv jet_driver_tidy_beside_budget: fn(load: shared4.LoadResult, checked: shared3.GraphResult, functions: [foundation.FnBody], modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, collect_cost: Bool, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?, ahead: ^[BudgetAhead]) -> [foundation.Diagnostic] Err! {
+    if load.co_roots.len() > 0 || threads_mod.compiler_threads_limit(threads) < 2 || effect_budget_root(load) == None {
+        return run_tidy_lints(load, functions, graph, collect_cost, threads, trace_sink)!
+    }
+    ^unread: [foundation.Diagnostic]{}
+    key: resolve_entry_key(load, graph.interner.names, graph.module_table, checked, functions, modules, ^unread) ?? return run_tidy_lints(load, functions, graph, collect_cost, threads, trace_sink)!
+    ^lints: [foundation.Diagnostic]{}
+    driver_tidy_budget: #Task(.Group) {
+        budget: #Task package_effect_rows(load, functions, key, effect_budget_name_spans(load, graph), package_effect_roots(load, graph), threads, graph.interner, checked.provider_effects)
+        lints = run_tidy_lints(load, functions, graph, collect_cost, threads, trace_sink)!
+        ahead.push(BudgetAhead{key: key.copy(), rows: threads_mod.compiler_threads_joined(budget)})
+    }
+    lints
 }
 
 BadOwner: struct {
@@ -11170,6 +11228,9 @@ merge_dsl_functions: fn(graph: ^shared3.GraphResult, table: names_mod.ModuleTabl
     if touched.len() == 0 { return None }
     count: if ways < 2 { 1 } else if ways < touched.len() { ways } else { touched.len() }
     ^parts: ([loop _ in 0..<count { [JetDriverMergeModule]{} }])
+    // A staged function its module already holds: thousands of whole bodies,
+    // dropped on a task of their own.
+    ^unused: [shared3.ComptimeFunctionResult]{}
     ^slots: ([loop _ in 0..<graph.modules.len() { -1 }])
     loop (slot, row) in touched {
         slots[row] = slot
@@ -11179,9 +11240,16 @@ merge_dsl_functions: fn(graph: ^shared3.GraphResult, table: names_mod.ModuleTabl
     loop {
         checked: owned_functions.pop() ?? break
         row: routes[owned_functions.len()]
-        if row < 0 { skip }
+        if row < 0 {
+            unused.push(^^checked)
+            skip
+        }
         slot: slots[row]
         parts[slot % count][slot /% count].checks.push(^^checked)
+    }
+    if ways > 1 && unused.len() >= RELEASE_ASIDE_MIN_FUNCTIONS {
+        released: #Task ^^unused { unused.len() }
+        released.detach()
     }
     ^completed: [[JetDriverMergeModule]]{}
     jet_driver_merge_parts(^parts, ^completed)
@@ -12931,9 +12999,11 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         // so the runtime copy below holds only its declarations and foreign
         // rows; checked_graph.modules keeps its module_id-indexed rows for
         // resolve_entry_key, entry_root_keys, and test_plan.
-        graph_module: checked_graph.modules[graph_module_index]
-        if graph_module.module_identity != canonical_effect_module_identity {
-            module_matches: loaded_identity_counts.get(graph_module.module_identity.id) ?? 0
+        // The identity only: binding the row beside the moves above would
+        // copy every declaration the module holds.
+        owner_identity: checked_graph.modules[graph_module_index].module_identity
+        if owner_identity != canonical_effect_module_identity {
+            module_matches: loaded_identity_counts.get(owner_identity.id) ?? 0
             if module_matches != 1 {
                 load.diagnostics.push(diagnostic_without_span("E0003", "a semantic module does not map to exactly one loaded source identity", "source, package, and module identities remain attached across graph registration", "retain the loader's exact module identity in each semantic result"))
                 failed_stage = set_failed_stage(failed_stage, Stage.Check)
@@ -12941,7 +13011,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         }
         loop function_index in 0..<module_functions.len() {
             if bad_cursor < bad_owners.len() && bad_owners[bad_cursor].module_index == graph_module_index && bad_owners[bad_cursor].function_index == function_index {
-                load.diagnostics.push(diagnostic_at_loaded_site(load, graph_module.module_identity, "E0003", module_functions[function_index].source_span, "a checked function lost its canonical module or symbol identity", "cross-module call resolution and IR IDs use exact declaration identities", "preserve module_identity and the original function SymbolId through Sema"))
+                load.diagnostics.push(diagnostic_at_loaded_site(load, owner_identity, "E0003", module_functions[function_index].source_span, "a checked function lost its canonical module or symbol identity", "cross-module call resolution and IR IDs use exact declaration identities", "preserve module_identity and the original function SymbolId through Sema"))
                 failed_stage = set_failed_stage(failed_stage, Stage.Check)
                 bad_cursor += 1
             }
@@ -12956,7 +13026,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
                     lowering_candidates.push(false)
                     skip
                 }
-                load.diagnostics.push(diagnostic_at_loaded_site(load, graph_module.module_identity, "E0003", module_functions[function_index].source_span, "two checked functions share one canonical symbol key", "every lowered function identity names exactly one declaration in the package graph", "report the duplicate Sema function key"))
+                load.diagnostics.push(diagnostic_at_loaded_site(load, owner_identity, "E0003", module_functions[function_index].source_span, "two checked functions share one canonical symbol key", "every lowered function identity names exactly one declaration in the package graph", "report the duplicate Sema function key"))
                 failed_stage = set_failed_stage(failed_stage, Stage.Check)
                 // Keep-going: the first function of a key lowers.
                 if kg.enabled {
@@ -12999,8 +13069,14 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     // Int growth a loop repeats (CostQueries.jet). One inside a site `#Allow`
     // for it is the author's recorded decision, as for sema's lints
     // (LintAllowances.jet).
+    ^budget_ahead: [BudgetAhead]{}
     if request.mode == CompileMode.Check || request.mode == CompileMode.Program {
-        run_tidy_lints(^load, checked_functions, registration_graph, !request.capture_cost_report, request.compiler_threads, request.trace_sink)!
+        lints: if request.mode == CompileMode.Check {
+            jet_driver_tidy_beside_budget(load, checked_graph, checked_functions, runtime_semantic_modules, registration_graph, !request.capture_cost_report, request.compiler_threads, request.trace_sink, ^budget_ahead)!
+        } else {
+            run_tidy_lints(load, checked_functions, registration_graph, !request.capture_cost_report, request.compiler_threads, request.trace_sink)!
+        }
+        load.diagnostics.extend(lints)
     }
     // `jet check` stops before lowering: no C export rows, no Core
     // reachability pruning. The entry resolves over every checked function
@@ -13034,7 +13110,13 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
             if row > 0 { swap_root(^load, row - 1) }
             ^budget: [foundation.Diagnostic]{}
             if check_entry == .Val(budget_entry) && effect_budget_root(load) != None {
-                rows: package_effect_rows(load, checked_functions, budget_entry, effect_budget_name_spans(load, registration_graph), package_effect_roots(load, registration_graph), request.compiler_threads, registration_graph.interner, checked_graph.provider_effects)
+                same_entry: budget_ahead.len() > 0 && budget_ahead[0].key == budget_entry
+                rows: if same_entry {
+                    made: budget_ahead.pop() ?? panic("the budget's rows went missing")
+                    made.rows.move()
+                } else {
+                    package_effect_rows(load, checked_functions, budget_entry, effect_budget_name_spans(load, registration_graph), package_effect_roots(load, registration_graph), request.compiler_threads, registration_graph.interner, checked_graph.provider_effects)
+                }
                 if rows == .Val(found) {
                     budget = effect_budget_diagnostics(load, found)
                     if has_errors2(budget) { budget_failed = true }
