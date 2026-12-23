@@ -17,20 +17,35 @@ use {
     workspace_plan: jet_pkg_model.workspace_plan
 }
 
-find_module_target: fn(index: shared4.SourceIndex, source_units: [shared4.SourceUnit], package_identity: String, module_name: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Int? {
-    slot: names_mod.name_pair_find_slot(index.modules, package_identity, module_name) ?? return None
-    row: index.module_rows.get(slot) ?? return None
-    if row < 0 {
-        ^matches: [String]{}
-        loop unit in source_units {
-            if unit.package_identity == package_identity && unit.module_name == module_name {
-                matches.push(unit.relative_path.copy())
-            }
+// The files of the importer's package that the module path `module_name` names
+// (casing.file_answers_module), each by its row in `source_units`. A generated
+// module goes by the name it was made with.
+module_files: fn(source_units: [shared4.SourceUnit], source_unit: shared4.SourceUnit, module_name: String) -> [Int] {
+    segments: module_name.split(".").to_list()
+    last: segments.len() - 1
+    stem: casing.file_module_name("{segments[last]}.jet")
+    ^found: [Int]{}
+    loop (row, unit) in source_units {
+        if unit.root_index != source_unit.root_index || unit.package_identity != source_unit.package_identity { skip }
+        named: unit.module_name == module_name || (unit.module_name == stem && casing.folders_spell(shared4.folder_of(unit.relative_path), segments[0..<last]))
+        if named || (unit.relative_path.ends_with("/run.jet") && casing.folders_spell(shared4.folder_of(unit.relative_path), segments)) {
+            found.push(row)
         }
-        diagnostics.push(shared4.diagnostic2("E0606", span, "the module name `{module_name}` matches more than one file", "module imports must name exactly one file under the project root", "pick one file and use a file import instead: {matches.join(", ")}"))
-        return None
     }
-    Val(row)
+    found
+}
+
+// E0606 for a module path that names several files. A longer path tells files
+// of different folders apart; files of one folder need a rename.
+module_ambiguous: fn(source_units: [shared4.SourceUnit], rows: [Int], module_name: String, span: foundation.Span) -> foundation.Diagnostic {
+    paths: [loop row in rows { "`{source_units[row].relative_path}`" }]
+    folder: shared4.folder_of(source_units[rows[rows.len() - 1]].relative_path)
+    apart: folder != "" && folder != shared4.folder_of(source_units[rows[0]].relative_path)
+    fix: if apart {
+        leaf: casing.file_module_name("{folder.split("/").to_list().last() ?? folder}.jet")
+        "write the folder too, such as `use {leaf}.{module_name}`, or import the file by its path, such as `use \"{source_units[rows[0]].relative_path.removesuffix(".jet")}\"`"
+    } else { "rename or remove all but one of these files" }
+    shared4.diagnostic2("E0606", span, "the module name `{module_name}` matches more than one file: {paths.join(", ")}", "an import finds its file by the words of its name, in any capitalization, so it must fit exactly one file of the package", fix)
 }
 
 find_source_path: fn(source_units: [shared4.SourceUnit], root_index: Int, relative_paths: [String], diagnostics: ^[foundation.Diagnostic], span: foundation.Span) -> Int? {
@@ -62,33 +77,12 @@ find_source_path: fn(source_units: [shared4.SourceUnit], root_index: Int, relati
 // named for the dependency may import it.
 dependency_shadow_check: fn(source_units: [shared4.SourceUnit], source_unit: shared4.SourceUnit, module_name: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
     if source_unit.embedded { return }
-    pascal_path: shared4.pascal_segment(module_name)
-    candidate_paths: [String]{"{module_name}.jet", "{pascal_path}.jet", "{module_name}/run.jet", "{pascal_path}/run.jet"}
-    loop unit in source_units {
-        if unit.root_index != source_unit.root_index || unit.relative_path == source_unit.relative_path { skip }
-        if unit.module_name != module_name && !candidate_paths.contains(unit.relative_path) { skip }
+    loop row in module_files(source_units, source_unit, module_name) {
+        unit: source_units[row]
+        if unit.relative_path == source_unit.relative_path { skip }
         diagnostics.push(shared4.diagnostic2("L0538", span, "The dependency `{module_name}` silently shadows the local module file `{unit.relative_path}`", "Two names in scope share `{module_name}`: `use {module_name}` always takes the declared dependency, so the local file of that name is never the module a reader may expect.", "Rename `{unit.relative_path}`, or give the dependency another name in `deps:` and import it by that name."))
         return
     }
-}
-
-// An unquoted module name is searched for from the package root down, so a
-// file of that name at another depth of the importer's package is a second
-// match that the root file must not silently outrank (E0606).
-module_matches_once: fn(source_units: [shared4.SourceUnit], source_unit: shared4.SourceUnit, candidate_paths: [String], module_name: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
-    ^matches: [String]{}
-    loop unit in source_units {
-        if unit.root_index != source_unit.root_index || unit.package_identity != source_unit.package_identity { skip }
-        matched: loop candidate in candidate_paths {
-            if unit.relative_path == candidate || unit.relative_path.ends_with("/{candidate}") {
-                break true
-            }
-        } ?? false
-        if matched || unit.module_name == module_name { matches.push(unit.relative_path.copy()) }
-    }
-    if matches.len() < 2 { return true }
-    diagnostics.push(shared4.diagnostic2("E0606", span, "the module name `{module_name}` matches more than one file", "module imports must name exactly one file under the project root", "pick one file and use a file import instead: {matches.join(", ")}"))
-    false
 }
 
 // A package root as a module-lookup report shows it: "" for the current
@@ -251,6 +245,13 @@ declares_project_module: fn(source: String, name: String) -> Bool {
 }
 
 shared4: module {
+// The folder of a package-relative path; "" for a file at the root.
+folder_of: fn(path: String) -> String {
+    ^parts: path.split("/").to_list()
+    ^_: parts.pop()
+    parts.join("/")
+}
+
 find_package_by_root: fn(packages: [PackageInfo], root_index: Int) -> Int? {
     loop index in 0..<packages.len() {
         if packages[index].root_index == root_index { return Val(index) }
@@ -341,21 +342,16 @@ find_module_import_target: fn(ast_names: names_mod.NameTable,
         diagnostics.push(diagnostic2("E0602", span, "the local module path contains an unsafe component", "module resolution stays within the current package root", "use module names without `.` or `..` path components"))
         return None
     }
-    pascal_path: pascal_segment(module_name)
-    candidate_paths: [String]{"{module_name}.jet", "{pascal_path}.jet", "{module_name}/run.jet", "{pascal_path}/run.jet"}
-    diagnostics_before: diagnostics.len()
-    ^target: find_source_path(source_units, source_unit.root_index, candidate_paths, ^diagnostics, span)
-    if target != None {
-        if !module_matches_once(source_units, source_unit, candidate_paths, module_name, span, ^diagnostics) { return None }
-        return target
+    found: module_files(source_units, source_unit, module_name)
+    if found.len() == 1 { return Val(found[0]) }
+    if found.len() > 1 {
+        diagnostics.push(module_ambiguous(source_units, found, module_name, span))
+        return None
     }
-    if diagnostics.len() != diagnostics_before { return None }
-    target = find_module_target(index, source_units, source_unit.package_identity, module_name, span, ^diagnostics)
-    if target != None { return target }
-    if diagnostics.len() != diagnostics_before { return None }
     root_prefix: if source_unit.path.ends_with(source_unit.relative_path) && source_unit.path != source_unit.relative_path { source_unit.path.slice(0, source_unit.path.len() - source_unit.relative_path.len()) } else { root_display2(source_package.root_path) }
-    searched: searched_paths("", candidate_paths)
-    diagnostics.push(diagnostic2("E0603", span, "can't find module `{module_name}`", "searched the package root `{if root_prefix == "" { "./" } else { root_prefix }}` for {searched}, then the package's declared modules, and `{module_name}` is not a declared dependency", "create `{root_prefix}{module_name}.jet`, or declare `{module_name}` as a dependency in `deps:`"))
+    file: module_name.replace(".", "/")
+    title: [loop segment in module_name.split(".") { casing.sema_casing_marker_qualifier(segment) }]
+    diagnostics.push(diagnostic2("E0603", span, "can't find module `{module_name}`", "no file below `{if root_prefix == "" { "./" } else { root_prefix }}` has these words as its name (`{file}.jet` and `{title.join("/")}.jet` would both do, as would a folder `{file}` with a `run.jet`), and `{module_name}` is not a declared dependency", "create `{root_prefix}{file}.jet`, or declare `{module_name}` as a dependency in `deps:`"))
     None
 }
 

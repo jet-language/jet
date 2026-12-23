@@ -5091,8 +5091,15 @@ member list names its members unrenamed: a renamed member is its own
 `alias: owner.name` row. A row takes one alias, so `alias:` with a member
 list is an error, and an empty block is an error.
 
-An unquoted name selects one file by its canonical stem or `name/run.jet`
-under the authorized root. An ambiguous name is **E0606**; use a quoted path.
+An unquoted name selects the one file under the authorized root whose name has
+the same words, in any capitalization: `use http_client` finds
+`http_client.jet`, `HTTPClient.jet`, `httpClient.jet` or `http-client.jet` at
+any depth, or `HTTPClient/run.jet`. A longer path names the folders too, by the
+same rule: `use net.http_client` finds `App/Net/HTTPClient.jet`. A name that
+fits several files is **E0606**; name the folder too, or use a quoted path. Two
+files of one package folder with the same words, and `Package.jet` or `Run.jet`
+at a package's root (the reserved names are always lowercase), are E0606
+before any source is read, so the answer is the same on every file system.
 `core` is compiler-provided. For a declared dependency, `use pkg` and
 `use local: pkg` select the same library root: the unique file named after
 the package, otherwise `name/run.jet`, `run.jet`, `module.jet` in that order,

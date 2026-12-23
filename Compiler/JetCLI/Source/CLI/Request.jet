@@ -29,6 +29,7 @@ use {
     build_library_mod: jet_ir.build_library
     build_mod: jet_ir.build_mod
     build_options: jet_foundation.build_options
+    casing: jet_foundation.casing
     core_bodies: jet_sema.core_bodies
     core_modules: jet_foundation.core_modules
     core_reg_image: jet_sema.core_reg_image
@@ -1261,45 +1262,26 @@ reach_sources: fn(root: String, entry: String, files: ^[shared4.AuthorizedSource
     Ok(true)
 }
 
-// The root-relative files a local `use name` import may load, in the
-// loader's order (Loader/ModuleImports.jet jet_driver_find_module_import_target); none
-// for a name with an unsafe component, which the loader refuses.
-module_candidates: fn(name: String) -> [String] {
-    if name.len() == 0 || name == "." || name == ".." || name.contains("/") || name.contains("\\") {
-        return [String]{}
-    }
-    pascal: shared4.pascal_segment(name)
-    [String]{"{name}.jet", "{pascal}.jet", "{name}/run.jet", "{pascal}/run.jet"}
-}
-
-// Finds deeper files under `root` whose relative path ends with one of
-// `candidates` (Loader/ModuleImports.jet jet_driver_module_matches_once),
+// The files under `root` that the module path `segments` names, onto
+// `pending` by the loader's own rule (jet_foundation casing.file_answers_module),
 // without opening unrelated files, links, or nested projects.
-reach_module_subdirs: fn(root: String, relative: String, depth: Int, candidates: [String], pending: ^[String]) -[FS]> {
+reach_module_files: fn(root: String, folder: String, depth: Int, segments: [String], pending: ^[String]) -[FS]> {
     if depth >= MAX_TREE_DEPTH { return }
-    directory: if relative == "" { root.copy() } else { shared5.authority_path(root, relative) }
+    directory: if folder == "" { root.copy() } else { shared5.authority_path(root, folder) }
     entries: cli_files.list_dir(directory) !! return
     loop entry in entries {
-        if !entry.is_dir { skip }
-        dir_name: entry.name
-        if shared5_mod.pkg_authority_source_walk_skips(dir_name) { skip }
-        child: if relative == "" { dir_name.copy() } else { "{relative}/{dir_name}" }
+        name: entry.name
+        child: if folder == "" { name.copy() } else { "{folder}/{name}" }
+        if !entry.is_dir {
+            if name.ends_with(".jet") && casing.file_answers_module(folder, name, segments) { pending.push(child) }
+            skip
+        }
+        if shared5_mod.pkg_authority_source_walk_skips(name) { skip }
         child_path: shared5.authority_path(root, child)
         child_stat: cli_files.stat(child_path) !! skip
         if child_stat.is_symlink || !child_stat.is_dir { skip }
         if is_project_boundary(child_path) { skip }
-        loop candidate in candidates {
-            nested: "{child}/{candidate}"
-            nested_path: shared5.authority_path(root, nested)
-            if cli_files.exists(nested_path) || cli_files.is_symlink(nested_path) {
-                pending.push(nested)
-            }
-        }
-        // On filesystems that count child directories in `links` (`.` + `..`
-        // = 2), a leaf directory has no subdirectories to list.
-        if child_stat.links != 2 {
-            reach_module_subdirs(root, child, depth + 1, candidates, ^pending)
-        }
+        reach_module_files(root, child, depth + 1, segments, ^pending)
     }
 }
 
@@ -3278,17 +3260,11 @@ reached_paths: fn(ast_names: names_mod.NameTable, root: String, relative: String
                 if resolved.valid { pending.push(resolved.path.copy()) }
             }
             .Module(name, _) -> {
-                candidates: module_candidates(names_mod.ast_name_text(ast_names, name))
-                ^found: false
-                loop candidate in candidates {
-                    candidate_path: authority_path(root, candidate)
-                    if cli_files.exists(candidate_path) || cli_files.is_symlink(candidate_path) {
-                        pending.push(candidate.copy())
-                        found = true
-                    }
-                }
-                if !found { return false }
-                reach_module_subdirs(root, "", 0, candidates, ^pending)
+                path: names_mod.ast_name_text(ast_names, name)
+                if path.len() == 0 || path == "." || path == ".." || path.contains("/") || path.contains("\\") { return false }
+                before: pending.len()
+                reach_module_files(root, "", 0, path.split(".").to_list(), ^pending)
+                if pending.len() == before { return false }
             }
             .Unqualified(_, _, _, _, _) -> {}
         }

@@ -284,6 +284,31 @@ file_module_name: fn(relative_path: String) -> String {
     sema_casing_canonical(alias, .Snake)
 }
 
+// Whether the folders `path` ends in spell `segments` word for word, in any
+// capitalization: `App/Net` ends in `net`, and `http-client` in `http_client`.
+// No segments match any folder.
+folders_spell: fn(path: String, segments: [String]) -> Bool {
+    if segments.len() == 0 { return true }
+    folders: path.split("/").to_list()
+    skipped: folders.len() - segments.len()
+    if skipped < 0 { return false }
+    loop (at, segment) in segments {
+        if file_module_name("{folders[skipped + at]}.jet") != file_module_name("{segment}.jet") { return false }
+    }
+    true
+}
+
+// Whether the source file `name` in the folder `folder` ("" for the root) is
+// one the module path `segments` names: its stem and folders spell the path
+// (`App/Net/HTTPClient.jet` for `net.http_client`), or it is the entry file of
+// the folder that does (`HTTPClient/run.jet` for `http_client`).
+file_answers_module: fn(folder: String, name: String, segments: [String]) -> Bool {
+    if segments.len() == 0 { return false }
+    if name == "run.jet" && folder != "" && folders_spell(folder, segments) { return true }
+    last: segments.len() - 1
+    file_module_name(name) == file_module_name("{segments[last]}.jet") && folders_spell(folder, segments[0..<last])
+}
+
 // The applied acronym lexicon: every initials-formed word in current Jet
 // names, in canonical caps, read while building from `ACRONYMS` in
 // Compiler/JetFoundation/Data/Syntax/Acronyms.jet, its one home.
@@ -410,6 +435,22 @@ sema_casing_marker_qualifier: fn(path: String) -> String {
     assert(sema_casing_has_case("x²", SemaNameCase.Snake), "math superscript passes snake_case")
     assert(!sema_casing_has_case("badType", SemaNameCase.Pascal), "ASCII lowercase start fails PascalCase")
     assert(!sema_casing_has_case("BadVal", SemaNameCase.Snake), "ASCII uppercase start fails snake_case")
+}
+
+#Test("a module path names its file by words, in any capitalization") {
+    http: [String]{"http_client"}
+    loop name in [String]{"http_client.jet", "HTTPClient.jet", "HttpClient.jet", "httpClient.jet", "http-client.jet"} {
+        assert(file_answers_module("", name, http), "{name} spells http_client")
+        assert(file_answers_module("App/Net", name, http), "{name} is found below the root")
+        assert(file_answers_module("App/Net", name, [String]{"net", "http_client"}), "{name} in Net spells net.http_client")
+        assert(!file_answers_module("App/Web", name, [String]{"net", "http_client"}), "{name} in Web is another module")
+    }
+    assert(file_answers_module("", "HTTP_APIClient.jet", [String]{"http_api_client"}))
+    assert(file_answers_module("", "UTF8.jet", [String]{"utf8"}))
+    assert(file_answers_module("HTTPClient", "run.jet", http), "a folder answers through its entry file")
+    assert(file_answers_module("App/Net/HTTPClient", "run.jet", [String]{"net", "http_client"}))
+    assert(!file_answers_module("HTTPClient", "main.jet", http) && !file_answers_module("", "run.jet", http))
+    assert(!file_answers_module("", "HTTPClient.jet", [String]{"net", "http_client"}), "a longer path needs its folders")
 }
 
 common: module {

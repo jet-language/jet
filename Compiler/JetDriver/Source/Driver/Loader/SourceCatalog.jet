@@ -263,6 +263,46 @@ source_segment_matches: fn(aggregate: String, segment: shared3.SourceSegment, so
 
 shared4: module {
 build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
+// Refuses the file names of a package that an import, or another computer,
+// would read as one: two files of one folder with the same words
+// (`HTTPClient.jet` beside `http_client.jet`), and `package.jet` or `run.jet`
+// in other capitals at the package's root. It reads names only, so the answer
+// is the same on every file system and comes before any source.
+check_file_names: fn(packages: [PackageInfo], source_units: [SourceUnit], diagnostics: ^[foundation.Diagnostic]) {
+    ^seen: [String:String]{}
+    loop unit in source_units {
+        if unit.embedded || unit.source_origin != shared3.SourceOrigin.Snapshot || unit.root_index >= packages.len() { skip }
+        if packages[unit.root_index].manifest_path == None || packages[unit.root_index].inline_package { skip }
+        path: unit.relative_path
+        lower: path.to_ascii_lower()
+        if path != lower && (lower == "package.jet" || lower == "run.jet") {
+            diagnostics.push(diagnostic_without_span("E0606", "`{path}` is the reserved file name `{lower}` in other capitals", "a package's `{lower}` is always written in small letters, and some computers can't tell the two names apart", "rename `{path}` to `{lower}`, or give it another name if it is a different file"))
+            skip
+        }
+        if !plain_stem(path) { skip }
+        key: "{unit.root_index}/{folder_of(path)}/{unit.module_name}"
+        if seen.get(key) == {
+            .Val(first) -> diagnostics.push(diagnostic_without_span("E0606", "`{first}` and `{path}` spell the same module name, `{unit.module_name}`", "an import finds its file by the words of its name, in any capitalization, so one folder can hold only one file with these words", "rename or remove one of the two files"))
+            .None -> { seen[key] = path.copy() }
+        }
+    }
+}
+
+// Whether a file's name is words an import can spell: letters, digits, `_`
+// and `-` before `.jet`. Any other name (`[id].jet`) is reached by its path.
+plain_stem: fn(path: String) -> Bool {
+    if !path.ends_with(".jet") { return false }
+    bytes: path.bytes()
+    ^at: bytes.len() - ".jet".len()
+    loop at > 0 {
+        at -= 1
+        code: Int{bytes[at]}
+        if code == 47 { return true }
+        if !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 45) { return false }
+    }
+    true
+}
+
     snapshot: request.authorized_sources
     ^diagnostics: [foundation.Diagnostic]{}
     validate_authorized_snapshot(snapshot, ^diagnostics)
@@ -462,6 +502,7 @@ build_source_catalog: fn(request: CompileRequest) -> SourceCatalogResult {
 
 add_source_file: fn(files: ^[source_file.SourceFile], file: source_file.SourceFile, diagnostics: ^[foundation.Diagnostic]) {
     if file.id.value != source_file.file_id(file.path).value {
+    check_file_names(packages, source_units, ^diagnostics)
         diagnostics.push(diagnostic_without_span("E0003", "a source-file identity does not match its canonical path", "source-file identities are stable functions of the path", "rebuild the source-file identity with source_file_id(path)"))
         return
     }

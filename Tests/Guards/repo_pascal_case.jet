@@ -1,0 +1,57 @@
+// The repository's own source files are PascalCase words (`Core/Net/HTTPServer.jet`):
+// every tracked `.jet` file under Core, the Source folder of a compiler
+// package, and Jetpack. Three kinds of name stay in small letters: the
+// reserved files `package.jet`, `run.jet`, `env.jet` and `workspace.jet`, a
+// package's root module, which sits beside its `package.jet` and carries the
+// package's name (`Jetpack/Trust/jetpack_trust.jet`), and test files. Folder
+// names and acronyms are CompilerGuards/AcronymPathCase's part. A user's
+// package may spell its files as it likes.
+use {
+    core.process
+    repo_root
+}
+
+RESERVED: [String]{"package.jet", "run.jet", "env.jet", "workspace.jet"}
+
+// Whether the rule covers the tracked path.
+covered: fn(path: String) -> Bool {
+    if path.contains("/Tests/") || path.contains(".fixture/") { return false }
+    path.starts_with("Core/") || path.starts_with("Jetpack/") || (path.starts_with("Compiler/") && path.contains("/Source/"))
+}
+
+// Whether a file's name starts with a capital and holds letters and digits only.
+pascal: fn(name: String) -> Bool {
+    letters: name.removesuffix(".jet").bytes()
+    first: letters.first() ?? return false
+    if first < 65 || first > 90 { return false }
+    loop byte in letters {
+        if !((byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)) { return false }
+    }
+    true
+}
+
+// The covered files of `tracked` that break the rule.
+misspelled: fn(tracked: [String]) -> [String] {
+    ^found: [String]{}
+    loop path in tracked {
+        if !path.ends_with(".jet") || !covered(path) { skip }
+        name: path.split("/").to_list().last() ?? skip
+        folder: path.removesuffix("/{name}")
+        if RESERVED.contains(name) || pascal(name) || tracked.contains("{folder}/package.jet") { skip }
+        found.push(path.copy())
+    }
+    found
+}
+
+#Test("repo_pascal_case: the repository's source files are PascalCase words") {
+    repo_root.guards_enter_root()
+    listed: process.cmd([String]{"git", "-c", "core.quotePath=false", "ls-files", "Core", "Compiler", "Jetpack"}).stdout(.Capture).stderr(.Capture).run() !! panic("run git ls-files: {err}")
+    assert(listed.code == 0, "git ls-files failed: {process.combined_output(listed).trim()}")
+    found: misspelled(process.stdout_lines(listed))
+    assert(found.len() == 0, "{found.len()} source files are not PascalCase:\n{found.join("\n")}")
+}
+
+#Test("repo_pascal_case: a wrong name is found, and reserved, root and test files are not") {
+    tracked: [String]{"Core/Net/http_server.jet", "Core/Net/HTTPServer.jet", "Core/Net/HTTP-Server.jet", "Jetpack/Trust/package.jet", "Jetpack/Trust/jetpack_trust.jet", "Jetpack/Trust/Source/key.jet", "Compiler/JetX/Source/run.jet", "Compiler/JetX/Tests/some_case.jet", "Examples/hello.jet"}
+    assert(misspelled(tracked) == [String]{"Core/Net/http_server.jet", "Core/Net/HTTP-Server.jet", "Jetpack/Trust/Source/key.jet"}, "{misspelled(tracked)}")
+}
