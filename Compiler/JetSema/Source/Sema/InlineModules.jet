@@ -369,10 +369,10 @@ inline_type_path: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTab
     None
 }
 
-inline_surface: fn(rewrite: shared3.InlineRewrite, name: String) -> shared3.InlineModuleSurface? {
+inline_surface: fn(rewrite: shared3.InlineRewrite, name: String) -> Int? {
     if inline_is_local(rewrite, name) { return None }
-    loop surface in rewrite.modules {
-        if surface.name == name { return Val(surface.copy()) }
+    loop (row, surface) in rewrite.modules {
+        if surface.name == name { return Val(row) }
     }
     None
 }
@@ -654,8 +654,8 @@ inline_rewrite_enum_args: fn(ast_names: ^names_mod.NameTable, tables: ^foundatio
 // `bank.f(...)` from anywhere in the file: a re-export calls its owner, a
 // member function its member identity; any other name is E0608. The file is the
 // enclosing module, so it reaches the members of its `priv module`s too.
-inline_rewrite_module_call: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, surface: shared3.InlineModuleSurface, alias_span: foundation.Span, method: String, method_span: foundation.Span, type_args: [foundation.Type], args: [foundation.CallArg]) -> foundation.ExprNode? {
-    if shared3.inline_target_of(surface.reexports, method) == .Val(target) {
+inline_rewrite_module_call: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, surface: Int, alias_span: foundation.Span, method: String, method_span: foundation.Span, type_args: [foundation.Type], args: [foundation.CallArg]) -> foundation.ExprNode? {
+    if shared3.inline_target_of(rewrite.modules[surface].reexports, method) == .Val(target) {
         if target.qualified {
             return Val(inline_qualified_call(^ast_names, ^tables, ^rewrite, target, method_span, type_args, args))
         }
@@ -663,16 +663,16 @@ inline_rewrite_module_call: fn(ast_names: ^names_mod.NameTable, tables: ^foundat
         forwarded: foundation.Call{name: interned_name_1242_0, name_span: method_span, type_args: inline_rewrite_types(rewrite, type_args), args: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, args)}
         return Val(foundation.ast_add_expr_call(^tables, forwarded, foundation.AST_NODE_GENERATED))
     }
-    if inline_private_member(rewrite, surface, method, method_span) == .Val(diagnostic) {
+    if inline_private_member(rewrite, rewrite.modules[surface], method, method_span) == .Val(diagnostic) {
         rewrite.diagnostics.push(diagnostic)
     }
-    if names_mod.name_find(surface.functions, method) == None {
-        if names_mod.name_find(surface.broken, method) == None {
-            rewrite.diagnostics.push(shared3.error2("E0608", alias_span, "`{method}` is not defined in module `{surface.path}`", "check the module body for the function you're calling", "make sure the function name is spelled correctly"))
+    if names_mod.name_find(rewrite.modules[surface].functions, method) == None {
+        if names_mod.name_find(rewrite.modules[surface].broken, method) == None {
+            rewrite.diagnostics.push(shared3.error2("E0608", alias_span, "`{method}` is not defined in module `{rewrite.modules[surface].path}`", "check the module body for the function you're calling", "make sure the function name is spelled correctly"))
         }
         return None
     }
-    interned_name_1254_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(surface.path, method))
+    interned_name_1254_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(rewrite.modules[surface].path, method))
     call: foundation.Call{name: interned_name_1254_0, name_span: method_span, type_args: inline_rewrite_types(rewrite, type_args), args: inline_rewrite_call_args(^ast_names, ^tables, ^rewrite, args)}
     Val(foundation.ast_add_expr_call(^tables, call, foundation.AST_NODE_GENERATED))
 }
@@ -691,18 +691,18 @@ inline_rewrite_member_value: fn(ast_names: ^names_mod.NameTable, tables: ^founda
     path: ([loop segment in segments { names_mod.ast_name_text(ast_names, segment.name) }]).join(".")
     surface: inline_surface(rewrite, path) ?? return None
     if inline_surface(rewrite, "{path}.{member}") == .Val(nested) {
-        if names_mod.name_find(nested.constants, shared3.MODULE_META) == None { return None }
-        interned_name_1273_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(nested.path, shared3.MODULE_META))
+        if names_mod.name_find(rewrite.modules[nested].constants, shared3.MODULE_META) == None { return None }
+        interned_name_1273_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(rewrite.modules[nested].path, shared3.MODULE_META))
         return Val(foundation.ast_add_expr_ident(^tables, interned_name_1273_0, span, node))
     }
     if inline_private_step(^ast_names, rewrite, segments) == .Val(diagnostic) {
         rewrite.diagnostics.push(diagnostic)
     }
-    if shared3.inline_alias_of(surface.module_reexports, member) == .Val(generated) {
+    if shared3.inline_alias_of(rewrite.modules[surface].module_reexports, member) == .Val(generated) {
         interned_name_1279_0: names_mod.name_intern(^ast_names, generated)
         return Val(foundation.ast_add_expr_ident(^tables, interned_name_1279_0, span, node))
     }
-    if shared3.inline_target_of(surface.reexports, member) == .Val(target) {
+    if shared3.inline_target_of(rewrite.modules[surface].reexports, member) == .Val(target) {
         if target.qualified {
             interned_name_1283_0: names_mod.name_intern(^ast_names, target.module_alias)
             field_base: foundation.ast_add_expr_ident(^tables, interned_name_1283_0, span, foundation.AST_NODE_GENERATED)
@@ -712,19 +712,19 @@ inline_rewrite_member_value: fn(ast_names: ^names_mod.NameTable, tables: ^founda
         interned_name_1286_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(target.module_alias, target.member))
         return Val(foundation.ast_add_expr_ident(^tables, interned_name_1286_0, span, node))
     }
-    if inline_private_member(rewrite, surface, member, span) == .Val(diagnostic) {
+    if inline_private_member(rewrite, rewrite.modules[surface], member, span) == .Val(diagnostic) {
         rewrite.diagnostics.push(diagnostic)
     }
-    if names_mod.name_find(surface.functions, member) == None && names_mod.name_find(surface.constants, member) == None && names_mod.name_find(surface.constants, shared3.MODULE_META) != None {
-        interned_name_1292_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(surface.path, shared3.MODULE_META))
+    if names_mod.name_find(rewrite.modules[surface].functions, member) == None && names_mod.name_find(rewrite.modules[surface].constants, member) == None && names_mod.name_find(rewrite.modules[surface].constants, shared3.MODULE_META) != None {
+        interned_name_1292_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(rewrite.modules[surface].path, shared3.MODULE_META))
         field_base_2: foundation.ast_add_expr_ident(^tables, interned_name_1292_0, span, foundation.AST_NODE_GENERATED)
         // copy: `ast_add_expr_field` stores its own `member`; the caller keeps it.
         interned_name_1294_0: names_mod.name_intern(^ast_names, member)
         return Val(views.ast_add_expr_field(^tables, field_base_2, interned_name_1294_0, span, node))
     }
-    if names_mod.name_find(surface.functions, member) == None && names_mod.name_find(surface.constants, member) == None {
-        if names_mod.name_find(surface.broken, member) == None {
-            rewrite.diagnostics.push(shared3.error2("E0608", segments[segments.len() - 1].span, "`{member}` is not defined in module `{surface.path}`", "check the module body for the function or constant you're reading", "make sure the member name is spelled correctly"))
+    if names_mod.name_find(rewrite.modules[surface].functions, member) == None && names_mod.name_find(rewrite.modules[surface].constants, member) == None {
+        if names_mod.name_find(rewrite.modules[surface].broken, member) == None {
+            rewrite.diagnostics.push(shared3.error2("E0608", segments[segments.len() - 1].span, "`{member}` is not defined in module `{rewrite.modules[surface].path}`", "check the module body for the function or constant you're reading", "make sure the member name is spelled correctly"))
         }
         // copy: the rewrite walks the module program by borrowed payload views (Jet has no
         // consuming match), so the unresolved read is copied into the rebuilt program as written.
@@ -732,7 +732,7 @@ inline_rewrite_member_value: fn(ast_names: ^names_mod.NameTable, tables: ^founda
         interned_name_1303_0: names_mod.name_intern(^ast_names, member)
         return Val(views.ast_add_expr_field(^tables, base.copy(), interned_name_1303_0, span, node))
     }
-    interned_name_1305_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(surface.path, member))
+    interned_name_1305_0: names_mod.name_intern(^ast_names, shared3.inline_member_name(rewrite.modules[surface].path, member))
     Val(foundation.ast_add_expr_ident(^tables, interned_name_1305_0, span, node))
 }
 
@@ -857,7 +857,7 @@ inline_private_step: fn(ast_names: ^names_mod.NameTable, rewrite: shared3.Inline
         interned_name_1426_0: names_mod.name_intern(^ast_names, "{names_mod.ast_name_text(ast_names, prefix)}.{names_mod.ast_name_text(ast_names, segments[index].name)}")
         prefix = interned_name_1426_0
         surface: inline_surface(rewrite, names_mod.ast_name_text(ast_names, prefix)) ?? return None
-        owner: surface.private_to ?? skip
+        owner: rewrite.modules[surface].private_to ?? skip
         if inline_inside(rewrite, owner) { skip }
         return Val(shared3.error2("E0609", segments[index].span, "`{names_mod.ast_name_text(ast_names, segments[index].name)}` is private in module `{owner}`", "a `priv module` is usable only by its enclosing module", "call it from inside `{owner}`, or remove `priv` from `{names_mod.ast_name_text(ast_names, segments[index].name)}: module`"))
     }
@@ -3102,8 +3102,8 @@ inline_rewrite_expr: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.AST
                 }
                 // A module named as a value is its Module record.
                 if inline_surface(rewrite, names_mod.ast_name_text(ast_names, name)) == .Val(surface) {
-                    if names_mod.name_find(surface.constants, MODULE_META) != None {
-                        interned_name_1539_0: names_mod.name_intern(^ast_names, inline_member_name(surface.path, MODULE_META))
+                    if names_mod.name_find(rewrite.modules[surface].constants, MODULE_META) != None {
+                        interned_name_1539_0: names_mod.name_intern(^ast_names, inline_member_name(rewrite.modules[surface].path, MODULE_META))
                         return foundation.ast_add_expr_ident(^tables, interned_name_1539_0, span, node)
                     }
                     rewrite.diagnostics.push(unknown_name(names_mod.ast_name_text(ast_names, name), span))
