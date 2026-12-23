@@ -14,6 +14,11 @@ DECL_MODULE: U8{5}
 DECL_VALUE: U8{6}
 DECL_IMPL: U8{7}
 DECL_ALIAS: U8{8}
+DECL_DISTINCT: U8{9}
+// `#Test(…) { … }`, and an item written by `#run`, `#loop` or `#if`.
+DECL_TEST: U8{10}
+DECL_PREP: U8{11}
+DECL_REEXPORT: U8{12}
 
 // A written type: rows, inner ones first. `a` and `b` are rows or names.
 WRITTEN_NAME: U8{1}
@@ -35,6 +40,8 @@ WRITTEN_UNIT: U8{16}
 // A record's part: type and field name. A pointer's inner type.
 WRITTEN_FIELD: U8{17}
 WRITTEN_POINTER: U8{18}
+// The head of `impl Type.Trait`: the type and the trait.
+WRITTEN_OF: U8{19}
 
 // On a member (a parameter, field, case or payload).
 MEMBER_WRITE: U8{1}
@@ -44,6 +51,8 @@ MEMBER_CASE: U8{8}
 MEMBER_PRIVATE: U8{16}
 MEMBER_SPREAD: U8{32}
 MEMBER_GENERIC: U8{64}
+// `priv(package)`: seen in the whole package.
+MEMBER_PACKAGE: U8{128}
 
 Heads: struct {
     // Names of this file: a table of slots into `name_*`, by hash.
@@ -64,6 +73,8 @@ Heads: struct {
     decl_flags: [U8],
     decl_token: [U32],
     decl_end: [U32],
+    // The first token of a function's body, a type's or a module's rows; 0 without.
+    decl_body: [U32],
     // Members of declaration `d`: from member_first[d] to the next one's.
     member_first: [U32],
     member_name: [U32],
@@ -77,13 +88,23 @@ Heads: struct {
     import_name: [U32],
     import_first: [U32],
     import_part: [U32],
+    // Markers `#Name(…)`: the token of the `#`, and what they stand on: a
+    // declaration plus one, and a member plus one or 0.
+    mark_token: [U32],
+    mark_decl: [U32],
+    mark_member: [U32],
+    // A function's effects as written, `[IO, Env.Read]`: name, and the name
+    // before its dot or 0.
+    effect_decl: [U32],
+    effect_name: [U32],
+    effect_of: [U32],
     unknown: Int,
 }
 
 NONE: U32{0}
 
 heads_new: fn() -> Heads {
-    Heads{slot: [U32]{}, name_hash: [U64]{}, name_at: [U32]{}, name_len: [U32]{}, kind: [U8]{}, at: [U32]{}, end: [U32]{}, value: [U32]{}, open: [U32]{}, closed: [U32]{}, decl_kind: [U8]{}, decl_name: [U32]{}, decl_owner: [U32]{}, decl_flags: [U8]{}, decl_token: [U32]{}, decl_end: [U32]{}, member_first: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, result: [U32]{}, written: [U8]{U8{0}}, a: [U32]{NONE}, b: [U32]{NONE}, import_name: [U32]{}, import_first: [U32]{NONE}, import_part: [U32]{}, unknown: 0}
+    Heads{slot: [U32]{}, name_hash: [U64]{}, name_at: [U32]{}, name_len: [U32]{}, kind: [U8]{}, at: [U32]{}, end: [U32]{}, value: [U32]{}, open: [U32]{}, closed: [U32]{}, decl_kind: [U8]{}, decl_name: [U32]{}, decl_owner: [U32]{}, decl_flags: [U8]{}, decl_token: [U32]{}, decl_end: [U32]{}, decl_body: [U32]{}, member_first: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, result: [U32]{}, written: [U8]{U8{0}}, a: [U32]{NONE}, b: [U32]{NONE}, import_name: [U32]{}, import_first: [U32]{NONE}, import_part: [U32]{}, mark_token: [U32]{}, mark_decl: [U32]{}, mark_member: [U32]{}, effect_decl: [U32]{}, effect_name: [U32]{}, effect_of: [U32]{}, unknown: 0}
 }
 
 // Room for `count` tokens and their names, of which there are far fewer.
@@ -212,13 +233,14 @@ line_starts: fn(h: Heads, source: [U8], i: Int) -> Bool {
     false
 }
 
-declaration: fn(h: ^Heads, kind: U8, name: U32, owner: U32, private: Bool, token: Int) -> U32 {
+declaration: fn(h: ^Heads, kind: U8, name: U32, owner: U32, private: U8, token: Int) -> U32 {
     h.decl_kind.push(kind)
     h.decl_name.push(name)
     h.decl_owner.push(owner)
-    h.decl_flags.push(if private { MEMBER_PRIVATE } else { U8{0} })
+    h.decl_flags.push(private)
     h.decl_token.push(U32{token})
     h.decl_end.push(U32{token})
+    h.decl_body.push(NONE)
     h.member_first.push(U32{h.member_name.len()})
     h.result.push(NONE)
     U32{h.decl_kind.len()}
@@ -233,16 +255,32 @@ member: fn(h: ^Heads, name: U32, type_row: U32, flags: U8) {
 // Past markers: `#Name(…)`, `#[…]`, `#!Name`. Stops at `#run`-like values' heads too.
 past_markers: fn(h: Heads, from: Int, end: Int) -> Int {
     ^i: from
-    loop i < end && kind_at(h, i) == tokens.TOKEN_HASH {
-        i += 1
-        if kind_at(h, i) == tokens.TOKEN_BANG { i += 1 }
-        if kind_at(h, i) == tokens.TOKEN_LBRACKET { i = Int{h.value[i]} + 1 } else {
-            i += 1
-            loop kind_at(h, i) == tokens.TOKEN_DOT { i += 2 }
-            if kind_at(h, i) == tokens.TOKEN_LPAREN { i = Int{h.value[i]} + 1 }
-        }
-    }
+    loop i < end && kind_at(h, i) == tokens.TOKEN_HASH { i = past_marker(h, i) }
     i
+}
+
+past_marker: fn(h: Heads, from: Int) -> Int {
+    ^i: from + 1
+    if kind_at(h, i) == tokens.TOKEN_BANG { i += 1 }
+    if kind_at(h, i) == tokens.TOKEN_LBRACKET { return Int{h.value[i]} + 1 }
+    i += 1
+    loop kind_at(h, i) == tokens.TOKEN_DOT { i += 2 }
+    if kind_at(h, i) == tokens.TOKEN_LPAREN { i = Int{h.value[i]} + 1 }
+    i
+}
+
+// Notes the markers between two tokens.
+mark: fn(h: ^Heads, from: Int, to: Int, decl: Int, member_row: Int) {
+    ^i: from
+    loop i < to {
+        if kind_at(h, i) == tokens.TOKEN_HASH {
+            h.mark_token.push(U32{i})
+            h.mark_decl.push(U32{decl})
+            h.mark_member.push(U32{member_row})
+            // `#[A, B]` is one row, read at its brackets.
+            i = past_marker(h, i)
+        } else { i += 1 }
+    }
 }
 
 // From a value to the first token on a new line outside brackets, or `end`.
@@ -268,13 +306,17 @@ kind_joins: fn(kind: Int) -> Bool { (kind >= tokens.TOKEN_AND_AND && kind <= tok
 items: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32) {
     ^i: from
     loop i < end {
+        start: i
         i = past_markers(h, i, end)
         if i >= end { return }
-        ^private: false
+        ^private: U8{0}
         if kind_at(h, i) == tokens.TOKEN_KW_PRIV {
-            private = true
+            private = MEMBER_PRIVATE
             i += 1
-            if kind_at(h, i) == tokens.TOKEN_LPAREN { i = Int{h.value[i]} + 1 }
+            if kind_at(h, i) == tokens.TOKEN_LPAREN {
+                private = MEMBER_PACKAGE
+                i = Int{h.value[i]} + 1
+            }
             i = past_markers(h, i, end)
         }
         kind: kind_at(h, i)
@@ -282,12 +324,23 @@ items: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32) {
             i = imports(^h, source, i + 1, end)
             skip
         }
+        decl: h.decl_kind.len() + 1
+        if i > start { mark(^h, start, i, decl, 0) }
         if kind == tokens.TOKEN_KW_IMPL {
             i = impl_block(^h, source, i, end, owner)
             skip
         }
+        if (kind == tokens.TOKEN_LBRACE && i > start) || kind == tokens.TOKEN_PREP {
+            made: declaration(^h, if kind == tokens.TOKEN_PREP { DECL_PREP } else { DECL_TEST }, NONE, owner, U8{0}, i)
+            stop: past_value(h, source, i, end, false)
+            h.decl_end[Int{made} - 1] = U32{stop}
+            h.decl_body[Int{made} - 1] = U32{i}
+            i = stop
+            skip
+        }
         name: if kind == tokens.TOKEN_CARET { i + 1 } else { i }
-        if kind_at(h, name) == tokens.TOKEN_IDENT && kind_at(h, name + 1) == tokens.TOKEN_COLON {
+        next: kind_at(h, name + 1)
+        if kind_at(h, name) == tokens.TOKEN_IDENT && (next == tokens.TOKEN_COLON || next == tokens.TOKEN_LT) {
             i = named(^h, source, name, end, owner, private)
             skip
         }
@@ -295,8 +348,17 @@ items: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32) {
     }
 }
 
-named: fn(h: ^Heads, source: [U8], name: Int, end: Int, owner: U32, private: Bool) -> Int {
+named: fn(h: ^Heads, source: [U8], name: Int, end: Int, owner: U32, private: U8) -> Int {
     text: h.value[name]
+    if kind_at(h, name + 1) == tokens.TOKEN_LT {
+        // `Name<T>: …`, a type under another name.
+        made: declaration(^h, DECL_ALIAS, text, owner, private, name)
+        ^next: generics(^h, source, name + 1) + 1
+        row: written(^h, source, ^next)
+        h.result[Int{made} - 1] = row
+        h.decl_end[Int{made} - 1] = U32{next}
+        return next
+    }
     at: name + 2
     kind: kind_at(h, at)
     if kind == tokens.TOKEN_KW_FN { return function(^h, source, name, at, end, owner, private) }
@@ -304,12 +366,34 @@ named: fn(h: ^Heads, source: [U8], name: Int, end: Int, owner: U32, private: Boo
         which: if kind == tokens.TOKEN_KW_STRUCT { DECL_STRUCT } else if kind == tokens.TOKEN_KW_ENUM { DECL_ENUM } else if kind == tokens.TOKEN_KW_TRAIT { DECL_TRAIT } else { DECL_MODULE }
         made: declaration(^h, which, text, owner, private, name)
         ^brace: at + 1
-        if kind_at(h, brace) == tokens.TOKEN_LT { brace = generics(^h, brace) }
+        if kind_at(h, brace) == tokens.TOKEN_LT { brace = generics(^h, source, brace) }
         loop brace < end && kind_at(h, brace) != tokens.TOKEN_LBRACE { brace += 1 }
         if brace >= end { return end }
         close: Int{h.value[brace]}
+        h.decl_body[Int{made} - 1] = U32{brace}
+        h.decl_end[Int{made} - 1] = U32{close + 1}
         if kind == tokens.TOKEN_KW_MODULE || kind == tokens.TOKEN_KW_TRAIT { items(^h, source, brace + 1, close, made) } else { shape(^h, source, brace + 1, close, made, kind == tokens.TOKEN_KW_ENUM) }
         return close + 1
+    }
+    // `clamp: core.math.clamp` and `names: names_file` declare nothing: they
+    // give a path another name (JetParser's Reexports.jet has the rule).
+    if kind == tokens.TOKEN_IDENT && value_word(source, h.at[Int{name}]) {
+        stop: reexport_end(h, source, at)
+        if stop > at {
+            made: declaration(^h, DECL_REEXPORT, text, owner, private, name)
+            h.decl_body[Int{made} - 1] = U32{at}
+            h.decl_end[Int{made} - 1] = U32{stop}
+            return stop
+        }
+    }
+    if kind == tokens.TOKEN_IDENT && kind_at(h, at + 1) == tokens.TOKEN_IDENT && is_distinct(source, Int{h.at[at]}) && !line_starts(h, source, at + 1) {
+        made: declaration(^h, DECL_DISTINCT, text, owner, private, name)
+        ^next: at + 1
+        row: written(^h, source, ^next)
+        h.result[Int{made} - 1] = row
+        stop: past_value(h, source, next - 1, end, false)
+        h.decl_end[Int{made} - 1] = U32{stop}
+        return stop
     }
     made: declaration(^h, DECL_VALUE, text, owner, private, name)
     // `NAME: Type{…}` writes its type; a bare literal or `#run …` doesn't.
@@ -323,6 +407,37 @@ named: fn(h: ^Heads, source: [U8], name: Int, end: Int, owner: U32, private: Boo
     stop
 }
 
+// The end of a line that is only a path of value names, whose single word an
+// import binds; `at` for anything else.
+reexport_end: fn(h: Heads, source: [U8], at: Int) -> Int {
+    ^i: at
+    loop {
+        if kind_at(h, i) != tokens.TOKEN_IDENT || !value_word(source, h.at[i]) { return at }
+        i += 1
+        if kind_at(h, i) != tokens.TOKEN_DOT { break }
+        i += 1
+    }
+    if i < h.kind.len() && kind_at(h, i) != tokens.TOKEN_RBRACE && !line_starts(h, source, i) { return at }
+    if i == at + 1 {
+        ^bound: false
+        loop known in h.import_name { if known == h.value[at] { bound = true } }
+        if !bound { return at }
+    }
+    i
+}
+
+value_word: fn(source: [U8], at: U32) -> Bool {
+    first: source[Int{at}]
+    byte: if first == U8{95} { source[Int{at} + 1] } else { first }
+    byte >= U8{97} && byte <= U8{122}
+}
+
+is_distinct: fn(source: [U8], at: Int) -> Bool {
+    word: "distinct".bytes()
+    loop i in 0..<8 { if source[at + i] != word[i] { return false } }
+    source[at + 8] == U8{32}
+}
+
 // Whether `Type{` or `[Type]{` starts here, not a name or a call.
 value_head: fn(h: Heads, at: Int) -> Bool {
     if kind_at(h, at) == tokens.TOKEN_LBRACKET { return kind_at(h, Int{h.value[at]} + 1) == tokens.TOKEN_LBRACE }
@@ -331,36 +446,93 @@ value_head: fn(h: Heads, at: Int) -> Bool {
     kind_at(h, i) == tokens.TOKEN_LBRACE
 }
 
+// `impl Trait`, `impl Mul(Int)` and `impl from.Trait` inside a type, `impl
+// Type.Trait` outside of one. The head is the declaration's result, the
+// operand its first member.
 impl_block: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32) -> Int {
-    ^brace: from + 1
+    marks: from + 1
+    ^i: past_markers(h, marks, end)
+    made: declaration(^h, DECL_IMPL, h.value[i], owner, U8{0}, from)
+    if i > marks { mark(^h, marks, i, Int{made}, 0) }
+    if kind_at(h, i) == tokens.TOKEN_LT { i = generics(^h, source, i) }
+    inside: owner != NONE && h.decl_kind[Int{owner} - 1] != DECL_MODULE
+    ^row: NONE
+    if inside { row = written_atom(^h, source, ^i) } else {
+        // The type is one name; what follows its dot is the trait's path.
+        row = write(^h, WRITTEN_NAME, h.value[i], NONE)
+        i += 1
+        if kind_at(h, i) == tokens.TOKEN_LT {
+            i += 1
+            ^parts: NONE
+            loop kind_at(h, i) != tokens.TOKEN_GT && i < end {
+                if kind_at(h, i) == tokens.TOKEN_COMMA {
+                    i += 1
+                    skip
+                }
+                part: written(^h, source, ^i)
+                parts = write(^h, WRITTEN_PART, part, parts)
+            }
+            i += 1
+            row = write(^h, WRITTEN_APPLY, row, parts)
+        }
+        if kind_at(h, i) == tokens.TOKEN_DOT {
+            i += 1
+            of_trait: written_atom(^h, source, ^i)
+            row = write(^h, WRITTEN_OF, row, of_trait)
+        }
+    }
+    if kind_at(h, i) == tokens.TOKEN_LPAREN {
+        i += 1
+        operand: written(^h, source, ^i)
+        member(^h, NONE, operand, U8{0})
+    }
+    h.result[Int{made} - 1] = row
+    ^brace: i
     loop brace < end && kind_at(h, brace) != tokens.TOKEN_LBRACE { brace += 1 }
     if brace >= end { return end }
-    made: declaration(^h, DECL_IMPL, h.value[from + 1], owner, false, from)
     close: Int{h.value[brace]}
+    h.decl_body[Int{made} - 1] = U32{brace}
+    h.decl_end[Int{made} - 1] = U32{close + 1}
     items(^h, source, brace + 1, close, made)
     close + 1
 }
 
 // `<T: Bound, N: Int>` as members of the declaration made last.
-generics: fn(h: ^Heads, from: Int) -> Int {
+generics: fn(h: ^Heads, source: [U8], from: Int) -> Int {
     ^i: from + 1
-    ^depth: 1
-    loop i < h.kind.len() && depth > 0 {
+    loop i < h.kind.len() {
         kind: kind_at(h, i)
-        if kind == tokens.TOKEN_LT { depth += 1 }
-        if kind == tokens.TOKEN_GT { depth -= 1 }
-        if kind == tokens.TOKEN_SHR { depth -= 2 }
-        previous: kind_at(h, i - 1)
-        if depth == 1 && kind == tokens.TOKEN_IDENT && (previous == tokens.TOKEN_LT || previous == tokens.TOKEN_COMMA) { member(^h, h.value[i], NONE, MEMBER_GENERIC) }
+        if kind == tokens.TOKEN_GT { return i + 1 }
+        if kind == tokens.TOKEN_SHR {
+            h.kind[i] = U8{tokens.TOKEN_GT}
+            return i + 1
+        }
+        if kind != tokens.TOKEN_IDENT {
+            i += 1
+            skip
+        }
+        name: h.value[i]
         i += 1
+        ^bound: NONE
+        if kind_at(h, i) == tokens.TOKEN_COLON {
+            i += 1
+            bound = written(^h, source, ^i)
+            // `A + B`: each further bound is a part of its own.
+            loop kind_at(h, i) == tokens.TOKEN_PLUS {
+                i += 1
+                next: written(^h, source, ^i)
+                bound = write(^h, WRITTEN_PART, next, bound)
+            }
+        }
+        member(^h, name, bound, MEMBER_GENERIC)
     }
     i
 }
 
-function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, private: Bool) -> Int {
+function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, private: U8) -> Int {
     made: declaration(^h, DECL_FN, h.value[name], owner, private, name)
     ^i: at + 1
-    if kind_at(h, i) == tokens.TOKEN_LT { i = generics(^h, i) }
+    if kind_at(h, i) == tokens.TOKEN_LT { i = generics(^h, source, i) }
     if kind_at(h, i) == tokens.TOKEN_LPAREN {
         close: Int{h.value[i]}
         parameters(^h, source, i + 1, close)
@@ -368,7 +540,9 @@ function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, 
     }
     before: i
     if kind_at(h, i) == tokens.TOKEN_MINUS && kind_at(h, i + 1) == tokens.TOKEN_LBRACKET {
-        i = Int{h.value[i + 1]} + 1
+        close: Int{h.value[i + 1]}
+        effects(^h, i + 2, close, made)
+        i = close + 1
         if kind_at(h, i) == tokens.TOKEN_GT { i += 1 }
     } else if kind_at(h, i) == tokens.TOKEN_UNIFIED_ARROW { i += 1 }
     // After an arrow a brace is the result's type when something follows its
@@ -381,15 +555,29 @@ function: fn(h: ^Heads, source: [U8], name: Int, at: Int, end: Int, owner: U32, 
     }
     // `from a | b` and what else stands before the body.
     loop i < end && kind_at(h, i) != tokens.TOKEN_LBRACE && !line_starts(h, source, i) && kind_at(h, i) != tokens.TOKEN_COMMA { i += 1 }
-    if kind_at(h, i) == tokens.TOKEN_LBRACE && i < end { i = Int{h.value[i]} + 1 }
+    if kind_at(h, i) == tokens.TOKEN_LBRACE && i < end {
+        h.decl_body[Int{made} - 1] = U32{i}
+        i = Int{h.value[i]} + 1
+    }
     h.decl_end[Int{made} - 1] = U32{i}
     i
+}
+
+effects: fn(h: ^Heads, from: Int, end: Int, decl: U32) {
+    loop i in from..<end {
+        if kind_at(h, i) != tokens.TOKEN_IDENT || kind_at(h, i + 1) == tokens.TOKEN_DOT { skip }
+        h.effect_decl.push(decl)
+        h.effect_name.push(h.value[i])
+        h.effect_of.push(if i > from && kind_at(h, i - 1) == tokens.TOKEN_DOT { h.value[i - 2] } else { NONE })
+    }
 }
 
 parameters: fn(h: ^Heads, source: [U8], from: Int, end: Int) {
     ^i: from
     loop i < end {
+        start: i
         i = past_markers(h, i, end)
+        if i > start { mark(^h, start, i, h.decl_kind.len(), h.member_name.len() + 1) }
         ^flags: U8{0}
         kind: kind_at(h, i)
         if kind == tokens.TOKEN_COMMA || kind == tokens.TOKEN_STAR || kind == tokens.TOKEN_SLASH {
@@ -430,6 +618,7 @@ shape: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32, cases: Bool)
     loop pass in 0..<2 {
         ^i: from
         loop i < end {
+            start: i
             i = past_markers(h, i, end)
             if i >= end { break }
             ^kind: kind_at(h, i)
@@ -437,13 +626,23 @@ shape: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32, cases: Bool)
                 i += 1
                 skip
             }
-            private: kind == tokens.TOKEN_KW_PRIV
-            if private {
-                i = past_markers(h, i + 1, end)
+            ^private: U8{0}
+            if kind == tokens.TOKEN_KW_PRIV {
+                private = MEMBER_PRIVATE
+                i += 1
+                if kind_at(h, i) == tokens.TOKEN_LPAREN {
+                    private = MEMBER_PACKAGE
+                    i = Int{h.value[i]} + 1
+                }
+                i = past_markers(h, i, end)
                 kind = kind_at(h, i)
             }
             if kind == tokens.TOKEN_KW_IMPL {
-                if pass == 1 { i = impl_block(^h, source, i, end, owner) } else {
+                if pass == 1 {
+                    if i > start { mark(^h, start, i, h.decl_kind.len() + 1, 0) }
+                    i = impl_block(^h, source, i, end, owner)
+                } else {
+                    i = past_markers(h, i + 1, end)
                     loop i < end && kind_at(h, i) != tokens.TOKEN_LBRACE { i += 1 }
                     i = Int{h.value[i]} + 1
                 }
@@ -457,6 +656,7 @@ shape: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32, cases: Bool)
             if colon && kind_at(h, i + 2) == tokens.TOKEN_KW_FN {
                 close: method_end(h, source, i + 2, end)
                 if close > 0 {
+                    if pass == 1 && i > start { mark(^h, start, i, h.decl_kind.len() + 1, 0) }
                     if pass == 1 { ^_: function(^h, source, i, i + 2, end, owner, private) }
                     i = close
                     skip
@@ -466,12 +666,13 @@ shape: fn(h: ^Heads, source: [U8], from: Int, end: Int, owner: U32, cases: Bool)
                 i = past_value(h, source, i, end, true)
                 skip
             }
+            if i > start { mark(^h, start, i, Int{owner}, h.member_name.len() + 1) }
             name: h.value[i]
             if colon {
                 i += 2
                 row: written(^h, source, ^i)
                 flags: if kind_at(h, i) == tokens.TOKEN_LBRACE { MEMBER_DEFAULT } else { U8{0} }
-                member(^h, name, row, if private { flags | MEMBER_PRIVATE } else { flags })
+                member(^h, name, row, flags | private)
                 if !line_starts(h, source, i) && kind_at(h, i) != tokens.TOKEN_COMMA { i = past_value(h, source, i, end, true) }
                 skip
             }
@@ -703,6 +904,12 @@ import_row: fn(h: ^Heads, source: [U8], from: Int, end: Int) -> Int {
     }
     ^last: NONE
     first: h.import_part.len()
+    // `name: "File.jet"`: a row without a path; the loader knows the file.
+    if kind_at(h, i) == tokens.TOKEN_STRING {
+        h.import_name.push(alias)
+        h.import_first.push(U32{first})
+        return i + 1
+    }
     loop i < end {
         kind: kind_at(h, i)
         if kind == tokens.TOKEN_IDENT {

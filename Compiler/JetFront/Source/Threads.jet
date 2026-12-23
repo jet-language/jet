@@ -51,6 +51,7 @@ Front: struct {
     large: [Int],
     table: Table,
     core: U32,
+    runtime: U32,
     shared_names: [U32],
     prelude: [U32:Bool],
 }
@@ -75,7 +76,7 @@ Done: struct {
 }
 
 unit_new: fn(source: ^^[U8]) -> Unit {
-    Unit{source: source, package: U32{0}, home: U32{0}, heads: heads_new(), name_order: [U32]{}, name_first: [U32]{}, names: [U32]{}, decl_base: U32{0}, scope: [U32]{}, member_key: [U64]{}, member_value: [U32]{}, member_first: [U32]{}}
+    Unit{source: source, package: U32{0}, home: U32{0}, entry: false, by_path: [U32]{}, heads: heads_new(), name_order: [U32]{}, name_first: [U32]{}, names: [U32]{}, decl_base: U32{0}, scope: [U32]{}, member_key: [U64]{}, member_value: [U32]{}, member_first: [U32]{}}
 }
 
 // Tokens, names and heads of a whole file.
@@ -143,7 +144,7 @@ job: fn(f: Front, step: Int, at: Int) -> Done {
         step == STEP_NUMBERS -> { done.numbers = join_names(f.table, f.units[at], at) }
         step == STEP_MEMBERS -> done.members.push(list_members(f.table, f.units[at]))
         step == STEP_PLACES -> done.part.push(members_part(f.units, at))
-        else -> done.settled.push(settle(f.table, f.units[at], f.core, f.shared_names, f.prelude))
+        else -> done.settled.push(settle(f.table, f.units[at], f.core, f.runtime, f.shared_names, f.prelude))
     }
     done
 }
@@ -195,7 +196,7 @@ next_done: fn(out: ^[Done?]) -> Done {
     slot ?? panic("a job gave no result")
 }
 
-front_new: fn() -> Front { Front{units: [Unit]{}, pieces: [Piece]{}, piece_rows: [PieceRows]{}, large: [Int]{}, table: table_new(), core: U32{0}, shared_names: [U32]{}, prelude: [U32:Bool]{}} }
+front_new: fn() -> Front { Front{units: [Unit]{}, pieces: [Piece]{}, piece_rows: [PieceRows]{}, large: [Int]{}, table: table_new(), core: U32{0}, runtime: U32{0}, shared_names: [U32]{}, prelude: [U32:Bool]{}} }
 
 count_to: fn(count: Int) -> [Int] {
     ^all: [Int]{}
@@ -243,7 +244,12 @@ name_all: fn(f: ^Front, order: [Int], workers: Int) {
 // Stage 3: every declaration under its module. The caller has set each unit's
 // `package`, `home` and `decl_base`.
 member_all: fn(f: ^Front, order: [Int], workers: Int) {
-    loop at in 0..<f.units.len() { number_modules(^f.table, f.units[at]) }
+    f.table.modules = f.units.len()
+    f.table.files = f.units.len()
+    // The entries first: a file may stand before the block it adds to.
+    loop at in 0..<f.units.len() { if f.units[at].entry { number_modules(^f.table, f.units[at]) } }
+    f.table.opened = f.table.modules
+    loop at in 0..<f.units.len() { if !f.units[at].entry { number_modules(^f.table, f.units[at]) } }
     ^out: step_run(f, STEP_MEMBERS, order.copy(), f.units.len(), workers)
     loop at in 0..<f.units.len() {
         ^done: next_done(^out)

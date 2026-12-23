@@ -10,6 +10,11 @@ shared: module {
 FOUND_NOTHING: U32{0}
 FOUND_CORE: U32{0xfffffffe}
 FOUND_PARAM: U32{0xfffffffd}
+// On a place in the member table: the declaration is `priv`, or
+// `priv(package)`.
+PLACE_PRIVATE: U32{0x80000000}
+PLACE_PACKAGE: U32{0x40000000}
+PLACE_DECL: U32{0x3fffffff}
 
 // Type kinds of the table: nominal (a = declaration), core (a = name), the
 // type parameter (a = name), and the written shapes of Heads.
@@ -34,6 +39,10 @@ Unit: struct {
     source: [U8],
     package: U32,
     home: U32,
+    // The first file of its package, whose module blocks are open to all its files.
+    entry: Bool,
+    // The modules of the files its imports name by path, in their order.
+    by_path: [U32],
     heads: Heads,
     // This file's names by part: rows of `heads.name_*`, and where each part starts.
     name_order: [U32],
@@ -80,7 +89,15 @@ Types: struct {
     mask: Int,
 }
 
-Missing: struct {
+// A name that finds nothing, or something it may not use. Only its row is
+// made here; the message is written when there is one to show.
+PROBLEM_MISSING: U8{1}
+PROBLEM_PRIVATE: U8{2}
+PROBLEM_TWICE: U8{3}
+PROBLEM_IMPORT: U8{4}
+
+Problem: struct {
+    kind: U8,
     name: U32,
     of: U32,
     // The declaration that writes it.
@@ -94,7 +111,7 @@ Settled: struct {
     result: [U32],
     member_name: [U32],
     member_type: [U32],
-    unresolved: [Missing],
+    problems: [Problem],
     core_uses: Int,
     uses: Int,
 }
@@ -102,9 +119,16 @@ Settled: struct {
 Table: struct {
     names: [NamePart],
     members: [MemberPart],
-    // Module `k` of (package, name).
+    // The module (package, name): a file of the package, or a block its entry
+    // opens. Under package 0 stands a package's entry file.
     module_of: [Int:U32],
+    // The module a block's declaration makes, by declaration plus one.
+    block_of: [U32:U32],
     modules: Int,
+    // Modules up to this number are files.
+    files: Int,
+    // And from there to this one the blocks the packages' entries open.
+    opened: Int,
     // One row a declaration of the program.
     decl_kind: [U8],
     decl_name: [U32],
@@ -116,7 +140,7 @@ Table: struct {
     member_flags: [U8],
     types: Types,
     type_flags: [U8],
-    unresolved: [Missing],
+    problems: [Problem],
     core_uses: Int,
     uses: Int,
 }
@@ -131,7 +155,7 @@ zeros: fn(count: Int) -> [U32] {
 types_new: fn(size: Int) -> Types { Types{kind: [U8]{U8{0}}, a: [U32]{U32{0}}, b: [U32]{U32{0}}, slot: zeros(size), mask: size - 1} }
 
 table_new: fn() -> Table {
-    Table{names: [NamePart]{}, members: [MemberPart]{}, module_of: [Int:U32]{}, modules: 0, decl_kind: [U8]{}, decl_name: [U32]{}, decl_flags: [U8]{}, decl_first: [U32]{}, decl_result: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, types: types_new(1 << 16), type_flags: [U8]{}, unresolved: [Missing]{}, core_uses: 0, uses: 0}
+    Table{names: [NamePart]{}, members: [MemberPart]{}, module_of: [Int:U32]{}, block_of: [U32:U32]{}, modules: 0, files: 0, opened: 0, decl_kind: [U8]{}, decl_name: [U32]{}, decl_flags: [U8]{}, decl_first: [U32]{}, decl_result: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, member_flags: [U8]{}, types: types_new(1 << 16), type_flags: [U8]{}, problems: [Problem]{}, core_uses: 0, uses: 0}
 }
 
 name_part: fn(hash: U64) -> Int { Int{hash >> 58} }
@@ -216,14 +240,7 @@ join_names: fn(t: Table, unit: Unit, at: Int) -> [U32] {
     names
 }
 
-module_number: fn(t: ^Table, package: U32, name: U32) -> U32 {
-    key: (Int{package} << 32) | Int{name}
-    if t.module_of.get(key) == .Val(known) { return known }
-    t.modules += 1
-    made: U32{t.modules}
-    t.module_of[key] = made
-    made
-}
+module_key: fn(package: U32, name: U32) -> Int { (Int{package} << 32) | Int{name} }
 
 member_key: fn(room: U32, name: U32) -> U64 { (U64{room} << 32) | U64{name} }
 
@@ -244,10 +261,21 @@ member_find: fn(t: Table, room: U32, name: U32) -> U32 {
     FOUND_NOTHING
 }
 
-// Gives the file's module blocks their numbers: a block is one module with
-// those of its name in its package.
+// Gives the file's module blocks their numbers. A block the package's entry
+// opens is one module in all files; any other is the file's own, found from
+// the package's other files by the first of its name.
 number_modules: fn(t: ^Table, unit: Unit) {
-    loop d in 0..<unit.heads.decl_kind.len() { if unit.heads.decl_kind[d] == DECL_MODULE { ^_: module_number(^t, unit.package, unit.names[Int{unit.heads.decl_name[d]}]) } }
+    loop d in 0..<unit.heads.decl_kind.len() {
+        if unit.heads.decl_kind[d] != DECL_MODULE { skip }
+        key: module_key(unit.package, unit.names[Int{unit.heads.decl_name[d]}])
+        ^room: if unit.heads.decl_owner[d] == U32{0} { t.module_of.get(key) ?? U32{0} } else { U32{0} }
+        if Int{room} <= t.files || Int{room} > t.opened {
+            t.modules += 1
+            room = U32{t.modules}
+            if unit.entry || (unit.heads.decl_owner[d] == U32{0} && t.module_of.get(key) == None) { t.module_of[key] = room }
+        }
+        t.block_of[unit.decl_base + U32{d + 1}] = room
+    }
 }
 
 // A file's declarations under their modules and types, sorted by part. The
@@ -263,9 +291,9 @@ list_members: fn(t: Table, unit: Unit) -> Members {
         name: unit.names[Int{unit.heads.decl_name[d]}]
         inside: if owner == 0 { unit.home } else { out.scope[owner - 1] }
         // A type's methods stand in a room of the type's own.
-        room: if kind == DECL_MODULE { t.module_of.get((Int{unit.package} << 32) | Int{name}) ?? U32{0} } else if kind == DECL_STRUCT || kind == DECL_ENUM || kind == DECL_TRAIT { U32{0x80000000} | (unit.decl_base + U32{d}) } else { inside }
+        room: if kind == DECL_MODULE { t.block_of.get(unit.decl_base + U32{d + 1}) ?? U32{0} } else if kind == DECL_STRUCT || kind == DECL_ENUM || kind == DECL_TRAIT { U32{0x80000000} | (unit.decl_base + U32{d}) } else { inside }
         out.scope.push(room)
-        key: if kind == DECL_IMPL { U64{0} } else { member_key(inside, name) }
+        key: if kind == DECL_IMPL || kind == DECL_TEST || kind == DECL_PREP { U64{0} } else { member_key(inside, name) }
         keys.push(key)
         out.key.push(U64{0})
         if key != U64{0} { next[Int{member_mix(key) >> 58} + 1] += U32{1} }
@@ -278,7 +306,8 @@ list_members: fn(t: Table, unit: Unit) -> Members {
         part: Int{member_mix(key) >> 58}
         to: Int{next[part]}
         out.key[to] = key
-        out.value[to] = unit.decl_base + U32{d + 1}
+        flags: unit.heads.decl_flags[d]
+        out.value[to] = (unit.decl_base + U32{d + 1}) | (if flags & MEMBER_PRIVATE != U8{0} { PLACE_PRIVATE } else if flags & MEMBER_PACKAGE != U8{0} { PLACE_PACKAGE } else { U32{0} })
         next[part] += U32{1}
     }
     out
@@ -323,40 +352,75 @@ Imports: struct {
     value: [U32],
     // A module's number, or 0.
     room: [U32],
+    // Imported names that are `priv` where they stand, and names no module has.
+    private: [U32],
+    missing: [U32],
 }
 
-read_imports: fn(t: Table, unit: Unit, core: U32) -> Imports {
-    ^out: Imports{name: [U32]{}, value: [U32]{}, room: [U32]{}}
+read_imports: fn(t: Table, unit: Unit, core: U32, runtime: U32) -> Imports {
+    ^out: Imports{name: [U32]{}, value: [U32]{}, room: [U32]{}, private: [U32]{}, missing: [U32]{}}
+    ^by_path: 0
     loop i in 0..<unit.heads.import_name.len() {
         first: Int{unit.heads.import_first[i]}
         last: Int{unit.heads.import_first[i + 1]}
         out.name.push(unit.names[Int{unit.heads.import_name[i]}])
         if last == first {
             out.value.push(FOUND_NOTHING)
-            out.room.push(U32{0})
+            out.room.push(if by_path < unit.by_path.len() { unit.by_path[by_path] } else { U32{0} })
+            by_path += 1
             skip
         }
         head: unit.names[Int{unit.heads.import_part[first]}]
-        if head == core {
+        if head == core || head == runtime {
             out.value.push(FOUND_CORE)
             out.room.push(U32{0})
             skip
         }
-        // `package.module`, `package.module.Name` or `module` of this package.
-        ^room: U32{0}
-        ^value: FOUND_NOTHING
-        if last - first == 1 { room = t.module_of.get((Int{unit.package} << 32) | Int{head}) ?? U32{0} } else {
-            second: unit.names[Int{unit.heads.import_part[first + 1]}]
-            room = t.module_of.get((Int{head} << 32) | Int{second}) ?? U32{0}
-            if last - first == 3 && room != U32{0} {
-                value = member_find(t, room, unit.names[Int{unit.heads.import_part[first + 2]}])
-                room = U32{0}
+        // `package.module`, `package.module.Name`, `package.Name`, `package`,
+        // or without the package a module of this one.
+        ^at: first
+        ^room: t.module_of.get(module_key(unit.package, head)) ?? U32{0}
+        ^package: unit.package
+        if room == U32{0} {
+            room = t.module_of.get(module_key(U32{0}, head)) ?? U32{0}
+            package = head
+            if room != U32{0} && first + 1 < last {
+                if t.module_of.get(module_key(package, unit.names[Int{unit.heads.import_part[first + 1]}])) == .Val(inner) {
+                    room = inner
+                    at += 1
+                }
             }
         }
+        ^value: FOUND_NOTHING
+        loop at + 1 < last && room != U32{0} {
+            at += 1
+            name: unit.names[Int{unit.heads.import_part[at]}]
+            value = member_find(t, room, name)
+            if value & PLACE_PRIVATE != U32{0} { out.private.push(name) }
+            value &= PLACE_DECL
+            room = t.block_of.get(value) ?? U32{0}
+        }
+        if at + 1 < last { value = FOUND_NOTHING }
+        if value == FOUND_NOTHING && room == U32{0} { out.missing.push(unit.names[Int{unit.heads.import_part[last - 1]}]) }
         out.value.push(value)
         out.room.push(room)
     }
     out
+}
+
+// The module a name in front of a dot stands for, or 0; FOUND_CORE for Core's.
+module_named: fn(t: Table, unit: Unit, seen: Imports, inside: U32, name: U32) -> U32 {
+    loop i in 0..<seen.name.len() {
+        if seen.name[i] == name {
+            if seen.value[i] == FOUND_CORE { return FOUND_CORE }
+            if seen.room[i] != U32{0} { return seen.room[i] }
+        }
+    }
+    own: member_find(t, inside, name) & PLACE_DECL
+    if own != FOUND_NOTHING && t.block_of.get(own) == .Val(room) { return room }
+    file: member_find(t, unit.home, name) & PLACE_DECL
+    if file != FOUND_NOTHING && t.block_of.get(file) == .Val(room) { return room }
+    t.module_of.get(module_key(unit.package, name)) ?? U32{0}
 }
 
 type_row: fn(t: ^Types, kind: U8, a: U32, b: U32) -> U32 {
@@ -391,25 +455,27 @@ type_row: fn(t: ^Types, kind: U8, a: U32, b: U32) -> U32 {
 // The declaration a bare name in module `inside` of this file stands for.
 bare: fn(t: Table, unit: Unit, seen: Imports, blocks: [U32], inside: U32, name: U32) -> U32 {
     own: member_find(t, inside, name)
-    if own != FOUND_NOTHING { return own }
+    if own != FOUND_NOTHING { return own & PLACE_DECL }
     if inside != unit.home {
         file: member_find(t, unit.home, name)
-        if file != FOUND_NOTHING { return file }
+        if file != FOUND_NOTHING { return file & PLACE_DECL }
     }
     loop block in blocks {
         found: member_find(t, block, name)
-        if found != FOUND_NOTHING { return found }
+        if found != FOUND_NOTHING { return found & PLACE_DECL }
     }
     loop i in 0..<seen.name.len() { if seen.name[i] == name && seen.room[i] == U32{0} { return seen.value[i] } }
     FOUND_NOTHING
 }
 
 // A file's written types as numbers of its own type table.
-settle: fn(t: Table, unit: Unit, core: U32, shared_names: [U32], prelude: [U32:Bool]) -> Settled {
-    seen: read_imports(t, unit, core)
+settle: fn(t: Table, unit: Unit, core: U32, runtime: U32, shared_names: [U32], prelude: [U32:Bool]) -> Settled {
+    seen: read_imports(t, unit, core, runtime)
     ^blocks: [U32]{}
-    loop name in shared_names { if t.module_of.get((Int{unit.package} << 32) | Int{name}) == .Val(number) { blocks.push(number) } }
-    ^out: Settled{types: types_new(64), result: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, unresolved: [Missing]{}, core_uses: 0, uses: 0}
+    loop name in shared_names { if t.module_of.get(module_key(unit.package, name)) == .Val(number) { blocks.push(number) } }
+    ^out: Settled{types: types_new(64), result: [U32]{}, member_name: [U32]{}, member_type: [U32]{}, problems: [Problem]{}, core_uses: 0, uses: 0}
+    loop name in seen.private { out.problems.push(Problem{kind: PROBLEM_PRIVATE, name: name, of: U32{0}, decl: unit.decl_base}) }
+    loop name in seen.missing { out.problems.push(Problem{kind: PROBLEM_IMPORT, name: name, of: U32{0}, decl: unit.decl_base}) }
     // The type of each written row; written rows of one declaration stand
     // together, after those of the declaration before it.
     ^settled: [U32]{U32{0}}
@@ -430,7 +496,7 @@ settle: fn(t: Table, unit: Unit, core: U32, shared_names: [U32], prelude: [U32:B
                 // The module of `module.Name` is read with the row after it.
                 shape == WRITTEN_NAME && row + 1 < unit.heads.written.len() && unit.heads.written[row + 1] == WRITTEN_MEMBER -> U32{0}
                 shape == WRITTEN_NAME -> name_type(t, ^out, unit, seen, blocks, inside, d, owner, unit.names[Int{a}], prelude)
-                shape == WRITTEN_MEMBER -> member_type(t, ^out, unit, seen, d, row, unit.names[Int{b}])
+                shape == WRITTEN_MEMBER -> member_type(t, ^out, unit, seen, inside, d, row, unit.names[Int{b}])
                 shape == WRITTEN_RANGE || shape == WRITTEN_FIXED || shape == WRITTEN_FIELD -> type_row(^out.types, shape, settled[Int{a}], unit.names[Int{b}])
                 shape == WRITTEN_UNKNOWN -> U32{0}
                 else -> type_row(^out.types, shape, settled[Int{a}], settled[Int{b}])
@@ -438,6 +504,7 @@ settle: fn(t: Table, unit: Unit, core: U32, shared_names: [U32], prelude: [U32:B
             settled.push(made)
             row += 1
         }
+        names_twice(^out, unit, d, first, last)
         out.result.push(settled[Int{unit.heads.result[d]}])
         loop m in first..<last {
             out.member_name.push(unit.names[Int{unit.heads.member_name[m]}])
@@ -445,6 +512,28 @@ settle: fn(t: Table, unit: Unit, core: U32, shared_names: [U32], prelude: [U32:B
         }
     }
     out
+}
+
+// A parameter, field or case written twice in one declaration. Long lists go
+// through a small table, short ones are read against each other.
+names_twice: fn(out: ^Settled, unit: Unit, d: Int, first: Int, last: Int) {
+    if last - first < 2 { return }
+    cases: unit.heads.decl_kind[d] == DECL_ENUM
+    if last - first > 24 {
+        ^known: [U32:Bool]{}
+        loop m in first..<last {
+            name: unit.heads.member_name[m]
+            if name == U32{0} || (cases && unit.heads.member_flags[m] & MEMBER_CASE == U8{0}) { skip }
+            if known.get(name) != None { out.problems.push(Problem{kind: PROBLEM_TWICE, name: unit.names[Int{name}], of: U32{0}, decl: unit.decl_base + U32{d}}) }
+            known[name] = true
+        }
+        return
+    }
+    loop m in first + 1..<last {
+        name: unit.heads.member_name[m]
+        if name == U32{0} || (cases && unit.heads.member_flags[m] & MEMBER_CASE == U8{0}) { skip }
+        loop before in first..<m { if unit.heads.member_name[before] == name && (!cases || unit.heads.member_flags[before] & MEMBER_CASE != U8{0}) { out.problems.push(Problem{kind: PROBLEM_TWICE, name: unit.names[Int{name}], of: U32{0}, decl: unit.decl_base + U32{d}}) } }
+    }
 }
 
 // Whether a type's `a` and `b` are types themselves.
@@ -473,7 +562,7 @@ put_file: fn(t: ^Table, unit: Unit, own: Settled) {
     t.member_name.extend(own.member_name.copy())
     t.member_flags.extend(unit.heads.member_flags.copy())
     loop ty in own.member_type { t.member_type.push(number[Int{ty}]) }
-    t.unresolved.extend(own.unresolved.copy())
+    t.problems.extend(own.problems.copy())
     t.core_uses += own.core_uses
     t.uses += own.uses
 }
@@ -509,31 +598,27 @@ name_type: fn(t: Table, out: ^Settled, unit: Unit, seen: Imports, blocks: [U32],
     if found != FOUND_NOTHING { return type_row(^out.types, TYPE_NOMINAL, found, U32{0}) }
     if generic_of(unit, d, name) { return type_row(^out.types, TYPE_PARAMETER, name, unit.decl_base + U32{d}) }
     if owner > 0 { if generic_of(unit, owner - 1, name) { return type_row(^out.types, TYPE_PARAMETER, name, unit.decl_base + U32{owner - 1}) } }
-    if prelude.get(name) == None { out.unresolved.push(Missing{name: name, of: U32{0}, decl: unit.decl_base + U32{d}}) }
+    if prelude.get(name) == None { out.problems.push(Problem{kind: PROBLEM_MISSING, name: name, of: U32{0}, decl: unit.decl_base + U32{d}}) }
     type_row(^out.types, TYPE_CORE, name, U32{0})
 }
 
 // `module.Name`: the row before holds the module's name.
-member_type: fn(t: Table, out: ^Settled, unit: Unit, seen: Imports, d: Int, row: Int, member: U32) -> U32 {
+member_type: fn(t: Table, out: ^Settled, unit: Unit, seen: Imports, inside: U32, d: Int, row: Int, member: U32) -> U32 {
     out.uses += 1
     if unit.heads.written[row - 1] != WRITTEN_NAME { return U32{0} }
     base: unit.names[Int{unit.heads.a[row - 1]}]
-    ^room: t.module_of.get((Int{unit.package} << 32) | Int{base}) ?? U32{0}
-    loop i in 0..<seen.name.len() {
-        if seen.name[i] == base {
-            if seen.value[i] == FOUND_CORE {
-                out.core_uses += 1
-                return type_row(^out.types, TYPE_CORE, member, base)
-            }
-            if seen.room[i] != U32{0} { room = seen.room[i] }
-        }
+    room: module_named(t, unit, seen, inside, base)
+    if room == FOUND_CORE {
+        out.core_uses += 1
+        return type_row(^out.types, TYPE_CORE, member, base)
     }
     found: member_find(t, room, member)
     if found == FOUND_NOTHING {
-        out.unresolved.push(Missing{name: member, of: base, decl: unit.decl_base + U32{d}})
+        out.problems.push(Problem{kind: PROBLEM_MISSING, name: member, of: base, decl: unit.decl_base + U32{d}})
         return U32{0}
     }
-    type_row(^out.types, TYPE_NOMINAL, found, U32{0})
+    if found & PLACE_PRIVATE != U32{0} { out.problems.push(Problem{kind: PROBLEM_PRIVATE, name: member, of: base, decl: unit.decl_base + U32{d}}) }
+    type_row(^out.types, TYPE_NOMINAL, found & PLACE_DECL, U32{0})
 }
 
 // What a type holds, over fields and cases: owned memory, a Float, a function
@@ -583,10 +668,10 @@ Reads: struct {
 
 reads_new: fn() -> Reads { Reads{first: [U32]{}, to: [U32]{}, runs: [U8]{}, lines: [U32]{}, unclear: 0} }
 
-reads_of: fn(out: ^Reads, t: Table, unit: Unit, core: U32, shared_names: [U32], method: [U32:U32]) {
-    seen: read_imports(t, unit, core)
+reads_of: fn(out: ^Reads, t: Table, unit: Unit, core: U32, runtime: U32, shared_names: [U32], method: [U32:U32]) {
+    seen: read_imports(t, unit, core, runtime)
     ^blocks: [U32]{}
-    loop name in shared_names { if t.module_of.get((Int{unit.package} << 32) | Int{name}) == .Val(number) { blocks.push(number) } }
+    loop name in shared_names { if t.module_of.get(module_key(unit.package, name)) == .Val(number) { blocks.push(number) } }
     loop d in 0..<unit.heads.decl_kind.len() {
         out.first.push(U32{out.to.len()})
         kind: unit.heads.decl_kind[d]
@@ -607,9 +692,9 @@ reads_of: fn(out: ^Reads, t: Table, unit: Unit, core: U32, shared_names: [U32], 
                 ^found: FOUND_NOTHING
                 if before == tokens.TOKEN_DOT {
                     base: if unit.heads.kind[i - 2] == U8{tokens.TOKEN_IDENT} { unit.names[Int{unit.heads.value[i - 2]}] } else { U32{0} }
-                    ^room: t.module_of.get((Int{unit.package} << 32) | Int{base}) ?? U32{0}
-                    loop k in 0..<seen.name.len() { if seen.name[k] == base && seen.room[k] != U32{0} { room = seen.room[k] } }
-                    if room != U32{0} { found = member_find(t, room, name) }
+                    ^room: module_named(t, unit, seen, inside, base)
+                    if room == FOUND_CORE { room = U32{0} }
+                    if room != U32{0} { found = member_find(t, room, name) & PLACE_DECL }
                     if found == FOUND_NOTHING && unit.heads.kind[i + 1] == U8{tokens.TOKEN_LPAREN} {
                         if method.get(name) == .Val(one) { if one == U32{0} { out.unclear += 1 } else { found = one } }
                     }

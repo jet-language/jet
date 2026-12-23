@@ -16,23 +16,45 @@ use {
     scan: jet_lexer.shared
 }
 
+// What the loader says of a file: its package and names (words of the setup
+// unit), and the files its imports name by path.
+// `jet`, the head of the runtime's modules, among the known words.
+RUNTIME_WORD: 45
+
+Place: struct { first: Int, aliases: Int, entry: Bool, by_path: [U32] }
+
 run: fn() Err! {
     args: process.args()
     mode: args.get(1) ?? ""
     // The names the driver itself needs stand in a unit of their own.
-    known: "core common shared shared3 shared4 shared5 View String Float Int Bool Char Unit Never Err Self U8 U16 U32 U64 I8 I16 I32 I64 F32 F64 Map Set Iter Shared Range Dyn Result Option Never AllocError Task Channel Any Region Block Tensor TaskFailure Equatable run"
+    ambient: files.read("{args[0]}.ambient") !! ""
+    known: "core common shared shared3 shared4 shared5 View String Float Int Bool Char Unit Never Err Self U8 U16 U32 U64 I8 I16 I32 I64 F32 F64 Map Set Iter Shared Range Dyn Result Option Never AllocError Task Channel Any Region Block Tensor TaskFailure Equatable run jet Display Debug Close Encode Decode Default From Into Hash Comparable Add Sub Mul Div Neg Index IndexMut Iterable Iterator Reader Writer Effect Net Time Rand {ambient}"
     listing: files.read(args[0])!
     ^setup: [U8]{...known.bytes()}
     // Package and module names of the list are names too.
     ^places: [String]{}
+    ^given: [Place]{}
+    words: known.split(" ").to_list().len()
+    ^word_count: words
     loop line in listing.lines() {
         parts: line.split(" ").to_list()
-        if parts.len() < 3 { skip }
+        if parts.len() < 4 { skip }
         places.push(parts[0].copy())
-        setup.push(U8{32})
-        loop byte in "{parts[1]} {parts[2]}".bytes() { setup.push(byte) }
+        ^row: Place{first: word_count, aliases: 0, entry: false, by_path: [U32]{}}
+        ^text: " {parts[1]}"
+        if parts[2] != "-" {
+            loop alias in parts[2].split("+") {
+                if alias.ends_with("!") { row.entry = true } else {
+                    text = "{text} {alias}"
+                    row.aliases += 1
+                }
+            }
+        }
+        if parts[3] != "-" { loop target in parts[3].split(",") { row.by_path.push(U32{Int.parse(target) !! 0}) } }
+        word_count += row.aliases + 1
+        given.push(row)
+        loop byte in text.bytes() { setup.push(byte) }
     }
-    words: known.split(" ").to_list().len()
     ^sources: [[U8]]{}
     ^bytes: 0
     loop path in places {
@@ -45,7 +67,7 @@ run: fn() Err! {
         loop workers in [Int]{1, 2, 4, 8, 12} {
             if args.len() > 2 && "{workers}" != args[2] { skip }
             loop _ in 0..<3 {
-                f: built(sources, setup, words, workers, ^spent)
+                f: built(sources, setup, given, words, workers, ^spent)
                 ^line: "threads {workers}"
                 ^total: 0
                 loop i in 0..<spent.len() {
@@ -57,12 +79,14 @@ run: fn() Err! {
         }
         return
     }
-    f: built(sources, setup, words, 2, ^spent)
+    f: built(sources, setup, given, words, 2, ^spent)
     if mode == "compare" {
         compare(f.units, places)
         return
     }
-    ^kinds: [Int]{0, 0, 0, 0, 0, 0, 0, 0, 0}
+    ^kinds: [Int]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    ^marks: 0
+    ^effects: 0
     loop kind in f.table.decl_kind { kinds[Int{kind}] += 1 }
     ^tokens: 0
     ^names: 0
@@ -71,6 +95,8 @@ run: fn() Err! {
         tokens += f.units[at].heads.kind.len()
         names += f.units[at].heads.name_hash.len()
         unknown += f.units[at].heads.unknown
+        marks += f.units[at].heads.mark_token.len()
+        effects += f.units[at].heads.effect_name.len()
     }
     ^twice: 0
     loop part in 0..<front.PARTS { twice += f.table.members[part].twice.len() }
@@ -78,14 +104,17 @@ run: fn() Err! {
     loop part in 0..<front.PARTS { all_names += f.table.names[part].hash.len() }
     print("files {places.len()} bytes {bytes} code tokens {tokens} names in files {names} names {all_names} modules {f.table.modules}")
     print("fn {kinds[1]} struct {kinds[2]} enum {kinds[3]} trait {kinds[4]} module {kinds[5]} value {kinds[6]} impl {kinds[7]} members {f.table.member_name.len()} types {f.table.types.kind.len()} twice {twice}")
-    print("type names {f.table.uses} core {f.table.core_uses} unresolved {f.table.unresolved.len()} unread types {unknown}")
+    print("type names {f.table.uses} core {f.table.core_uses} unread types {unknown} markers {marks} effects {effects} test {kinds[10]} distinct {kinds[9]} alias {kinds[8]} prep {kinds[11]} reexport {kinds[12]}")
+    ^problem: [Int]{0, 0, 0, 0, 0}
+    loop row in f.table.problems { problem[Int{row.kind}] += 1 }
+    print("missing {problem[1]} private {problem[2]} twice in one head {problem[3]} import {problem[4]}")
     loop i in 0..<spent.len() { print("ns {spent[i]} {labels[i]}") }
     if mode == "reach" { reach(f.table, f.units, f.core, f.shared_names) }
     if mode == "missing" {
         ^unit: 1
-        loop row in f.table.unresolved {
+        loop row in f.table.problems {
             loop unit + 1 < f.units.len() && f.units[unit + 1].decl_base <= row.decl { unit += 1 }
-            print("missing {front.name_text(f.table, f.units, row.of)}.{front.name_text(f.table, f.units, row.name)} {places[unit - 1]}")
+            print("missing {row.kind} {front.name_text(f.table, f.units, row.of)}.{front.name_text(f.table, f.units, row.name)} {places[unit - 1]}")
         }
     }
 }
@@ -106,7 +135,7 @@ reach: fn(t: front.Table, units: [front.Unit], core: U32, blocks: [U32]) {
     }
     ^reads: front.reads_new()
     started: tasks.cpu_ns()
-    loop at in 1..<units.len() { front.reads_of(^reads, t, units[at], core, blocks, method) }
+    loop at in 1..<units.len() { front.reads_of(^reads, t, units[at], core, core, blocks, method) }
     print("ns {tasks.cpu_ns() - started} every name of every body looked up, {reads.to.len()} found, {reads.unclear} method calls unclear")
     count: reads.runs.len()
     reads.first.push(U32{reads.to.len()})
@@ -184,7 +213,7 @@ reach: fn(t: front.Table, units: [front.Unit], core: U32, blocks: [U32]) {
 }
 
 // The whole program on `workers` threads; wall ns of each stage in `spent`.
-built: fn(sources: [[U8]], homes: [U8], words: Int, workers: Int, spent: ^[Int]) -> front.Front {
+built: fn(sources: [[U8]], homes: [U8], given: [Place], words: Int, workers: Int, spent: ^[Int]) -> front.Front {
     ^f: front.front_new()
     f.units.push(front.unit_new(homes.copy()))
     ^order: [Int]{0}
@@ -203,12 +232,19 @@ built: fn(sources: [[U8]], homes: [U8], words: Int, workers: Int, spent: ^[Int])
     // Rows of the setup unit: `known` words first, then package and module.
     ^base: 0
     loop at in 1..<f.units.len() {
-        f.units[at].package = word(f.units[0], words + (at - 1) * 2)
-        f.units[at].home = front.module_number(^f.table, f.units[at].package, word(f.units[0], words + (at - 1) * 2 + 1))
+        first: given[at - 1].first
+        package: word(f.units[0], first)
+        f.units[at].package = package
+        f.units[at].home = U32{at}
+        f.units[at].entry = given[at - 1].entry
+        f.units[at].by_path = given[at - 1].by_path.copy()
+        loop alias in 1..<given[at - 1].aliases + 1 { f.table.module_of[front.module_key(package, word(f.units[0], first + alias))] = U32{at} }
+        if given[at - 1].entry { f.table.module_of[front.module_key(U32{0}, package)] = U32{at} }
         f.units[at].decl_base = U32{base}
         base += f.units[at].heads.decl_kind.len()
     }
     f.core = word(f.units[0], 0)
+    f.runtime = word(f.units[0], RUNTIME_WORD)
     loop i in 1..<6 { f.shared_names.push(word(f.units[0], i)) }
     loop i in 6..<words { f.prelude[word(f.units[0], i)] = true }
     front.member_all(^f, order, workers)
@@ -277,7 +313,7 @@ compare: fn(units: [front.Unit], places: [String]) {
 
 // An `impl`, or a member of one or of a trait: today's parser keeps them elsewhere.
 apart: fn(of: front.Unit, d: Int) -> Bool {
-    if of.heads.decl_kind[d] == front.DECL_IMPL { return true }
+    if of.heads.decl_kind[d] >= front.DECL_IMPL { return true }
     ^o: Int{of.heads.decl_owner[d]}
     loop o > 0 {
         if of.heads.decl_kind[o - 1] == front.DECL_IMPL || of.heads.decl_kind[o - 1] == front.DECL_TRAIT { return true }
