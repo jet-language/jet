@@ -530,7 +530,8 @@ arm_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
 // there is none: a branch that then leaves gives a row of type TYPE_NEVER. The
 // names from `mark` on are its own.
 branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, list: [foundation.StmtNode], first: Int, count: Int, node: U32, mark: Int, want: U32, tail: Bool, whole: Bool) -> Int {
-    if count > 0 && !whole { return refuse(^body, 42) }
+    first_node: body.first_node
+    step: body.own_op.len()
     if whole { step_end(^body) }
     outer: apart(^body)
     kept_expr: body.table_expr
@@ -543,7 +544,6 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
     row: if node == U32{0} { 0 } else { Int{node - tables.expr_base} }
     if left == 0 && node != U32{0} && tables.expr_tag[row] == .Ident && body.loop_depth > 0 && body.name_local[Int{tables.expr_a[row]}] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "skip" {
         // The parser reads `-> skip` as a name; without one it goes round.
-        if !whole { return refuse(^body, 42) }
         drops(^body, body.loop_mark)
         stmt_add(^body, STMT_JUMP, 1, 0)
         value = if tail { 1 } else { node_add(^body, NODE_VALUE, TYPE_NEVER, U32{0}, U32{0}, node) }
@@ -560,6 +560,12 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
         }
     }
     ways_exit(^body)
+    if !whole {
+        // What stands before the `if` in its step was read already: the
+        // branch may not change it or give it away.
+        if count > 0 && disturbs(body, step, mark) { return refuse(^body, 42) }
+        body.first_node = first_node
+    }
     body.depth -= 1
     refine_back(^body, refined)
     body.table_expr = kept_expr
@@ -567,6 +573,20 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
     body.block = outer
     locals_end(^body, mark)
     value
+}
+
+// Whether anything since entry `step` of the tape changes or takes a name from
+// before local `mark`.
+disturbs: fn(body: Body, step: Int, mark: Int) -> Bool {
+    loop at in step..<body.own_op.len() {
+        op: body.own_op[at] & U32{255}
+        if op != OWN_WRITE && op != OWN_CHANGE && op != OWN_PUSH && op != OWN_TAKE && op != OWN_BIND { skip }
+        node: Int{if op == OWN_CHANGE { body.own_b[at] } else { body.own_a[at] }}
+        kind: body.node_kind[node]
+        if (op == OWN_TAKE || op == OWN_BIND) && ((kind != NODE_LOCAL && kind != NODE_FIELD && kind != NODE_INDEX) || type_plain(body.node_type[node])) { skip }
+        if place_local(body, node) < mark { return true }
+    }
+    false
 }
 
 // What the arms after `first` are asked for.
