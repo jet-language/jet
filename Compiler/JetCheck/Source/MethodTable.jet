@@ -58,6 +58,9 @@ MethodTable: struct {
     // 1 when more than the shapes decides the call: a marker, a bound, or an
     // operation that compares, adds or shows the items.
     row_judge: [U8],
+    // The result is a part of the receiver's text (JetSema StringViews.jet,
+    // string_view_slice_method): 1, or 2 for `slice`, whose name is an owner.
+    row_lends: [U8],
     // Effect numbers are zero-based. An open row may still have known effects.
     effect_start: [U32],
     effect_index: [U32],
@@ -78,7 +81,7 @@ MethodTable: struct {
 
 // The rows every program has.
 method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
-    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, row_judge: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1}
+    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1}
     loop row in collections.COLLECTION_OPERATIONS { collection_row(^table, ^names, row) }
     loop row in builtin_methods.BUILTIN_METHOD_ROWS { value_row(^table, ^names, row) }
     table
@@ -172,6 +175,7 @@ row_end: fn(table: ^MethodTable, owner: U32, name: U32, least: Int, access: U8, 
         if table.arg_shape[index] == TYPE_NONE { defer_call = true }
     }
     table.row_judge.push(if defer_call { U8{1} } else { U8{0} })
+    table.row_lends.push(U8{0})
     table.row_next.push(U32{0})
     number: U32{table.row_owner.len()}
     key: (Int{owner} << 32) | Int{name}
@@ -439,6 +443,9 @@ value_row_for: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: builtin
     // The two routes can even return different types (Dyn versus [U8]).
     routed: row.name == "encode" || row.name == "encode_stored"
     row_end(^table, owner, names_mod.name_intern(^names, row.name).id, row.parameters.len(), access_code(row.access), result, judge || row.name.starts_with("__") || routed, None, judge || routed)
+    if owner == TYPE_STRING && (row.name == "slice" || row.name == "byte_slice" || row.name == "trim" || row.name == "trim_start" || row.name == "trim_end" || row.name == "after" || row.name == "before") {
+        table.row_lends[table.row_lends.len() - 1] = if row.name == "slice" { U8{2} } else { U8{1} }
+    }
 }
 
 // What a written type's names mean where it is written.

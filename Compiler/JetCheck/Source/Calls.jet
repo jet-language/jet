@@ -22,7 +22,8 @@ checked_argument: fn(body: ^Body, argument: foundation.CallArg, into: U32) -> U3
         .Write -> PARAM_WRITE
         .Move -> PARAM_TAKE
     }
-    if access != (into & (PARAM_WRITE | PARAM_TAKE)) {
+    // `take(name)` gives it away as `take(^^name)` does (Checks.jet, E0209).
+    if access != (into & (PARAM_WRITE | PARAM_TAKE)) && (access != U32{0} || into & PARAM_WRITE != U32{0}) {
         ^_: refuse(^body, 132)
         return U32{0}
     }
@@ -104,9 +105,11 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
             }
         }
         writes: into & PARAM_WRITE != U32{0}
-        // Taking a plain name also ends its lifetime. The full checker
-        // handles it until ownership tracks moves of plain values.
-        if into & PARAM_TAKE != U32{0} && plain_value(body, ty) { return refuse(^body, 136) }
+        if into & PARAM_TAKE != U32{0} && (arguments[offset + index].mark != None || arguments[offset + index].convention == foundation.AccessConvention.Move) {
+            // `^^` marks a whole name (E0225), and ends even a plain one. The
+            // full checker handles that until moves of plain values are told.
+            if tables.expr_tag[Int{argument - tables.expr_base}] != .Ident || plain_value(body, ty) { return refuse(^body, 136) }
+        }
         value: expr(^body, ^program, file, names, tables, argument, ty)
         if value < 0 { return -1 }
         if !fits(program, ^body, tables, value, ty) { return refuse(^body, 133) }

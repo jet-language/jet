@@ -3,25 +3,49 @@
 shared: module {
 // Gives every row up to `end` its root and checks what a row alone decides.
 own_rows: fn(body: ^Body, program: Program, end: Int) -> Bool {
-    // Calls and bodies with a newly linked signature still need a view,
-    // marker and ownership rule, even for an empty body.
-    if body.extended_signature { return refuse(^body, 196) > 0 }
-    // A matching result type alone cannot certify equality effects or lints.
-    if body.extended_literal { return refuse(^body, 198) > 0 }
-    if body.extended_comparison { return refuse(^body, 197) > 0 }
     loop node in body.own_rows..<end {
         kind: body.node_kind[node]
-        if program.marked_type[Int{body.node_type[node]}] { return refuse(^body, 198) > 0 }
-        if kind == NODE_METHOD || kind == NODE_MOVE { return refuse(^body, 396) > 0 }
-        if kind == NODE_LIST || kind == NODE_MAP { return refuse(^body, 397) > 0 }
-        root: view_row(^body, program, node, kind)
+        root: if kind == NODE_METHOD { method_view(body, program, node) } else { view_row(^body, program, node, kind) }
         if root < 0 { return false }
+        part_reads(^body, node, kind)
         body.node_root.push(U32{root})
         body.node_taken.push(U8{0})
     }
     if end > body.own_rows { body.own_rows = end }
     true
 }
+
+// `name.trim()` and its kin hand back a part of that name's text. Every other
+// method's result is its own: the table has no row for one that lends more.
+method_view: fn(body: Body, program: Program, node: Int) -> Int {
+    if program.methods.row_lends[Int{body.node_a[node]}] == U8{0} { return 0 }
+    receiver: Int{body.list[Int{body.node_b[node]}]}
+    if body.node_kind[receiver] == NODE_LOCAL { Int{body.node_root[receiver]} } else { 0 }
+}
+
+// Counts the reads of names for a part of a text. JetSema's string_view_check_read
+// (E0120) lets a comparison, a text, a copy and a method's receiver hold one.
+part_reads: fn(body: ^Body, node: Int, kind: U8) {
+    if kind == NODE_LOCAL {
+        if part_name(body, node) { body.own_parts += 1 }
+    } else if kind == NODE_COPY {
+        if part_name(body, Int{body.node_a[node]}) { body.own_parts -= 1 }
+    } else if kind == NODE_METHOD {
+        if part_name(body, Int{body.list[Int{body.node_b[node]}]}) { body.own_parts -= 1 }
+    } else if kind == NODE_TEXT {
+        loop slot in Int{body.node_a[node]}..<Int{body.node_a[node] + body.node_b[node]} { if part_name(body, Int{body.list[slot]}) { body.own_parts -= 1 } }
+    } else if kind == NODE_VALUE {
+        // `len`, `is_empty`, `contains` and their kin (Methods.jet). A written
+        // Bool has 0 in b, and `!` never stands on a text.
+        ty: body.node_type[node]
+        if (ty == TYPE_INT || ty == TYPE_BOOL) && body.node_b[node] != U32{0} && part_name(body, Int{body.node_a[node]}) { body.own_parts -= 1 }
+    } else if kind == NODE_BINARY + U8{13} || kind == NODE_BINARY + U8{14} {
+        if part_name(body, Int{body.node_a[node]}) { body.own_parts -= 1 }
+        if part_name(body, Int{body.node_b[node]}) { body.own_parts -= 1 }
+    }
+}
+
+part_name: fn(body: Body, node: Int) -> Bool { body.node_kind[node] == NODE_LOCAL && body.local_flags[Int{body.node_a[node]}] & LOCAL_TEXT != U8{0} }
 
 // Whether a new owner may take `node`: a plain value, a value just made, or an
 // owned local of block `block` that nothing views. `leaving` is a `return`,
@@ -35,8 +59,15 @@ own_take: fn(body: ^Body, node: Int, block: U32, leaving: Bool) -> Bool {
         body.node_taken[node] = U8{1}
         return true
     }
-    if body.node_kind[node] != NODE_LOCAL { return false }
     local: root - 1
+    if body.node_kind[node] == NODE_METHOD {
+        // An owner gets a text of its own, but no part of a text this body
+        // made may leave it (E2305).
+        if leaving && (body.local_flags[local] & LOCAL_BORROWED == U8{0} || body.local_views[local] != U32{0}) { return false }
+        body.node_taken[node] = U8{1}
+        return true
+    }
+    if body.node_kind[node] != NODE_LOCAL { return false }
     if body.local_flags[local] & LOCAL_BORROWED != U8{0} || body.local_pins[local] != U32{0} { return false }
     if !leaving && body.local_block[local] != block { return false }
     body.local_flags[local] = body.local_flags[local] | LOCAL_MOVED
@@ -102,7 +133,11 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
         } else if op == OWN_BIND {
             if !own_rows(^body, program, a + 1) { return false }
             root: body.node_root[a]
-            if root != U32{0} && !plain_value(body, body.node_type[a]) {
+            // `^name` and a `slice` get a text of their own (StringViews.jet).
+            part: body.node_kind[a] == NODE_METHOD && root != U32{0}
+            if part && (body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} || program.methods.row_lends[Int{body.node_a[a]}] == U8{2}) {
+                body.node_taken[a] = U8{1}
+            } else if root != U32{0} && !plain_value(body, body.node_type[a]) {
                 // A changeable name can't share a place, and the owner stays unchanged while a view lives.
                 // CopySites.jet copy_site_check_borrowed_binding treats a
                 // bare non-Copy parameter as an owned destination (E0120).
@@ -110,7 +145,7 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
                 // becomes an implicit field or item view.
                 if body.node_kind[a] == NODE_LOCAL { return refuse(^body, 193) > 0 }
                 if body.local_flags[b] & LOCAL_CHANGEABLE != U8{0} { return refuse(^body, 165) > 0 }
-                body.local_flags[b] = body.local_flags[b] | LOCAL_BORROWED
+                body.local_flags[b] = body.local_flags[b] | (if part { LOCAL_BORROWED | LOCAL_TEXT } else { LOCAL_BORROWED })
                 own_view(^body, b, root)
             } else if !own_take(^body, a, U32{c}, false) { return refuse(^body, why) > 0 }
         } else if op == OWN_TAKE {
@@ -161,6 +196,7 @@ own_check: fn(body: ^Body, program: Program) -> Bool {
         }
     }
     if !own_rows(^body, program, body.node_kind.len()) { return false }
+    if body.own_parts != 0 { return refuse(^body, 119) > 0 }
     // An unread local and a changeable local never written owe a lint.
     loop flags in body.local_flags {
         if (flags & LOCAL_READ == U8{0} && flags & (LOCAL_BORROWED | LOCAL_WRITTEN) != LOCAL_BORROWED | LOCAL_WRITTEN) || (flags & LOCAL_CHANGEABLE != U8{0} && flags & LOCAL_WRITTEN == U8{0}) { return refuse(^body, 160) > 0 }
