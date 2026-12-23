@@ -9,12 +9,6 @@
 // The filter compares only the call's number, so the kernel answers each
 // allowed call from its cache and never runs the program for it.
 
-// Where the refused calls' names start in the entry's text, and their
-// length: only the handler reads them.
-^program_filter_names: I64{0}
-
-^program_filter_names_length: I64{0}
-
 // One list: the calls 0..<448, four to a letter from `a`, lowest first.
 PROGRAM_FILTER_CALLS: I64{448}
 
@@ -30,11 +24,9 @@ PROGRAM_FILTER_TRAP: I64{196608}
 // refuses. A host that has no seccomp, or refuses it, runs the program
 // without a filter.
 #Export(c) jet_rt_program_filter: fn(text: I64, length: I64) {
-    #Raw("the entry runs once, on the only thread that writes these words, before the filter can refuse a call") {
-        program_filter_names = wrapping(text + I64{2} * PROGRAM_FILTER_LETTERS)
-        program_filter_names_length = length - I64{2} * PROGRAM_FILTER_LETTERS
-    }
-    watched: observe_watched || production_receipt_env(rt_static_text("receipt.dir")) != I64{0}
+    sync_store(wrapping(alloc_root + STARTUP_FILTER_NAMES), wrapping(text + I64{2} * PROGRAM_FILTER_LETTERS))
+    sync_store(wrapping(alloc_root + STARTUP_FILTER_NAMES_LENGTH), length - I64{2} * PROGRAM_FILTER_LETTERS)
+    watched: sync_load(wrapping(alloc_root + STARTUP_OBSERVED)) != I64{0} || production_receipt_env(rt_static_text("receipt.dir")) != I64{0}
     list: if watched { wrapping(text + PROGRAM_FILTER_LETTERS) } else { text }
     // The sock_fprog in the first 16 bytes, then its instructions, at most
     // two for each call and a few more, then the edges they search.
@@ -140,19 +132,21 @@ program_filter_put: fn(into: I64, at: I64, code: I64, skips: I64, operand: I64) 
 // Writes call `number` with its name, `41 socket`; the number alone when the
 // compiler's table doesn't know it.
 program_filter_name: fn(number: I64) {
+    names: sync_load(wrapping(alloc_root + STARTUP_FILTER_NAMES))
+    length: sync_load(wrapping(alloc_root + STARTUP_FILTER_NAMES_LENGTH))
     ^at: I64{0}
-    loop at < program_filter_names_length {
+    loop at < length {
         ^value: I64{0}
         start: at
-        loop at < program_filter_names_length {
-            byte: host_u8_get(program_filter_names, at)
+        loop at < length {
+            byte: host_u8_get(names, at)
             if (byte < I64{48} || byte > I64{57}) { break }
             value = value * I64{10} + (byte - I64{48})
             at += I64{1}
         }
-        loop at < program_filter_names_length && host_u8_get(program_filter_names, at) != I64{10} { at += I64{1} }
+        loop at < length && host_u8_get(names, at) != I64{10} { at += I64{1} }
         if (value == number) {
-            trap_write(wrapping(program_filter_names + start), at - start)
+            trap_write(wrapping(names + start), at - start)
             return
         }
         at += I64{1}
