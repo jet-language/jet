@@ -93,6 +93,14 @@ Program: struct {
     // 1 when a literal may leave the field out: its default is settled.
     field_default: [U8],
     denied_equality: [U32:Bool],
+    // Types written as their fields, `{name: String, end: Int}`: one number
+    // for the same names and types in the same order. The first three columns
+    // tell them apart; the last says their rows are among the records' own.
+    record_start: [U32],
+    record_name: [U32],
+    record_part: [U32],
+    record_type: [U32],
+    records_live: Bool,
     type_row: [U32],
     // A type's list and option, 0 until made.
     list_of: [U32],
@@ -250,6 +258,48 @@ name_declared: fn(program: Program, file: File, names: names_mod.NameTable, text
     file_decl(program, file, name.id) != U32{0} || file_alias(file, name.id) != U32{0}
 }
 
+// The type written `{a: A, b: B}`, a record without a name. Read, made and
+// copied like a declared one whose fields are all public.
+type_record: fn(program: ^Program, names: [U32], parts: [U32]) -> U32 {
+    if names.len() == 0 { return TYPE_NONE }
+    loop at in 0..<names.len() {
+        if names[at] == U32{0} || parts[at] == TYPE_NONE || parts[at] == TYPE_UNIT || parts[at] == TYPE_ABSENT || parts[at] == TYPE_NEVER || program.type_kind[Int{parts[at]}] == KIND_RESULT { return TYPE_NONE }
+        loop before in 0..<at { if names[before] == names[at] { return TYPE_NONE } }
+    }
+    // ponytail: a walk over all of them; src0/ has a few hundred. A map by the first field when that shows.
+    loop known in 0..<program.record_type.len() {
+        first: Int{program.record_start[known]}
+        if Int{program.record_start[known + 1]} - first != names.len() { skip }
+        ^same: true
+        loop at in 0..<names.len() { if program.record_name[first + at] != names[at] || program.record_part[first + at] != parts[at] { same = false } }
+        if same { return program.record_type[known] }
+    }
+    made: type_made(^program, KIND_STRUCT, U32{0})
+    program.record_type.push(made)
+    loop at in 0..<names.len() {
+        program.record_name.push(names[at])
+        program.record_part.push(parts[at])
+        if program.marked_type[Int{parts[at]}] { program.marked_type[Int{made}] = true }
+    }
+    program.record_start.push(U32{program.record_name.len()})
+    if program.records_live { record_rows(^program, program.record_type.len() - 1) }
+    made
+}
+
+// Puts record `known` among the declared ones, after the last of them.
+record_rows: fn(program: ^Program, known: Int) {
+    program.type_row[Int{program.record_type[known]}] = U32{program.struct_start.len() - 1}
+    loop at in Int{program.record_start[known]}..<Int{program.record_start[known + 1]} {
+        program.field_name.push(program.record_name[at])
+        program.field_type.push(program.record_part[at])
+        program.late_field.push(false)
+        program.field_default.push(U8{0})
+        program.copy_field.push(program.record_part[at])
+    }
+    program.struct_start.push(U32{program.field_name.len()})
+    program.copy_start.push(U32{program.copy_field.len()})
+}
+
 type_core: fn(program: ^Program, head: U32, args: [U32]) -> U32 {
     if head == U32{0} { return TYPE_NONE }
     loop part in args {
@@ -388,7 +438,16 @@ type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: 
             head: program.heads.shared
             type_core(^program, head, [U32]{part})
         }
-        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> TYPE_NONE
+        .Tuple(fields) -> {
+            ^parts: [U32]{}
+            ^labels: [U32]{}
+            loop field in fields {
+                labels.push(if names_mod.name_find(names, field.name) == .Val(name) { name.id } else { U32{0} })
+                parts.push(type_written(^program, file, names, field.ty))
+            }
+            type_record(^program, labels, parts)
+        }
+        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> TYPE_NONE
     }
 }
 

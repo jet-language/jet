@@ -5,5 +5,38 @@ use {
 }
 
 shared: module {
-generic_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int { refuse(^body, 598) }
+generic_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    if tables.expr_tag[Int{node - tables.expr_base}] == .StructLit { return record_literal(^body, ^program, file, names, tables, node, want) }
+    refuse(^body, 598)
+}
+
+// `{name: value, …}` without a type's name: of the struct or record type its
+// place wants, else of the record type its values make.
+record_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    at: Int{tables.expr_a[Int{node - tables.expr_base}]}
+    first: Int{tables.extra[at + 5]}
+    count: Int{tables.extra[at + 6]}
+    if count == 0 || tables.extra[at] != U32{0} || tables.extra[at + 2] != U32{0} || tables.extra[at + 3] != U32{0} || tables.extra[at + 4] != U32{0} { return refuse(^body, 596) }
+    into: if want != TYPE_NONE && program.type_kind[Int{want}] == KIND_OPTION { program.type_row[Int{want}] } else { want }
+    start: body.list.len()
+    if into != TYPE_NONE {
+        made: struct_fields(^body, ^program, file, names, tables, node, into, tables.list_expr_field[first..<(first + count)])
+        if made < 0 { return -1 }
+        return node_add(^body, NODE_VALUE, into, U32{start}, U32{made}, node)
+    }
+    ^_: reserve_children(^body, count)
+    ^labels: [U32]{}
+    ^parts: [U32]{}
+    loop index in 0..<count {
+        value: expr(^body, ^program, file, names, tables, tables.list_expr_field[first + index].value.id, TYPE_NONE)
+        if value < 0 { return -1 }
+        takes(^body, value, 119)
+        body.list[start + index] = U32{value}
+        labels.push(tables.list_expr_field[first + index].name.id)
+        parts.push(body.node_type[value])
+    }
+    made: type_record(^program, labels, parts)
+    if made == TYPE_NONE { return refuse(^body, 593) }
+    node_add(^body, NODE_VALUE, made, U32{start}, U32{count}, node)
+}
 }
