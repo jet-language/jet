@@ -426,6 +426,65 @@ default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, t
     false
 }
 
+// 1 when a default needs nothing but itself, 2 when making it calls
+// something, 0 when that is unknown: also `T{a: 1}` with every other field
+// of `T` settled, and lists of such.
+default_made: fn(program: ^Program, columns: Columns, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, ty: U32, node: U32, budget: Int) -> U8 {
+    if budget == 0 || ty == TYPE_NONE { return U8{0} }
+    if default_settled(^program, file, names, tables, ty, node) { return U8{1} }
+    if simple_constant(program, file, names, tables, node, true, 4) == ty { return U8{2} }
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .TypedLit || tables.expr_a[row] == U32{0} { return U8{0} }
+    if type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) != ty { return U8{0} }
+    kind: program.type_kind[Int{ty}]
+    ^most: U8{1}
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
+        .Empty -> { if kind != KIND_STRUCT || !default_rest(program, [U32]{}, ty, ^most) { return U8{0} } }
+        .Value(inner) -> {
+            if type_number(ty) { return if default_settled(^program, file, names, tables, ty, inner.id) { U8{1} } else { U8{0} } }
+            if kind != KIND_LIST { return U8{0} }
+            return default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], inner.id, budget - 1)
+        }
+        .Elements(items) -> {
+            if kind != KIND_LIST { return U8{0} }
+            loop item in items {
+                made: default_made(^program, columns, file, names, tables, program.type_row[Int{ty}], item.id, budget - 1)
+                if made == U8{0} { return U8{0} }
+                if made > most { most = made }
+            }
+        }
+        .Fields(fields) -> {
+            if kind != KIND_STRUCT { return U8{0} }
+            owner: Int{program.type_row[Int{ty}]}
+            first: Int{program.struct_start[owner]}
+            ^written: [U32]{}
+            loop field in fields {
+                ^at: first
+                loop at < Int{program.struct_start[owner + 1]} && program.field_name[at] != field.name.id { at += 1 }
+                if at == Int{program.struct_start[owner + 1]} || written.contains(field.name.id) { return U8{0} }
+                written.push(field.name.id)
+                made: default_made(^program, columns, file, names, tables, columns.field_type[at], field.value.id, budget - 1)
+                if made == U8{0} { return U8{0} }
+                if made > most { most = made }
+            }
+            if !default_rest(program, written, ty, ^most) { return U8{0} }
+        }
+        .Entries(_) | .ByteText(_) -> { return U8{0} }
+    }
+    most
+}
+
+// Whether every field of `ty` but `written` has a settled default.
+default_rest: fn(program: Program, written: [U32], ty: U32, most: ^U8) -> Bool {
+    owner: Int{program.type_row[Int{ty}]}
+    loop at in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} {
+        if written.contains(program.field_name[at]) { skip }
+        if program.field_default[at] == U8{0} { return false }
+        if program.field_default[at] > most { most = program.field_default[at] }
+    }
+    true
+}
+
 default_const: fn(program: Program, decl: U32, ty: U32) -> Bool {
     row: Int{decl >> 3}
     // A text or a list would have to be copied out of the constant.
@@ -633,6 +692,10 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
     program.resolving = true
     ^slot: 0
     ^field_index: 0
+    // Defaults that need those of other types: field, file and row.
+    ^open_field: [Int]{}
+    ^open_file: [Int]{}
+    ^open_node: [U32]{}
     loop ty in columns.payload_type { program.late_payload.push(ty == TYPE_NONE) }
     loop (at, source) in sources {
         loop item in source.items {
@@ -650,6 +713,11 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
                     // A call with plain arguments: whoever writes the literal makes it.
                     if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE && simple_constant(program, files[at], names, source.parsed.program.tables, value.id, true, 4) == columns.field_type[field_index] { settled = U8{2} }
                     program.field_default.push(settled)
+                    if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE && source.parsed.program.tables.expr_tag[Int{value.id - source.parsed.program.tables.expr_base}] == .TypedLit {
+                        open_field.push(field_index)
+                        open_file.push(at)
+                        open_node.push(value.id)
+                    }
                     resolved: if prior != TYPE_NONE { prior } else { copy_component(^program, files[at], names, field.ty) }
                     program.copy_field.push(resolved)
                     field_index += 1
@@ -677,6 +745,14 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
                     }
                 }
             }
+        }
+    }
+    // Once for each literal around another whose fields are left out.
+    loop _ in 0..<3 {
+        loop (index, field) in open_field {
+            if program.field_default[field] != U8{0} { skip }
+            at: open_file[index]
+            program.field_default[field] = default_made(^program, columns, files[at], names, sources[at].parsed.program.tables, columns.field_type[field], open_node[index], 4)
         }
     }
     // Records without a name follow the last declared one; from here on a
