@@ -13,6 +13,7 @@
 use overlay: jet_foundation.overlay
 use entry_mod: jet_parser.entry
 use {
+    body_mod: jet_foundation.body
     diagnostic_mod: jet_foundation.diagnostic
     expressions: jet_foundation.expressions
     flow
@@ -149,28 +150,52 @@ OwnershipBindingDerivedViews: struct {
     facts: [shared3.OwnershipCallViewFact],
 }
 
-ownership_scan_lambda_effect_escape: fn(lambda: shared3.TLambda, span: foundation.Span, borrows: [shared3.OwnershipContextBorrow], reported: ^[String], diagnostics: ^[foundation.Diagnostic]) {
+ownership_note_effect_escape_token: fn(effect_token: String, span: foundation.Span, borrows: [shared3.OwnershipContextBorrow], reported: ^[String], diagnostics: ^[foundation.Diagnostic]) {
+    loop borrow in borrows {
+        if (borrow.effect_token == effect_token || effect_token.starts_with("{borrow.effect_token}.")) && (borrow.borrowed || borrow.has_write_receiver) {
+            if !reported.contains(borrow.effect_token) {
+                reported.push(borrow.effect_token.copy())
+                diagnostics.push(shared3.error2("E0783", span, "Scoped `#Context` handler for `{borrow.effect_name}` cannot escape into a spawned task or escaping closure", "A borrowed `#Context({borrow.effect_name}: ^local)` handler or an `#Effect` trait with `^self` methods is scoped to the current task and block; sharing it across tasks or letting it outlive the block would race or dangle", "Call `{borrow.effect_name}` inside the `#Context` block without spawning a task that uses it, or install an owned `self`-only handler"))
+            }
+            break
+        }
+    }
+}
+
+ownership_scan_flat_work_effect_escape: fn(tree: foundation.Tree, work: ^[Int], span: foundation.Span, borrows: [shared3.OwnershipContextBorrow], reported: ^[String], diagnostics: ^[foundation.Diagnostic]) {
+    loop work.len() > 0 {
+        node_id: work.pop() ?? break
+        row: node_id - tree.node_base
+        if row < 0 || row >= tree.nodes.len() { skip }
+        row_kind: body_mod.kind_at(tree, row)
+        if row_kind == .HostCall(call) {
+            if call == .EffectCall(_, effect_token, _, _, _, _, _) {
+                ownership_note_effect_escape_token(effect_token, span, borrows, ^reported, ^diagnostics)
+            }
+        }
+        body_mod.each_node_kind_child(tree, row_kind, fn(^work, child: Int) { work.push(child) })
+    }
+}
+
+ownership_scan_lambda_effect_escape: fn(tree: foundation.Tree, lambda: shared3.TLambda, span: foundation.Span, borrows: [shared3.OwnershipContextBorrow], reported: ^[String], diagnostics: ^[foundation.Diagnostic]) {
     shared3.each_lambda_child(lambda, fn(^reported, ^diagnostics, child_expr: shared3.TExpr) {
-        ownership_scan_expr_effect_escape(child_expr, span, borrows, ^reported, ^diagnostics)
+        ownership_scan_expr_effect_escape(tree, child_expr, span, borrows, ^reported, ^diagnostics)
     })
 }
 
-ownership_scan_expr_effect_escape: fn(expr: shared3.TExpr, span: foundation.Span, borrows: [shared3.OwnershipContextBorrow], reported: ^[String], diagnostics: ^[foundation.Diagnostic]) {
+ownership_scan_expr_effect_escape: fn(tree: foundation.Tree, expr: shared3.TExpr, span: foundation.Span, borrows: [shared3.OwnershipContextBorrow], reported: ^[String], diagnostics: ^[foundation.Diagnostic]) {
+    if expr.kind == .Flat(node_id) {
+        ^work: [Int]{node_id}
+        ownership_scan_flat_work_effect_escape(tree, ^work, span, borrows, ^reported, ^diagnostics)
+        return
+    }
     if expr.kind == .HostCall(call) {
         if call == .EffectCall(_, effect_token, _, _, _, _, _) {
-            loop borrow in borrows {
-                if (borrow.effect_token == effect_token || effect_token.starts_with("{borrow.effect_token}.")) && (borrow.borrowed || borrow.has_write_receiver) {
-                    if !reported.contains(borrow.effect_token) {
-                        reported.push(borrow.effect_token.copy())
-                        diagnostics.push(shared3.error2("E0783", span, "Scoped `#Context` handler for `{borrow.effect_name}` cannot escape into a spawned task or escaping closure", "A borrowed `#Context({borrow.effect_name}: ^local)` handler or an `#Effect` trait with `^self` methods is scoped to the current task and block; sharing it across tasks or letting it outlive the block would race or dangle", "Call `{borrow.effect_name}` inside the `#Context` block without spawning a task that uses it, or install an owned `self`-only handler"))
-                    }
-                    break
-                }
-            }
+            ownership_note_effect_escape_token(effect_token, span, borrows, ^reported, ^diagnostics)
         }
     }
     shared3.each_expr_child(expr, fn(^reported, ^diagnostics, child_expr: shared3.TExpr) {
-        ownership_scan_expr_effect_escape(child_expr, span, borrows, ^reported, ^diagnostics)
+        ownership_scan_expr_effect_escape(tree, child_expr, span, borrows, ^reported, ^diagnostics)
     })
 }
 
@@ -6956,21 +6981,39 @@ ownership_block_allocator_refuses: fn(state: OwnershipState, places: [OwnershipP
 // E0783 when a spawned task or escaping closure invokes a scoped (`^local`
 // borrowed or `^self` mutable) `#Context` effect handler from an enclosing
 // block.
-ownership_check_context_borrow_escape: fn(lambda: TLambda, span: foundation.Span, state: OwnershipState, diagnostics: ^[foundation.Diagnostic]) {
+ownership_check_context_borrow_escape: fn(tree: foundation.Tree, lambda: TLambda, span: foundation.Span, state: OwnershipState, diagnostics: ^[foundation.Diagnostic]) {
     if state.context_borrows.len() == 0 { return }
     // The few effect tokens already reported, one E0783 each.
     ^reported: [String]{}
-    ownership_scan_lambda_effect_escape(lambda, span, state.context_borrows, ^reported, ^diagnostics)
+    ownership_scan_lambda_effect_escape(tree, lambda, span, state.context_borrows, ^reported, ^diagnostics)
 }
 
-ownership_check_returned_context_borrow_escape: fn(expr: TExpr, span: foundation.Span, state: OwnershipState, diagnostics: ^[foundation.Diagnostic]) {
+ownership_check_returned_context_borrow_escape: fn(tree: foundation.Tree, expr: TExpr, span: foundation.Span, state: OwnershipState, diagnostics: ^[foundation.Diagnostic]) {
     if state.context_borrows.len() == 0 { return }
     if expr.kind == .Lambda(lambda) {
-        ownership_check_context_borrow_escape(lambda, span, state, ^diagnostics)
+        ownership_check_context_borrow_escape(tree, lambda, span, state, ^diagnostics)
+        return
+    }
+    if expr.kind == .Flat(node_id) {
+        ^reported: [String]{}
+        ^search: [Int]{node_id}
+        loop search.len() > 0 {
+            current: search.pop() ?? break
+            row: current - tree.node_base
+            if row < 0 || row >= tree.nodes.len() { skip }
+            row_kind: body_mod.kind_at(tree, row)
+            if row_kind == .Lambda(flat_lambda) {
+                ^lambda_work: [Int]{}
+                body_mod.each_lambda_child(tree, flat_lambda, fn(^lambda_work, child: Int) { lambda_work.push(child) })
+                ownership_scan_flat_work_effect_escape(tree, ^lambda_work, span, state.context_borrows, ^reported, ^diagnostics)
+                skip
+            }
+            body_mod.each_node_kind_child(tree, row_kind, fn(^search, child: Int) { search.push(child) })
+        }
         return
     }
     each_expr_child(expr, fn(^diagnostics, child_expr: TExpr) {
-        ownership_check_returned_context_borrow_escape(child_expr, span, state, ^diagnostics)
+        ownership_check_returned_context_borrow_escape(tree, child_expr, span, state, ^diagnostics)
     })
 }
 

@@ -340,6 +340,13 @@ call_collections_reject_callback_shape: fn(type_table: foundation.Interner, type
             diagnostics.push(shared3.error2("E0108", span, "argument 1 to `.filter_map()` should return an Option or a Result, not {foundation.type_name(foundation.types_syntax(type_table, type_delta, callback_return))}", "filter_map keeps each present or Ok payload and drops the rest", "return `Val(value)` or `None` (or a Result) from the callback, or use `.map()`"))
             return true
         }
+        // These read each key at once and have no failure of their own.
+        "group_by" | "count_by" | "min_by" | "max_by" | "min_max_by" -> {
+            fails: if foundation.types_view(type_table, type_delta, callback_return) == .Result(_, error) { error != foundation.TYPE_ID_NEVER } else { false }
+            if !fails { return false }
+            diagnostics.push(shared3.error2("E0108", span, "argument 1 to `.{method}()` can't fail, but it returns {foundation.type_name(foundation.types_syntax(type_table, type_delta, callback_return))}", "`.{method}()` has no failure of its own to pass the function's failure on", "compute the values first with `.map(...)!`, or recover inside the function with `!!`"))
+            return true
+        }
         else -> {}
     }
     return false
@@ -1019,6 +1026,11 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
         if taken_place && ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, updated_args[index].expr, check.scopes) == .Val(root) {
             taken_place = !ownership_binding_is_borrowed_param(root)
         }
+        // The ownership walk below records a taken field as moved, as it does
+        // for a take parameter (Calls/Checking.jet); a later read is E0121.
+        if taken_place && foundation.ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Field {
+            check.state.exact_field_takes.push(overlay.ast_over_expr_span(tables, check.tables_own, updated_args[index].expr))
+        }
         stored: call_marked_move_value(^type_delta, tables, program, environment, ^check, taken_place, updated_args[index].expr, value) ?? return MethodSpecialCheck{handled: true, value: None}
         typed.push(stored)
     }
@@ -1229,6 +1241,8 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
                 // builtin shape JetIR fills in place instead of a cursor.
                 if builtin != .Unzip && call_collections_filled_cycle(program.registration_graph.interner, type_delta, builtin_receiver, result_type, program, environment, check.context) == .Val(filled) { builtin_receiver = filled }
                 iter_terminal(^type_delta, ^^builtin, ^^builtin_receiver, result_type, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
+            } else if builtin == .Indexes && collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, builtin_receiver.ty) {
+                iter_wrap_cursor(^type_delta, method, "indexes_source", [foundation.TypeID]{child}, [TExpr]{builtin_receiver}, result_type, 0, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
             } else if builtin == .Take || builtin == .Skip || builtin == .StepBy || builtin == .Indexed || builtin == .Dedup || builtin == .Intersperse || builtin == .Chunks || builtin == .Windows || builtin == .IterRepeat || builtin == .IterDropLast || (builtin == .IterCycle && builtin_args.len() == 1) {
                 element: collections.sema_collection_iter_element(program.registration_graph.interner, type_delta, builtin_receiver.ty)
                 // Overlapping windows, replaying, dedup and intersperse keep
@@ -1323,8 +1337,13 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
             }
         }
         .IterNumeric -> {
+            // A List is summed in place.
+            if (method == "sum" || method == "product") && foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .List(_) {
+                summed: iter_cursor_value(^type_delta, "list_{method}", [foundation.TypeID]{child}, [TExpr]{receiver_value.copy()}, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
+                return MethodSpecialCheck{handled: true, value: expression_call_expected(^type_delta, summed, expected, program, environment, ^check)}
+            }
             source: call_collections_lent_iter(^type_delta, receiver_value, call_collections_calls_owned(tables, receiver, program, check), call_collections_shown_call(program.registration_graph.interner, type_delta, method, typed), true, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
-            iter_cursor_call(^type_delta, "iter_{method}", [foundation.TypeID]{child}, [TExpr]{source}, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
+            iter_cursor_value(^type_delta, "iter_{method}", [foundation.TypeID]{child}, [TExpr]{source}, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
         }
         .ListToSet -> {
             element: foundation.type_or(collections.sema_collection_receiver_element(program.registration_graph.interner, type_delta, receiver_value.ty), foundation.TYPE_ID_INT)

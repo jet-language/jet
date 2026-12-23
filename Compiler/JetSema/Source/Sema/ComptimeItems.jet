@@ -457,6 +457,7 @@ comptime_bound_methods: fn(type_delta: ^[foundation.InternerDelta], graph: share
         if node.kind == .Call(callee, type_args, _) { comptime_bound_args_add(^type_delta, graph, graph.decls.rows[callee.row].symbol, type_args, module_identity, ^found) }
         if node.kind == .StaticCall(_, _, method, type_args, _) { comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found) }
         if node.kind == .MethodCall(_, method, type_args, _) { comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found) }
+        if node.kind == .HostCall(call) && call == .EffectCall(_, _, _, provider, method, _, _) { comptime_effect_provider_add(graph, provider, method, ^found) }
     }
     loop stmt_row in 0..<tree.stmts.len() {
         statement: body_mod.stmt_at(tree, stmt_row)
@@ -472,6 +473,27 @@ comptime_bound_methods: fn(type_delta: ^[foundation.InternerDelta], graph: share
         }
     }
     found
+}
+
+// The method an effect call (`fs.read` calls `FS.read_text`) runs when no
+// `#Context` block gives another provider: the one of the effect's default
+// provider, which JetIR picks by its short name (ir_effect_default_target).
+// No call fact records it.
+comptime_effect_provider_add: fn(graph: shared3.RegistrationGraph, provider: String, method: foundation.TMethodRef, found: ^[{module_identity: names_mod.ModuleID, key: String}]) {
+    if provider == "" { return }
+    parts: provider.split(".").to_list()
+    loop reference in shared3.registration_nominal_rows_named(graph, parts[parts.len() - 1]) {
+        declaring: graph.modules[reference.module_index]
+        loop own in declaring.nominals[reference.row].methods {
+            if own.symbol.name == method.name { found.push({module_identity: declaring.module_identity, key: types.symbol_table_key(graph.symbols, own.symbol.id)}) }
+        }
+    }
+    loop reference in shared3.registration_impl_rows_named(graph, parts[parts.len() - 1]) {
+        declaring: graph.modules[reference.module_index]
+        loop own in declaring.impls[reference.row].methods {
+            if own.symbol.name == method.name { found.push({module_identity: declaring.module_identity, key: types.symbol_table_key(graph.symbols, own.symbol.id)}) }
+        }
+    }
 }
 
 // The methods the type arguments `type_args` of a call of `callee` reach

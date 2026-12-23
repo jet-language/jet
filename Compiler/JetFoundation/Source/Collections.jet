@@ -986,6 +986,8 @@ sema_collection_method_operation: fn(type_table: common.Interner, type_delta: [c
     is_view: sema_collection_family(contract.kind) == CollectionReceivers.View
     is_float: element == common.TYPE_ID_FLOAT || element == common.TYPE_ID_FLOAT32
     is_f32: element == common.TYPE_ID_FLOAT32
+    family: sema_collection_family(contract.kind)
+    core_numeric: family == CollectionReceivers.Iter || (family == CollectionReceivers.List && element != common.TYPE_ID_INT && element != common.TYPE_ID_FLOAT)
     callback: common.type_or(callback_return, common.TYPE_ID_UNIT)
     fallible: if common.types_view(type_table, type_delta, callback) == {
         .Result(_, error) -> error != common.TYPE_ID_NEVER
@@ -1037,14 +1039,16 @@ sema_collection_method_operation: fn(type_table: common.Interner, type_delta: [c
         .Drain -> SemaCollectionOperation.Closure{operation: if fallible { common.TClosureOp.TryDrain } else { common.TClosureOp.Drain }}
         .ExtractIf -> SemaCollectionOperation.Closure{operation: if fallible { common.TClosureOp.TryExtractIf } else { common.TClosureOp.ExtractIf }}
         .Splice -> SemaCollectionOperation.Closure{operation: if fallible { common.TClosureOp.TrySplice } else { common.TClosureOp.Splice }}
-        .Sum -> if sema_collection_family(contract.kind) == CollectionReceivers.Iter {
+        // The compiler adds up Int and Float lists itself. Core sums every
+        // other item type, which must be Numeric.
+        .Sum -> if core_numeric {
             SemaCollectionOperation.IterNumeric
         } else { SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Sum{float: is_float, f32: is_f32}} }
-        .Product -> if sema_collection_family(contract.kind) == CollectionReceivers.Iter {
+        .Product -> if core_numeric {
             SemaCollectionOperation.IterNumeric
         } else { SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Product{float: is_float}} }
-        .Min -> SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Min{float: is_float}}
-        .Max -> SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Max{float: is_float}}
+        .Min -> if family == CollectionReceivers.Iter { SemaCollectionOperation.IterNumeric } else { SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Min{float: is_float}} }
+        .Max -> if family == CollectionReceivers.Iter { SemaCollectionOperation.IterNumeric } else { SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Max{float: is_float}} }
         .Average -> SemaCollectionOperation.IterNumeric
         .Indexed -> SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Indexed}
         .Unzip -> SemaCollectionOperation.Builtin{operation: common.TBuiltinOp.Unzip}

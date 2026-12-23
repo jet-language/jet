@@ -1148,9 +1148,18 @@ priv cursor_last_index_of: fn<I: Iterator, T: Equatable, I.Item == T, I.Error ==
 }
 
 // Drain before reducing: a later pull must run before any arithmetic trap.
-// Keep the fixed addition tree for floating sums, in the item's precision.
 priv iter_sum: fn<T: Numeric>(source: ^^Iter<T>) -> T {
     values: source.to_list()
+    list_sum(values)
+}
+
+priv iter_product: fn<T: Numeric>(source: ^^Iter<T>) -> T {
+    values: source.to_list()
+    list_product(values)
+}
+
+// Keep the fixed addition tree for floating sums, in the item's precision.
+priv list_sum: fn<T: Numeric>(values: [T]) -> T {
     if T == {
         Float -> values.sum()
         F32 -> {
@@ -1169,11 +1178,31 @@ priv iter_sum: fn<T: Numeric>(source: ^^Iter<T>) -> T {
     }
 }
 
-priv iter_product: fn<T: Numeric>(source: ^^Iter<T>) -> T {
-    values: source.to_list()
+priv list_product: fn<T: Numeric>(values: [T]) -> T {
     ^product: T.one()
     loop item in values { product = product * item }
     product
+}
+
+// The first least and the last greatest item, as a List answers them.
+priv iter_min: fn<T: Comparable>(source: ^^Iter<T>) -> T? {
+    ^it: source
+    ^best: it.next() ?? return None
+    loop {
+        item: it.next() ?? break
+        if (item <=> best) == .Less { best = item }
+    }
+    Val(best)
+}
+
+priv iter_max: fn<T: Comparable>(source: ^^Iter<T>) -> T? {
+    ^it: source
+    ^best: it.next() ?? return None
+    loop {
+        item: it.next() ?? break
+        if (item <=> best) != .Less { best = item }
+    }
+    Val(best)
 }
 
 // Average streams in pull order. Round the exact integer total only once,
@@ -1275,6 +1304,30 @@ priv IndexedSource: struct<T> {
 
 priv indexed_source: fn<T>(source: ^^Iter<T>) -> IndexedSource<T> {
     IndexedSource<T>{source: source, offset: 0, stride: 1, limit: -1, emitted: I64{0}}
+}
+
+// The positions alone: each item ends as its position is given.
+priv IndexesSource: struct<T> {
+    source: Iter<T>,
+    offset: Int,
+    stride: Int,
+    limit: Int,
+    emitted: I64,
+
+    impl Iterator {
+        Item: Int,
+
+        next: fn(^self) -> Int? {
+            if self.source.next() == None { return None }
+            at: Int{self.emitted}
+            self.emitted += I64{1}
+            Val(at)
+        }
+    }
+}
+
+priv indexes_source: fn<T>(source: ^^Iter<T>) -> IndexesSource<T> {
+    IndexesSource<T>{source: source, offset: 0, stride: 1, limit: -1, emitted: I64{0}}
 }
 
 // A chunk owns the items pulled for it. Yield a short last row once.

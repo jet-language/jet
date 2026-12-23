@@ -8771,13 +8771,14 @@ journey_site: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, fi
 // only drop a journey an earlier, handled failure left, and the failure joins
 // the journey at the program's `?`.
 journey_origin: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, reraise: Bool, span: foundation.Span) {
-    if reraise || generated_fragment_function(m, p, b) {
+    file: shared3.name2(m, b.f.source_file)
+    name: shared3.name2(m, b.f.name)
+    // Line 0: code generated inside the program's own function.
+    line: shared3.source_line_of(p, file, span.start) ?? 1
+    if reraise || line < 1 || generated_fragment_function(m, p, b) {
         _: shared3.runtime3(^m, ^b, "jet_journey_reset", [Int]{}, -1)
         return
     }
-    file: shared3.name2(m, b.f.source_file)
-    name: shared3.name2(m, b.f.name)
-    line: shared3.source_line_of(p, file, span.start) ?? 1
     values: journey_site(^m, p, ^b, file, line, name, span)
     if shared3.failed2(b) {
         return
@@ -13129,7 +13130,9 @@ try_slot: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, carrier: foundat
 // frame of `error`. Returns the error the edge hands on: `error`, or the
 // framed copy that replaces it.
 journey_hop: fn(m: ^Module, p: Program, b: ^Builder, site: TrySite, error: Int, framed: Bool, span: foundation.Span) -> Int {
-    if !framed && (core_function(m, b) || generated_fragment_function(m, p, b)) { return error }
+    // Line 0: code generated inside the program's own function (the closures
+    // `app.mount` writes), which no source line stands for.
+    if !framed && (site.line < 1 || core_function(m, b) || generated_fragment_function(m, p, b)) { return error }
     error_guard: guard_operand(^m, p, ^b, error, span)
     ^values: journey_site(^m, p, ^b, site.file, site.line, site.function, span)
     if failed2(b) { return -1 }
@@ -13492,7 +13495,10 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         taken: moved && !by_ref && !borrowed && owned_row < 0 && (binding.indirect < 0 || binding.owned)
         body_owned: (task_body || (once && taken)) && !by_ref && !borrowed && owned_row < 0
         takes.push(taken)
-        close: if body_owned || taken { close_glue2(^m, p, ^b, value_row, false, span) } else { -1 }
+        // The box's own copy of a Map or Set, in any holder, has table buffers
+        // of its own, which only their Close frees (ir_close_keep_on_copy).
+        tables: !by_ref && !borrowed && owned_row < 0 && close_keep_on_copy(^m, p, value_row)
+        close: if body_owned || taken || tables { close_glue2(^m, p, ^b, value_row, false, span) } else { -1 }
         if failed2(b) { return -1 }
         // A capture the body reads in a place whose holder drops what is left
         // there (IRBinding.held_capture): the box's own copy, or an owned

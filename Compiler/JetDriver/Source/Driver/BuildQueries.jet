@@ -582,11 +582,14 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     // stages, not on this thread as the plan returns.
     build_load_aside(request.compiler_threads, ^^plan_load)
     shared4.trace_step_end(request.trace_sink, "build.plan.load", sources.modules.len())
-    if !sources.complete {
+    // A `use banner` that finds no file waits: `build: fn` may generate the
+    // module `banner`, and the final check reports it when none did.
+    waiting: !sources.complete && build_imports_wait(sources.diagnostics)
+    if !sources.complete && !waiting {
         return build_query_empty(request, sources.diagnostics.move(), false, None)
     }
     if sources.entry_module_index < 0 || sources.entry_module_index >= sources.modules.len() {
-        return build_query_empty(request, sources.diagnostics.move(), false, Val("loaded build query has no exact entry module"))
+        return build_query_empty(request, sources.diagnostics.move(), false, if waiting { None } else { Val("loaded build query has no exact entry module") })
     }
     package: sources.modules[sources.entry_module_index].package_identity
     ^selected_index: -1
@@ -609,6 +612,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
             }
         }
     }
+    if selected_index < 0 && waiting { return build_query_empty(request, sources.diagnostics.move(), false, None) }
     if selected_index < 0 {
         // No build entry still has an ordinary checked source projection.
         // Loader-only success must not hide type errors in the package.
@@ -857,6 +861,17 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     // The nodes move out of the checked result: a `:` read of the field would copy them at `nodes.move()`.
     nodes: checked.build_nodes.move() ?? return build_query_empty(request, errors, false, Val("completed build query lost its compiler node identities"))
     build_query_planned(request, plan, kept_generated, nodes, errors, compiled.authority_policy.move(), tidy)
+}
+
+// Whether every error of a load is an import that found no module.
+build_imports_wait: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
+    ^found: false
+    loop diagnostic in diagnostics {
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
+        if diagnostic.code != "E0603" { return false }
+        found = true
+    }
+    found
 }
 
 // The completed build query: `plan` with `nodes` installed, and its graph.
