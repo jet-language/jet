@@ -88,11 +88,16 @@ MethodTable: struct {
     contains_row: Int,
     sort_row: Int,
     remove_row: Int,
+    concat_row: Int,
+    index_row: Int,
+    // Rows whose callback gives an Ordering or a Bool.
+    order_row: Int,
+    test_rows: [Int],
 }
 
 // The rows every program has.
 method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
-    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1}
+    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_label: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, arg_label: [U32]{}, arg_fixed: [Bool]{}, row_judge: [U8]{}, row_lends: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1, sort_row: -1, remove_row: -1, concat_row: -1, index_row: -1, order_row: -1, test_rows: [Int]{}}
     loop row in collections.COLLECTION_OPERATIONS { collection_row(^table, ^names, row) }
     loop row in builtin_methods.BUILTIN_METHOD_ROWS { value_row(^table, ^names, row) }
     table
@@ -240,6 +245,7 @@ shape_type: fn(program: ^Program, shape: U32, args: [U32]) -> U32 {
         // understands. A raw head is never itself a program type number.
         if head == program.heads.range && end == start { return TYPE_RANGE }
         if head == program.heads.alloc_error && end == start { return type_core(^program, head, [U32]{}) }
+        if head == program.heads.ordering && end == start { return type_core(^program, head, [U32]{}) }
         if head != program.heads.map && head != program.heads.set && head != program.heads.iter { return TYPE_NONE }
         if end - start != (if head == program.heads.map { 2 } else { 1 }) { return TYPE_NONE }
         ^parts: [U32]{}
@@ -332,6 +338,13 @@ collection_row_for: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: co
         if op == .Contains && row.law == .Measure && row.args.len() == 1 && row.args[0] == .Element && row.minimum_arity == 1 && row.maximum_arity == 1 {
             table.contains_row = table.row_owner.len()
         }
+    }
+    if !shadowed && family == .List && row.maximum_arity == 1 && row.minimum_arity == 1 {
+        at: table.row_owner.len()
+        if row.op == .SortBy { table.order_row = at }
+        if row.name == "any" || row.name == "all" || row.name == "position" { table.test_rows.push(at) }
+        if row.name == "concat" && row.args[0] == .ElementList { table.concat_row = at }
+        if row.name == "index_of" && row.args[0] == .Element { table.index_row = at }
     }
     if !shadowed && family == .List && row.op == .ListRemove && row.minimum_arity == 1 && row.maximum_arity == 2 { table.remove_row = table.row_owner.len() }
     judge: shadowed || row.name.starts_with("__") || collection_judge(row.op)

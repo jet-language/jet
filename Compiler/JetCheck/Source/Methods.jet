@@ -93,6 +93,14 @@ method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
             return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
         }
     }
+    if kind == KIND_CORE && text == "copy" && count == 0 {
+        head: program.core_head[Int{program.type_row[Int{ty}]}]
+        ^seen: [U32:Bool]{}
+        if (head == program.heads.map || head == program.heads.set) && copy_shape(program, ty, ^seen, 128) {
+            fact(^body, FACT_OPEN, U32{0}, node)
+            return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
+        }
+    }
     if kind == KIND_CORE && text == "copy" && count == 0 && program.core_head[Int{program.type_row[Int{ty}]}] == program.heads.view {
         // The copy of a view is a list of its own (JetSema owned_view_type).
         item: program.core_part[Int{program.core_start[Int{program.type_row[Int{ty}]}]}]
@@ -129,6 +137,7 @@ method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Nam
                 fact(^body, FACT_OPEN, U32{0}, node)
                 return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
             }
+            if count == 0 && type_plain(ty) { return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node) }
             if count == 0 && (listed || ty == TYPE_STRING) {
                 // Copying an item can run its own code.
                 if listed && !type_plain(program.type_row[Int{ty}]) && program.type_row[Int{ty}] != TYPE_STRING {
@@ -233,6 +242,13 @@ table_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             if count != 0 || (!type_number(item) && item != TYPE_STRING && item != TYPE_CHAR) { return refuse(^body, 304) }
         } else if row == program.methods.join_row {
             if count != 1 || (item != TYPE_STRING && item != TYPE_CHAR) { return refuse(^body, 304) }
+        } else if row == program.methods.order_row || program.methods.test_rows.contains(row) {
+            return callback_method(^body, ^program, file, names, tables, node, place, row, tables.list_call_arg[first])
+        } else if row == program.methods.index_row {
+            if !method_equates(program, item) { return refuse(^body, 304) }
+        } else if row == program.methods.concat_row {
+            ^seen: [U32:Bool]{}
+            if !copy_shape(program, item, ^seen, 128) { return refuse(^body, 304) }
         } else if row == program.methods.slice_row {
             ^seen: [U32:Bool]{}
             if count != 2 || !copy_shape(program, item, ^seen, 128) { return refuse(^body, 304) }
@@ -276,6 +292,31 @@ table_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     }
     // What the call changes, no argument may look into.
     if access == ACCESS_CHANGE && count > 0 { own_add(^body, OWN_PUSH, 303, U32{place}, U32{before}, U32{body.node_kind.len()}) }
+    method_facts(^body, program.methods, row, node)
+    node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
+}
+
+// `sort_by(fn(a, b) {…})`, `any(fn(item) {…})` and its kin: a function written
+// in place that only reads the items.
+callback_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, place: Int, row: Int, argument: foundation.CallArg) -> Int {
+    item: program.type_row[Int{body.node_type[place]}]
+    sorts: row == program.methods.order_row
+    if tables.expr_tag[Int{argument.expr.id - tables.expr_base}] != .Lambda || !argument_plain(argument) { return refuse(^body, 304) }
+    if tables.lambdas[Int{tables.expr_a[Int{argument.expr.id - tables.expr_base}]}].write_names.len() > 0 { return refuse(^body, 304) }
+    head: program.heads.ordering
+    gives: if sorts { type_core(^program, head, [U32]{}) } else { TYPE_BOOL }
+    taken: if sorts { [U32]{item, item} } else { [U32]{item} }
+    into: fn_made(^program, "{taken}{gives}", taken, gives)
+    start: reserve_children(^body, 2)
+    body.list[start] = U32{place}
+    if sorts { changes(^body, place, 302) }
+    before: body.node_kind.len()
+    value: fn_written(^body, ^program, file, names, tables, argument.expr.id, into)
+    if value < 0 { return -1 }
+    body.list[start + 1] = U32{value}
+    if sorts { own_add(^body, OWN_PUSH, 303, U32{place}, U32{before}, U32{body.node_kind.len()}) }
+    result: if sorts { TYPE_UNIT } else { shape_type(^program, program.methods.row_result[row], [U32]{item}) }
+    if result == TYPE_NONE { return refuse(^body, 304) }
     method_facts(^body, program.methods, row, node)
     node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
 }
