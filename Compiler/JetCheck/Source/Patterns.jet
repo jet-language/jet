@@ -1,0 +1,93 @@
+// Piece 3: patterns and the cases a match has named. Owner: writer 2.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+pattern_test: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
+    subject: expr(^body, ^program, file, names, tables, tables.expr_a[row], TYPE_NONE)
+    if subject < 0 { return -1 }
+    mark: body.local_name.len()
+    ^seen: body_seen()
+    if pattern(^body, ^program, file, names, tables, tables.expr_b[row], body.node_type[subject], U32{subject + 1}, ^seen) < 0 { return -1 }
+    mark
+}
+
+// The cases a match has named so far.
+Seen: struct {
+    rows: [U32],
+}
+
+body_seen: fn() -> Seen { Seen{rows: [U32]{}} }
+
+// Checks a pattern against a subject and binds its names; -1 or 0. `seen`
+// gains each case the pattern takes whole.
+pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32, root: U32, seen: ^Seen) -> Int {
+    row: Int{node - tables.pattern_base}
+    if tables.pattern_tag[row] == {
+        .Present -> {
+            base: Int{tables.pattern_a[row]}
+            if program.type_kind[Int{ty}] != KIND_OPTION || tables.extra[base + 3] != U32{0} { return refuse(^body, 152) }
+            if !local_add(^body, program, file, tables.extra[base], program.type_row[Int{ty}], LOCAL_BORROWED, root) { return -1 }
+            seen.rows.push(U32{1})
+            return 0
+        }
+        .Absent -> {
+            if program.type_kind[Int{ty}] != KIND_OPTION { return refuse(^body, 152) }
+            seen.rows.push(U32{0})
+            return 0
+        }
+        .Variant -> {
+            base: Int{tables.pattern_a[row]}
+            // `.Val(x)` and `.None` on an option.
+            if program.type_kind[Int{ty}] == KIND_OPTION {
+                text: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
+                if text == "None" && tables.extra[base + 2] == U32{0} {
+                    seen.rows.push(U32{0})
+                    return 0
+                }
+                if text != "Val" || tables.extra[base + 2] != U32{1} { return refuse(^body, 152) }
+                seen.rows.push(U32{1})
+                return slot(^body, program, file, tables, Int{tables.extra[base + 1]}, program.type_row[Int{ty}], U32{0}, root)
+            }
+            variant: variant_row(program, ty, tables.extra[base])
+            if variant < 0 { return refuse(^body, 153) }
+            first: Int{program.payload_start[variant]}
+            count: Int{program.payload_start[variant + 1]} - first
+            if Int{tables.extra[base + 2]} != count { return refuse(^body, 154) }
+            loop index in 0..<count {
+                // A wildcard neither binds nor reads the payload.
+                if program.late_payload[first + index] && tables.list_pat_slot[Int{tables.extra[base + 1]} + index] == .Bind(_, _) { body.extended_literal = true }
+                if slot(^body, program, file, tables, Int{tables.extra[base + 1]} + index, program.payload_type[first + index], program.payload_name[first + index], root) < 0 { return -1 }
+            }
+            seen.rows.push(U32{variant})
+            return 0
+        }
+        .Or -> {
+            base: Int{tables.pattern_a[row]}
+            mark: body.local_name.len()
+            loop index in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} {
+                if pattern(^body, ^program, file, names, tables, tables.list_pattern[index].id, ty, root, ^seen) < 0 { return -1 }
+            }
+            // Names every alternative binds alike need the full checker.
+            return if body.local_name.len() != mark { refuse(^body, 155) } else { 0 }
+        }
+        .Ok | .Err | .Range | .Struct | .List | .Map | .StrMatch | .BinMatch -> { return refuse(^body, 156) }
+    }
+}
+
+slot: fn(body: ^Body, program: Program, file: File, tables: foundation.ASTTables, at: Int, ty: U32, name: U32, root: U32) -> Int {
+    if tables.list_pat_slot[at] == {
+        .Wildcard -> 0
+        .Bind(bound, _) -> if local_add(^body, program, file, bound.id, ty, LOCAL_BORROWED, root) { 0 } else { -1 }
+        .Named(_, _, _) | .Range(_, _) | .Nested(_) | .Rest(_) | .Value(_) -> refuse(^body, 157 + Int{name & U32{0}})
+    }
+}
+
+match_cases: fn(program: Program, ty: U32) -> Int {
+    if program.type_kind[Int{ty}] == KIND_OPTION { return 2 }
+    owner: Int{program.type_row[Int{ty}]}
+    Int{program.enum_start[owner + 1] - program.enum_start[owner]}
+}
+}

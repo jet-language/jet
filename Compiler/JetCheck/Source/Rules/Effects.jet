@@ -1,0 +1,136 @@
+// One graph per walk. Each function is recorded once, in any order.
+// Bit 63 means an effect we cannot bound. It never fits a written row.
+use {
+    foundation: jet_foundation.common
+}
+
+shared: module {
+EFFECT_UNKNOWN: U64{1} << 63
+
+Effects: struct {
+    reached: [U64],
+    ceiling: [U64],
+    // 0 missing or refused, 1 inferred, 2 written.
+    status: [U8],
+    // Reverse edges. Zero ends the list, other links are edge numbers plus one.
+    first: [U32],
+    caller: [U32],
+    next: [U32],
+    // A vocabulary entry's grant, expanded only on its first use.
+    grants: [U64],
+    ambient: U64,
+    solved: Bool,
+}
+
+effects_new: fn(count: Int) -> Effects {
+    ^out: Effects{reached: [U64]{}, ceiling: [U64]{}, status: [U8]{}, first: [U32]{}, caller: [U32]{}, next: [U32]{}, grants: [U64]{}, ambient: U64{0}, solved: false}
+    loop _ in 0..<count {
+        out.reached.push(EFFECT_UNKNOWN)
+        out.ceiling.push(U64{0})
+        out.status.push(U8{0})
+        out.first.push(U32{0})
+    }
+    loop (index, row) in foundation.VOCABULARY_ROWS {
+        if index >= 63 { break }
+        out.grants.push(EFFECT_UNKNOWN)
+        if foundation.is_deny_only(row.name) { out.ambient = out.ambient | (U64{1} << index) }
+    }
+    out
+}
+
+// Use Foundation's own coverage relation, including expert leaves. Kernel
+// grants widen a positive bound only. Denials and scoped forms are refused.
+effects_grant: fn(out: ^Effects, name: String) -> U64 {
+    loop (index, bound) in foundation.VOCABULARY_ROWS {
+        if bound.name != name { skip }
+        if index >= out.grants.len() { return EFFECT_UNKNOWN }
+        if out.grants[index] != EFFECT_UNKNOWN { return out.grants[index] }
+        ^grant: U64{0}
+        loop (bit, need) in foundation.VOCABULARY_ROWS {
+            if bit >= 63 { return EFFECT_UNKNOWN }
+            ^covered: foundation.scope_covers(name, need.name)
+            loop kernel in bound.kernel {
+                if foundation.scope_covers(kernel, need.name) { covered = true }
+            }
+            if covered { grant = grant | (U64{1} << bit) }
+        }
+        out.grants[index] = grant
+        return grant
+    }
+    EFFECT_UNKNOWN
+}
+
+effects_record: fn(out: ^Effects, body: Body, func: foundation.Func, walked: Bool) {
+    index: Int{body.function}
+    out.solved = false
+    // A refused function has neither complete facts nor a verified bound.
+    if !walked { return }
+    ^status: U8{1}
+    ^ceiling: out.ambient
+    if func.declared_effects == .Val(entries) {
+        status = U8{2}
+        loop entry in entries {
+            grant: effects_grant(^out, entry.name)
+            if grant == EFFECT_UNKNOWN { return }
+            ceiling = ceiling | grant
+        }
+    }
+    out.status[index] = status
+    out.ceiling[index] = ceiling
+    ^direct: U64{0}
+    loop at in 0..<body.fact_kind.len() {
+        kind: body.fact_kind[at]
+        target: Int{body.fact_a[at]}
+        if kind == FACT_CALLS && target < out.first.len() {
+            out.next.push(out.first[target])
+            out.caller.push(body.function)
+            out.first[target] = U32{out.caller.len()}
+        } else if kind == FACT_EFFECT && target < out.grants.len() {
+            direct = direct | (U64{1} << target)
+        } else {
+            // FACT_OPEN, an invalid index, or an unrecognised fact.
+            direct = direct | EFFECT_UNKNOWN
+        }
+    }
+    out.reached[index] = direct
+}
+
+// Only changed rows travel up the graph. Each change adds at least one
+// bit, so cycles converge without recursion or a limit on call depth.
+effects_solve: fn(out: ^Effects) {
+    ^queue: [U32]{}
+    ^pending: [U8]{}
+    loop index in 0..<out.reached.len() {
+        active: out.reached[index] != U64{0} && out.first[index] != U32{0}
+        pending.push(if active { U8{1} } else { U8{0} })
+        if active { queue.push(U32{index}) }
+    }
+    ^head: 0
+    loop head < queue.len() {
+        from: Int{queue[head]}
+        head += 1
+        pending[from] = U8{0}
+        ^link: Int{out.first[from]}
+        loop link != 0 {
+            into: Int{out.caller[link - 1]}
+            link = Int{out.next[link - 1]}
+            merged: out.reached[into] | out.reached[from]
+            if merged == out.reached[into] { skip }
+            out.reached[into] = merged
+            if pending[into] == U8{0} && out.first[into] != U32{0} {
+                queue.push(U32{into})
+                pending[into] = U8{1}
+            }
+        }
+    }
+    out.solved = true
+}
+
+// Inferred functions have no ceiling to check. Their unknowns still
+// propagate to every caller with a written ceiling.
+effects_inside: fn(out: Effects, function: U32) -> Bool {
+    index: Int{function}
+    if !out.solved || index >= out.status.len() || out.status[index] == U8{0} { return false }
+    out.status[index] == U8{1} || (out.reached[index] | out.ceiling[index]) == out.ceiling[index]
+}
+}

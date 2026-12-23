@@ -1,0 +1,48 @@
+// Piece 6: every way out of a body, and errors. Owner: writer 4.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// `return value`: the value is the function's, and what it moves is no longer read on this way.
+leave_with: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Bool {
+    value: expr(^body, ^program, file, names, tables, node, body.returns)
+    if value < 0 { return false }
+    // Unit return with row zero would collide with bare return in the tape.
+    if (body.returns == TYPE_UNIT && value == 0) || (body.node_type[value] != TYPE_NEVER && !fits(program, ^body, tables, value, body.returns)) {
+        ^_: refuse(^body, 149)
+        return false
+    }
+    // What this way gives away, the other ways through the body still hold.
+    own_add(^body, OWN_LEAVE, 150, U32{value}, U32{body.local_name.len()}, U32{body.stmt_kind.len()})
+    stmt_add(^body, STMT_RETURN, value, 0)
+    true
+}
+
+// `return`, with or without a value: 1, or -1 when refused.
+exit_return: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int) -> Int {
+    node: tables.extra[Int{tables.stmt_a[row]}]
+    if node == U32{0} {
+        if body.returns != TYPE_UNIT || body.depth == 0 { return refuse(^body, 170) }
+        drops(^body, 0)
+        stmt_add(^body, STMT_RETURN, 0, 0)
+        return 1
+    }
+    // A `return` that ends the function says nothing the last value doesn't.
+    if body.depth == 0 { return refuse(^body, 170) }
+    if leave_with(^body, ^program, file, names, tables, node) { 1 } else { -1 }
+}
+
+// `break` and `skip`.
+exit_jump: fn(body: ^Body, tables: foundation.ASTTables, row: Int) -> Int {
+    base: Int{tables.stmt_a[row]}
+    if body.loop_depth == 0 || body.depth <= body.loop_depth || tables.extra[base + 1] != U32{0} || tables.extra[base + 2] != U32{0} { return refuse(^body, 172) }
+    drops(^body, body.loop_mark)
+    stmt_add(^body, STMT_JUMP, Int{tables.extra[base]}, 0)
+    1
+}
+
+// `value?`, `!`, `emit`, `Ok`, `Err` and `#Todo` as values.
+error_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int { refuse(^body, 499) }
+}

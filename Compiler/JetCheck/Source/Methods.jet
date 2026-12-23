@@ -1,0 +1,408 @@
+// Pieces 2 and 9: lists, text, maps and sets with their methods. Owner: writer 3.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// Trial B's two list writes have the same implicit Mem effect as the table.
+// Each site hands its own expression id to the whole-program rules.
+METHOD_PANIC: #run method_effect_index("Panic")
+
+method_write_fact: fn(body: ^Body, node: U32) {
+    if METHOD_MEM < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_MEM}, node) }
+}
+
+// Copying a container can copy every part. Inspect only declaration
+// shapes here. Ownership of an individual place is settled in pass two.
+copy_shape: fn(program: Program, ty: U32, seen: ^[U32:Bool], depth: Int) -> Bool {
+    if ty < TYPE_USER { return type_plain(ty) || ty == TYPE_STRING }
+    // A list can hold its enclosing record. Visit each shape once and
+    // continue checking every sibling after a recursive edge.
+    if seen.get(ty) != None { return true }
+    if depth <= 0 { return false }
+    seen[ty] = true
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_LIST || kind == KIND_OPTION { return copy_shape(program, U32{row}, ^seen, depth - 1) }
+    if program.external_close && (kind == KIND_STRUCT || kind == KIND_ENUM) { return false }
+    if kind == KIND_STRUCT {
+        loop field in Int{program.copy_start[row]}..<Int{program.copy_start[row + 1]} {
+            if !copy_shape(program, program.copy_field[field], ^seen, depth - 1) { return false }
+        }
+        return true
+    }
+    if kind == KIND_ENUM {
+        first: Int{program.enum_start[row]}
+        end: Int{program.enum_start[row + 1]}
+        loop part in Int{program.payload_start[first]}..<Int{program.payload_start[end]} {
+            if !copy_shape(program, program.payload_type[part], ^seen, depth - 1) { return false }
+        }
+        return first < end
+    }
+    if kind != KIND_CORE { return false }
+    head: program.core_head[row]
+    if head == program.heads.shared { return true }
+    if head != program.heads.map && head != program.heads.set && head != program.heads.result { return false }
+    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} {
+        if !copy_shape(program, program.core_part[part], ^seen, depth - 1) { return false }
+    }
+    true
+}
+
+// A method written `place.name(…)` on a list, a text or, later, a map. The
+// receiver is checked already; `member` is the file's name of the method.
+method_call: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, place: Int, member: U32, first: Int, count: Int) -> Int {
+    // The parser stores written ^ and ^^ separately from the convention.
+    // These simple calls accept only unmarked positional arguments.
+    loop index in first..<(first + count) {
+        if tables.list_call_arg[index].mark != None || tables.list_call_arg[index].convention != foundation.AccessConvention.Read || tables.list_call_arg[index].spread || tables.list_call_arg[index].label != None {
+            return refuse(^body, 301)
+        }
+    }
+    ty: body.node_type[place]
+    listed: program.type_kind[Int{ty}] == KIND_LIST
+    text: names_mod.name_text(names, names_mod.Name{id: member})
+    kind: program.type_kind[Int{ty}]
+    if text == "move" && count == 0 {
+        // Plain moves can disappear from the value tape. Check the written
+        // receiver before following its possibly elided representation.
+        call_row: Int{tables.expr_a[Int{node - tables.expr_base}]}
+        receiver: tables.expr_tag[Int{tables.extra[call_row] - tables.expr_base}]
+        if receiver != .Ident && receiver != .Field { return refuse(^body, 304) }
+        ^base: place
+        loop body.node_kind[base] == NODE_FIELD { base = Int{body.node_a[base]} }
+        if body.node_kind[base] != NODE_LOCAL || ty == TYPE_ABSENT || kind == KIND_OPAQUE || kind == KIND_APPLY { return refuse(^body, 304) }
+        // JetSema keeps the original place when the type is a plain value.
+        // Still leave checking the written move to the full checker.
+        if plain_value(body, ty) {
+            body.extended_literal = true
+            return place
+        }
+        // Parameter slots precede locals. Do not consult the borrow tape.
+        function: Int{body.function}
+        if body.node_a[base] < program.func_start[function + 1] - program.func_start[function] { return refuse(^body, 304) }
+        takes(^body, place, 303)
+        return node_add(^body, NODE_MOVE, ty, U32{place}, U32{0}, node)
+    }
+    if kind == KIND_CORE && text == "copy" && count == 0 {
+        head: program.core_head[Int{program.type_row[Int{ty}]}]
+        if head == program.heads.shared {
+            fact(^body, FACT_OPEN, U32{0}, node)
+            return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
+        }
+    }
+    if kind == KIND_CORE || (text == "bytes" && ty == TYPE_STRING && (node != body.binding_expr || body.node_kind[place] != NODE_LOCAL)) {
+        return table_method(^body, ^program, file, names, tables, node, place, member, first, count)
+    }
+    if text == {
+        "bytes" -> {
+            // A direct immutable binding materialises a fresh list. The
+            // specialised loop may borrow the text instead, so it stays out.
+            if node != body.binding_expr || count != 0 || ty != TYPE_STRING || body.node_kind[place] != NODE_LOCAL { return refuse(^body, 308) }
+            if tables.expr_tag[Int{body.node_expr[place] - tables.expr_base}] != .Ident { return refuse(^body, 308) }
+            function: Int{body.function}
+            first_param: program.func_start[function]
+            slot: body.node_a[place]
+            if slot >= program.func_start[function + 1] - first_param || program.param_type[Int{first_param + slot}] != TYPE_STRING { return refuse(^body, 308) }
+            row: method_row(program.methods, TYPE_STRING, member, count)
+            if row < 0 || row != program.methods.bytes_row || program.methods.row_max[row] != U32{0} || program.methods.row_access[row] != ACCESS_READ || program.methods.row_judge[row] != U8{0} { return refuse(^body, 308) }
+            if program.methods.effect_open[row] || program.methods.effect_start[row] != program.methods.effect_start[row + 1] { return refuse(^body, 308) }
+            shape: program.methods.row_result[row]
+            result: shape_type(^program, shape, [U32]{})
+            if program.type_kind[Int{result}] != KIND_LIST || program.type_row[Int{result}] != TYPE_SIZED { return refuse(^body, 308) }
+            // Known empty effect. Walk.statement transfers the fresh value
+            // to its local and schedules the drop on every way out.
+            return node_add(^body, NODE_VALUE, result, U32{place}, U32{5}, node)
+        }
+        // A copy of a value just made owes a message.
+        "copy" -> {
+            ^seen: [U32:Bool]{}
+            if !copy_shape(program, ty, ^seen, 128) { return refuse(^body, 304) }
+            // Copies of concrete records and enums keep the receiver type.
+            // JetSema/Expressions/Copies decides the lowering and effects.
+            if count == 0 && (kind == KIND_STRUCT || kind == KIND_ENUM || kind == KIND_OPTION) {
+                fact(^body, FACT_OPEN, U32{0}, node)
+                return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
+            }
+            if count == 0 && (listed || ty == TYPE_STRING) {
+                // Copying an item can run its own code.
+                if listed && !type_plain(program.type_row[Int{ty}]) && program.type_row[Int{ty}] != TYPE_STRING {
+                    fact(^body, FACT_OPEN, U32{0}, node)
+                }
+                return node_add(^body, NODE_COPY, ty, U32{place}, U32{4}, node)
+            }
+        }
+        "push" -> {
+            if count == 1 && listed {
+                changes(^body, place, 302)
+                before: body.node_kind.len()
+                // Reserve before a nested call can append its own operands.
+                slot: reserve_children(^body, 1)
+                if !handed_at(^body, ^program, file, names, tables, tables.list_call_arg[first].expr.id, program.type_row[Int{ty}], slot) { return -1 }
+                own_add(^body, OWN_PUSH, 303, U32{place}, U32{before}, U32{body.node_kind.len()})
+                method_write_fact(^body, node)
+                // One plus the argument row distinguishes push from clear.
+                argument: body.list[slot]
+                return node_add(^body, NODE_CALL, TYPE_UNIT, U32{place}, argument + U32{1}, node)
+            }
+        }
+        "clear" -> {
+            if count == 0 && listed {
+                changes(^body, place, 302)
+                method_write_fact(^body, node)
+                return node_add(^body, NODE_CALL, TYPE_UNIT, U32{place}, U32{0}, node)
+            }
+        }
+        // Only the measured read operations. Lookup uses the program's name,
+        // not the parser's file-local id. Never infer a receiver from spelling.
+        "len" | "count_bytes" | "is_empty" | "contains" | "starts_with" | "ends_with" -> {
+            if !listed && ty != TYPE_STRING { return refuse(^body, 304) }
+            owner: if listed { OWNER_LIST } else { TYPE_STRING }
+            row: method_row(program.methods, owner, member, count)
+            if listed && row >= 0 && row == program.methods.contains_row {
+                // List.contains borrows both operands. With identical Int or
+                // String rows, JetIR.route_equal uses Eq or jet_rt_string_eq.
+                // No user equality, conversion, copy or intrinsic effect.
+                item: program.type_row[Int{ty}]
+                if item != TYPE_INT && item != TYPE_STRING { return refuse(^body, 304) }
+                if count != 1 || program.methods.row_access[row] != ACCESS_READ || program.methods.arg_access[Int{program.methods.row_start[row]}] != ACCESS_READ || program.methods.row_result[row] != TYPE_BOOL { return refuse(^body, 304) }
+                if program.methods.effect_start[row] != program.methods.effect_start[row + 1] { return refuse(^body, 304) }
+                value: expr(^body, ^program, file, names, tables, tables.list_call_arg[first].expr.id, item)
+                if value < 0 { return -1 }
+                if body.node_type[value] != item { return refuse(^body, 304) }
+                return node_add(^body, NODE_VALUE, TYPE_BOOL, U32{place}, U32{value}, node)
+            }
+            if row < 0 || program.methods.row_judge[row] != U8{0} || program.methods.effect_open[row] || program.methods.row_access[row] != ACCESS_READ || program.methods.row_min[row] != program.methods.row_max[row] { return refuse(^body, 304) }
+            result: program.methods.row_result[row]
+            if result != TYPE_INT && result != TYPE_BOOL { return refuse(^body, 304) }
+            // Preserve the existing length node. Only text predicates have
+            // arguments here, and only an exact, read-only String is proved.
+            ^argument: U32{3}
+            if count != 0 {
+                arg: Int{program.methods.row_start[row]}
+                if listed || count != 1 || program.methods.arg_access[arg] != ACCESS_READ || program.methods.arg_shape[arg] != TYPE_STRING { return refuse(^body, 304) }
+                value: expr(^body, ^program, file, names, tables, tables.list_call_arg[first].expr.id, TYPE_STRING)
+                if value < 0 { return -1 }
+                if body.node_type[value] != TYPE_STRING { return refuse(^body, 304) }
+                argument = U32{value}
+            }
+            method_facts(^body, program.methods, row, node)
+            return node_add(^body, NODE_VALUE, result, U32{place}, argument, node)
+        }
+        else -> {}
+    }
+    table_method(^body, ^program, file, names, tables, node, place, member, first, count)
+}
+
+// Bind receiver parameters first. Method type parameters, callbacks, error
+// carriers and omitted arguments remain open until their own rules exist.
+table_method: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, place: Int, member: U32, first: Int, count: Int) -> Int {
+    ty: body.node_type[place]
+    kind: program.type_kind[Int{ty}]
+    ^args: [U32]{}
+    ^owner: ty
+    if kind == KIND_LIST {
+        args.push(program.type_row[Int{ty}])
+        owner = OWNER_LIST
+    } else if kind == KIND_CORE {
+        head: Int{program.type_row[Int{ty}]}
+        owner = OWNER_NAMED + program.core_head[head]
+        loop index in Int{program.core_start[head]}..<Int{program.core_start[head + 1]} { args.push(program.core_part[index]) }
+    } else if ty != TYPE_STRING && ty != TYPE_CHAR && !type_number(ty) && ty != TYPE_FLOAT { return refuse(^body, 304) }
+    row: method_row(program.methods, owner, member, count)
+    if row < 0 || Int{program.methods.row_max[row]} != count { return refuse(^body, 304) }
+    if program.methods.row_judge[row] != U8{0} {
+        if kind != KIND_LIST { return refuse(^body, 304) }
+        item: program.type_row[Int{ty}]
+        if row == program.methods.join_row {
+            if count != 1 || (item != TYPE_STRING && item != TYPE_CHAR) { return refuse(^body, 304) }
+        } else if row == program.methods.slice_row {
+            if count != 2 || (!type_plain(item) && item != TYPE_STRING) { return refuse(^body, 304) }
+        } else { return refuse(^body, 304) }
+    }
+    result: shape_type(^program, program.methods.row_result[row], args)
+    if result == TYPE_NONE { return refuse(^body, 304) }
+    if names_mod.name_text(names, names_mod.Name{id: member}) == "get" && (kind == KIND_LIST || kind == KIND_CORE) {
+        ^seen: [U32:Bool]{}
+        if !copy_shape(program, result, ^seen, 128) { return refuse(^body, 304) }
+    }
+    access: program.methods.row_access[row]
+    if access == ACCESS_CHANGE { changes(^body, place, 302) }
+    if access == ACCESS_TAKE { takes(^body, place, 303) }
+    start: reserve_children(^body, count + 1)
+    body.list[start] = U32{place}
+    loop index in 0..<count {
+        arg: Int{program.methods.row_start[row]} + index
+        into: shape_type(^program, program.methods.arg_shape[arg], args)
+        if into == TYPE_NONE || program.methods.arg_access[arg] != ACCESS_READ { return refuse(^body, 304) }
+        value: expr(^body, ^program, file, names, tables, tables.list_call_arg[first + index].expr.id, into)
+        if value < 0 { return -1 }
+        if !fits(program, ^body, tables, value, into) { return refuse(^body, 304) }
+        body.list[start + index + 1] = U32{value}
+    }
+    method_facts(^body, program.methods, row, node)
+    node_add(^body, NODE_METHOD, result, U32{row}, U32{start}, node)
+}
+
+// A text with `{…}` parts.
+text_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    first: Int{tables.expr_a[row]}
+    end: first + Int{tables.expr_b[row]}
+    // Only interpolations have children. Nested calls and text expressions
+    // get their own slots after this contiguous range.
+    ^count: 0
+    loop index in first..<end {
+        if tables.list_str_part[index] == .Interp(_, _) { count += 1 }
+    }
+    start: reserve_children(^body, count)
+    ^slot: start
+    // Only triple-quoted interpolations can acquire an indentation block.
+    // Check the actual opening delimiter, as JetSema StringIndent does.
+    begin: Int{tables.expr_span_start[row]}
+    end_byte: Int{tables.expr_span_end[row]}
+    if begin < 0 || end_byte < begin || end_byte > file.source.len() { return refuse(^body, 309) }
+    triple: end_byte - begin >= 6 && file.source[begin] == (U8{34}) && file.source[begin + 1] == (U8{34}) && file.source[begin + 2] == (U8{34})
+    ^leading: true
+    ^indented: false
+    loop index in first..<end {
+        if tables.list_str_part[index] == {
+            .Lit(text) -> {
+                if slot < start + count {
+                    loop byte in names_mod.name_text(names, text).bytes() {
+                        if byte == (U8{10}) {
+                            leading = true
+                            indented = false
+                        } else if leading {
+                            if byte == (U8{32}) || byte == (U8{9}) {
+                                indented = true
+                            } else { leading = false }
+                        }
+                    }
+                }
+            }
+            .Interp(inner, format) -> {
+                leading = false
+                if format != None { return refuse(^body, 305) }
+                value: expr(^body, ^program, file, names, tables, inner.id, TYPE_NONE)
+                if value < 0 { return -1 }
+                ty: body.node_type[value]
+                if !(type_plain(ty) && ty != TYPE_UNIT) && ty != TYPE_STRING { return refuse(^body, 306) }
+                if indented && (ty == TYPE_STRING || ty == TYPE_CHAR) {
+                    if triple { return refuse(^body, 309) }
+                    body.extended_literal = true
+                }
+                body.list[slot] = U32{value}
+                slot += 1
+            }
+            .Byte(_) -> { return refuse(^body, 300) }
+        }
+    }
+    return node_add(^body, NODE_TEXT, TYPE_STRING, U32{start}, U32{count}, node)
+}
+
+// `place[index]`, read.
+item_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    base: Int{tables.expr_a[row]}
+    place: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
+    if place < 0 { return -1 }
+    if program.type_kind[Int{body.node_type[place]}] != KIND_LIST { return refuse(^body, 307) }
+    index: expr(^body, ^program, file, names, tables, tables.extra[base + 1], TYPE_INT)
+    if index < 0 { return -1 }
+    if body.node_type[index] != TYPE_INT { return refuse(^body, 307) }
+    // JetSema adds the panic edge for every list, map and range index.
+    if METHOD_PANIC < 0 { fact(^body, FACT_OPEN, U32{0}, node) } else { fact(^body, FACT_EFFECT, U32{METHOD_PANIC}, node) }
+    return node_add(^body, NODE_INDEX, program.type_row[Int{body.node_type[place]}], U32{place}, U32{index}, node)
+}
+
+// Slices, list and map literals, spreads, and `Type{…}` with entries or bytes;
+// `want` is the type written or asked for.
+collection_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    kind: tables.expr_tag[row]
+    first: Int{tables.expr_a[row]}
+    count: Int{tables.expr_b[row]}
+    if kind == .ListLit {
+        if program.type_kind[Int{want}] != KIND_LIST { return refuse(^body, 399) }
+        element: program.type_row[Int{want}]
+        // Repeated explicit struct heads may owe L0523.
+        if count >= 2 && program.type_kind[Int{element}] == KIND_STRUCT {
+            ^repeated: true
+            loop index in 0..<count {
+                child: Int{tables.list_expr[first + index].id - tables.expr_base}
+                if tables.expr_tag[child] != .TypedLit { repeated = false }
+            }
+            if repeated { lint_due(^body, 395) }
+        }
+        start: reserve_children(^body, count)
+        loop index in 0..<count {
+            if !handed_at(^body, ^program, file, names, tables, tables.list_expr[first + index].id, element, start + index) { return -1 }
+        }
+        return node_add(^body, NODE_LIST, want, U32{start}, U32{count}, node)
+    }
+    // Keep spread, slice and byte text forms distinct even when the result
+    // type happens to be a map. The head is the interned Core declaration.
+    if program.type_kind[Int{want}] != KIND_CORE { return refuse(^body, 399) }
+    owner: Int{program.type_row[Int{want}]}
+    if program.core_head[owner] != program.heads.map { return refuse(^body, 399) }
+    part: Int{program.core_start[owner]}
+    if Int{program.core_start[owner + 1]} != part + 2 { return refuse(^body, 399) }
+    key: program.core_part[part]
+    value: program.core_part[part + 1]
+    if kind == .MapLit {
+        return map_entries(^body, ^program, file, names, tables, node, want, key, value, tables.list_expr_pair, first, count)
+    }
+    if kind == .TypedLit {
+        if tables.typed_lit_bodies[count] == .Empty {
+            return node_add(^body, NODE_MAP, want, U32{body.list.len()}, U32{0}, node)
+        }
+        if tables.typed_lit_bodies[count] == .Entries(entries) {
+            return map_entries(^body, ^program, file, names, tables, node, want, key, value, entries, 0, entries.len())
+        }
+    }
+    refuse(^body, 399)
+}
+
+// JetSema map_written_key checks decoded text, integer value (irrespective
+// of radix), and constant identity. A computed or wide key needs more proof.
+written_key: fn(body: Body, names: names_mod.NameTable, tables: foundation.ASTTables, slot: Int) -> String? {
+    index: Int{body.list[slot]}
+    kind: body.node_kind[index]
+    if kind == NODE_CONST { return Val("constant/{body.node_a[index]}") }
+    if kind == NODE_LITERAL && body.node_b[index] & NUMBER_WIDE == U32{0} {
+        value: tables.ints[Int{body.node_a[index]}]
+        signed: if body.node_b[index] & NUMBER_MINUS == U32{0} { value } else { -value }
+        return Val("int/{signed}")
+    }
+    if kind != NODE_TEXT { return None }
+    ^row: Int{body.node_expr[index] - tables.expr_base}
+    loop tables.expr_tag[row] == .Paren { row = Int{tables.expr_a[row] - tables.expr_base} }
+    if tables.expr_tag[row] != .Str { return None }
+    ^text: "text/"
+    first: Int{tables.expr_a[row]}
+    loop at in first..<(first + Int{tables.expr_b[row]}) {
+        if tables.list_str_part[at] == .Lit(piece) {
+            text = "{text}{names_mod.name_text(names, piece)}"
+        } else { return None }
+    }
+    Val(text)
+}
+
+map_entries: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, want: U32, key: U32, value: U32, entries: [foundation.ExprPair], first: Int, count: Int) -> Int {
+    ^keys: [String:Bool]{}
+    start: reserve_children(^body, count * 2)
+    loop index in 0..<count {
+        slot: start + index * 2
+        if !handed_at(^body, ^program, file, names, tables, entries[first + index].key.id, key, slot) { return -1 }
+        if count > 1 {
+            written: written_key(body, names, tables, slot) ?? return refuse(^body, 394)
+            if keys.get(written) != None { return refuse(^body, 394) }
+            keys[written] = true
+        }
+        if !handed_at(^body, ^program, file, names, tables, entries[first + index].value.id, value, slot + 1) { return -1 }
+    }
+    node_add(^body, NODE_MAP, want, U32{start}, U32{count * 2}, node)
+}
+}

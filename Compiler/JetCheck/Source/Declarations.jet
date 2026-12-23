@@ -1,0 +1,683 @@
+// Reads every file's declarations into one `Program`, and what each name of a
+// file means. Owner: writer 1.
+use {
+    casing: jet_foundation.casing
+    collections: jet_foundation.collections
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+Source: struct {
+    path: String,
+    package: String,
+    module_number: U32,
+    parsed: foundation.ParseResult,
+    items: [foundation.Item],
+    // The module each item belongs to: the file's, or its package's shared block.
+    owners: [U32],
+    imports: [foundation.ImportDecl],
+}
+
+module_number: fn(modules: ^[String:Int], key: String) -> Int {
+    if modules.get(key) == .Val(number) { return number }
+    number: modules.len() + 1
+    modules[key.copy()] = number
+    number
+}
+
+// The file's items with those of its shared blocks in their place. Any other
+// block is left out: its functions count as not tried.
+open_modules: fn(from: [foundation.Item], names: names_mod.NameTable, package: String, owner: U32, modules: ^[String:Int], items: ^[foundation.Item], owners: ^[U32], imports: ^[foundation.ImportDecl]) {
+    loop item in from {
+        if item == .Module(block) {
+            if block.body == .Val(inner) && block.params.len() == 0 {
+                loop row in block.imports { imports.push(row.copy()) }
+                number: U32{module_number(^modules, "{package}.{names_mod.name_text(names, block.name)}")}
+                open_modules(inner, names, package, number, ^modules, ^items, ^owners, ^imports)
+                skip
+            }
+        }
+        items.push(item.copy())
+        owners.push(owner)
+    }
+}
+
+program_new: fn(names: ^names_mod.NameTable) -> Program {
+    methods: method_table(^names)
+    heads: Heads{map: names_mod.name_intern(^names, "Map").id, set: names_mod.name_intern(^names, "Set").id, iter: names_mod.name_intern(^names, "Iter").id, view: names_mod.name_intern(^names, "View").id, shared: names_mod.name_intern(^names, "Shared").id, result: names_mod.name_intern(^names, "Result").id, range: names_mod.name_intern(^names, "Range").id, alloc_error: names_mod.name_intern(^names, collections.COLLECTION_ALLOC_ERROR_HEAD).id}
+    ^program: Program{heads: heads, methods: methods, diagnostic_sources: [U32]{}, core_first: [Int:U32]{}, core_head: [U32]{}, core_start: [U32]{U32{0}}, core_part: [U32]{}, core_next: [U32]{}, type_kind: [U8]{}, marked_type: [Bool]{}, nominal: [U32]{}, applications: [Int:U32]{}, argument: [U32]{}, late_payload: [Bool]{}, denied_equality: [U32:Bool]{}, type_row: [U32]{}, list_of: [U32]{}, option_of: [U32]{}, func_start: [U32]{U32{0}}, func_result: [U32]{}, func_views: [U32:foundation.ViewProvenanceMap]{}, func_extended: [Bool]{}, resolving: false, initial_types: true, param_type: [U32]{}, param_label: [U32]{}, func_fresh: [U8]{}, func_marks: [U32]{}, struct_start: [U32]{U32{0}}, field_name: [U32]{}, field_type: [U32]{}, copy_start: [U32]{U32{0}}, copy_field: [U32]{}, copy_words: [String:Bool]{}, external_close: false, enum_start: [U32]{U32{0}}, variant_name: [U32]{}, payload_start: [U32]{U32{0}}, payload_type: [U32]{}, payload_name: [U32]{}, const_type: [U32]{}, const_positive: [U8]{}, const_late: [Bool]{}, const_text: [U32:String]{}, late_collision: false, members: [Int:U32]{}}
+    loop _ in 0..<Int{TYPE_USER} { ^_: type_made(^program, U8{0}, U32{0}) }
+    program.marked_type[Int{TYPE_DYN}] = true
+    program.marked_type[Int{TYPE_NEVER}] = true
+    program
+}
+
+SHARED_BLOCKS: [String]{"common", "shared", "shared3", "shared4", "shared5"}
+
+// A denied auto-derive suppresses the generated equality operation.
+// A field access needs only the layout. Equality on nominal values and
+// other markers still require the full checker.
+ordinary_layout: fn(names: names_mod.NameTable, markers: [foundation.Marker]) -> Bool {
+    if markers.len() == 0 { return true }
+    if markers.len() != 1 { return false }
+    marker: markers[0]
+    marker.negated && marker.args.len() == 0 && marker.required.len() == 0 && !marker.inside && names_mod.name_text(names, marker.name) == "Equatable"
+}
+
+// Only the data representation is available here. Trait use, throwing a
+// value and handling a failure still need the full checker.
+data_derive: fn(names: names_mod.NameTable, derives: [foundation.NamedSpan]) -> Bool {
+    if derives.len() != 1 { return false }
+    text: names_mod.name_text(names, derives[0].name)
+    text == "Equatable" || text == "Error"
+}
+
+data_layout: fn(names: names_mod.NameTable, markers: [foundation.Marker]) -> Bool {
+    if ordinary_layout(names, markers) { return true }
+    loop marker in markers {
+        if marker.inside || marker.negated || marker.required.len() != 0 { return false }
+        text: names_mod.name_text(names, marker.name)
+        if text == "Layout" && marker.args.len() == 1 { skip }
+        if (text != "Equatable" && text != "Specified" && text != "Error") || marker.args.len() != 0 { return false }
+    }
+    true
+}
+
+// Gives each of the file's declarations its number and, unless it is private,
+// lists it under its module. Answers what the file's own names declare.
+declare: fn(program: ^Program, names: names_mod.NameTable, source: Source) -> [U32:U32] {
+    ^own: [U32:U32]{}
+    loop index in 0..<source.items.len() {
+        owner: source.owners[index]
+        if source.items[index] == {
+            .Func(func) -> {
+                row: U32{program.func_result.len()}
+                program.func_result.push(U32{0})
+                listed(^program, ^own, owner, func.name.id, row * U32{8} + DECL_FUNC, func.is_pub)
+            }
+            .Struct(def) -> {
+                derived: data_derive(names, def.derives)
+                plain: def.type_params.len() == 0 && data_layout(names, def.type_markers) && def.serde_markers.len() == 0 && (def.derives.len() == 0 || derived) && def.trait_impls.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.layout == None && def.marker == None && def.effect_impl == None && def.tag == None && def.fact == None && def.cap == None && def.field_loops.len() == 0
+                row: U32{program.field_type.len()}
+                program.field_type.push(U32{0})
+                ty: type_made(^program, if plain { KIND_STRUCT } else { KIND_OPAQUE }, row)
+                program.nominal.push(ty)
+                marked: plain && (derived || !ordinary_layout(names, def.type_markers))
+                program.marked_type[Int{ty}] = marked
+                if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
+                generic: def.type_params.len() == 1 && def.type_params[0].bounds.len() == 0 && def.type_params[0].prep == None && def.state == None && def.effect_impl == None && def.cap == None && def.fact == None && def.tag == None && def.marker == None && def.field_loops.len() == 0 && !def.is_linear && !def.is_must_use
+                listed(^program, ^own, owner, def.name.id, if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && def.state == None && def.effect_impl == None && def.cap == None && def.fact == None && def.tag == None && def.marker == None && def.field_loops.len() == 0 { ty * U32{8} + DECL_OPAQUE } else if generic { ty * U32{8} + DECL_GENERIC } else { DECL_OTHER }, def.is_pub)
+            }
+            .Enum(def) -> {
+                derived: data_derive(names, def.derives)
+                plain: def.type_params.len() == 0 && data_layout(names, def.type_markers) && def.serde_markers.len() == 0 && (def.derives.len() == 0 || derived) && def.trait_impls.len() == 0 && def.state == None && !def.is_linear && !def.is_must_use && def.groups.len() == 0 && def.fields.len() == 0 && def.effect_impl == None && def.c_tag == None && def.cap == None
+                row: U32{program.payload_type.len()}
+                program.payload_type.push(U32{0})
+                ty: type_made(^program, if plain { KIND_ENUM } else { KIND_OPAQUE }, row)
+                program.nominal.push(ty)
+                marked: plain && (derived || !ordinary_layout(names, def.type_markers))
+                program.marked_type[Int{ty}] = marked
+                if plain && !marked && def.type_markers.len() > 0 { program.denied_equality[ty] = true }
+                listed(^program, ^own, owner, def.name.id, if plain { ty * U32{8} + DECL_TYPE } else if def.type_params.len() == 0 && def.state == None && def.effect_impl == None && def.cap == None { ty * U32{8} + DECL_OPAQUE } else { DECL_OTHER }, def.is_pub)
+            }
+            .Const(def) -> {
+                row: U32{program.const_type.len()}
+                program.const_type.push(U32{0})
+                listed(^program, ^own, owner, def.name.id, row * U32{8} + DECL_CONST, def.is_pub)
+            }
+            .Distinct(def) -> listed(^program, ^own, owner, def.name.id, DECL_OTHER, true)
+            .TypeAlias(def) -> listed(^program, ^own, owner, def.name.id, DECL_OTHER, true)
+            .Trait(def) -> listed(^program, ^own, owner, def.name.id, DECL_OTHER, true)
+            .Module(def) -> listed(^program, ^own, owner, def.name.id, DECL_OTHER, true)
+            .Impl(def) -> {
+                name: names_mod.name_text(names, def.trait_name)
+                if name == "Close" || name.ends_with(".Close") { program.external_close = true }
+            }
+            .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
+        }
+    }
+    own
+}
+
+// A name declared twice, or kept to its file or package, is the full checker's.
+listed: fn(program: ^Program, own: ^[U32:U32], owner: U32, name: U32, decl: U32, public: Bool) {
+    key: (Int{owner} << 32) | Int{name}
+    // A late duplicate can invalidate already filled signatures, including
+    // indirect uses through other modules. Defer the conflicting batch.
+    if !program.initial_types && program.members.get(key) != None { program.late_collision = true }
+    program.members[key] = if public && program.members.get(key) == None { decl } else { DECL_OTHER }
+    own[name] = if own.get(name) == None { decl } else { DECL_OTHER }
+}
+
+// What each of the file's names means before any local: its own declaration,
+// else the one its package shares, and the module an import names.
+link: fn(program: Program, names: names_mod.NameTable, file: ^File, source: Source, modules: [String:Int], own: [U32:U32]) {
+    file.blocks.clear()
+    loop name in SHARED_BLOCKS { if modules.get("{source.package}.{name}") == .Val(number) { file.blocks.push(U32{number}) } }
+    file.decl = own.copy()
+    file.alias = [U32:U32]{}
+    // A file names its package's shared blocks without importing them.
+    loop name in SHARED_BLOCKS {
+        if modules.get("{source.package}.{name}") == .Val(number) {
+            if names_mod.name_find(names, name) == .Val(found) { file.alias[found.id] = U32{number} }
+        }
+    }
+    loop row in source.imports {
+        if row.kind == {
+            .Module(name, _) -> {
+                path: names_mod.name_text(names, name)
+                full: if path.contains(".") { path } else { "{source.package}.{path}" }
+                // A module outside the list, such as Core's, has no members here.
+                number: modules.get(full) ?? 0xffffff
+                file.alias[row.alias.id] = U32{number}
+            }
+            .File(_, _) -> file.alias[row.alias.id] = U32{0xffffff}
+            .Unqualified(_, _, items, _, _) -> { loop item in items { file.decl[item.alias.id] = DECL_OTHER } }
+        }
+    }
+}
+
+// Recovery can drop a leading marker entirely, leaving no marker span.
+// Include the gap after the previous function. A diagnostic on another
+// declaration in that gap conservatively sends this body back too.
+parsed_cleanly: fn(source: Source, func: foundation.Func, first: Int) -> Bool {
+    if func.span.start < first { return false }
+    if source.parsed.diagnostics.len() == 0 { return true }
+    loop diagnostic in source.parsed.diagnostics {
+        span: diagnostic.span ?? return false
+        // L0507 proposes a branch spelling. It never recovers syntax.
+        // The full row is retained in the file named by diagnostic_sources.
+        if diagnostic.severity == 2 && diagnostic.code == "L0507" && span.start >= 0 && span.end > span.start { skip }
+        if span.start == span.end {
+            if span.start >= first && span.start <= func.span.end { return false }
+        } else if span.end > first && span.start < func.span.end { return false }
+    }
+    true
+}
+
+// The types behind the file's declarations, in the order `declare` met them.
+fill: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, source: Source, file: File, source_index: U32) {
+    if source.parsed.diagnostics.len() > 0 { program.diagnostic_sources.push(source_index) }
+    // L3406 depends on the file as well as the module's final visibility.
+    // Leave possible public repeats to the full declaration checker.
+    file_prefix: "{casing.file_module_name(source.path)}_"
+    ^previous_end: 0
+    loop index in 0..<source.items.len() {
+        if source.items[index] == {
+            .Func(func) -> {
+                repeating: func.is_pub && names_mod.name_text(names, func.name).starts_with(file_prefix)
+                marks: if !repeating && parsed_cleanly(source, func, previous_end) { marker_head(program, file, names, source, func) } else { MARK_REFUSED }
+                if func.span.end > previous_end { previous_end = func.span.end }
+                program.func_marks.push(marks)
+                plain: func.type_params.len() == 0 && func.head_pattern == None && (!func.diverges || func.return_type == .Val(.Never)) && marks & MARK_REFUSED == U32{0} && !declared_twice(program, source, file, index, func)
+                loop at in 0..<func.params.len() {
+                    ty: type_written(^program, file, names, func.params[at].ty)
+                    refused: func.params[at].variadic || func.params[at].public_label != None || func.params[at].declared_view_from_names != None || func.params[at].script_variable || func.params[at].default_run || ty == U32{0}
+                    base: if func.params[at].zone == .LabelOnly { ty | PARAM_NAMED } else { ty }
+                    program.param_label.push(if func.params[at].zone == .PositionalOnly { U32{0} } else { func.params[at].name.id })
+                    program.param_type.push(if refused { U32{0} } else if func.params[at].convention == {
+                        .Write -> base | PARAM_WRITE
+                        .Move -> base | PARAM_TAKE
+                        .Read -> base
+                    })
+                }
+                program.func_start.push(U32{program.param_type.len()})
+                result: if func.return_type == .Val(written) { type_written(^program, file, names, written) } else { TYPE_UNIT }
+                program.func_result[program.func_fresh.len()] = if plain { result } else { U32{0} }
+                if func.declared_return_view_provenance == .Val(views) {
+                    program.func_views[U32{program.func_fresh.len()}] = views.copy()
+                }
+                // Only these signatures may be completed later. A rejected
+                // head must not become callable through a second lookup.
+                program.func_extended.push(plain)
+                program.func_fresh.push(U8{0})
+            }
+            .Struct(def) -> {
+                loop field in def.fields {
+                    ty: type_written(^program, file, names, field.ty)
+                    program.field_name.push(field.name.id)
+                    // A supplied default changes construction, never a field
+                    // read. The literal path requires every field explicitly.
+                    columns.field_type.push(if !field.is_pub || field.computed != None || field.redact || field.serde_markers.len() > 0 { U32{0} } else { ty })
+                }
+                program.struct_start.push(U32{program.field_name.len()})
+            }
+            .Enum(def) -> {
+                loop variant in def.variants {
+                    program.variant_name.push(variant.name.id)
+                    if variant.payload == {
+                        .Unit -> {}
+                        .Single(ty, _) -> {
+                            number: type_written(^program, file, names, ty)
+                            program.payload_name.push(U32{0})
+                            columns.payload_type.push(number)
+                        }
+                        .Named(fields) -> {
+                            loop field in fields {
+                                number: type_written(^program, file, names, field.ty)
+                                program.payload_name.push(field.name.id)
+                                columns.payload_type.push(number)
+                            }
+                        }
+                    }
+                    program.payload_start.push(U32{program.payload_name.len()})
+                }
+                program.enum_start.push(U32{program.variant_name.len()})
+            }
+            .Const(def) -> {
+                ty: if def.ty == .Val(written) { type_written(^program, file, names, written) } else { const_type(^program, file, names, source.parsed.program.tables, def.value.id) }
+                program.const_type[columns.constants] = if def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist { ty } else { U32{0} }
+                proven: program.const_type[columns.constants] == TYPE_INT && !def.is_comptime && def.ct == None && def.resolved_output == None && positive_literal(source.parsed.program.tables, def.value.id)
+                if program.const_type[columns.constants] == TYPE_STRING && !def.is_comptime && def.ct == None && def.resolved_output == None {
+                    tables: source.parsed.program.tables
+                    row: Int{def.value.id - tables.expr_base}
+                    if tables.expr_tag[row] == .Str && tables.expr_b[row] == U32{1} && tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(piece) {
+                        program.const_text[U32{columns.constants}] = names_mod.name_text(names, piece).copy()
+                    }
+                }
+                program.const_late.push(false)
+                program.const_positive.push(if proven { U8{1} } else { U8{0} })
+                columns.constants += 1
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+// Follow only exact, unambiguous paths in the same package. No filesystem
+// probe or basename matching. An inline child is a separate namespace.
+import_path: fn(source: String, path: String) -> String {
+    if path.starts_with("/") { return "" }
+    ^parts: source.split("/").to_list()
+    ^_: parts.pop()
+    loop part in path.split("/") {
+        if part == ".." {
+            if parts.len() == 0 || (parts.len() == 1 && parts[0] == "") { return "" }
+            ^_: parts.pop()
+        } else if part != "." && part != "" { parts.push(part.copy()) }
+    }
+    parts.join("/")
+}
+
+// Resolve the remaining signature slots after ordinary signatures have
+// interned their types. This keeps existing type numbers and tape rows stable.
+finish_signatures: fn(program: ^Program, names: names_mod.NameTable, files: ^[File], sources: [Source]) {
+    ^paths: [String:U32]{}
+    ^single: [U32:Bool]{}
+    loop source in sources {
+        unique_module: single.get(source.module_number) == None
+        single[source.module_number] = unique_module
+        key: "{source.package}/{source.path}"
+        unique: paths.get(key) == None
+        paths[key] = if unique { source.module_number } else { U32{0} }
+    }
+    program.resolving = true
+    ^function: 0
+    loop (at, source) in sources {
+        // Never promote a block-local import to a file-wide alias.
+        loop name in SHARED_BLOCKS {
+            if names_mod.name_find(names, name) == .Val(hit) { files[at].file_types[hit.id] = U32{0} }
+        }
+        loop (index, row) in source.imports {
+            if index >= source.parsed.program.imports.len() || row.kind == .Module(_, _) {
+                files[at].file_types[row.alias.id] = U32{0}
+                skip
+            }
+            if row.kind == .File(path, _) {
+                key: import_path(source.path, names_mod.name_text(names, path))
+                target: paths.get("{source.package}/{key}") ?? U32{0}
+                unique: (single.get(target) ?? false) && file_alias(files[at], row.alias.id) == U32{0xffffff} && files[at].file_types.get(row.alias.id) == None && row.inline_child == "" && row.inline_version == None && file_decl(program, files[at], row.alias.id) == U32{0}
+                files[at].file_types[row.alias.id] = if unique { target } else { U32{0} }
+            }
+        }
+        loop (item_index, item) in source.items {
+            if item == .Func(func) {
+                if declared_twice(program, source, files[at], item_index, func) {
+                    program.func_result[function] = TYPE_NONE
+                    program.func_extended[function] = false
+                }
+                if program.func_extended[function] {
+                    ^changed: func.declared_return_view_provenance != None || program.marked_type[Int{program.func_result[function]}]
+                    if program.func_result[function] == TYPE_NONE && func.return_type == .Val(ty) {
+                        program.func_result[function] = if ty == .Never { TYPE_NEVER } else { type_written(^program, files[at], names, ty) }
+                        changed = changed || program.func_result[function] != TYPE_NONE
+                    }
+                    first: Int{program.func_start[function]}
+                    loop (index, param) in func.params {
+                        if program.marked_type[Int{program.param_type[first + index] & PARAM_TYPE}] { changed = true }
+                        if program.param_type[first + index] != TYPE_NONE || param.variadic || param.public_label != None || param.declared_view_from_names != None || param.script_variable || param.default_run { skip }
+                        resolved: type_written(^program, files[at], names, param.ty)
+                        if resolved == TYPE_NONE { skip }
+                        base: if param.zone == .LabelOnly { resolved | PARAM_NAMED } else { resolved }
+                        program.param_type[first + index] = if param.convention == {
+                            .Write -> base | PARAM_WRITE
+                            .Move -> base | PARAM_TAKE
+                            .Read -> base
+                        }
+                        changed = true
+                    }
+                    program.func_extended[function] = changed
+                }
+                function += 1
+            }
+        }
+    }
+    // Calls in prepared constants can use later declarations or aliases.
+    // Resolve signatures before constants and stop at a fixed point.
+    loop _ in 0..<16 {
+        ^changed: false
+        ^constant: 0
+        loop (at, source) in sources {
+            loop item in source.items {
+                if item == .Const(def) {
+                    if program.const_type[constant] == TYPE_NONE && def.ty == None && def.markers.len() == 0 && def.meta == None && def.attrs.len() == 0 && !def.mutable && !def.is_persist && def.ct == None && def.resolved_output == None {
+                        inferred: simple_constant(program, files[at], names, source.parsed.program.tables, def.value.id, def.is_comptime, 16)
+                        if inferred != TYPE_NONE {
+                            program.const_type[constant] = inferred
+                            program.const_late[constant] = true
+                            changed = true
+                        }
+                    }
+                    constant += 1
+                }
+            }
+        }
+        if !changed { break }
+    }
+    program.resolving = false
+}
+
+// JetSema Ownership/Copy.jet nominal_combine and enum_is_word. Only
+// unmarked concrete shapes survived declare. A scalar-only record or
+// a payload-free enum owns no heap storage and cannot lend a view.
+// The absence of a registered external Close must also be known. Until
+// impl targets are linked, any such declaration disables this shortcut.
+plain_nominals: fn(body: ^Body, program: Program) {
+    body.plain_nominal.clear()
+    if program.external_close { return }
+    loop _ in program.type_kind { body.plain_nominal.push(U8{0}) }
+    // Least fixed point. Unknown parts, cycles, private fields and a
+    // payload of any type keep their conservative initial answer.
+    ^changed: true
+    loop changed {
+        changed = false
+        loop index in Int{TYPE_USER}..<program.type_kind.len() {
+            if program.marked_type[index] || body.plain_nominal[index] != U8{0} { skip }
+            owner: Int{program.type_row[index]}
+            kind: program.type_kind[index]
+            if kind == KIND_STRUCT {
+                ^complete: true
+                loop field in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} {
+                    if !plain_value(body, program.field_type[field]) {
+                        complete = false
+                        break
+                    }
+                }
+                if !complete { skip }
+            } else if kind == KIND_ENUM {
+                first: Int{program.enum_start[owner]}
+                end: Int{program.enum_start[owner + 1]}
+                if first == end || program.payload_start[first] != program.payload_start[end] { skip }
+            } else { skip }
+            body.plain_nominal[index] = U8{1}
+            changed = true
+        }
+    }
+}
+
+// Register only payload-free Prelude enums and single-word generic
+// handles. These are copy leaves, never substitute types for expression rows.
+copy_words: fn(program: ^Program, parsed: foundation.ParseResult) {
+    loop item in parsed.program.items {
+        if item == .Enum(def) {
+            if def.type_params.len() > 0 || def.is_linear || !def.is_pub || def.fields.len() > 0 || def.type_markers.len() > 0 || def.trait_impls.len() > 0 { skip }
+            ^unit: true
+            loop variant in def.variants { if variant.payload != .Unit { unit = false } }
+            if unit { program.copy_words[names_mod.name_text(parsed.names, def.name).copy()] = true }
+        } else if item == .Struct(def) {
+            if def.type_params.len() != 1 || def.type_params[0].bounds.len() != 0 || def.is_linear || !def.is_pub || def.fields.len() != 1 || def.type_markers.len() > 0 || def.trait_impls.len() > 0 { skip }
+            if def.fields[0].ty == .IntN(false, 32) { program.copy_words[names_mod.name_text(parsed.names, def.name).copy()] = false }
+        }
+    }
+}
+
+// Visibility and an early unresolved name restrict field reads. Neither
+// hides the declared part from a deep copy. Follow wrappers without
+// interning new type ids or exposing a private field to field_row.
+copy_component: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: foundation.Type) -> U32 {
+    if ty == .List(item) { return copy_component(^program, file, names, item) }
+    if ty == .Option(item) { return copy_component(^program, file, names, item) }
+    if ty == .Map(key, _, item) {
+        k: copy_component(^program, file, names, key)
+        program.copy_field.push(k)
+        return copy_component(^program, file, names, item)
+    }
+    // A shared handle clones the reference, never the stored object.
+    if ty == .Shared(_) { return TYPE_UNIT }
+    if ty == .Apply(text, args) {
+        if args.len() == 1 && !(program.copy_words.get(text) ?? true) {
+            name: names_mod.name_find(names, text) ?? return TYPE_NONE
+            if file_decl(program, file, name.id) == U32{0} && file_alias(file, name.id) == U32{0} { return TYPE_UNIT }
+        }
+        return TYPE_NONE
+    }
+    if ty == .Named(text) && (program.copy_words.get(text) ?? false) {
+        name: names_mod.name_find(names, text) ?? return TYPE_NONE
+        if file_decl(program, file, name.id) == U32{0} && file_alias(file, name.id) == U32{0} { return TYPE_UNIT }
+    }
+    type_written(^program, file, names, ty)
+}
+
+// The first sweep assigns stable type numbers. Complete the open payload
+// slots only after package-wide modules and exact file imports are linked.
+finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameTable, files: [File], sources: [Source]) {
+    program.resolving = true
+    ^slot: 0
+    ^field_index: 0
+    loop ty in columns.payload_type { program.late_payload.push(ty == TYPE_NONE) }
+    loop (at, source) in sources {
+        loop item in source.items {
+            if item == .Struct(def) {
+                loop field in def.fields {
+                    prior: columns.field_type[field_index]
+                    resolved: if prior != TYPE_NONE { prior } else { copy_component(^program, files[at], names, field.ty) }
+                    program.copy_field.push(resolved)
+                    field_index += 1
+                }
+                program.copy_start.push(U32{program.copy_field.len()})
+            }
+            if item == .Enum(def) {
+                loop variant in def.variants {
+                    if variant.payload == {
+                        .Unit -> {}
+                        .Single(ty, _) -> {
+                            if columns.payload_type[slot] == TYPE_NONE {
+                                columns.payload_type[slot] = type_written(^program, files[at], names, ty)
+                            }
+                            slot += 1
+                        }
+                        .Named(fields) -> {
+                            loop field in fields {
+                                if columns.payload_type[slot] == TYPE_NONE {
+                                    columns.payload_type[slot] = type_written(^program, files[at], names, field.ty)
+                                }
+                                slot += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    program.resolving = false
+}
+
+// Whether another declaration has the function's name, in its file or its module.
+declared_twice: fn(program: Program, source: Source, file: File, index: Int, func: foundation.Func) -> Bool {
+    if file_decl(program, file, func.name.id) == DECL_OTHER { return true }
+    func.is_pub && (program.members.get((Int{source.owners[index]} << 32) | Int{func.name.id}) ?? U32{0}) == DECL_OTHER
+}
+
+// The columns `declare` used to count rows, built anew by `fill`.
+Columns: struct {
+    field_type: [U32],
+    payload_type: [U32],
+    constants: Int,
+}
+
+// A wide spelling can have a zero placeholder. Do not infer anything
+// from zero or from names, arithmetic, generated values or conversions.
+positive_literal: fn(tables: foundation.ASTTables, node: U32) -> Bool {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .Int { return false }
+    base: Int{tables.expr_a[row]}
+    tables.extra[base + 1] == U32{0} && tables.ints[Int{tables.extra[base]}] > 0
+}
+
+// Only syntax with a settled type. An alias never inherits the
+// positive-literal evidence of the declaration it names.
+simple_constant: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, prepared: Bool, budget: Int) -> U32 {
+    if budget <= 0 { return TYPE_NONE }
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] == .Int && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} { return TYPE_INT }
+    if tables.expr_tag[row] == .Bool { return TYPE_BOOL }
+    if tables.expr_tag[row] == .Str {
+        first: Int{tables.expr_a[row]}
+        loop at in first..<(first + Int{tables.expr_b[row]}) {
+            if tables.list_str_part[at] == .Interp(inner, format) {
+                if !prepared || format != None || simple_constant(program, file, names, tables, inner.id, prepared, budget - 1) != TYPE_STRING { return TYPE_NONE }
+            }
+        }
+        return TYPE_STRING
+    }
+    if tables.expr_tag[row] == .Binary {
+        at: Int{tables.expr_a[row]}
+        if tables.extra[at] > U32{2} { return TYPE_NONE }
+        if simple_constant(program, file, names, tables, tables.extra[at + 1], prepared, budget - 1) != TYPE_INT { return TYPE_NONE }
+        if simple_constant(program, file, names, tables, tables.extra[at + 2], prepared, budget - 1) != TYPE_INT { return TYPE_NONE }
+        return TYPE_INT
+    }
+    if tables.expr_tag[row] == .Unary && tables.expr_a[row] == U32{0} {
+        value: Int{tables.expr_b[row] - tables.expr_base}
+        if tables.expr_tag[value] == .Int && tables.extra[Int{tables.expr_a[value]} + 1] == U32{0} { return TYPE_INT }
+    }
+    ^decl: U32{0}
+    if tables.expr_tag[row] == .Ident {
+        decl = file_decl(program, file, tables.expr_a[row])
+    } else if tables.expr_tag[row] == .Field {
+        base: Int{tables.expr_a[row] - tables.expr_base}
+        if tables.expr_tag[base] == .Ident {
+            decl = decl_member(program, file, tables.expr_a[base], tables.expr_b[row])
+        }
+    }
+    if decl & U32{7} == DECL_CONST { return program.const_type[Int{decl >> 3}] }
+    if !prepared { return TYPE_NONE }
+    // A direct call in a prepared expression uses the declared result.
+    // Do not execute it, infer a value or infer its effects.
+    ^count: 0
+    if tables.expr_tag[row] == .Call {
+        call: tables.calls[Int{tables.expr_a[row]}]
+        if call.type_args.len() != 0 { return TYPE_NONE }
+        decl = file_decl(program, file, call.name.id)
+        count = call.args.len()
+        // Only admit paths whose normalised spelling can be checked here.
+        if prepared && decl == U32{0} && file_alias(file, call.name.id) == U32{0} && count == 1 && names_mod.name_text(names, call.name) == "embed_file" {
+            arg: call.args[0]
+            if arg.mark == None && arg.label == None && !arg.spread && arg.convention == .Read && input_path_known(program, file, names, tables, arg.expr.id) { return TYPE_STRING }
+        }
+    } else if tables.expr_tag[row] == .MethodCall {
+        at: Int{tables.expr_a[row]}
+        base: Int{tables.extra[at] - tables.expr_base}
+        if tables.expr_tag[base] != .Ident || tables.extra[at + 3] != U32{0} || tables.extra[at + 5] != U32{0} { return TYPE_NONE }
+        decl = decl_member(program, file, tables.expr_a[base], tables.extra[at + 1])
+        count = Int{tables.extra[at + 7]}
+    } else { return TYPE_NONE }
+    if decl & U32{7} != DECL_FUNC { return TYPE_NONE }
+    target: Int{decl >> 3}
+    if program.func_marks[target] != MARK_KNOWN { return TYPE_NONE }
+    result: program.func_result[target]
+    if result == TYPE_NONE || result == TYPE_UNIT || result == TYPE_NEVER { return TYPE_NONE }
+    first: Int{program.func_start[target]}
+    if Int{program.func_start[target + 1]} - first != count { return TYPE_NONE }
+    at: Int{tables.expr_a[row]}
+    loop index in 0..<count {
+        arg: if tables.expr_tag[row] == .Call { tables.calls[at].args[index].copy() } else { tables.list_call_arg[Int{tables.extra[at + 6]} + index].copy() }
+        into: program.param_type[first + index]
+        if arg.mark != None || arg.label != None || arg.spread || arg.convention != .Read || into == TYPE_NONE || into & PARAM_TYPE != into { return TYPE_NONE }
+        if simple_constant(program, file, names, tables, arg.expr.id, prepared, budget - 1) != into { return TYPE_NONE }
+    }
+    result
+}
+
+// Match JetSema's comptime input path law. Interpolation is provable only
+// for a directly named immutable string literal, without a formatter.
+input_path_known: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Bool {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] != .Str { return false }
+    first: Int{tables.expr_a[row]}
+    ^text: ""
+    loop at in first..<(first + Int{tables.expr_b[row]}) {
+        if tables.list_str_part[at] == .Lit(piece) {
+            text = "{text}{names_mod.name_text(names, piece)}"
+        } else if tables.list_str_part[at] == .Interp(inner, format) {
+            index: Int{inner.id - tables.expr_base}
+            if format != None || tables.expr_tag[index] != .Ident { return false }
+            decl: file_decl(program, file, tables.expr_a[index])
+            if decl & U32{7} != DECL_CONST { return false }
+            part: program.const_text.get(decl >> 3) ?? return false
+            text = "{text}{part}"
+        }
+    }
+    relative: text.replace("\\", "/").removeprefix("toolchain:")
+    if relative == "" || relative.starts_with("/") { return false }
+    bytes: relative.bytes()
+    if bytes.len() >= 2 && bytes[1] == (U8{58}) {
+        letter: bytes[0]
+        if (letter >= (U8{65}) && letter <= (U8{90})) || (letter >= (U8{97}) && letter <= (U8{122})) { return false }
+    }
+    loop segment in relative.split("/") { if segment == ".." { return false } }
+    true
+}
+
+const_type: fn(program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> U32 {
+    row: Int{node - tables.expr_base}
+    kind: tables.expr_tag[row]
+    if kind == .Int && tables.extra[Int{tables.expr_a[row]} + 1] == U32{0} { return TYPE_INT }
+    if kind == .Bool { return TYPE_BOOL }
+    if kind == .Str && tables.expr_b[row] == U32{1} && tables.list_str_part[Int{tables.expr_a[row]}] == .Lit(_) { return TYPE_STRING }
+    if kind == .TypedLit && tables.expr_a[row] != U32{0} {
+        return type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1])
+    }
+    TYPE_NONE
+}
+
+check_one: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, func: foundation.Func) -> Bool {
+    body.function = U32{function}
+    body.extended_signature = program.func_extended[function]
+    if !marker_enter(^body, program.func_marks[function], file.spots, func) { return false }
+    returns: program.func_result[function]
+    if program.late_collision || returns == U32{0} || returns == TYPE_NEVER {
+        body.why = 190
+        return false
+    }
+    first: Int{program.func_start[function]}
+    loop (index, param) in func.params {
+        ty: program.param_type[first + index]
+        if ty == U32{0} || ty & PARAM_TAKE != U32{0} || param.default != None {
+            body.why = 191
+            return false
+        }
+        flags: if ty & PARAM_WRITE != U32{0} { LOCAL_BORROWED | LOCAL_CHANGEABLE } else { LOCAL_BORROWED }
+        if !local_add(^body, program, file, param.name.id, ty & PARAM_TYPE, flags, U32{0}) { return false }
+    }
+    if func.pre.len() + func.post.len() > 0 && !marker_contracts(^body, ^program, file, names, tables, func, returns) { return false }
+    if !check(^body, ^program, file, names, tables, func.body, returns) { return false }
+    if !own_check(^body, program) { return false }
+    if body.pending_lint != 0 {
+        body.why = body.pending_lint
+        return false
+    }
+    marker_finish(^body, program, function)
+}
+}

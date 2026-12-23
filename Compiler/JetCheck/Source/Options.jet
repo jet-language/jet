@@ -1,0 +1,77 @@
+// Piece 3: options, `Val`, `None` and `??`. Owner: writer 2.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// `Val(value)`.
+option_val: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, value_node: U32, node: U32, inner: U32) -> Int {
+    value: expr(^body, ^program, file, names, tables, value_node, inner)
+    if value < 0 { return -1 }
+    if inner != TYPE_NONE && !fits(program, ^body, tables, value, inner) { return refuse(^body, 113) }
+    takes(^body, value, 114)
+    ty: type_option(^program, body.node_type[value])
+    if ty == TYPE_NONE { return refuse(^body, 113) }
+    node_add(^body, NODE_VALUE, ty, U32{value}, U32{1}, node)
+}
+
+// `value ?? other`, `value ?? skip`, `value ?? break` or `value ?? return other`.
+option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    base: Int{tables.expr_a[row]}
+    value: expr(^body, ^program, file, names, tables, tables.extra[base], TYPE_NONE)
+    if value < 0 { return -1 }
+    if program.type_kind[Int{body.node_type[value]}] != KIND_OPTION { return refuse(^body, 41) }
+    inner: program.type_row[Int{body.node_type[value]}]
+    ^other: 0
+    // The fallback runs only sometimes.
+    outer: apart(^body)
+    if tables.or_fallbacks[Int{tables.extra[base + 1]}] == {
+        .Value(fallback) -> {
+            other = expr(^body, ^program, file, names, tables, fallback.id, inner) + 1
+            if other == 0 { return -1 }
+            if body.node_type[other - 1] != TYPE_NEVER && !fits(program, ^body, tables, other - 1, inner) { return refuse(^body, 146) }
+        }
+        .Return(result, _) -> {
+            if result == .Val(given) {
+                // Leave E0405 to JetSema. Older compilers allow a Unit call here.
+                if body.returns == TYPE_UNIT { return refuse(^body, 147) }
+                if !leave_with(^body, ^program, file, names, tables, given.id) { return -1 }
+            } else {
+                if body.returns != TYPE_UNIT { return refuse(^body, 147) }
+                drops(^body, 0)
+                stmt_add(^body, STMT_RETURN, 0, 0)
+            }
+        }
+        // Match the JumpKind words used by exit_jump.
+        .Continue(_) -> {
+            if body.loop_depth == 0 { return refuse(^body, 147) }
+            drops(^body, body.loop_mark)
+            stmt_add(^body, STMT_JUMP, 1, 0)
+        }
+        .Break(_) -> {
+            if body.loop_depth == 0 { return refuse(^body, 147) }
+            drops(^body, body.loop_mark)
+            stmt_add(^body, STMT_JUMP, 0, 0)
+        }
+        .Block(_, _, _) | .Panic(_, _) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> { return refuse(^body, 148) }
+    }
+    body.block = outer
+    node_add(^body, NODE_FALLBACK, inner, U32{value}, U32{other}, node)
+}
+
+// `option == None` and the like, which also says what the option is afterwards.
+option_compare: fn(body: ^Body, program: Program, node: U32, op: Int, left: Int, right: Int, absent_right: Bool) -> Int {
+    // Comparing with absence needs no equality operation on the payload.
+    if !absent_right {
+        ^remaining: 128
+        if !has_equality(program, body.node_type[left], ^remaining) { return refuse(^body, 211) }
+        body.extended_comparison = true
+    }
+    node_add(^body, NODE_BINARY + U8{op}, TYPE_BOOL, U32{left}, U32{right}, node)
+}
+
+// `a?.b` and `a?.f(…)`.
+option_expr: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int { refuse(^body, 298) }
+}

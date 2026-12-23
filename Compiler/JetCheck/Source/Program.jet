@@ -1,0 +1,364 @@
+// Every declaration and type of the program as a number. Owner: writer 1.
+use {
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// Every type is a small number. Numbers from TYPE_USER are the program's
+// declarations; lists and options get theirs when first met.
+TYPE_NONE: U32{0}
+TYPE_UNIT: U32{1}
+TYPE_BOOL: U32{2}
+TYPE_INT: U32{3}
+TYPE_FLOAT: U32{4}
+TYPE_STRING: U32{5}
+TYPE_CHAR: U32{6}
+
+// `None` before anything says which option it is.
+TYPE_ABSENT: U32{7}
+
+// U8, I8, U16, I16, U32, I32, U64, I64.
+TYPE_SIZED: U32{8}
+TYPE_RANGE: U32{16}
+TYPE_DYN: U32{17}
+TYPE_NEVER: U32{18}
+TYPE_USER: U32{64}
+
+// On a parameter's type: the function may change it (`^`), or takes it (`^^`).
+// A label constraint applies to the caller. The callee can still use
+// the same local type once the three flags are masked out.
+PARAM_NAMED: U32{0x80000000}
+PARAM_WRITE: U32{0x40000000}
+PARAM_TAKE: U32{0x20000000}
+PARAM_TYPE: U32{0x1fffffff}
+KIND_STRUCT: U8{1}
+KIND_ENUM: U8{2}
+KIND_LIST: U8{3}
+KIND_OPTION: U8{4}
+KIND_OPAQUE: U8{5}
+KIND_CORE: U8{6}
+KIND_APPLY: U8{7}
+
+// What a name declares: its row times 8 plus one of these. 7 is anything else.
+DECL_FUNC: U32{1}
+DECL_TYPE: U32{2}
+DECL_CONST: U32{3}
+// Concrete name with a layout the body walker cannot inspect.
+DECL_OPAQUE: U32{4}
+DECL_GENERIC: U32{5}
+DECL_OTHER: U32{7}
+
+// The program's declarations, read once and shared by every body. Names are
+// numbers of one table for the whole program.
+Program: struct {
+    heads: Heads,
+    methods: MethodTable,
+    // Files with parser messages, in input order. A file owns every
+    // diagnostic, edit and label once, independently of body fallback.
+    diagnostic_sources: [U32],
+    // Applied Core types share one argument buffer. Each bucket holds types
+    // with the same head and first argument. Type id 0 ends a chain.
+    core_first: [Int:U32],
+    core_head: [U32],
+    core_start: [U32],
+    core_part: [U32],
+    core_next: [U32],
+    // Row `n` of a type: its kind, and its struct, enum or inner type.
+    type_kind: [U8],
+    marked_type: [Bool],
+    nominal: [U32],
+    applications: [Int:U32],
+    argument: [U32],
+    late_payload: [Bool],
+    denied_equality: [U32:Bool],
+    type_row: [U32],
+    // A type's list and option, 0 until made.
+    list_of: [U32],
+    option_of: [U32],
+    func_start: [U32],
+    // 0 refuses the function's callers.
+    func_result: [U32],
+    // Delayed signatures retain their original view paths for pass two.
+    func_views: [U32:foundation.ViewProvenanceMap],
+    func_extended: [Bool],
+    resolving: Bool,
+    initial_types: Bool,
+    param_type: [U32],
+    param_label: [U32], // Global name, or zero before the positional-only slash.
+    // 1 only after this round accepted the body. The call site also
+    // knows which result types can never be a view of an argument.
+    func_fresh: [U8],
+    // What each head says (Markers.jet).
+    func_marks: [U32],
+    struct_start: [U32],
+    field_name: [U32],
+    // 0 for a field the full checker must judge.
+    field_type: [U32],
+    // One range per record. Maps contribute both the key and the value.
+    copy_start: [U32],
+    copy_field: [U32],
+    copy_words: [String:Bool],
+    external_close: Bool,
+    enum_start: [U32],
+    variant_name: [U32],
+    payload_start: [U32],
+    payload_type: [U32],
+    payload_name: [U32],
+    const_type: [U32],
+    // 1 only for an immutable bare positive Int. Zero means unproved.
+    const_positive: [U8],
+    const_late: [Bool],
+    const_text: [U32:String],
+    late_collision: Bool,
+    // A module's number times 2^32 plus a public name to what it declares.
+    members: [Int:U32],
+}
+
+// The type heads the walk makes itself, as names of the program's table.
+Heads: struct {
+    map: U32,
+    set: U32,
+    iter: U32,
+    view: U32,
+    shared: U32,
+    result: U32,
+    range: U32,
+    alloc_error: U32,
+}
+
+// What names mean in one file. A name is a number of the program's one table,
+// so only the names the file declares or imports are listed.
+File: struct {
+    source: [U8],
+    decl: [U32:U32],
+    // The number of the module a name imports, 0 for none.
+    alias: [U32:U32],
+    // Its package's shared blocks, read where the file itself says nothing.
+    blocks: [U32],
+    // Only for type lookups. A file import is not an unqualified value.
+    file_types: [U32:U32],
+    // Where a marker hides in the file (Markers.jet).
+    spots: [U32],
+}
+
+file_new: fn(source: ^^[U8]) -> File { File{source: source, decl: [U32:U32]{}, alias: [U32:U32]{}, blocks: [U32]{}, file_types: [U32:U32]{}, spots: [U32]{}} }
+
+// What `name` declares in the file before any local, 0 for nothing known.
+file_decl: fn(program: Program, file: File, name: U32) -> U32 {
+    if file.decl.get(name) == .Val(own) { return own }
+    ^decl: U32{0}
+    loop block in file.blocks {
+        found: program.members.get((Int{block} << 32) | Int{name}) ?? U32{0}
+        if found != U32{0} { decl = if decl == U32{0} { found } else { DECL_OTHER } }
+    }
+    decl
+}
+
+file_alias: fn(file: File, name: U32) -> U32 { file.alias.get(name) ?? U32{0} }
+
+type_made: fn(program: ^Program, kind: U8, row: U32) -> U32 {
+    program.marked_type.push((kind == KIND_LIST || kind == KIND_OPTION) && program.marked_type[Int{row}])
+    program.type_kind.push(kind)
+    program.argument.push(TYPE_NONE)
+    program.type_row.push(row)
+    program.list_of.push(TYPE_NONE)
+    program.option_of.push(TYPE_NONE)
+    U32{program.type_kind.len() - 1}
+}
+
+type_list: fn(program: ^Program, element: U32) -> U32 {
+    if element == TYPE_NONE || element == TYPE_UNIT || element == TYPE_ABSENT { return TYPE_NONE }
+    known: program.list_of[Int{element}]
+    if known != TYPE_NONE { return known }
+    made: type_made(^program, KIND_LIST, element)
+    program.list_of[Int{element}] = made
+    made
+}
+
+type_option: fn(program: ^Program, inner: U32) -> U32 {
+    if inner == TYPE_NONE || inner == TYPE_UNIT || inner == TYPE_ABSENT || program.type_kind[Int{inner}] == KIND_OPTION { return TYPE_NONE }
+    known: program.option_of[Int{inner}]
+    if known != TYPE_NONE { return known }
+    made: type_made(^program, KIND_OPTION, inner)
+    program.option_of[Int{inner}] = made
+    made
+}
+
+type_core: fn(program: ^Program, head: U32, args: [U32]) -> U32 {
+    if head == U32{0} { return TYPE_NONE }
+    loop part in args {
+        if part == TYPE_NONE || part == TYPE_ABSENT || Int{part} >= program.type_kind.len() { return TYPE_NONE }
+    }
+    first: if args.len() == 0 { U32{0} } else { args[0] }
+    key: (Int{head} << 32) | Int{first}
+    previous: program.core_first.get(key) ?? TYPE_NONE
+    ^known: previous
+    loop known != TYPE_NONE {
+        row: Int{program.type_row[Int{known}]}
+        start: Int{program.core_start[row]}
+        if Int{program.core_start[row + 1]} - start == args.len() {
+            ^same: true
+            loop index in 0..<args.len() {
+                if program.core_part[start + index] != args[index] { same = false }
+            }
+            if same { return known }
+        }
+        known = program.core_next[row]
+    }
+    made: type_made(^program, KIND_CORE, U32{program.core_head.len()})
+    program.core_head.push(head)
+    program.core_next.push(previous)
+    loop part in args {
+        if program.marked_type[Int{part}] { program.marked_type[Int{made}] = true }
+        program.core_part.push(part)
+    }
+    program.core_start.push(U32{program.core_part.len()})
+    program.core_first[key] = made
+    made
+}
+
+type_sized: fn(ty: U32) -> Bool { ty >= TYPE_SIZED && ty < TYPE_SIZED + U32{8} }
+
+type_number: fn(ty: U32) -> Bool { ty == TYPE_INT || type_sized(ty) }
+
+// A value that is copied by being read: no owner, nothing to hand over.
+type_plain: fn(ty: U32) -> Bool { ty >= TYPE_UNIT && ty <= TYPE_RANGE && ty != TYPE_STRING && ty != TYPE_ABSENT }
+
+// JetSema ReturnViews.jet, type_has_no_borrowed_form. A String owns
+// its storage even when it shares bytes. This says nothing about whether
+// a local may be moved twice. Keep the stricter type_plain test for that.
+result_without_view: fn(program: Program, body: Body, ty: U32) -> Bool {
+    inner: if program.type_kind[Int{ty}] == KIND_OPTION { program.type_row[Int{ty}] } else { ty }
+    plain_value(body, inner) || inner == TYPE_STRING
+}
+
+// The number of a written type, or TYPE_NONE for one the full checker must judge.
+type_written: fn(program: ^Program, file: File, names: names_mod.NameTable, ty: foundation.Type) -> U32 {
+    if ty == {
+        .Int -> TYPE_INT
+        .Float -> TYPE_FLOAT
+        .Bool -> TYPE_BOOL
+        .String -> TYPE_STRING
+        .Char -> TYPE_CHAR
+        .IntN(signed, bits) -> {
+            step: if bits == {
+                8 -> 0
+                16 -> 2
+                32 -> 4
+                64 -> 6
+                else -> { return TYPE_NONE }
+            }
+            TYPE_SIZED + U32{step} + (if signed { U32{1} } else { U32{0} })
+        }
+        .List(element) -> {
+            inner: type_written(^program, file, names, element)
+            type_list(^program, inner)
+        }
+        .Option(wrapped) -> {
+            inner: type_written(^program, file, names, wrapped)
+            type_option(^program, inner)
+        }
+        .Named(text) -> {
+            decl: decl_written(program, file, names, text)
+            if !program.initial_types && decl == U32{0} && text == "Dyn" {
+                if names_mod.name_find(names, text) == .Val(name) && file_alias(file, name.id) != U32{0} { return TYPE_NONE }
+                return TYPE_DYN
+            }
+            if decl == U32{0} && text == "Range" {
+                if names_mod.name_find(names, text) == .Val(name) && file_alias(file, name.id) != U32{0} { return TYPE_NONE }
+                return TYPE_RANGE
+            }
+            if program.resolving {
+                if decl & U32{7} == DECL_OPAQUE { return decl >> 3 }
+                if decl == U32{0} && text.split_once(".") == .Val(parts) {
+                    base: names_mod.name_find(names, parts.before) ?? return TYPE_NONE
+                    target: file.file_types.get(base.id) ?? return TYPE_NONE
+                    name: names_mod.name_find(names, parts.after) ?? return TYPE_NONE
+                    member: program.members.get((Int{target} << 32) | Int{name.id}) ?? return TYPE_NONE
+                    if member & U32{7} == DECL_TYPE || member & U32{7} == DECL_OPAQUE { return member >> 3 }
+                }
+            }
+            if decl & U32{7} == DECL_TYPE && (!program.initial_types || !program.marked_type[Int{decl >> 3}]) { decl >> 3 } else { TYPE_NONE }
+        }
+        .Map(key, _, value) -> {
+            key_type: type_written(^program, file, names, key)
+            if key_type != TYPE_INT && key_type != TYPE_STRING && !type_sized(key_type) { return TYPE_NONE }
+            item: type_written(^program, file, names, value)
+            head: program.heads.map
+            type_core(^program, head, [U32]{key_type, item})
+        }
+        .Apply(text, args) -> {
+            // A concrete application can cross a signature unchanged. Its
+            // fields and methods still need actual type substitution.
+            if program.resolving && args.len() == 1 {
+                decl: decl_written(program, file, names, text)
+                if decl & U32{7} == DECL_GENERIC {
+                    base: decl >> 3
+                    inner: type_written(^program, file, names, args[0])
+                    if inner == TYPE_NONE || inner == TYPE_UNIT { return TYPE_NONE }
+                    key: (Int{base} << 32) | Int{inner}
+                    if program.applications.get(key) == .Val(existing) { return existing }
+                    made: type_made(^program, KIND_APPLY, base)
+                    program.argument[Int{made}] = inner
+                    program.marked_type[Int{made}] = true
+                    program.applications[key] = made
+                    return made
+                }
+            }
+            // Only recognise unshadowed builtins whose arity and constraints
+            // are checked here. Unknown heads still need the full checker.
+            if args.len() != 1 || (text != "Set" && text != "Iter" && !(program.resolving && text == "View")) { return TYPE_NONE }
+            if names_mod.name_find(names, text) == .Val(name) {
+                if file_decl(program, file, name.id) != U32{0} || file_alias(file, name.id) != U32{0} { return TYPE_NONE }
+            }
+            part: type_written(^program, file, names, args[0])
+            if text == "Set" && part != TYPE_INT && part != TYPE_STRING && !type_sized(part) { return TYPE_NONE }
+            head: if text == "Set" { program.heads.set } else if text == "Iter" { program.heads.iter } else { program.heads.view }
+            type_core(^program, head, [U32]{part})
+        }
+        .Shared(inner) -> {
+            if !program.resolving { return TYPE_NONE }
+            part: type_written(^program, file, names, inner)
+            head: program.heads.shared
+            type_core(^program, head, [U32]{part})
+        }
+        .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> TYPE_NONE
+    }
+}
+
+// What `text`, `Name` or `module.Name`, declares; 0 for nothing known.
+decl_written: fn(program: Program, file: File, names: names_mod.NameTable, text: String) -> U32 {
+    if text.split_once(".") == .Val(halves) {
+        module_name: names_mod.name_find(names, halves.before) ?? return U32{0}
+        member: names_mod.name_find(names, halves.after) ?? return U32{0}
+        return decl_member(program, file, module_name.id, member.id)
+    }
+    name: names_mod.name_find(names, text) ?? return U32{0}
+    file_decl(program, file, name.id)
+}
+
+decl_member: fn(program: Program, file: File, module_name: U32, member: U32) -> U32 {
+    module_number: file_alias(file, module_name)
+    if module_number == U32{0} { return U32{0} }
+    program.members.get((Int{module_number} << 32) | Int{member}) ?? U32{0}
+}
+
+variant_row: fn(program: Program, ty: U32, name: U32) -> Int {
+    if program.type_kind[Int{ty}] != KIND_ENUM { return -1 }
+    owner: Int{program.type_row[Int{ty}]}
+    loop row in Int{program.enum_start[owner]}..<Int{program.enum_start[owner + 1]} {
+        if program.variant_name[row] == name { return row }
+    }
+    -1
+}
+
+field_row: fn(program: Program, ty: U32, name: U32) -> Int {
+    if program.type_kind[Int{ty}] != KIND_STRUCT { return -1 }
+    owner: Int{program.type_row[Int{ty}]}
+    loop row in Int{program.struct_start[owner]}..<Int{program.struct_start[owner + 1]} {
+        if program.field_name[row] == name { return if program.field_type[row] == TYPE_NONE { -1 } else { row } }
+    }
+    -1
+}
+}

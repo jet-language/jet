@@ -1,0 +1,624 @@
+// Pieces 2, 8 and 9: one row a method or Core function: receiver, arguments,
+// result, and whether it reads, changes or takes. Owner: writer 3.
+//
+// No row is written here. Lists, iterators and views come from the compiler's
+// COLLECTION_OPERATIONS, text, numbers and bytes from its BUILTIN_METHOD_ROWS,
+// maps, sets and every Core module from Core's parsed declarations. What a
+// source leaves open (a result that follows a callback, a marker, a view) is
+// shape 0, and a call that meets it is the full checker's.
+use {
+    builtin_methods: jet_foundation.builtin_methods
+    collections: jet_foundation.collections
+    core_modules: jet_foundation.core_modules
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+}
+
+shared: module {
+// A shape is a type before the receiver is known. Below SHAPE_FIRST it is the
+// program's own type number; 0 is one the full checker must judge.
+SHAPE_FIRST: U32{64}
+
+// `shape_name` counts the type arguments: the receiver's, then the method's own.
+SHAPE_PARAM: U8{1}
+SHAPE_LIST: U8{2}
+SHAPE_OPTION: U8{3}
+// A Core type by its head, with its arguments: `Map`, `Iter`, `AllocError`.
+SHAPE_NAMED: U8{4}
+SHAPE_RESULT: U8{5}
+// `shape_name` spells the field names, joined by commas.
+SHAPE_TUPLE: U8{6}
+// The parameters, then the result.
+SHAPE_FN: U8{7}
+
+// Who a row belongs to: a type number below 64, a list, or from OWNER_NAMED a
+// head's or module's name.
+OWNER_LIST: U32{48}
+OWNER_NAMED: U32{64}
+
+ACCESS_READ: U8{0}
+ACCESS_CHANGE: U8{1}
+ACCESS_TAKE: U8{2}
+
+MethodTable: struct {
+    shape_kind: [U8],
+    shape_name: [U32],
+    shape_start: [U32],
+    shape_part: [U32],
+    shape_known: [String:U32],
+    row_owner: [U32],
+    row_name: [U32],
+    row_min: [U32],
+    row_max: [U32],
+    row_access: [U8],
+    row_result: [U32],
+    row_start: [U32],
+    arg_shape: [U32],
+    arg_access: [U8],
+    // 1 when more than the shapes decides the call: a marker, a bound, or an
+    // operation that compares, adds or shows the items.
+    row_judge: [U8],
+    // Effect numbers are zero-based. An open row may still have known effects.
+    effect_start: [U32],
+    effect_index: [U32],
+    effect_open: [Bool],
+    // The next row of the same owner and name plus one, 0 for none.
+    row_next: [U32],
+    // Owner times 2^32 plus name, to the first such row plus one.
+    first_row: [Int:U32],
+    // Only this builtin reads its text and materialises a fresh byte list
+    // when used as an ordinary binding. A similarly named Core row cannot.
+    bytes_row: Int,
+    // Generic equality remains open. This row alone can be resolved by
+    // proving an intrinsic comparison of the exact element type.
+    slice_row: Int,
+    join_row: Int,
+    contains_row: Int,
+}
+
+// The rows every program has.
+method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
+    ^table: MethodTable{shape_kind: [U8]{}, shape_name: [U32]{}, shape_start: [U32]{U32{0}}, shape_part: [U32]{}, shape_known: [String:U32]{}, row_owner: [U32]{}, row_name: [U32]{}, row_min: [U32]{}, row_max: [U32]{}, row_access: [U8]{}, row_result: [U32]{}, row_start: [U32]{U32{0}}, arg_shape: [U32]{}, arg_access: [U8]{}, row_judge: [U8]{}, effect_start: [U32]{U32{0}}, effect_index: [U32]{}, effect_open: [Bool]{}, row_next: [U32]{}, first_row: [Int:U32]{}, bytes_row: -1, slice_row: -1, join_row: -1, contains_row: -1}
+    loop row in collections.COLLECTION_OPERATIONS { collection_row(^table, ^names, row) }
+    loop row in builtin_methods.BUILTIN_METHOD_ROWS { value_row(^table, ^names, row) }
+    table
+}
+
+shape_make: fn(table: ^MethodTable, kind: U8, name: U32, parts: [U32]) -> U32 {
+    loop part in parts { if part == U32{0} { return U32{0} } }
+    key: "{kind} {name} {parts}"
+    known: table.shape_known.get(key) ?? U32{0}
+    if known != U32{0} { return known }
+    made: SHAPE_FIRST + U32{table.shape_kind.len()}
+    table.shape_kind.push(kind)
+    table.shape_name.push(name)
+    loop part in parts { table.shape_part.push(part) }
+    table.shape_start.push(U32{table.shape_part.len()})
+    table.shape_known[key] = made
+    made
+}
+
+shape_param: fn(table: ^MethodTable, index: Int) -> U32 { shape_make(^table, SHAPE_PARAM, U32{index}, [U32]{}) }
+
+shape_named: fn(table: ^MethodTable, names: ^names_mod.NameTable, head: String, parts: [U32]) -> U32 {
+    shape_make(^table, SHAPE_NAMED, names_mod.name_intern(^names, head).id, parts)
+}
+
+shape_tuple: fn(table: ^MethodTable, names: ^names_mod.NameTable, fields: String, parts: [U32]) -> U32 {
+    shape_make(^table, SHAPE_TUPLE, names_mod.name_intern(^names, fields).id, parts)
+}
+
+owner_named: fn(names: ^names_mod.NameTable, head: String) -> U32 { OWNER_NAMED + names_mod.name_intern(^names, head).id }
+
+method_effect_index: fn(name: String) -> Int {
+    loop (index, row) in foundation.VOCABULARY_ROWS {
+        if row.name == name { return index }
+    }
+    -1
+}
+
+METHOD_MEM: #run method_effect_index("Mem")
+
+// A write contributes Mem even when the declaration says nothing about
+// effects. Never use 0 as a sentinel: it names the first vocabulary entry.
+method_effects: fn(table: ^MethodTable, access: U8, declared: [foundation.EffectRowEntry]?, unresolved: Bool) {
+    ^unknown: unresolved
+    first: table.effect_index.len()
+    if access == ACCESS_CHANGE {
+        if METHOD_MEM < 0 { unknown = true } else { table.effect_index.push(U32{METHOD_MEM}) }
+    }
+    if declared == .Val(entries) {
+        loop entry in entries {
+            index: method_effect_index(entry.name)
+            if index < 0 {
+                unknown = true
+                skip
+            }
+            ^seen: false
+            loop at in first..<table.effect_index.len() {
+                if table.effect_index[at] == U32{index} { seen = true }
+            }
+            if !seen { table.effect_index.push(U32{index}) }
+        }
+    }
+    table.effect_start.push(U32{table.effect_index.len()})
+    table.effect_open.push(unknown)
+}
+
+// Emit only after the arguments and receiver have passed. Unknown effects
+// cannot erase known effects, in particular a write to the receiver.
+method_facts: fn(body: ^Body, table: MethodTable, row: Int, node: U32) {
+    loop at in Int{table.effect_start[row]}..<Int{table.effect_start[row + 1]} {
+        fact(^body, FACT_EFFECT, table.effect_index[at], node)
+    }
+    if table.effect_open[row] { fact(^body, FACT_OPEN, U32{0}, node) }
+}
+
+// The caller pushes the row's arguments first, then ends it here.
+row_end: fn(table: ^MethodTable, owner: U32, name: U32, least: Int, access: U8, result: U32, judge: Bool, declared: [foundation.EffectRowEntry]?, unresolved: Bool) {
+    method_effects(^table, access, declared, unresolved)
+    first: Int{table.row_start[table.row_owner.len()]}
+    table.row_owner.push(owner)
+    table.row_name.push(name)
+    table.row_min.push(U32{least})
+    table.row_max.push(U32{table.arg_shape.len() - first})
+    table.row_access.push(access)
+    table.row_result.push(result)
+    table.row_start.push(U32{table.arg_shape.len()})
+    // Missing information anywhere in the declaration defers the whole call,
+    // even if this caller omits the argument with the unknown shape.
+    ^defer_call: judge || result == TYPE_NONE
+    loop index in first..<table.arg_shape.len() {
+        if table.arg_shape[index] == TYPE_NONE { defer_call = true }
+    }
+    table.row_judge.push(if defer_call { U8{1} } else { U8{0} })
+    table.row_next.push(U32{0})
+    number: U32{table.row_owner.len()}
+    key: (Int{owner} << 32) | Int{name}
+    ^at: table.first_row.get(key) ?? U32{0}
+    if at == U32{0} {
+        table.first_row[key] = number
+        return
+    }
+    loop table.row_next[Int{at} - 1] != U32{0} { at = table.row_next[Int{at} - 1] }
+    table.row_next[Int{at} - 1] = number
+}
+
+// The row a call of `name` with `count` arguments means, or -1. The first that
+// takes the count wins, as in the full checker.
+method_row: fn(table: MethodTable, owner: U32, name: U32, count: Int) -> Int {
+    ^at: table.first_row.get((Int{owner} << 32) | Int{name}) ?? U32{0}
+    loop at != U32{0} {
+        row: Int{at} - 1
+        if count >= Int{table.row_min[row]} && count <= Int{table.row_max[row]} { return row }
+        at = table.row_next[row]
+    }
+    -1
+}
+
+// The program's number for a shape whose type arguments are `args`, or
+// TYPE_NONE when the full checker must judge it.
+shape_type: fn(program: ^Program, shape: U32, args: [U32]) -> U32 {
+    if shape < SHAPE_FIRST { return shape }
+    at: Int{shape - SHAPE_FIRST}
+    kind: program.methods.shape_kind[at]
+    head: program.methods.shape_name[at]
+    if kind == SHAPE_PARAM { return args.get(Int{head}) ?? TYPE_NONE }
+    start: Int{program.methods.shape_start[at]}
+    end: Int{program.methods.shape_start[at + 1]}
+    if kind == SHAPE_NAMED {
+        // These are the Core heads and key constraints that type_written
+        // understands. A raw head is never itself a program type number.
+        if head == program.heads.range && end == start { return TYPE_RANGE }
+        if head == program.heads.alloc_error && end == start { return type_core(^program, head, [U32]{}) }
+        if head != program.heads.map && head != program.heads.set && head != program.heads.iter { return TYPE_NONE }
+        if end - start != (if head == program.heads.map { 2 } else { 1 }) { return TYPE_NONE }
+        ^parts: [U32]{}
+        loop index in start..<end {
+            part: program.methods.shape_part[index]
+            ty: shape_type(^program, part, args)
+            if ty == TYPE_NONE || ty == TYPE_ABSENT || ty == TYPE_UNIT { return TYPE_NONE }
+            if index == start && head != program.heads.iter && ty != TYPE_INT && ty != TYPE_STRING && !type_sized(ty) { return TYPE_NONE }
+            parts.push(ty)
+        }
+        return type_core(^program, head, parts)
+    }
+    // Only the collection registry's allocation result. Checking handlers
+    // (including !!) and forwarding failures needs the error pass.
+    if kind == SHAPE_RESULT && end == start + 2 {
+        ok: program.methods.shape_part[start]
+        failure: program.methods.shape_part[start + 1]
+        if ok != TYPE_UNIT || failure < SHAPE_FIRST { return TYPE_NONE }
+        target: Int{failure - SHAPE_FIRST}
+        if program.methods.shape_kind[target] != SHAPE_NAMED || program.methods.shape_name[target] != program.heads.alloc_error { return TYPE_NONE }
+        error_type: shape_type(^program, failure, args)
+        result_head: program.heads.result
+        return type_core(^program, result_head, [U32]{ok, error_type})
+    }
+    if kind != SHAPE_LIST && kind != SHAPE_OPTION { return TYPE_NONE }
+    part: program.methods.shape_part[start]
+    inner: shape_type(^program, part, args)
+    if kind == SHAPE_LIST { type_list(^program, inner) } else { type_option(^program, inner) }
+}
+
+// Lists, iterators and views.
+collection_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: collections.CollectionOperationRow) {
+    if row.status == collections.CollectionStatus.Proposed { return }
+    if row.receivers == {
+        .List -> collection_row_for(^table, ^names, row, collections.CollectionReceivers.List)
+        .Iter -> collection_row_for(^table, ^names, row, collections.CollectionReceivers.Iter)
+        .View -> collection_row_for(^table, ^names, row, collections.CollectionReceivers.View)
+        .Sequence -> {
+            collection_row_for(^table, ^names, row, collections.CollectionReceivers.List)
+            collection_row_for(^table, ^names, row, collections.CollectionReceivers.Iter)
+        }
+        // No row names these; their methods are Core declarations.
+        .Map | .Set | .Rank | .Bits | .Tally | .Cache | .Queue -> {}
+    }
+}
+
+collection_row_for: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: collections.CollectionOperationRow, family: collections.CollectionReceivers) {
+    receiver: if family == {
+        .Iter -> core_modules.CoreMethodReceiver.Iter
+        .View -> core_modules.CoreMethodReceiver.View
+        .List -> core_modules.CoreMethodReceiver.List
+        .Sequence | .Map | .Set | .Rank | .Bits | .Tally | .Cache | .Queue -> { return }
+    }
+    owner: if family == .List { OWNER_LIST } else { owner_named(^names, if family == .Iter { "Iter" } else { "View" }) }
+    ^callback: false
+    loop (index, arg) in row.args {
+        if collections.collection_arg_is_callback(arg) { callback = true }
+        shape: collection_argument(^table, ^names, arg)
+        table.arg_shape.push(shape)
+        table.arg_access.push(if collections.collection_row_takes_argument(row, index) { ACCESS_TAKE } else { ACCESS_READ })
+    }
+    access: access_code(collections.collection_access_convention(row.access, family))
+    result: collection_result(^table, ^names, row, callback)
+    // A Core declaration takes precedence over the collection contract.
+    // Leave these rows visible for comparisons, but never use them alone.
+    ^shadowed: false
+    loop count in row.minimum_arity..row.args.len() {
+        if core_modules.core_collection_method(receiver, "", row.name, count) != None { shadowed = true }
+    }
+    if !shadowed && family == .List && row.op == .Builtin(op) {
+        if op == .ListSlice && row.args.len() == 2 && row.args[0] == .Integer && row.args[1] == .Integer && row.minimum_arity == 2 && row.maximum_arity == 2 && row.result == .ElementList && access == ACCESS_READ {
+            table.slice_row = table.row_owner.len()
+        }
+        if op == .JoinSep && row.args.len() == 1 && row.args[0] == .Text && row.minimum_arity == 1 && row.maximum_arity == 1 && result == TYPE_STRING && access == ACCESS_READ {
+            table.join_row = table.row_owner.len()
+        }
+        if op == .Contains && row.law == .Measure && row.args.len() == 1 && row.args[0] == .Element && row.minimum_arity == 1 && row.maximum_arity == 1 {
+            table.contains_row = table.row_owner.len()
+        }
+    }
+    judge: shadowed || row.name.starts_with("__") || collection_judge(row.op)
+    row_end(^table, owner, names_mod.name_intern(^names, row.name).id, row.minimum_arity, access, result, judge, None, judge || callback || family == .Iter)
+}
+
+access_code: fn(access: foundation.AccessConvention) -> U8 {
+    if access == {
+        .Read -> ACCESS_READ
+        .Write -> ACCESS_CHANGE
+        .Move -> ACCESS_TAKE
+    }
+}
+
+// The operations that only move, count or hand out items. Any other may need
+// more of them than their type (order, equality, a sum, a text, a copy).
+collection_judge: fn(op: collections.CollectionOp) -> Bool {
+    if op == .Builtin(builtin) {
+        if builtin == .LenList || builtin == .IsEmpty || builtin == .GetList || builtin == .First || builtin == .Last || builtin == .IterNext || builtin == .IterToList { return false }
+        if builtin == .Push || builtin == .TryPush || builtin == .TryReserve || builtin == .Pop || builtin == .InsertList || builtin == .ExtendList { return false }
+        if builtin == .Reverse || builtin == .SwapList || builtin == .Clear { return false }
+    }
+    true
+}
+
+collection_argument: fn(table: ^MethodTable, names: ^names_mod.NameTable, arg: collections.CollectionArg) -> U32 {
+    item: shape_param(^table, 0)
+    if arg == {
+        .Element -> item
+        .Integer -> TYPE_INT
+        .Text -> TYPE_STRING
+        .ElementList -> shape_make(^table, SHAPE_LIST, U32{0}, [U32]{item})
+        .IntegerList -> shape_make(^table, SHAPE_LIST, U32{0}, [U32]{TYPE_INT})
+        .Range -> shape_named(^table, ^names, "Range", [U32]{})
+        .ItemPredicate -> shape_make(^table, SHAPE_FN, U32{0}, [U32]{item, TYPE_BOOL})
+        .PairPredicate -> shape_make(^table, SHAPE_FN, U32{0}, [U32]{item, item, TYPE_BOOL})
+        .Factory -> shape_make(^table, SHAPE_FN, U32{0}, [U32]{item})
+        .ItemOrdering -> {
+            ordering: shape_named(^table, ^names, "Ordering", [U32]{})
+            shape_make(^table, SHAPE_FN, U32{0}, [U32]{item, ordering})
+        }
+        // A literal selector changes the first argument's type, a seed is typed
+        // by what is written, and the others leave the callback's result open.
+        // No list row takes a key, a value or entries.
+        .RemoveBy | .Seed | .ItemFn | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .DrainVisitor | .SpliceVisitor | .Key | .Value | .KeyList | .SameKind | .Entries -> U32{0}
+    }
+}
+
+collection_result: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: collections.CollectionOperationRow, callback: Bool) -> U32 {
+    item: shape_param(^table, 0)
+    if row.result == {
+        // A callback that can fail makes it `Unit E!`.
+        .Unit -> if row.op == .SeqEach { U32{0} } else { TYPE_UNIT }
+        .Edited -> if callback { U32{0} } else { TYPE_UNIT }
+        .Bool -> TYPE_BOOL
+        .Int -> TYPE_INT
+        .Float -> TYPE_FLOAT
+        .Text -> TYPE_STRING
+        .Element -> item
+        .OptionElement -> shape_make(^table, SHAPE_OPTION, U32{0}, [U32]{item})
+        .OptionInt -> shape_make(^table, SHAPE_OPTION, U32{0}, [U32]{TYPE_INT})
+        .ElementList -> shape_make(^table, SHAPE_LIST, U32{0}, [U32]{item})
+        .ElementSet -> shape_named(^table, ^names, "Set", [U32]{item})
+        .ElementIter | .Lazy -> shape_named(^table, ^names, "Iter", [U32]{item})
+        .LazyChunks -> {
+            chunk: shape_make(^table, SHAPE_LIST, U32{0}, [U32]{item})
+            shape_named(^table, ^names, "Iter", [U32]{chunk})
+        }
+        .LazyIndexed -> {
+            pair: shape_tuple(^table, ^names, "idx,item", [U32]{TYPE_INT, item})
+            shape_named(^table, ^names, "Iter", [U32]{pair})
+        }
+        .LazyIndexes -> shape_named(^table, ^names, "Iter", [U32]{TYPE_INT})
+        .Counts -> shape_named(^table, ^names, "Map", [U32]{item, TYPE_INT})
+        .SplitPair -> {
+            half: shape_make(^table, SHAPE_LIST, U32{0}, [U32]{item})
+            shape_tuple(^table, ^names, "left,right", [U32]{half, half})
+        }
+        .Partitioned -> {
+            half: shape_make(^table, SHAPE_LIST, U32{0}, [U32]{item})
+            shape_tuple(^table, ^names, "false_,true_", [U32]{half, half})
+        }
+        .MinMax -> {
+            pair: shape_tuple(^table, ^names, "min,max", [U32]{item, item})
+            shape_make(^table, SHAPE_OPTION, U32{0}, [U32]{pair})
+        }
+        .AllocUnit -> {
+            error: shape_named(^table, ^names, collections.COLLECTION_ALLOC_ERROR_HEAD, [U32]{})
+            shape_make(^table, SHAPE_RESULT, U32{0}, [U32]{TYPE_UNIT, error})
+        }
+        // These follow the callback, the seed or the item's own form, or hand
+        // out views that may change. No list row answers with a key.
+        .Receiver | .Mapped | .Filtered | .ListMapped | .ListFiltered | .EntryMapped | .EntryFiltered | .FlatMapped | .Flattened | .Folded | .LazyScan | .LazyFilterMap | .Grouped | .CountedBy | .Unzipped | .TryCollected | .WriteViewPair | .WriteViewList | .DisjointUnit | .Bits | .OptionKey | .KeyList | .KeyIter | .SameKind | .Entries | .EntryPairs | .AllocOptionValue -> U32{0}
+    }
+}
+
+// Text, bytes, numbers, orderings, ranges and atomics: one row for each type
+// the source row's receiver family takes.
+value_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: builtin_methods.BuiltinMethodRow) {
+    if row.receiver == {
+        .String -> value_row_for(^table, ^names, row, TYPE_STRING)
+        .ExactInt -> value_row_for(^table, ^names, row, TYPE_INT)
+        // F32 and ranges of Int have no type number yet, so no row either.
+        .Float -> value_row_for(^table, ^names, row, TYPE_FLOAT)
+        .Integer -> {
+            value_row_for(^table, ^names, row, TYPE_INT)
+            loop step in 0..<8 { value_row_for(^table, ^names, row, TYPE_SIZED + U32{step}) }
+        }
+        .FixedInt -> { loop step in 0..<8 { value_row_for(^table, ^names, row, TYPE_SIZED + U32{step}) } }
+        .Scalar -> {
+            loop ty in ([U32]{TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_CHAR}) { value_row_for(^table, ^names, row, ty) }
+            loop step in 0..<8 { value_row_for(^table, ^names, row, TYPE_SIZED + U32{step}) }
+        }
+        .Bytes -> {
+            owner: owner_named(^names, "Bytes")
+            value_row_for(^table, ^names, row, owner)
+        }
+        .Ordering -> {
+            owner: owner_named(^names, "Ordering")
+            value_row_for(^table, ^names, row, owner)
+        }
+        .Range -> {
+            owner: owner_named(^names, "Range")
+            value_row_for(^table, ^names, row, owner)
+        }
+        // Whether an atomic takes the method depends on its scalar.
+        .Atomic | .AtomicAdd | .AtomicInt | .AtomicWord64 | .AtomicWord32 -> {}
+    }
+}
+
+value_row_for: fn(table: ^MethodTable, names: ^names_mod.NameTable, row: builtin_methods.BuiltinMethodRow, owner: U32) {
+    own: Written{module_name: "", params: [String]{}, own: [String]{}, own_type: if owner < SHAPE_FIRST { owner } else { U32{0} }, aliases: [String:String]{}}
+    loop ty in row.parameters {
+        shape: shape_written(^table, ^names, own, ty)
+        table.arg_shape.push(shape)
+        table.arg_access.push(ACCESS_READ)
+    }
+    result: shape_written(^table, ^names, own, row.result)
+    // `pow` follows the form of its argument, and a Core helper has effects.
+    judge: if row.lowering == {
+        .Arithmetic(_) | .CoreSource(_, _) -> true
+        .Builtin(_) | .StringSlice | .StringRangeSlice | .StringSplitOnce | .StringCutLast | .IntToRadix | .Show | .Predicate | .BitCount | .Euclidean(_) | .Overflow(_, _) | .Atomic(_) -> false
+    }
+    if owner == TYPE_STRING && row.name == "bytes" && row.lowering == .Builtin(operation) && operation == .Bytes(takes_text) && !takes_text {
+        table.bytes_row = table.row_owner.len()
+    }
+    // MethodRoutes tries data encoding before the value-method registry.
+    // The two routes can even return different types (Dyn versus [U8]).
+    routed: row.name == "encode" || row.name == "encode_stored"
+    row_end(^table, owner, names_mod.name_intern(^names, row.name).id, row.parameters.len(), access_code(row.access), result, judge || row.name.starts_with("__") || routed, None, judge || routed)
+}
+
+// What a written type's names mean where it is written.
+Written: struct {
+    // The Core module, `core.collections.map`; "" for the compiler's own rows.
+    module_name: String,
+    // The receiver's type parameters, then the method's own.
+    params: [String],
+    // The types the file declares.
+    own: [String],
+    // What `Self` is, 0 where it has no number.
+    own_type: U32,
+    // A file's name for each module it uses.
+    aliases: [String:String],
+}
+
+shape_written: fn(table: ^MethodTable, names: ^names_mod.NameTable, at: Written, ty: foundation.Type) -> U32 {
+    if ty == {
+        .Int -> TYPE_INT
+        .Float -> TYPE_FLOAT
+        .Bool -> TYPE_BOOL
+        .String -> TYPE_STRING
+        .Char -> TYPE_CHAR
+        .IntN(signed, bits) -> {
+            step: if bits == {
+                8 -> 0
+                16 -> 2
+                32 -> 4
+                64 -> 6
+                else -> return U32{0}
+            }
+            TYPE_SIZED + U32{step} + (if signed { U32{1} } else { U32{0} })
+        }
+        .List(element) -> {
+            inner: shape_written(^table, ^names, at, element)
+            shape_make(^table, SHAPE_LIST, U32{0}, [U32]{inner})
+        }
+        .Option(wrapped) -> {
+            inner: shape_written(^table, ^names, at, wrapped)
+            shape_make(^table, SHAPE_OPTION, U32{0}, [U32]{inner})
+        }
+        .Map(key, _, value) -> {
+            key_shape: shape_written(^table, ^names, at, key)
+            value_shape: shape_written(^table, ^names, at, value)
+            shape_named(^table, ^names, "Map", [U32]{key_shape, value_shape})
+        }
+        .Result(ok, err) -> {
+            ok_shape: shape_written(^table, ^names, at, ok)
+            err_shape: shape_written(^table, ^names, at, err)
+            shape_make(^table, SHAPE_RESULT, U32{0}, [U32]{ok_shape, err_shape})
+        }
+        .Tuple(fields) -> {
+            ^parts: [U32]{}
+            ^spelled: [String]{}
+            loop field in fields {
+                parts.push(shape_written(^table, ^names, at, field.ty))
+                spelled.push(field.name.copy())
+            }
+            shape_tuple(^table, ^names, spelled.join(","), parts)
+        }
+        .Fn(params, ret, effects, contract, metadata, provenance) -> {
+            if effects != None || contract != None || metadata != None || provenance != None { return U32{0} }
+            ^parts: [U32]{}
+            loop param in params { parts.push(shape_written(^table, ^names, at, param)) }
+            parts.push(if ret == .Val(written) { shape_written(^table, ^names, at, written) } else { TYPE_UNIT })
+            shape_make(^table, SHAPE_FN, U32{0}, parts)
+        }
+        .Named(text) -> shape_name(^table, ^names, at, text, [foundation.Type]{})
+        .Apply(text, args) -> shape_name(^table, ^names, at, text, args)
+        .Shared(_) | .TraitObject(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> U32{0}
+    }
+}
+
+shape_name: fn(table: ^MethodTable, names: ^names_mod.NameTable, at: Written, text: String, args: [foundation.Type]) -> U32 {
+    if args.len() == 0 {
+        if text == "Unit" { return TYPE_UNIT }
+        if text == "Self" { return at.own_type }
+        if at.params.index_of(text) == .Val(index) { return shape_param(^table, index) }
+    }
+    ^module_name: at.module_name.copy()
+    ^leaf: text.copy()
+    if at.module_name != "" && text.split_once(".") == .Val(halves) {
+        if halves.after.contains(".") { return U32{0} }
+        module_name = at.aliases.get(halves.before) ?? return U32{0}
+        leaf = halves.after.copy()
+        if !core_modules.core_module_has_type(module_name, leaf) { return U32{0} }
+    }
+    // A type the file keeps to itself has no head a program can name.
+    exported: module_name != "" && core_modules.core_module_has_type(module_name, leaf)
+    if !exported && at.own.contains(leaf) { return U32{0} }
+    head: if exported && !foundation.core_export_is_bare_declaration(module_name, leaf) { "{names_mod.MODULE_CORE_PREFIX}{module_name}.{leaf}" } else { leaf.copy() }
+    ^parts: [U32]{}
+    loop arg in args { parts.push(shape_written(^table, ^names, at, arg)) }
+    shape_named(^table, ^names, head, parts)
+}
+
+// The public functions and methods one Core file declares. A function belongs
+// to its module, a method to its type.
+core_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable, module_name: String, parsed: foundation.ParseResult) {
+    ^at: Written{module_name: module_name.copy(), params: [String]{}, own: [String]{}, own_type: U32{0}, aliases: [String:String]{}}
+    loop row in parsed.program.imports {
+        if row.kind == .Module(name, _) { at.aliases[names_mod.name_text(parsed.names, row.alias)] = names_mod.name_text(parsed.names, name) }
+    }
+    loop item in parsed.program.items {
+        if item == {
+            .Struct(def) -> at.own.push(names_mod.name_text(parsed.names, def.name))
+            .Enum(def) -> at.own.push(names_mod.name_text(parsed.names, def.name))
+            .Trait(def) -> at.own.push(names_mod.name_text(parsed.names, def.name))
+            .Distinct(def) -> at.own.push(names_mod.name_text(parsed.names, def.name))
+            .TypeAlias(def) -> at.own.push(names_mod.name_text(parsed.names, def.name))
+            .Func(_) | .Const(_) | .UnitFamily(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+    loop item in parsed.program.items {
+        if item == {
+            .Func(func) -> core_row(^table, ^names, parsed.names, at, func, OWNER_LIST, false)
+            .Struct(def) -> {
+                if !def.is_pub { skip }
+                leaf: names_mod.name_text(parsed.names, def.name)
+                if !core_modules.core_module_has_type(module_name, leaf) { skip }
+                head: if foundation.core_export_is_bare_declaration(module_name, leaf) { leaf.copy() } else { "{names_mod.MODULE_CORE_PREFIX}{module_name}.{leaf}" }
+                owner: owner_named(^names, head)
+                bound: core_params(^at, parsed.names, def.type_params, 0)
+                loop func in def.methods { core_row(^table, ^names, parsed.names, at, func, owner, bound) }
+                at.params = [String]{}
+            }
+            // An `impl` block's methods may hang on a bound of its own.
+            .Enum(_) | .Distinct(_) | .TypeAlias(_) | .Trait(_) | .Const(_) | .UnitFamily(_) | .Impl(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
+        }
+    }
+}
+
+// Names the type parameters from place `keep` on. Answers whether one is bounded.
+core_params: fn(at: ^Written, names: names_mod.NameTable, params: [foundation.TypeParam], keep: Int) -> Bool {
+    loop at.params.len() > keep { _: at.params.pop() }
+    ^bound: false
+    loop param in params {
+        at.params.push(names_mod.name_text(names, param.name))
+        if param.bounds.len() > 0 || param.prep != None { bound = true }
+    }
+    bound
+}
+
+// `owner` is OWNER_LIST for a function of the module.
+core_row: fn(table: ^MethodTable, names: ^names_mod.NameTable, own_names: names_mod.NameTable, file: Written, func: foundation.Func, owner: U32, bound: Bool) {
+    if !func.is_pub { return }
+    ^at: file.copy()
+    keep: at.params.len()
+    ^judge: core_params(^at, own_names, func.type_params, keep) || bound || !marker_function(func) || func.head_pattern != None || func.declared_return_view_provenance != None || func.diverges || func.undo != None || func.is_reactive || func.max_depth != 0
+    name: names_mod.name_text(own_names, func.name)
+    if name.starts_with("__") { judge = true }
+    if owner == OWNER_LIST && !core_modules.core_module_has_member(at.module_name, name) { judge = true }
+    method: owner != OWNER_LIST && func.params.len() > 0 && func.params[0].name == names_mod.NAME_SELF
+    // A type's function without `self` is called on the type, `Map.new()`.
+    static: owner != OWNER_LIST && !method
+    // Static raw constructors can require authority absent from the signature.
+    if static && name == "raw" { judge = true }
+    ^needs: 0
+    ^access: ACCESS_READ
+    loop (index, param) in func.params {
+        if index == 0 && method {
+            access = access_code(param.convention)
+            if param.declared_footprint != None || param.declared_view_from_names != None { judge = true }
+            skip
+        }
+        ^shape: shape_written(^table, ^names, at, param.ty)
+        if param.variadic || param.public_label != None || param.zone == .LabelOnly || param.declared_view_from_names != None || param.script_variable || param.default_run { shape = U32{0} }
+        table.arg_shape.push(shape)
+        table.arg_access.push(access_code(param.convention))
+        if param.default == None { needs = if method { index } else { index + 1 } }
+    }
+    result: if func.return_type == .Val(written) { shape_written(^table, ^names, at, written) } else { TYPE_UNIT }
+    if method {
+        head: names_mod.name_text(names, names_mod.Name{id: owner - OWNER_NAMED})
+        count: func.params.len() - 1
+        loop arity in needs..count {
+            if core_modules.core_collection_method(core_modules.CoreMethodReceiver.Source, head, name, arity) != None { judge = true }
+        }
+    }
+    home: if owner == OWNER_LIST { owner_named(^names, at.module_name) } else { owner }
+    row_end(^table, home, names_mod.name_intern(^names, if static { "Self.{name}" } else { name }).id, needs, access, result, judge, func.declared_effects, func.declared_effects == None)
+}
+}
