@@ -18,9 +18,9 @@ files=[(k,p) for k,p in files if not('/Refused/no/' in p and os.path.basename(p)
 if not files:sys.exit('No fixtures found')
 def rows(lines):return [(w[0],w[1],w[5],w[2]) for w in map(str.split,lines) if len(w)==6 and w[0] in('taken','refused') and w[2]!='of']
 # Most programs share one run, each a package of its own. One that sets a switch of the whole program (external_close, memory_linked,
-# written_equality in Program.jet) runs alone, or it would change its neighbours' answers: a new switch there needs its word in WIDE;
+# written_equality, late_collision for a wrong map key, in Program.jet) runs alone, or it would change its neighbours' answers: a new switch there needs its word in WIDE;
 # so does every program when the shared run stops or its count is wrong.
-WIDE=re.compile(rb'Close|core\.mem|impl ')
+WIDE=re.compile(rb'Close|core\.mem|impl |InvalidMapKey')
 together={}
 if os.environ.get('WALK_MODE','refused')=='refused':
     ps=[p for _,p in files if ' ' not in p and not WIDE.search(open(p,'rb').read())];l=f'{out}/together.txt';open(l,'w').write(''.join(f'{p} t{i} main\n' for i,p in enumerate(ps)))
