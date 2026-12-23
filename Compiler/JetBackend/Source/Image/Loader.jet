@@ -39,6 +39,7 @@ use {
     effect_scope: jet_foundation.effect_scope
     loader_files: core.files
     loader_sys: core.sys
+    threads_mod: jet_foundation.threads
 }
 use {
     comptime_wire
@@ -1113,6 +1114,84 @@ copy_range_to_chunked: fn(source: String, at: Int, size: Int, path: String, chun
     ""
 }
 
+// The bytes from which a file is written by several threads at once, and the
+// least each of them writes.
+WRITE_SHARED_BYTES: 33554432
+
+WRITE_THREAD_BYTES: 8388608
+
+// Write `bytes` as the new file `path`; "" or why not. A large file is
+// mapped and filled by several threads: write(2) copies on one thread, as a
+// file takes one writer at a time, 0.4 to 0.7 s for the compiler's own
+// 318 MB. fallocate(2) takes the file's space first, so a full disk is
+// reported here and never as a stop in the middle of a copy; a file system
+// without it, or without shared mappings, gets the plain write.
+write_whole: fn(path: String, bytes: [U8], threads: threads_mod.CompilerThreads) -> String {
+    size: bytes.len()
+    workers: threads_mod.compiler_threads_admit(threads_mod.compiler_threads_capped(threads, 8), size, size, WRITE_THREAD_BYTES, 0, 0)
+    if size >= WRITE_SHARED_BYTES && workers > 1 {
+        loader_files.write_bytes(path, [U8]{}) !! return "{err:Debug}"
+        if write_mapped(path, bytes, workers) { return "" }
+    }
+    loader_files.write_bytes(path, bytes) !! return "{err:Debug}"
+    ""
+}
+
+// Fill the empty file `path` with `bytes` through a shared mapping, on
+// `workers` threads; false when the file can't be opened, given its space or
+// mapped, and then it must be written the plain way.
+write_mapped: fn(path: String, bytes: [U8], workers: Int) -> Bool {
+    fd: open_as(path, linux.OS_O_RDWR_CLOEXEC)
+    if fd < 0 { return false }
+    if Int{linux.os_fallocate_i64(I64{fd}, I64{0}, I64{0}, I64{bytes.len()})} < 0 {
+        close2(fd)
+        return false
+    }
+    mapped: linux.os_map_with(0, bytes.len(), linux.OS_PROT_READ + linux.OS_PROT_WRITE, MAP_SHARED, fd, 0)
+    close2(fd)
+    if linux.os_failed(mapped) { return false }
+    #Raw("the mapping just made holds all of `bytes`, the parts are disjoint, and it stays until every part is joined") {
+        ^_: write_mapped_parts(mapped, bytes, workers, 0)
+    }
+    ^_: linux.os_unmap(mapped, bytes.len())
+    true
+}
+
+// Copy parts `part..<workers` of `bytes` to their places in the mapping at
+// `mapped`: one task per part, the last on this thread.
+write_mapped_parts: fn(mapped: Int, bytes: [U8], workers: Int, part: Int) -[Raw]> Int {
+    if part == workers - 1 { return write_mapped_part(mapped, bytes, workers, part) }
+    ^done: 0
+    write_mapped_threads: #Task(.Group) {
+        head: #Task write_mapped_part(mapped, bytes, workers, part)
+        done = write_mapped_parts(mapped, bytes, workers, part + 1)
+        done += threads_mod.compiler_threads_joined(head)
+    }
+    done
+}
+
+// Copy part `part` of `workers` equal parts of `bytes`; the bytes copied.
+write_mapped_part: fn(mapped: Int, bytes: [U8], workers: Int, part: Int) -[Raw]> Int {
+    from: (bytes.len() * part).div_nonneg(workers)
+    count: (bytes.len() * (part + 1)).div_nonneg(workers) - from
+    to: mapped + from
+    mem.list_copy<U8>(mem.Ptr<U8>.from_addr(to), bytes, from, count)
+    count
+}
+
+#Test("a file written by several threads has the bytes of a plain write") {
+    scratch: loader_files.temp_dir("jet-loader-write-shared") !! panic("loader scratch")
+    ^bytes: [U8]{}
+    loop i in 0..<100003 { bytes.push(U8{(i * 37 + i.div_nonneg(251)) % 256}) }
+    path: "{scratch.path}/shared"
+    loader_files.write_bytes(path, [U8]{}) !! panic("make the file")
+    assert(write_mapped(path, bytes, 3), "the file takes a shared mapping")
+    assert((loader_files.read_bytes(path) !! panic("read shared")) == bytes, "every byte is in its place")
+    assert(!write_mapped("{scratch.path}/absent", bytes, 3), "a missing file is not mapped")
+    assert_eq(write_whole(path, bytes[0..<7], threads_mod.compiler_threads_single()), "")
+    assert((loader_files.read_bytes(path) !! panic("read plain")) == bytes[0..<7], "a plain write replaces the longer file")
+}
+
 // Write the file of `exe` to `path` (a new file); "" or why not. An image
 // part bound from a standalone runtime image file is copied from that file by
 // the kernel while the file still has the identity it had then; an image part
@@ -1123,11 +1202,8 @@ copy_range_to_chunked: fn(source: String, at: Int, size: Int, path: String, chun
 // is the bytes x64_executable_bytes gives, the image's symbols put in
 // (MemoryLink.jet link_bind_named_tail) from the image part, else (one cut to
 // its first page, x64_executable_image_head) from the image file read whole.
-x64_executable_write: fn(exe: common.X64Executable, path: String) -> String {
-    if exe.image_end == 0 {
-        loader_files.write_bytes(path, exe.tail) !! return "{err:Debug}"
-        return ""
-    }
+x64_executable_write: fn(exe: common.X64Executable, path: String, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> String {
+    if exe.image_end == 0 { return write_whole(path, exe.tail, threads) }
     image_size: exe.image.len() + exe.image_gap
     whole_file: exe.image_stamp.len() >= 3 && exe.image_at == 0 && exe.image_stamp[2] == image_size && exe.image_stamp[2] <= exe.tail_at + exe.tail.len()
     part_file: !whole_file && exe.image_stamp.len() >= 3 && exe.image_at >= 0 && exe.image_end > 0 && exe.image_end <= exe.tail_at && exe.image_end <= image_size && exe.image_at + image_size <= exe.image_stamp[2]

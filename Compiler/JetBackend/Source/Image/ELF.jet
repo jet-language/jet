@@ -22,6 +22,15 @@ use linux
 // the file is zero-filled up to that offset when the segments' memory
 // reaches past the end of the file. A PT_PHDR row moves with the table.
 x64_executable_add_parts: fn(image: [U8], names: [String], payloads: [[U8]]) -> [U8] Err! {
+    ^out: image.copy()
+    x64_executable_append_parts(^out, names, payloads)!
+    Ok(out)
+}
+
+// x64_executable_add_parts on `image` itself: a caller done with the plain
+// image pays for the parts alone, not for a second image (the compiler's own
+// is 318 MB). A refused part leaves `image` as it was.
+x64_executable_append_parts: fn(image: ^[U8], names: [String], payloads: [[U8]]) Err! {
     plan: common.x64_image_segments(image)
     if plan.failure != "" { return Err(plan.failure.copy()) }
     if names.len() != payloads.len() || names.len() == 0 {
@@ -77,27 +86,22 @@ x64_executable_add_parts: fn(image: [U8], names: [String], payloads: [[U8]]) -> 
         size: 16 + descriptor + payloads[k].len()
         common.link_phdr(^table, note_at[k], 4, 4, distance + note_at[k], size, size, 8)
     }
-    // The image, the table and each note are written once each, straight
-    // into the output, sized once.
-    ^out: [U8]{}
-    out.try_reserve(end) !! return Err("the image with its parts needs {end} bytes: {err:Debug}")
-    out.extend(image[0..<image.len()])
-    common.link_pad_to(^out, at, 0)
-    out.extend(table)
+    image.try_reserve(end - image.len()) !! return Err("the image with its parts needs {end} bytes: {err:Debug}")
+    common.link_pad_to(^image, at, 0)
+    image.extend(table)
     loop (k, label) in labels {
         descriptor: (label.len() + 8) /% 8 * 8
-        common.link_pad_to(^out, note_at[k], 0)
-        common.elf64_u32(^out, 4)
-        common.elf64_u32(^out, descriptor + payloads[k].len())
-        common.elf64_u32(^out, common.ELF64_JET_PART_NOTE)
-        loop byte in ([U8]{U8{74}, U8{101}, U8{116}, U8{0}}) { out.push(byte) }
-        out.extend(label[0..<label.len()])
-        common.link_pad_to(^out, note_at[k] + 16 + descriptor, 0)
-        out.extend(payloads[k][0..<payloads[k].len()])
+        common.link_pad_to(^image, note_at[k], 0)
+        common.elf64_u32(^image, 4)
+        common.elf64_u32(^image, descriptor + payloads[k].len())
+        common.elf64_u32(^image, common.ELF64_JET_PART_NOTE)
+        loop byte in ([U8]{U8{74}, U8{101}, U8{116}, U8{0}}) { image.push(byte) }
+        image.extend(label[0..<label.len()])
+        common.link_pad_to(^image, note_at[k] + 16 + descriptor, 0)
+        image.extend(payloads[k][0..<payloads[k].len()])
     }
-    common.link_put64(^out, 32, at)
-    common.link_put16(^out, 56, count)
-    Ok(out)
+    common.link_put64(^image, 32, at)
+    common.link_put16(^image, 56, count)
 }
 
 // The bytes of the part `name` of the executable file `image`
