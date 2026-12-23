@@ -2,10 +2,12 @@
 // exists. A `#Test` can't be granted Secret, so each case is a function that
 // tests.jet runs as a program.
 use {
+    base64: core.encoding.base64
     crypto: core.crypto
     files: core.files
     process: core.process
     sys: core.sys
+    time: core.time
     fake
     infra
 }
@@ -104,7 +106,7 @@ a_preview_knows_what_stays: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.W
     ^at: site()
     wanted: fn(name: String) -> [infra.Described] {
         ^follower: fake.box("b", "two")
-        follower.fields.put("size", infra.Ref{to: "fake_box.a", path: "id"}.text())
+        follower.fields.put("beside", infra.Ref{to: "fake_box.a", path: "id"}.text())
         [fake.box("a", name), follower]
     }
     first: at.must(planned(wanted("one")))
@@ -427,4 +429,382 @@ a_damaged_state_is_refused: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.W
     assert_eq(at.real.boxes.len(), 2)
     files.write(path, body) !! panic("{err}")
     assert_eq(opened(at.dir).text(), state.text())
+}
+
+// The hostile provider
+
+priv PASSWORD: "login-password-7"
+
+priv Login: struct {
+    password: Shared<crypto.Secret>,
+
+    impl infra.Settings {
+        fields: fn(^^self) -> infra.Fields {
+            ^out: infra.fields()
+            out.secret("password", Val(crypto.Secret.from_text(PASSWORD)))
+            out
+        }
+    }
+}
+
+// A folder with this program as a provider in the cache, and its recipe.
+priv Stage: struct {
+    folder: files.TempDir,
+    recipe: String,
+    source: infra.Source,
+
+    // From now on the provider spoils its reply to `call` in this way.
+    spoil: fn(self, call: String, how: String) -[FS]> {
+        files.write_atomic(self.recipe, "{call} {how}".bytes()) !! panic("{err}")
+    }
+
+    // The provider, or why it didn't open.
+    open: fn(self) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> infra.Process infra.Trouble! {
+        infra.open(self.source, Login{password: Shared{crypto.Secret.from_text(PASSWORD)}}, self.folder.path)!
+    }
+
+    must_open: fn(self) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> infra.Process {
+        self.spoil("nothing", "")
+        self.open() !! panic("{err.message()}")
+    }
+
+    refused: fn(self, call: String, how: String) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> String {
+        self.spoil(call, how)
+        ^why: ""
+        started: self.open() !! {
+            why = err.message()
+            return why
+        }
+        started.close()
+        why
+    }
+}
+
+priv stage: fn() -[Env, FS, Rand, State]> Stage {
+    folder: files.temp_dir("infra-hostile") !! panic("{err}")
+    recipe: files.join(folder.path, "recipe")
+    program: "#!/bin/sh\nexec '{sys.executable()}' provider '{recipe}'\n"
+    hash: crypto.sha256(program).hex()
+    kept: files.join(folder.path, hash)
+    files.create_dir_all(kept) !! panic("{err}")
+    path: files.join(kept, "terraform-provider-hostile")
+    files.write(path, program) !! panic("{err}")
+    files.set_mode(path, 448) !! panic("{err}")
+    files.write(files.join(kept, "sha256"), "{hash}  terraform-provider-hostile") !! panic("{err}")
+    Stage{
+        folder: folder,
+        recipe: recipe,
+        source: infra.Source{
+            name: "test/hostile",
+            version: "1.0.0",
+            archives: [
+                {platform: "linux_amd64", sha256: hash.copy()},
+                {platform: "linux_arm64", sha256: hash.copy()},
+                {platform: "darwin_amd64", sha256: hash.copy()},
+                {platform: "darwin_arm64", sha256: hash.copy()},
+            ],
+        },
+    }
+}
+
+priv deployed: fn(name: String, token: String{""}) -> [infra.Described] {
+    ^made: fake.box("a", name, by: "test/hostile")
+    if token != "" { made.fields.secret("token", Val(crypto.Secret.from_text(token))) }
+    [made]
+}
+
+priv recorded: fn(state: infra.State) -> String {
+    state.text().split("\n").to_list()[0].to_string()
+}
+
+// How a problem reads: the kind of it, and never as a success.
+priv kind_of: fn(trouble: infra.Problem?) -> String {
+    if trouble == .Val(found) {
+        if found == {
+            .NoAnswer(_, _) -> return "no answer"
+            .Refused(_, _) -> return "refused"
+            .Unknown(_, _) -> return "unknown"
+            .Label(_) | .Duplicate(_) | .Missing(_, _) | .Cycle(_) | .WouldDestroy(_) | .ReplacementRequired(_, _) | .NoProvider(_) | .Stale | .Busy | .BadLock | .KeyNeeded | .Storage(_) -> return found.message()
+        }
+    }
+    "done"
+}
+
+priv SPOILED: [String]{"missing", "garbage", "twice", "hollow", "number", "null", "broken", "deep", "text", "list", "empty", "short", "extra", "type", "inner", "unknown", "all_unknown", "early"}
+
+priv row: fn(call: String, how: String, result: String) -[IO]> {
+    print("| {call} | {how} | {result} |")
+}
+
+// Every question with every malformed reply: no answer, and nothing changes.
+a_question_needs_a_whole_answer: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    at: stage()
+    dir: files.join(at.folder.path, "state")
+    ^workers: [infra.Provider]{at.must_open()}
+    first: infra.apply(planned(deployed("box")), ^workers, dir, seal())
+    assert_eq(problem(first), "")
+    change: planned(deployed("other"), first.state)
+    ^asked: 0
+    loop call in
+        [String]{"ValidateResourceConfig", "UpgradeResourceState", "PlanResourceChange", "ReadResource"} {
+        loop how in SPOILED.concat([String]{"status", "refused", "json", "stray", "added", "loose"}) {
+            state_free: call == "ValidateResourceConfig"
+            if state_free && !["garbage", "status", "refused", "early"].contains(how) { skip }
+            // only a plan is bound to what was asked, unless it says it isn't; a null read is the word for gone
+            fine: how == "json" || how == "loose" || (call != "PlanResourceChange" && ["stray", "added"].contains(how)) || (call == "ReadResource" && how == "null")
+            at.spoil(call, how)
+            ^got: "done"
+            ^words: ""
+            if call == "ReadResource" {
+                seen: infra.refresh(first.state, ^workers) !! {
+                    got = kind_of(Val(err))
+                    first.state.copy()
+                }
+                assert_eq(seen.addresses().len(), if how == "null" { 0 } else { 1 })
+            } else {
+                shown: infra.preview(change, ^workers) !! {
+                    got = kind_of(Val(err))
+                    words = err.message()
+                    change.copy()
+                }
+                assert_eq(steps(shown), "Update fake_box.a")
+            }
+            row(call, how, "{got} {words}")
+            assert_eq("{how} {got}", "{how} {if fine { "done" } else if how == "status" || how == "refused" { "refused" } else { "no answer" }}")
+            // for the reason meant, and not because the program is gone
+            assert(!words.contains("I/O error") && !words.contains("closed the connection"), words)
+            asked += 1
+        }
+    }
+    assert_eq(asked, 76)
+    // a spoiled answer stops an apply before it does anything
+    loop call in [String]{"ValidateResourceConfig", "UpgradeResourceState", "PlanResourceChange"} {
+        at.spoil(call, "garbage")
+        halted: infra.apply(change, ^workers, dir, seal())
+        assert_eq(kind_of(halted.problem), "no answer")
+        assert_eq(recorded(opened(dir)), "fake_box.a")
+    }
+    // the replies on the way to an open provider
+    loop how in [String]{"garbage", "refused", "status", "early", "cut"} {
+        loop call in [String]{"GetProviderSchema", "ValidateProviderConfig", "ConfigureProvider"} {
+            why: at.refused(call, how)
+            row(call, how, why)
+            // and nothing that steers a terminal
+            assert(why != "" && !why.contains("\u{1b}"), "{call} {how}")
+        }
+    }
+}
+
+// Changes the box in a folder that has one, or in an empty one, with one
+// spoiled reply to the change itself.
+priv spoiled_change: fn(at: Stage, workers: ^[infra.Provider], prior: infra.State, action: String, how: String) -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    folder: files.temp_dir("infra-spoiled") !! panic("{err}")
+    dir: files.join(folder.path, "state")
+    if action != "create" { copy_files(files.join(at.folder.path, "ready"), dir) }
+    wanted: if action == "delete" { [infra.Described]{} } else { deployed("other") }
+    at.spoil("ApplyResourceChange", how)
+    done: infra.apply(planned(^^wanted, prior), ^workers, dir, seal(), destroy: true)
+    got: kind_of(done.problem)
+    if how != "cut" {
+        assert(!problem(done).contains("I/O error") && !problem(done).contains("closed the connection"), problem(done))
+    }
+    kept: opened(dir)
+    assert_eq(kept.text(), done.state.text())
+    row("ApplyResourceChange, {action}", how, "{got}: {if kept.text() == "" { "not recorded" } else { recorded(kept) }} {problem(done)}")
+    // a good JSON reply, and the only null replies that make sense
+    if how == "json" || how == "loose" || (action == "delete" && how == "null") {
+        assert_eq("{how} {got} {recorded(kept)}", "{how} done {if action == "delete" { "" } else { "fake_box.a" }}")
+    } else if how == "stray" || how == "added" {
+        // it is there and on record, not as planned: the next plan mends it
+        assert_eq("{how} {got} {recorded(kept)}", "{how} refused fake_box.a{if action == "create" { " (half made)" } else { "" }}")
+        assert_eq(steps(planned(deployed("other"), kept)), "{if action == "create" { "Replace" } else { "Update" }} fake_box.a")
+    } else if how == "refused" || (action == "create" && how == "refused_null") {
+        left: if action != "create" {
+            "fake_box.a"
+        } else if how == "refused" {
+            "fake_box.a (half made)"
+        } else {
+            ""
+        }
+        assert_eq("{how} {got} {recorded(kept)}", "{how} refused {left}")
+    } else {
+        mark: if action == {
+            "create" -> " (may exist)"
+            "update" -> " (may have changed)"
+            else -> " (may be deleted)"
+        }
+        assert_eq("{how} {got} {recorded(kept)}", "{how} unknown fake_box.a{mark}")
+        if infra.plan(deployed("other"), kept) == .Err(.Unknown(_, _)) {} else {
+            panic("{how}: planned over a doubt")
+        }
+        // the provider still has it, so a look settles a change or a delete
+        if action != "create" {
+            at.spoil("nothing", "")
+            seen: infra.refresh(kept, ^workers) !! panic("{err.message()}")
+            assert_eq(recorded(seen), "fake_box.a")
+        }
+    }
+}
+
+priv spoiled_changes: fn(action: String) -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    at: stage()
+    ^workers: [infra.Provider]{at.must_open()}
+    if action != "create" {
+        assert_eq(problem(infra.apply(planned(deployed("box")), ^workers, files.join(at.folder.path, "ready"), seal())), "")
+    }
+    prior: opened(files.join(at.folder.path, "ready"))
+    ^all: SPOILED.concat([String]{"status", "json", "refused", "refused_null", "refused_missing", "refused_unknown"})
+    all.extend(
+        if action == "delete" { [String]{"still"} } else { [String]{"stray", "added", "loose"} },
+    )
+    // ends the provider, so it goes last
+    all.push("cut")
+    loop how in all {
+        // the look after the last one needs a provider that is alive
+        if how == "cut" && action != "create" { skip }
+        spoiled_change(at, ^workers, prior, action, how)
+    }
+}
+
+a_spoiled_create_is_a_doubt: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    spoiled_changes("create")
+}
+
+a_spoiled_update_is_a_doubt: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    spoiled_changes("update")
+}
+
+a_spoiled_delete_is_a_doubt: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    spoiled_changes("delete")
+}
+
+priv no_token: fn(where: String, text: String) -[IO]> {
+    // the words must have come and been hidden, or the row proves nothing
+    if !where.starts_with("the value") && (where.ends_with("leak") || where.ends_with("leak_coded") || where.ends_with("leak_missing")) {
+        assert(text.contains("(secret)") || text.contains("left out"), "{where}: the provider had no secret to tell")
+    }
+    assert(!text.contains("I/O error") && !text.contains("closed the connection"), "{where}: the program is gone")
+    row("words", where, text.replace("\n", " / "))
+    loop form in
+        [String]{TOKEN.copy(), base64.encode(TOKEN.bytes()), PASSWORD.copy(), "Zml4dHVyZS", "maXh0dXJlL", "ZpeHR1cmUt"} {
+        assert(!text.contains(form), "{where} shows a secret")
+    }
+}
+
+// Every way from a provider's words to a person: messages, the reasons in a
+// plan, the state as text and as values, and its lock.
+no_provider_word_shows_a_secret: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    at: stage()
+    dir: files.join(at.folder.path, "state")
+    loop call in [String]{"ValidateProviderConfig", "ConfigureProvider"} {
+        loop how in [String]{"leak", "status_leak"} {
+            why: at.refused(call, how)
+            assert(why != "")
+            no_token("{call} {how}", why)
+        }
+    }
+    ^workers: [infra.Provider]{at.must_open()}
+    first: infra.apply(planned(deployed("box", token: TOKEN)), ^workers, dir, seal())
+    assert_eq(problem(first), "")
+    change: planned(deployed("other", token: TOKEN), first.state)
+    loop call in
+        [String]{"ValidateResourceConfig", "PlanResourceChange", "UpgradeResourceState", "ReadResource"} {
+        loop how in [String]{"status_leak", "leak", "leak_coded", "leak_missing", "type", "extra"} {
+            if call == "ValidateResourceConfig" && how != "leak" && how != "status_leak" { skip }
+            at.spoil(call, how)
+            ^text: ""
+            if call == "ReadResource" {
+                _: infra.refresh(first.state, ^workers) !! {
+                    text = err.message()
+                    first.state.copy()
+                }
+            } else {
+                _: infra.preview(change, ^workers) !! {
+                    text = err.message()
+                    change.copy()
+                }
+            }
+            assert(text != "", "{call} {how}")
+            no_token("{call} {how}", text)
+        }
+    }
+    at.spoil("PlanResourceChange", "replaces")
+    exact: infra.preview(change, ^workers) !! panic("{err.message()}")
+    assert_eq(exact.steps[0].because.join(", "), "tags, an attribute it doesn't name")
+    no_token("replacement paths", exact.text())
+    no_token("replacement paths in apply", problem(infra.apply(change, ^workers, dir, seal(), destroy: true)))
+    loop how in
+        [String]{"status_leak", "leak", "leak_coded", "leak_missing", "type", "extra", "keep_key", "keep_text", "keep_coded"} {
+        folder: files.temp_dir("infra-words") !! panic("{err}")
+        copy_files(dir, folder.path)
+        at.spoil("ApplyResourceChange", how)
+        done: infra.apply(change, ^workers, folder.path, seal())
+        assert_eq(done.problem == None, how.starts_with("keep"))
+        no_token("ApplyResourceChange {how}", "{problem(done)}{done.state.text()}")
+        no_token("the value of {how}", "{done.state.value("fake_box.a", "tags") ?? Dyn.Null:Debug}")
+        lock: files.read(files.join(folder.path, "current")) !! panic("{err}")
+        body: files.read(files.join(folder.path, "{lock}.lock")) !! panic("{err}")
+        assert(!body.contains(TOKEN) && !body.contains("Zml4dHVyZS") && !body.contains("maXh0dXJlL") && !body.contains("ZpeHR1cmUt"), "{how}: the lock shows a secret")
+        if how == "keep_text" || how == "keep_coded" {
+            // the rest of the value stays readable
+            assert_eq(done.state.value("fake_box.a", "tags.plain"), Val(Dyn.Text("v")))
+        }
+        if how.starts_with("keep") {
+            // hidden, not lost: the provider gets the whole value back
+            at.spoil("nothing", "")
+            again: infra.refresh(opened(folder.path), ^workers) !! panic("{err.message()}")
+            assert_eq(steps(planned(deployed("other", token: TOKEN), again)), "")
+        }
+    }
+}
+
+// A state that couldn't be read again is never saved: the last one stays, and
+// with it the mark that something was under way.
+a_state_too_large_is_not_saved: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    ^at: site()
+    first: at.must(planned([fake.box("a", "one")]))
+    done: at.go(planned([fake.box("a", "one"), fake.box("b", "huge")], first))
+    assert(problem(done).contains("can be read again") && problem(done).contains("fake_box.b"), problem(done))
+    kept: opened(at.dir)
+    assert_eq(kept.addresses(), ["fake_box.a"])
+    assert(kept.text().contains("fake_box.b (may exist)"), kept.text())
+    if infra.plan([fake.box("a", "one")], kept) == .Err(.Unknown(_, _)) {} else { panic("no mark") }
+}
+
+// One of the two programs that `two_applies_at_once` starts.
+racer: fn(dir: String, name: String) -[Env, FS, IO, Net, Rand, Secret, State, Time]> {
+    ^workers: [infra.Provider]{fake.Fake{world: Shared{fake.World{boxes: [String]{}, made: 0, marks: files.join(dir, "marks"), name: name.copy()}}}}
+    change: planned([fake.box("a", "one")], opened(files.join(dir, "state")))
+    files.write(files.join(dir, "ready-{name}"), "") !! panic("{err}")
+    loop !files.exists(files.join(dir, "go")) { time.sleep(1ms) }
+    done: infra.apply(change, ^workers, files.join(dir, "state"), seal())
+    if done.problem == {
+        None -> { print("made") }
+        .Val(.Busy) -> { print("busy") }
+        .Val(.Stale) -> { print("stale") }
+        .Val(other) -> print(other.message())
+    }
+}
+
+two_applies_at_once: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    loop round in 0..<5 {
+        folder: files.temp_dir("infra-race") !! panic("{err}")
+        files.create_dir_all(files.join(folder.path, "marks")) !! panic("{err}")
+        start: fn(name: String) -> ProcessChild { process.cmd([String]{sys.executable(), "racer", folder.path.copy(), name.copy()}).stdout(.Capture).spawn() !! panic("{err}") }
+        one_of: start("x")
+        other: start("y")
+        loop !files.exists(files.join(folder.path, "ready-x")) || !files.exists(files.join(folder.path, "ready-y")) {
+            time.sleep(1ms)
+        }
+        files.write(files.join(folder.path, "go"), "") !! panic("{err}")
+        ^said: [String]{(one_of.wait() !! panic("{err}")).output.trim().to_string(), (other.wait() !! panic("{err}")).output.trim().to_string()}
+        said.sort()
+        print("round {round}: {said.join(", ")}")
+        assert(said.contains("made") && (said.contains("busy") || said.contains("stale")), said.join(", "))
+        // each create leaves a file of its own, so a second one would show
+        assert_eq((files.list_dir(files.join(folder.path, "marks")) !! panic("{err}")).len(), 1)
+        kept: opened(files.join(folder.path, "state"))
+        assert_eq(kept.addresses(), ["fake_box.a"])
+        assert_eq(steps(planned([fake.box("a", "one")], kept)), "")
+    }
 }

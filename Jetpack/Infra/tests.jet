@@ -4,6 +4,7 @@ use {
     process: core.process
     infra
     registry
+    schema
     wire
 }
 
@@ -273,4 +274,93 @@ priv unpack_refused: fn(raw: [U8]) -> Bool {
         [[U8]]{endless.copy(), huge, [U8]{18, 5, 1}, [U8]{8}, [U8]{9, 0}, [U8]{13, 0, 0}, [U8]{11}, [U8]{15, 1}} {
         assert(wire.read(raw) == None)
     }
+}
+
+#Test("Infra/a_question_needs_a_whole_answer") {
+    done: run_fixture("a_question_needs_a_whole_answer")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_spoiled_create_is_a_doubt") {
+    done: run_fixture("a_spoiled_create_is_a_doubt")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_spoiled_update_is_a_doubt") {
+    done: run_fixture("a_spoiled_update_is_a_doubt")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_spoiled_delete_is_a_doubt") {
+    done: run_fixture("a_spoiled_delete_is_a_doubt")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/no_provider_word_shows_a_secret") {
+    done: run_fixture("no_provider_word_shows_a_secret")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_state_too_large_is_not_saved") {
+    done: run_fixture("a_state_too_large_is_not_saved")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/two_applies_at_once") {
+    done: run_fixture("two_applies_at_once")
+    assert(done.success, done.errors)
+}
+
+// What a provider made is compared with its plan by meaning: 1 and 1.0, a set
+// in another order and an unknown part that is known now are no difference.
+#Test("Infra/a_result_is_held_against_its_plan") {
+    one: fn(name: String, type: String, computed: Bool) -> schema.Attribute {
+        schema.Attribute{name: name.copy(), type: schema.parse(type) ?? panic("a type"), nested: [schema.Nested]{}, description: "", required: false, optional: true, computed: computed, sensitive: false}
+    }
+    rule: schema.Block{attributes: [schema.Attribute]{one("port", "\"number\"", false), one("id", "\"string\"", true)}, blocks: [schema.Nested]{}, description: ""}
+    block: schema.Block{
+        attributes: [schema.Attribute]{
+            one("size", "\"number\"", false),
+            one("zones", "[\"set\",\"string\"]", false),
+            one("steps", "[\"list\",\"number\"]", false),
+            one("tags", "[\"map\",\"string\"]", false),
+            one("free", "\"dynamic\"", false),
+        },
+        blocks: [schema.Nested]{
+            schema.Nested{name: "rule", mode: schema.Mode.Set, block: rule.copy(), min: 0},
+            schema.Nested{name: "stage", mode: schema.Mode.List, block: rule, min: 0},
+        },
+        description: "",
+    }
+    value: fn(text: String) -> Dyn { schema.parse(text) ?? panic("no JSON: {text}") }
+    base: "{{\"size\":1,\"zones\":[\"a\",\"b\"],\"steps\":[1,2],\"tags\":{{\"k\":\"v\"}},\"free\":{{\"value\":[1],\"type\":[\"tuple\",[\"number\"]]}},\"rule\":[{{\"port\":1,\"id\":\"x\"}},{{\"port\":2,\"id\":\"y\"}}],\"stage\":[{{\"port\":1,\"id\":\"x\"}}]}}"
+    plan: value(base)
+    loop change in
+        [[String]]{
+        ["\"size\":1", "\"size\":1.0", ""],
+        ["[\"a\",\"b\"]", "[\"b\",\"a\"]", ""],
+        ["{{\"port\":1,\"id\":\"x\"}},{{\"port\":2,\"id\":\"y\"}}", "{{\"port\":2,\"id\":\"y\"}},{{\"port\":1,\"id\":\"x\"}}", ""],
+        ["\"size\":1", "\"size\":2", "size"],
+        ["\"size\":1", "\"size\":null", "size"],
+        ["[\"a\",\"b\"]", "[\"a\",\"c\"]", "zones"],
+        ["[\"a\",\"b\"]", "[\"a\",\"b\",\"c\"]", "zones"],
+        ["[1,2]", "[2,1]", "steps"],
+        ["[1,2]", "[1]", "steps"],
+        ["\"k\":\"v\"", "\"k\":\"w\"", "tags"],
+        ["\"k\":\"v\"", "\"k\":\"v\",\"l\":\"v\"", "tags"],
+        ["\"value\":[1]", "\"value\":[2]", "free"],
+        ["{{\"port\":2,\"id\":\"y\"}}", "{{\"port\":3,\"id\":\"y\"}}", "rule"],
+        ["\"stage\":[{{\"port\":1", "\"stage\":[{{\"port\":4", "stage"],
+        ["\"stage\":[{{\"port\":1,\"id\":\"x\"}}]", "\"stage\":[]", "stage"],
+    } {
+        old: change[0].copy()
+        new: change[1].copy()
+        assert(base.contains(old), old)
+        assert_eq("{new} {schema.strays(block, plan, value(base.replace(old, new))) ?? ""}", "{new} {change[2]}")
+    }
+    // while planning, the provider fills in what it computes and may keep an old value
+    asked: value(base.replace("\"id\":\"x\"", "\"id\":null").replace("\"size\":1", "\"size\":3"))
+    assert_eq(schema.strays(block, asked, plan, before: Val(Dyn.Null)), Val("size"))
+    assert_eq(schema.strays(block, asked, plan, before: Val(plan.copy())), None)
+    assert_eq(schema.strays(block, asked, plan), Val("size"))
 }

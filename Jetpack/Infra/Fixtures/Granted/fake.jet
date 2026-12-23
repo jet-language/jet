@@ -5,6 +5,8 @@ use {
     files: core.files
     json: core.encoding.json
     process: core.process
+    time: core.time
+    hostile
     infra
 }
 
@@ -17,6 +19,10 @@ World: struct {
     stop_at: Int{0},
     // where the world is kept, for a program that is stopped
     path: String{""},
+    // a folder that gets a file for every create, and this program's part in
+    // the file's name
+    marks: String{""},
+    name: String{""},
 }
 
 // The boxes a program that was stopped left behind.
@@ -51,7 +57,7 @@ Fake: struct {
                         name: "fake_box",
                         version: 0,
                         block: infra.Block{
-                            attributes: [attribute("id", computed: true), attribute("name"), attribute("size"), attribute("token", sensitive: true)],
+                            attributes: [attribute("id", computed: true), attribute("name"), attribute("size"), attribute("beside"), attribute("token", sensitive: true)],
                             blocks: [],
                             description: "",
                         },
@@ -81,9 +87,13 @@ Fake: struct {
         }
 
         plan: fn(^self, kind: String, prior: Dyn, proposed: Dyn, config: Dyn, private: [U8]) -> infra.Planned infra.Trouble! {
-            moved: kind == "fake_box" && prior != Dyn.Null && text(prior, "size") != text(config, "size")
+            moved: kind == "fake_box" && prior != Dyn.Null && (text(prior, "size") != text(config, "size") || text(prior, "beside") != text(config, "beside"))
             Ok(infra.Planned{
-                state: proposed.copy(),
+                state: if prior == Dyn.Null {
+                    hostile.with(proposed, "id", hostile.unknown())
+                } else {
+                    proposed.copy()
+                },
                 private: private.copy(),
                 replaces: if moved { ["size"] } else { [String]{} },
             })
@@ -118,9 +128,18 @@ Fake: struct {
         self.world.made += 1
         id: "{name}-{self.world.made}"
         self.world.boxes.push(id.copy())
+        if self.world.marks != "" {
+            files.write(files.join(self.world.marks, "{self.world.name}-{id}"), "") !! panic("{err}")
+            time.sleep(200ms)
+        }
         if name == "lost" { return Err(infra.Trouble.Lost("the line went dead")) }
+        grown: if name == "huge" {
+            hostile.with(planned, "beside", Dyn.Text("x".repeat(67108864)))
+        } else {
+            planned.copy()
+        }
         Ok(infra.Outcome{
-            state: with_id(planned, id),
+            state: hostile.with(grown, "id", Dyn.Text(id.copy())),
             private: [U8]{1},
             refusal: if name == "half" { Val("made, but its lid is missing") } else { None },
         })
@@ -157,13 +176,4 @@ priv text: fn(value: Dyn, key: String) -> String {
         }
     }
     ""
-}
-
-priv with_id: fn(value: Dyn, id: String) -> Dyn {
-    if value == .Object(entries) {
-        ^all: [loop entry in entries if entry.key != "id" { entry.copy() }]
-        all.push({key: "id", value: Dyn.Text(id.copy())})
-        return Dyn.Object(all)
-    }
-    value.copy()
 }

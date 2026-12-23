@@ -1,0 +1,66 @@
+// Protocol Buffers for the hostile provider, on its own feet so that it checks
+// the package's reader and writer too.
+Field: struct {
+    number: Int,
+    bytes: [U8],
+}
+
+varint: fn(out: ^[U8], value: Int) {
+    ^rest: value
+    loop rest > 127 {
+        out.push(U8{(rest & 127) | 128})
+        rest = rest >> 7
+    }
+    out.push(U8{rest})
+}
+
+int: fn(out: ^[U8], number: Int, value: Int) {
+    varint(^out, number << 3)
+    varint(^out, value)
+}
+
+bytes: fn(out: ^[U8], number: Int, value: [U8]) {
+    varint(^out, (number << 3) | 2)
+    varint(^out, value.len())
+    out.extend(value.copy())
+}
+
+text: fn(out: ^[U8], number: Int, value: String) { bytes(^out, number, value.bytes()) }
+
+priv next: fn(raw: [U8], at: ^Int) -> Int {
+    ^value: 0
+    ^shift: 0
+    loop {
+        byte: Int{raw[at]}
+        at += 1
+        value += (byte & 127) << shift
+        shift += 7
+        if byte < 128 { return value }
+    }
+}
+
+// The fields with bytes in them.
+read: fn(raw: [U8]) -> [Field] {
+    ^found: [Field]{}
+    ^at: 0
+    loop at < raw.len() {
+        key: next(raw, ^at)
+        size: next(raw, ^at)
+        if key & 7 == 2 {
+            found.push(Field{number: key >> 3, bytes: raw[at..<at + size].copy()})
+            at += size
+        }
+    }
+    found
+}
+
+bytes_of: fn(fields: [Field], number: Int) -> [U8] {
+    loop field in fields {
+        if field.number == number { return field.bytes.copy() }
+    }
+    [U8]{}
+}
+
+text_of: fn(fields: [Field], number: Int) -> String {
+    String.from_bytes_lossy(bytes_of(fields, number))
+}

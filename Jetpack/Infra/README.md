@@ -77,6 +77,15 @@ under way then is marked, and every plan stops with `Problem.Unknown`:
 
 A resource that was only half made is on record and is replaced next time.
 
+A provider's answer counts only when it is whole. A missing, empty or broken
+one, one of another shape, with parts still unknown, a "gone" after an update or
+a "still there" after a delete is an answer that was lost: the resource stays on
+record with its mark, and `apply` stops. To a question, such as a plan or a
+read, it is `Problem.NoAnswer`, and nothing has changed. A result that differs
+from the provider's own plan is recorded and reported, and the next plan mends
+it. Providers built on Terraform's older plugin kit, such as most of AWS, say
+that they don't keep to their plans, so there this one check is left out.
+
 ## State and secrets
 
 The folder holds a lock for each apply, named after the SHA-256 of its content,
@@ -85,6 +94,15 @@ and the file `current` with the name of the newest. Everything is sealed with
 Sensitive attributes, and other texts that contain them, are encrypted; plans
 and states print them as `(secret)`. A sensitive field takes a
 `core.crypto.Secret`.
+
+What a provider says is shown only after every secret of the deployment was cut
+out of it. Its message is left out as a whole when it holds one in another form,
+such as base64, or a long piece of one. Two secrets Jet can't recognise: one the
+provider took from the environment itself, and one that a provider scrambles in
+its own way.
+
+A state can have 64 MiB. A larger one isn't saved: `apply` stops, and the last
+state stays with the mark of what was under way.
 
 Two things the folder can't notice. If someone puts back an older `current`
 with its lock, that is a valid state, only an old one: `refresh` before you
