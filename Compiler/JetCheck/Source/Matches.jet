@@ -389,13 +389,53 @@ once_lint: fn(body: ^Body) {
 arms_lint: fn(body: ^Body, tables: foundation.ASTTables, first: Int, arms: Int, category: U32) {
     ^same: category != U32{0}
     ^paths: true
+    // Guards that all ask for one case are no table.
+    ^cases: false
     lead: leading_test(tables, tables.list_switch_arm[first].cond.id)
     loop nth in first..<first + arms {
         if same && category_name(tables, tables.list_switch_arm[nth].cond.id) != category { same = false }
         test: leading_test(tables, tables.list_switch_arm[nth].cond.id)
-        if lead < 0 || test < 0 || !same_path(tables, tables.expr_a[lead], tables.expr_a[test]) { paths = false }
+        if lead < 0 || test < 0 || !same_path(tables, tables.expr_a[lead], tables.expr_a[test]) { paths = false } else if tables.expr_b[test] != tables.expr_b[lead] && !same_case(tables, tables.expr_b[lead], tables.expr_b[test]) { cases = true }
     }
-    if same || paths { lint_due(^body, 188) }
+    if same || (paths && cases) { lint_due(^body, 188) }
+}
+
+// Whether two patterns name the same case.
+same_case: fn(tables: foundation.ASTTables, one: U32, other: U32) -> Bool {
+    a: Int{one - tables.pattern_base}
+    b: Int{other - tables.pattern_base}
+    tables.pattern_tag[a] == .Variant && tables.pattern_tag[b] == .Variant && tables.extra[Int{tables.pattern_a[a]}] == tables.extra[Int{tables.pattern_a[b]}]
+}
+
+// Whether the `if { … }` value at `row` compares one name in every arm and so
+// could name it once (L0514). Its arms are links that share one place in the
+// source; only the first is asked.
+links_same: fn(file: File, tables: foundation.ASTTables, row: Int, category: U32) -> Bool {
+    ^at: row
+    start: tables.expr_span_start[row]
+    if category == U32{0} || !lists_conditions(file, start) || !opens_list(file, start, tables.expr_span_start[Int{tables.extra[Int{tables.expr_a[row]}] - tables.expr_base}]) { return false }
+    ^links: 1
+    loop {
+        base: Int{tables.expr_a[at]}
+        next: Int{tables.extra[base + 6] - tables.expr_base}
+        if tables.extra[base + 5] != U32{0} || tables.expr_tag[next] != .If || tables.expr_span_start[next] != start { return links > 1 }
+        if category_name(tables, tables.extra[Int{tables.expr_a[next]}]) != category { return false }
+        links += 1
+        at = next
+    }
+}
+
+// Whether the condition at `first` is the first in the `if { … }` at `start`;
+// behind a comment every one may be.
+opens_list: fn(file: File, start: U32, first: U32) -> Bool {
+    ^at: Int{start} + 2
+    loop at < file.source.len() {
+        byte: Int{file.source[at]}
+        if byte == 47 { return true }
+        if byte != 32 && byte != 9 && byte != 10 && byte != 13 && byte != 59 && byte != 123 { return U32{at} == first }
+        at += 1
+    }
+    false
 }
 
 // `node` as the value the function hands back: 1, or -1.
@@ -427,9 +467,7 @@ if_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
         if tables.extra[base + 5] == U32{0} && last { return refuse(^body, 178) }
         category: category_name(tables, tables.extra[base])
         if tail { guard_lint(^body, category) }
-        next: Int{tables.extra[base + 6] - tables.expr_base}
-        // `if { name == 1 -> … }`, whose links share one place in the source.
-        if category != U32{0} && tables.extra[base + 5] == U32{0} && tables.expr_tag[next] == .If && tables.expr_span_start[next] == tables.expr_span_start[row] && lists_conditions(file, tables.expr_span_start[row]) && category_name(tables, tables.extra[Int{tables.expr_a[next]}]) == category { lint_due(^body, 188) }
+        if links_same(file, tables, row, category) { lint_due(^body, 188) }
         stmt_add(^body, STMT_IF, Int{tables.extra[base]}, body.node_kind.len())
         refined: body.refined.len()
         ways_part(^body, FRAME_FORK, body.local_name.len())

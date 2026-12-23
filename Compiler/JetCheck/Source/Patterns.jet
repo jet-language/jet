@@ -20,7 +20,7 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
         .Present -> {
             base: Int{tables.pattern_a[row]}
             if program.type_kind[Int{ty}] != KIND_OPTION || tables.extra[base + 3] != U32{0} { return refuse(^body, 152) }
-            if !local_add(^body, program, file, tables.extra[base], program.type_row[Int{ty}], LOCAL_BORROWED, root) { return -1 }
+            if !bind(^body, program, file, tables.extra[base], program.type_row[Int{ty}], root) { return -1 }
             seen.rows.push(U32{1})
             return 0
         }
@@ -57,21 +57,39 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
         }
         .Or -> {
             base: Int{tables.pattern_a[row]}
+            if body.same_next >= 0 { return refuse(^body, 155) }
             mark: body.local_name.len()
-            loop index in Int{tables.extra[base]}..<Int{tables.extra[base] + tables.extra[base + 1]} {
+            first: Int{tables.extra[base]}
+            if pattern(^body, ^program, file, names, tables, tables.list_pattern[first].id, ty, root, ^seen) < 0 { return -1 }
+            // The others bind the same names, in the same order and of the same types.
+            loop index in (first + 1)..<(first + Int{tables.extra[base + 1]}) {
+                body.same_next = mark
                 if pattern(^body, ^program, file, names, tables, tables.list_pattern[index].id, ty, root, ^seen) < 0 { return -1 }
+                if body.same_next != body.local_name.len() { return refuse(^body, 155) }
             }
-            // Names every alternative binds alike need the full checker.
-            return if body.local_name.len() != mark { refuse(^body, 155) } else { 0 }
+            body.same_next = -1
+            return 0
         }
         .Ok | .Err | .Range | .Struct | .List | .Map | .StrMatch | .BinMatch -> { return refuse(^body, 156) }
     }
 }
 
+// A name in a pattern: a new local, or the next one an earlier alternative made.
+bind: fn(body: ^Body, program: Program, file: File, name: U32, ty: U32, root: U32) -> Bool {
+    if body.same_next < 0 { return local_add(^body, program, file, name, ty, LOCAL_BORROWED, root) }
+    at: body.same_next
+    if at >= body.local_name.len() || body.local_name[at] != name || body.local_type[at] != ty {
+        ^_: refuse(^body, 155)
+        return false
+    }
+    body.same_next = at + 1
+    true
+}
+
 slot: fn(body: ^Body, program: Program, file: File, tables: foundation.ASTTables, at: Int, ty: U32, name: U32, root: U32) -> Int {
     if tables.list_pat_slot[at] == {
         .Wildcard -> 0
-        .Bind(bound, _) -> if local_add(^body, program, file, bound.id, ty, LOCAL_BORROWED, root) { 0 } else { -1 }
+        .Bind(bound, _) -> if bind(^body, program, file, bound.id, ty, root) { 0 } else { -1 }
         .Named(_, _, _) | .Range(_, _) | .Nested(_) | .Rest(_) | .Value(_) -> refuse(^body, 157 + Int{name & U32{0}})
     }
 }
