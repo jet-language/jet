@@ -39,21 +39,35 @@ pattern: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTab
                     return 0
                 }
                 if text != "Val" || tables.extra[base + 2] != U32{1} { return refuse(^body, 152) }
-                seen.rows.push(U32{1})
-                return slot(^body, program, file, tables, Int{tables.extra[base + 1]}, program.type_row[Int{ty}], U32{0}, root)
+                part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]}, program.type_row[Int{ty}], root)
+                return if part < 0 { -1 } else { case_seen(^body, ^seen, U32{1}, part == 0) }
+            }
+            // `.Ok(x)` and `.Err(e)` on what a call gives.
+            if program.type_kind[Int{ty}] == KIND_RESULT {
+                text: names_mod.name_text(names, names_mod.Name{id: tables.extra[base]})
+                good: text == "Ok"
+                if (!good && text != "Err") || tables.extra[base + 2] != U32{1} { return refuse(^body, 153) }
+                error: program.argument[Int{ty}]
+                held: if good { program.type_row[Int{ty}] } else if error == TYPE_ERR_INFERRED { TYPE_ERR } else { error }
+                at: Int{tables.extra[base + 1]}
+                if held == TYPE_UNIT && !wildcard(tables, at) { return refuse(^body, 153) }
+                part: slot(^body, ^program, file, names, tables, at, held, root)
+                return if part < 0 { -1 } else { case_seen(^body, ^seen, if good { U32{1} } else { U32{0} }, part == 0) }
             }
             variant: variant_row(program, ty, tables.extra[base])
             if variant < 0 { return refuse(^body, 153) }
             first: Int{program.payload_start[variant]}
             count: Int{program.payload_start[variant + 1]} - first
             if Int{tables.extra[base + 2]} != count { return refuse(^body, 154) }
+            ^whole: true
             loop index in 0..<count {
                 // A wildcard neither binds nor reads the payload.
-                if program.late_payload[first + index] && tables.list_pat_slot[Int{tables.extra[base + 1]} + index] == .Bind(_, _) { body.extended_literal = true }
-                if slot(^body, program, file, tables, Int{tables.extra[base + 1]} + index, program.payload_type[first + index], program.payload_name[first + index], root) < 0 { return -1 }
+                if program.late_payload[first + index] && !wildcard(tables, Int{tables.extra[base + 1]} + index) { body.extended_literal = true }
+                part: slot(^body, ^program, file, names, tables, Int{tables.extra[base + 1]} + index, program.payload_type[first + index], root)
+                if part < 0 { return -1 }
+                if part > 0 { whole = false }
             }
-            seen.rows.push(U32{variant})
-            return 0
+            return case_seen(^body, ^seen, U32{variant}, whole)
         }
         .Or -> {
             base: Int{tables.pattern_a[row]}
@@ -86,16 +100,34 @@ bind: fn(body: ^Body, program: Program, file: File, name: U32, ty: U32, root: U3
     true
 }
 
-slot: fn(body: ^Body, program: Program, file: File, tables: foundation.ASTTables, at: Int, ty: U32, name: U32, root: U32) -> Int {
+// A case the pattern takes, `whole` or only for some payloads: those leave it
+// to a later arm, and come too late once it was taken whole (L0301).
+case_seen: fn(body: ^Body, seen: ^Seen, row: U32, whole: Bool) -> Int {
+    if whole { seen.rows.push(row) } else if seen.rows.contains(row) { return refuse(^body, 177) }
+    0
+}
+
+wildcard: fn(tables: foundation.ASTTables, at: Int) -> Bool { if tables.list_pat_slot[at] == .Wildcard { true } else { false } }
+
+// One payload of a case: 0 when the pattern takes any, 1 when only some, or -1.
+slot: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, ty: U32, root: U32) -> Int {
     if tables.list_pat_slot[at] == {
         .Wildcard -> 0
         .Bind(bound, _) -> if bind(^body, program, file, bound.id, ty, root) { 0 } else { -1 }
-        .Named(_, _, _) | .Range(_, _) | .Nested(_) | .Rest(_) | .Value(_) -> refuse(^body, 157 + Int{name & U32{0}})
+        .Nested(inner) -> {
+            ^seen: body_seen()
+            if pattern(^body, ^program, file, names, tables, inner.id, ty, root, ^seen) < 0 { return -1 }
+            loop index in 0..<seen.rows.len() {
+                loop other in 0..<index { if seen.rows[other] == seen.rows[index] { return refuse(^body, 177) } }
+            }
+            1
+        }
+        .Named(_, _, _) | .Range(_, _) | .Rest(_) | .Value(_) -> refuse(^body, 157)
     }
 }
 
 match_cases: fn(program: Program, ty: U32) -> Int {
-    if program.type_kind[Int{ty}] == KIND_OPTION { return 2 }
+    if program.type_kind[Int{ty}] == KIND_OPTION || program.type_kind[Int{ty}] == KIND_RESULT { return 2 }
     owner: Int{program.type_row[Int{ty}]}
     Int{program.enum_start[owner + 1] - program.enum_start[owner]}
 }

@@ -85,25 +85,31 @@ statement_set: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
         else -> rhs
     }
     if value < 0 { return -1 }
-    if !shift && !fits(program, ^body, tables, value, ty) { return refuse(^body, 167) }
+    given: if shift { value } else { lifted(^body, program, tables, value, ty) }
+    if given < 0 { return refuse(^body, 167) }
     if body.node_kind[value] == NODE_LOCAL && body.node_kind[place] == NODE_LOCAL && body.node_a[value] == body.node_a[place] { return refuse(^body, 169) }
-    takes(^body, value, 169)
+    takes(^body, given, 169)
     changes(^body, place, 134)
-    stmt_add(^body, STMT_SET, value, place)
+    stmt_add(^body, STMT_SET, given, place)
     0
 }
 
 // `_: value` and `^_: value` drop the value and make no name.
 thrown_away: fn(body: ^Body, program: Program, value: Int) -> Int {
-    ^ty: body.node_type[value]
+    ty: body.node_type[value]
     kind: body.node_kind[value]
     if !type_plain(ty) && (kind == NODE_LOCAL || kind == NODE_FIELD || kind == NODE_INDEX || kind == NODE_CONST) { return refuse(^body, 160) }
-    loop program.type_kind[Int{ty}] == KIND_OPTION || program.type_kind[Int{ty}] == KIND_LIST { ty = program.type_row[Int{ty}] }
-    // Some owe a use whatever stands before them (E0140).
-    shape: program.type_kind[Int{ty}]
-    if shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY { return refuse(^body, 160) }
+    if owes_use(program, ty) { return refuse(^body, 160) }
     stmt_add(^body, STMT_CALL, value, 0)
     0
+}
+
+// Whether a value may owe a use whatever stands before it (E0140).
+owes_use: fn(program: Program, ty: U32) -> Bool {
+    ^inner: ty
+    loop program.type_kind[Int{inner}] == KIND_OPTION || program.type_kind[Int{inner}] == KIND_LIST { inner = program.type_row[Int{inner}] }
+    shape: program.type_kind[Int{inner}]
+    shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY
 }
 
 // An expression on a line of its own.
@@ -127,7 +133,7 @@ statement_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod
     if shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY { return refuse(^body, 171) }
     if body.node_kind[value] == NODE_METHOD {
         if ty != TYPE_UNIT {
-            if program.methods.row_access[Int{body.node_a[value]}] != ACCESS_CHANGE || (last && body.depth == 0) || !type_plain(ty) { lint_due(^body, 171) }
+            if program.methods.row_access[Int{body.node_a[value]}] != ACCESS_CHANGE || (last && body.depth == 0) || owes_use(program, ty) { lint_due(^body, 171) }
         }
         stmt_add(^body, STMT_CALL, value, 0)
         return 0
@@ -144,16 +150,15 @@ statement_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod
         stmt_add(^body, STMT_CALL, value, 0)
         return 0
     }
-    // L0508 applies to a lost function tail and to pure calls. A
-    // direct call with a write parameter cannot be pure. A discarded
-    // non-scalar needs a drop rule before handover.
+    // L0508 applies to a lost function tail and to pure calls. A direct call
+    // with a write parameter cannot be pure.
     if body.node_type[value] != TYPE_UNIT {
         target: Int{body.node_b[value]}
         ^writes: false
         loop param in Int{program.func_start[target]}..<Int{program.func_start[target + 1]} {
             if program.param_type[param] & PARAM_WRITE != U32{0} { writes = true }
         }
-        if !writes || (last && body.depth == 0) || !type_plain(body.node_type[value]) { lint_due(^body, 171) }
+        if !writes || (last && body.depth == 0) || owes_use(program, ty) { lint_due(^body, 171) }
     }
     stmt_add(^body, STMT_CALL, value, 0)
     0

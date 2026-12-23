@@ -16,6 +16,16 @@ option_val: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     node_add(^body, NODE_VALUE, ty, U32{value}, U32{1}, node)
 }
 
+// Row `value` where type `into` is asked for: itself, or `Val` around it when
+// an option is and the value fits inside. -1 for anything else.
+lifted: fn(body: ^Body, program: Program, tables: foundation.ASTTables, value: Int, into: U32) -> Int {
+    if fits(program, ^body, tables, value, into) { return value }
+    if program.type_kind[Int{into}] != KIND_OPTION || !fits(program, ^body, tables, value, program.type_row[Int{into}]) { return -1 }
+    // Unlike a written `Val`, it copies nothing the caller still has (E0120).
+    takes(^body, value, 118)
+    node_add(^body, NODE_VALUE, into, U32{value}, U32{1}, body.node_expr[value])
+}
+
 // `value ?? other` for what may be absent and `call() !! other` for a call that
 // can fail. In place of a value stands a way out, or a block.
 option_else: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
@@ -78,8 +88,6 @@ other_way: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
         }
         .Return(result, _) -> {
             if result == .Val(given) {
-                // Leave E0405 to JetSema. Older compilers allow a Unit call here.
-                if body.returns == TYPE_UNIT && body.fails == TYPE_NONE { return refuse(^body, 147) }
                 if !leave_with(^body, ^program, file, names, tables, given.id) { return -1 }
             } else {
                 if body.returns != TYPE_UNIT { return refuse(^body, 147) }
