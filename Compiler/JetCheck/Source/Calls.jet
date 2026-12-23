@@ -73,9 +73,12 @@ crossed_arguments: fn(program: Program, file: File, names: names_mod.NameTable, 
 
 // The arguments of function `function`; -1 or the node of the call.
 expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, function: Int, arguments: [foundation.CallArg], offset: Int, count: Int, node: U32) -> Int {
-    result: program.func_result[function]
+    ^result: program.func_result[function]
     first: Int{program.func_start[function]}
-    if result == TYPE_NONE { return refuse(^body, 129) }
+    // What a generic function's result is made of; the arguments settle it.
+    pattern: if result == TYPE_NONE { program.func_pattern.get(U32{function}) ?? TYPE_NONE } else { TYPE_NONE }
+    if result == TYPE_NONE && pattern == TYPE_NONE { return refuse(^body, 129) }
+    ^bound: [U32:U32]{}
     if program.func_extended[function] { body.extended_signature = true }
     if !marker_call(^body, program, function) { return -1 }
     arity: Int{program.func_start[function + 1]} - first
@@ -104,7 +107,11 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         into: program.param_type[first + at]
         argument: checked_argument(^body, arguments[offset + index], into)
         if argument == U32{0} { return refuse(^body, 131) }
-        ty: into & PARAM_TYPE
+        ^ty: into & PARAM_TYPE
+        written_type: ty
+        if pattern != TYPE_NONE { ty = generic_type(^program, written_type, bound) }
+        open: ty == TYPE_NONE
+        if open && !generic_telling(tables.expr_tag[Int{argument - tables.expr_base}]) { return refuse(^body, 125) }
         label: program.param_label[first + at]
         if label != U32{0} {
             row: Int{argument - tables.expr_base}
@@ -124,6 +131,10 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         }
         value: expr(^body, ^program, file, names, tables, argument, ty)
         if value < 0 { return -1 }
+        if open {
+            ty = body.node_type[value]
+            if !generic_bind(program, written_type, ty, ^bound) { return refuse(^body, 125) }
+        }
         if !fits(program, ^body, tables, value, ty) { return refuse(^body, 133) }
         if writes {
             own_add(^body, OWN_CHANGE, 137, U32{previous + 1}, U32{value}, U32{body.first_node})
@@ -149,6 +160,12 @@ expr_arguments: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     // The second pass reads the arguments' rows in the order of the parameters.
     if written && (labelled || count < arity) {
         loop slot in start + 1..<start + arity { if body.list[slot] < body.list[slot - 1] { return refuse(^body, 131) } }
+    }
+    if pattern != TYPE_NONE {
+        result = generic_type(^program, pattern, bound)
+        if result == TYPE_NONE { return refuse(^body, 125) }
+        // Which parameters count as one type (E0773) is the full checker's to say.
+        if displaced >= 2 && generic_crossed(program, file, names, tables, arguments, offset, first, count) { return refuse(^body, 125) }
     }
     if displaced >= 2 && labelled { return refuse(^body, 140) }
     if displaced >= 2 && crossed_arguments(program, file, names, tables, arguments, offset, first, count) { return refuse(^body, 140) }

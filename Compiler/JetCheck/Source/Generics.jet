@@ -39,4 +39,118 @@ record_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     if made == TYPE_NONE { return refuse(^body, 593) }
     node_add(^body, NODE_VALUE, made, U32{start}, U32{count}, node)
 }
+
+// Whether only its type parameters keep the function from a settled head.
+generic_head: fn(func: foundation.Func) -> Bool {
+    if func.type_params.len() == 0 || func.head_pattern != None || func.diverges || func.declared_return_view_provenance != None { return false }
+    loop param in func.type_params { if param.bounds.len() > 0 || param.prep != None { return false } }
+    loop param in func.params {
+        if param.variadic || param.public_label != None || param.declared_view_from_names != None || param.script_variable || param.default_run || param.default != None { return false }
+    }
+    true
+}
+
+// The head's types, with a type of its own for each type parameter. A head
+// that stays without a pattern has one the calls can't settle.
+generic_signature: fn(program: ^Program, file: File, names: names_mod.NameTable, function: Int, func: foundation.Func) {
+    ^own: [U32:U32]{}
+    ^settles: true
+    loop param in func.type_params {
+        // A declaration of that name owes a message (L0538).
+        if file_decl(program, file, param.name.id) != U32{0} || own.get(param.name.id) != None { settles = false }
+        loop program.param_types.len() <= own.len() { program.param_types.push(type_made(^program, KIND_PARAM, U32{program.param_types.len()})) }
+        own[param.name.id] = program.param_types[own.len()]
+    }
+    ^met: [U32:Bool]{}
+    program.type_params = own.copy()
+    first: Int{program.func_start[function]}
+    loop (index, param) in func.params {
+        ty: type_written(^program, file, names, param.ty)
+        if ty == TYPE_NONE { settles = false }
+        generic_met(program, ty, ^met)
+        base: if param.zone == .LabelOnly { ty | PARAM_NAMED } else { ty }
+        if ty != TYPE_NONE {
+            program.param_type[first + index] = if param.convention == {
+                .Write -> base | PARAM_WRITE
+                .Move -> base | PARAM_TAKE
+                .Read -> base
+            }
+        }
+    }
+    result: if func.return_type == .Val(ty) { type_written(^program, file, names, ty) } else { TYPE_UNIT }
+    program.type_params = [U32:U32]{}
+    if settles && met.len() == own.len() && result != TYPE_NONE { program.func_pattern[U32{function}] = result }
+}
+
+// The type parameters inside `ty`.
+generic_met: fn(program: Program, ty: U32, met: ^[U32:Bool]) {
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_PARAM { met[ty] = true }
+    if kind == KIND_LIST || kind == KIND_OPTION { generic_met(program, U32{row}, ^met) }
+    if kind == KIND_CORE {
+        loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} { generic_met(program, program.core_part[part], ^met) }
+    }
+}
+
+// Reads the type parameters of `pattern` off an argument's type; false where
+// the two differ, or where a parameter stands for a type the walk lacks a rule for.
+generic_bind: fn(program: Program, pattern: U32, ty: U32, bound: ^[U32:U32]) -> Bool {
+    if pattern == ty { return true }
+    kind: program.type_kind[Int{pattern}]
+    row: Int{program.type_row[Int{pattern}]}
+    if kind == KIND_PARAM {
+        if bound.get(pattern) == .Val(known) { return known == ty }
+        if ty == TYPE_NONE || ty == TYPE_UNIT || ty == TYPE_ABSENT || ty == TYPE_NEVER { return false }
+        ^seen: [U32:Bool]{}
+        if !copy_shape(program, ty, ^seen, 64) { return false }
+        bound[pattern] = ty
+        return true
+    }
+    if program.type_kind[Int{ty}] != kind { return false }
+    other: Int{program.type_row[Int{ty}]}
+    if kind == KIND_LIST || kind == KIND_OPTION { return generic_bind(program, U32{row}, U32{other}, ^bound) }
+    if kind != KIND_CORE || program.core_head[row] != program.core_head[other] { return false }
+    start: Int{program.core_start[row]}
+    count: Int{program.core_start[row + 1]} - start
+    from: Int{program.core_start[other]}
+    if Int{program.core_start[other + 1]} - from != count { return false }
+    loop at in 0..<count { if !generic_bind(program, program.core_part[start + at], program.core_part[from + at], ^bound) { return false } }
+    true
+}
+
+// `ty` with the types its parameters stand for; TYPE_NONE while one is open.
+generic_type: fn(program: ^Program, ty: U32, bound: [U32:U32]) -> U32 {
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_PARAM { return bound.get(ty) ?? TYPE_NONE }
+    if kind == KIND_LIST || kind == KIND_OPTION {
+        inner: generic_type(^program, U32{row}, bound)
+        if inner == U32{row} { return ty }
+        // An option of an option has no value of its own.
+        if inner == TYPE_NONE || (kind == KIND_OPTION && program.type_kind[Int{inner}] == KIND_OPTION) { return TYPE_NONE }
+        return if kind == KIND_LIST { type_list(^program, inner) } else { type_option(^program, inner) }
+    }
+    if kind != KIND_CORE { return ty }
+    ^parts: [U32]{}
+    loop part in Int{program.core_start[row]}..<Int{program.core_start[row + 1]} {
+        inner: generic_type(^program, program.core_part[part], bound)
+        if inner == TYPE_NONE { return TYPE_NONE }
+        parts.push(inner)
+    }
+    type_core(^program, program.core_head[row], parts)
+}
+
+// An argument that alone says its type, as a name, a part or a call does.
+generic_telling: fn(tag: foundation.ASTExprKind) -> Bool { tag == .Ident || tag == .Field || tag == .MethodCall || tag == .Call }
+
+// Whether an argument has the name of another parameter than its own.
+generic_crossed: fn(program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, arguments: [foundation.CallArg], offset: Int, first: Int, count: Int) -> Bool {
+    loop at in 0..<count {
+        name: argument_name(file, names, tables, Int{arguments[offset + at].expr.id - tables.expr_base})
+        if name == U32{0} { skip }
+        loop other in 0..<count { if other != at && program.param_label[first + other] == name { return true } }
+    }
+    false
+}
 }
