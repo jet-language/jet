@@ -239,9 +239,6 @@ UINode: struct {
     // What a page does with what is moved onto the node's leaves
     // (`__taking_drops_in_page`); None for nothing.
     priv web_zone: UIWebMove?,
-    // The runtime slots the node's handlers are kept in, which the node
-    // owns (UISlotOwner) and its copies share.
-    priv slots: [Shared<UISlotOwner>],
 
     // The tree as a server sends it (`html.node`), as a screen whose view
     // gives a tree shows it.
@@ -284,7 +281,6 @@ UINode: struct {
     // leaves clicks `handler`, a button whose handler reads them.
     __taking_web_files: fn(self, handler: UINode) -> UINode {
         ^result: self.copy()
-        hand_slot(^result.slots, self.web_files, handler)
         result.web_files = handler.click
         result
     }
@@ -296,7 +292,6 @@ UINode: struct {
     // offers the bodies that take the same kind.
     __dragging_in_page: fn(self, pick: UINode, kind: Int, label: String) -> UINode {
         ^result: self.copy()
-        hand_slot(^result.slots, if self.web_drag == .Val(held) { held.click } else { 0 }, pick)
         result.web_drag = Val(UIWebMove{click: pick.click, kind: kind, label: label.copy()})
         result
     }
@@ -308,22 +303,14 @@ UINode: struct {
     // value it takes.
     __taking_drops_in_page: fn(self, taker: UINode, kind: Int, label: String) -> UINode {
         ^result: self.copy()
-        hand_slot(^result.slots, if self.web_zone == .Val(held) { held.click } else { 0 }, taker)
         result.web_zone = Val(UIWebMove{click: taker.click, kind: kind, label: label.copy()})
         result
     }
 
     // The click slot of a button made only to be clicked by a page (the
     // lifecycle hook `app.launch` hands a web host): 0 for a node with no
-    // click handler. The page clicks it for the rest of the run, so the
-    // button is kept until then.
-    // ponytail: kept for the whole run; a hook a page stops using (a second
-    // launch's) stays too.
-    __click_slot: fn(self) -> Int {
-        ^page: UI_PAGE.guard_edit()
-        page.value.hooks.push(self.copy())
-        self.click
-    }
+    // click handler.
+    __click_slot: fn(self) -> Int { self.click }
 
     // The id of the innermost body that takes dropped files
     // (`__taking_files`) under the point (x, y) of a native window's
@@ -508,7 +495,6 @@ box: fn(children: [UINode]) -> UINode {
         web_files: 0,
         web_drag: None,
         web_zone: None,
-        slots: [Shared<UISlotOwner>]{},
     }
 }
 
@@ -537,15 +523,13 @@ button: fn(display: String) -> UINode {
 // the handler with the runtime's click registry as slot `click`, then builds
 // the button here, through the ButtonClick role. `label` names it to
 // assistive tech.
-#Builtin.Role(.ButtonClick) priv __button_click: fn(display: String, shortcut: UIShortcut?, label: String?, click: ^^Int) -> UINode {
-    ^owner: UISlotOwner{kind: 0, id: click, env: I64{0}}
+#Builtin.Role(.ButtonClick) priv __button_click: fn(display: String, shortcut: UIShortcut?, label: String?, click: Int) -> UINode {
     ^result: button(display)
     result.shortcut = shortcut.copy()
     if label == .Val(name) {
         result.accessibility = Val(UIAccessibility{name: Val(name.copy()), description: None, states: [UIAccessibilityState]{}})
     }
     result.click = click
-    own_slot(^result.slots, ^^owner)
     result
 }
 
@@ -567,11 +551,9 @@ text_input: fn(state: String, ime: UIIMEMode) -> UINode {
 // builds the input here. This module imports UIDropItem so that a program
 // using core.ui loads its declaration: the handler's patterns read the
 // labeled case payloads, and the drop adapter builds the item from them.
-#Builtin.Role(.TextInputDrop) priv text_input_drop: fn(state: String, ime: UIIMEMode, dropped: ^^Int) -> UINode {
-    ^owner: UISlotOwner{kind: 1, id: dropped, env: I64{0}}
+#Builtin.Role(.TextInputDrop) priv text_input_drop: fn(state: String, ime: UIIMEMode, dropped: Int) -> UINode {
     ^result: text_input(state, ime)
     result.drop = dropped
-    own_slot(^result.slots, ^^owner)
     result
 }
 
@@ -580,70 +562,11 @@ text_input: fn(state: String, ime: UIIMEMode) -> UINode {
 // `change`, and an `on_drop:` handler beside it with the drop registry as
 // slot `dropped` (0 for none), then builds the input here. Typing in it runs
 // the change handler on the input's new text.
-#Builtin.Role(.TextInputChange) priv text_input_change: fn(state: String, ime: UIIMEMode, change: ^^Int, dropped: ^^Int) -> UINode {
-    ^change_owner: UISlotOwner{kind: 0, id: change, env: I64{0}}
-    ^drop_owner: UISlotOwner{kind: 1, id: dropped, env: I64{0}}
+#Builtin.Role(.TextInputChange) priv text_input_change: fn(state: String, ime: UIIMEMode, change: Int, dropped: Int) -> UINode {
     ^result: text_input(state, ime)
     result.change = change
     result.drop = dropped
-    own_slot(^result.slots, ^^change_owner)
-    own_slot(^result.slots, ^^drop_owner)
     result
-}
-
-// A runtime click slot (`kind` 0) or drop slot (1) a node's handler is kept
-// in (jet.runtime.ui click_slot, drop_slot). The node owns it: when the
-// node's last copy ends, the slot, and with it the handler, is given up
-// once. A builder makes the owner before anything in it can stop. `env` is
-// the handler's own block, so a live node keeps its handler reachable; the
-// runtime's registry does not (UIBackends.jet).
-priv UISlotOwner: struct {
-    kind: Int,
-    // 0 for no slot.
-    id: Int,
-    env: I64,
-}
-
-impl UISlotOwner.Close {
-    close: fn(^^self) { ui_rt.slot_release(self.kind, self.id) }
-}
-
-// Hands `owner` to the node that holds `slots`; an owner of no slot ends.
-priv own_slot: fn(slots: ^[Shared<UISlotOwner>], owner: ^^UISlotOwner) {
-    if owner.id == 0 { return }
-    ^kept: owner.move()
-    kept.env = ui_rt.slot_env(kept.kind, kept.id)
-    slots.push(Shared{kept.move()})
-}
-
-// A body's page handler in click slot `old` (0 for none) gives way to
-// `handler`'s: the body lets go of the one and shares the other.
-priv hand_slot: fn(slots: ^[Shared<UISlotOwner>], old: Int, handler: UINode) {
-    ^at: -1
-    loop (index, owner) in slots {
-        held: owner.guard_read()
-        if old != 0 && held.value.kind == 0 && held.value.id == old { at = index }
-    }
-    // One owner only: another role of the body may share the slot.
-    if at >= 0 { _: slots.remove(at, .Slot) }
-    loop owner in handler.slots { slots.push(owner.copy()) }
-}
-
-// What a page may click, which outlives the entry: the buttons it clicks for
-// the whole run (`UINode.__click_slot`), and the tree of the scene it shows.
-priv UIPage: struct {
-    hooks: [UINode],
-    scene: [UINode],
-}
-
-priv UI_PAGE: Shared{UIPage{hooks: [UINode]{}, scene: [UINode]{}}}
-
-// The page shows `tree` now, so its handlers stay; the last scene joins
-// `gone`.
-priv page_shows: fn(tree: UINode, gone: ^[UINode]) {
-    ^page: UI_PAGE.guard_edit()
-    loop page.value.scene.len() > 0 { gone.push(page.value.scene.pop() ?? break) }
-    page.value.scene.push(tree.copy())
 }
 
 /// The desktop preview viewport: 1280 by 800 at scale 1.
@@ -1021,9 +944,8 @@ NullBackend: struct {
     /// screen.focused_label() // => OK
     /// ```
     paint: fn(self, tree: UINode) {
-        ^gone: [UINode]{}
         ^guard: self.state.guard_edit()
-        gone = paint_state(^guard.value, tree)
+        paint_state(^guard.value, tree)
     }
 
     // Clears the commands, then measures `tree` within `constraint` (80 x
@@ -1038,10 +960,9 @@ NullBackend: struct {
         /// screen.commands().len() // => 1
         /// ```
         mount: fn(self, tree: UINode, bounds: SizeConstraint?{None}) {
-            ^gone: [UINode]{}
             ^guard: self.state.guard_edit()
             guard.value.commands = [String]{}
-            gone = mount_state(^guard.value, tree, bounds)
+            mount_state(^guard.value, tree, bounds)
         }
     }
 
@@ -1067,9 +988,8 @@ NullBackend: struct {
     /// screen.focused_label() // => B
     /// ```
     set_focus_group: fn(self, nodes: [UINode]) {
-        ^gone: [UINode]{}
         ^guard: self.state.guard_edit()
-        focus_ring(^guard.value, nodes.copy(), ^gone)
+        focus_ring(^guard.value, nodes)
     }
 
     /// The focused node's label; "" with none focused.
@@ -1131,9 +1051,8 @@ TUIBackend: struct {
     /// screen.frame_lines()[0] // => hi
     /// ```
     paint: fn(self, tree: UINode) {
-        ^gone: [UINode]{}
         ^guard: self.state.guard_edit()
-        gone = paint_state(^guard.value, tree)
+        paint_state(^guard.value, tree)
     }
 
     // Measures `tree` within `constraint` (80 x 24 cells when absent), lays
@@ -1147,9 +1066,8 @@ TUIBackend: struct {
         /// screen.render_count() // => 1
         /// ```
         mount: fn(self, tree: UINode, bounds: SizeConstraint?{None}) {
-            ^gone: [UINode]{}
             ^guard: self.state.guard_edit()
-            gone = mount_state(^guard.value, tree, bounds)
+            mount_state(^guard.value, tree, bounds)
         }
     }
 
@@ -1175,9 +1093,8 @@ TUIBackend: struct {
     /// screen.focused_label() // => A
     /// ```
     set_focus_group: fn(self, nodes: [UINode]) {
-        ^gone: [UINode]{}
         ^guard: self.state.guard_edit()
-        focus_ring(^guard.value, nodes.copy(), ^gone)
+        focus_ring(^guard.value, nodes)
     }
 
     /// The focused node's label; "" with none focused.
@@ -3196,7 +3113,6 @@ priv internal: module {
             web_files: 0,
             web_drag: None,
             web_zone: None,
-            slots: [Shared<UISlotOwner>]{},
         }
     }
 
@@ -3235,18 +3151,14 @@ priv internal: module {
         if state.tui { reset_cells(^state, frame.width, frame.height) }
     }
 
-    mount_state: fn(state: ^UIBackendState, tree: UINode, bounds: SizeConstraint?) -> [UINode] {
+    mount_state: fn(state: ^UIBackendState, tree: UINode, bounds: SizeConstraint?) {
         viewport: bounds.copy() ?? SizeConstraint{min_width: 0.0, min_height: 0.0, max_width: 80.0, max_height: 24.0}
         measured: measure_tree(tree, viewport)
         layout_state(^state, Rect{x: 0.0, y: 0.0, width: measured.width, height: measured.height})
         paint_state(^state, tree)
     }
 
-    // Answers the nodes this paint replaced. The caller declares their holder
-    // before its guard of the state, so they end after the guard: a handler's
-    // end can run a Close, which may use this backend.
-    paint_state: fn(state: ^UIBackendState, tree: UINode) -> [UINode] {
-        ^gone: [UINode]{}
+    paint_state: fn(state: ^UIBackendState, tree: UINode) {
         frame: state.frame.copy() ?? Rect{x: 0.0, y: 0.0, width: tree.width, height: tree.height}
         if state.tui {
             state.renders += 1
@@ -3260,12 +3172,13 @@ priv internal: module {
             ^records: [String]{}
             loop leaf in leaves { records.push(scene_record(leaf.node, leaf.frame, leaf.held)) }
             ui_rt.web_scene(records.join(""))
-            page_shows(tree, ^gone)
         }
         ^found: [UINode]{}
         collect_focus(tree, ^found)
-        focus_ring(^state, ^^found, ^gone)
-        gone
+        if found.len() > 0 {
+            state.focus = found
+            state.focused = 0
+        }
     }
 
     // The leaves of `ui_node` in paint order, each with its frame and the
@@ -3625,11 +3538,9 @@ priv internal: module {
         }
     }
 
-    // Makes `nodes` the focus ring; the ones before join `gone`.
-    focus_ring: fn(state: ^UIBackendState, nodes: ^^[UINode], gone: ^[UINode]) {
-        loop state.focus.len() > 0 { gone.push(state.focus.pop() ?? break) }
+    focus_ring: fn(state: ^UIBackendState, nodes: [UINode]) {
+        state.focus = nodes.copy()
         state.focused = if nodes.len() == 0 { -1 } else { 0 }
-        state.focus = nodes
     }
 
     focused_text: fn(state: UIBackendState) -> String {
