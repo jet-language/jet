@@ -37,12 +37,32 @@ statement_let: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     if !local_add(^body, program, file, tables.bindings[at].name.id, ty, flags, U32{0}) { return -1 }
     own_add(^body, OWN_BIND, 192, U32{value}, U32{body.local_name.len() - 1}, body.block)
     stmt_add(^body, STMT_LET, value, body.local_name.len() - 1)
-    kind: body.node_kind[value]
-    if tables.bindings[at].mutable && tables.bindings[at].ty == None && kind != NODE_CALL && kind != NODE_METHOD && kind != NODE_LOCAL && kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_COPY {
+    if tables.bindings[at].mutable && tables.bindings[at].ty == None && literal_start(tables, tables.bindings[at].init.id) {
         body.fresh_end = body.stmt_kind.len()
         body.fresh_name = U32{body.local_name.len() - 1}
     }
     0
+}
+
+// JetSema forgets the names of a branch that leaves, from local `mark` on, so
+// none counts as unread; a `break` still reaches the end of its loop.
+names_forgotten: fn(body: ^Body, mark: Int, step: Int) {
+    loop at in step..<body.stmt_kind.len() { if body.stmt_kind[at] == STMT_JUMP && body.stmt_value[at] == U32{0} { return } }
+    loop local in mark..<body.local_flags.len() { body.local_flags[local] = body.local_flags[local] | LOCAL_READ }
+}
+
+// A name that starts with `_` may stay unread, and as a parameter unwritten.
+unread_on_purpose: fn(body: ^Body, names: names_mod.NameTable) {
+    loop (local, name) in body.local_name {
+        if body.local_flags[local] & (LOCAL_READ | LOCAL_WRITTEN) != U8{0} || name == U32{0} || names.bytes[names_mod.name_start(names, Int{name})] != U8{0x5f} { skip }
+        given: body.local_flags[local] & (LOCAL_BORROWED | LOCAL_CHANGEABLE) == LOCAL_BORROWED | LOCAL_CHANGEABLE
+        body.local_flags[local] = body.local_flags[local] | (if given { LOCAL_READ | LOCAL_WRITTEN } else { LOCAL_READ })
+    }
+}
+
+// Whether a name's first value is one that L0540 asks about.
+literal_start: fn(tables: foundation.ASTTables, node: U32) -> Bool {
+    if tables.expr_tag[Int{node - tables.expr_base}] == .Int | .Float | .Bool | .Char | .Str | .Unary { true } else { false }
 }
 
 // `x.get(key) ?? other`.
