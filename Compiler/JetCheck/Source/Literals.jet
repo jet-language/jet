@@ -29,6 +29,7 @@ field_read: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     if place < 0 { return -1 }
     field: field_row(program, body.node_type[place], tables.expr_b[row])
     if field < 0 { return refuse(^body, 105) }
+    if program.late_field[field] { body.extended_literal = true }
     return node_add(^body, NODE_FIELD, program.field_type[field], U32{place}, U32{field}, node)
 }
 
@@ -167,6 +168,52 @@ named_case: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     refuse(^body, 120)
 }
 
+// The fields of `T{…}` as one slice of `list`, in the order of the
+// declaration; the rows keep the order the values are written and worked out
+// in. Answers how many, or -1.
+struct_fields: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, ty: U32, fields: [foundation.ExprField]) -> Int {
+    if program.type_kind[Int{ty}] != KIND_STRUCT { return refuse(^body, 121) }
+    owner: Int{program.type_row[Int{ty}]}
+    first: Int{program.struct_start[owner]}
+    count: Int{program.struct_start[owner + 1]} - first
+    if fields.len() > count { return refuse(^body, 122) }
+    start: reserve_children(^body, count)
+    if fields.len() < count { loop slot in start..<start + count { body.list[slot] = FIELD_OPEN } }
+    ^guess: 0
+    ^ordered: true
+    loop index in 0..<fields.len() {
+        name: fields[index].name.id
+        ^at: guess
+        if at >= count || program.field_name[first + at] != name {
+            at = 0
+            loop at < count && program.field_name[first + at] != name { at += 1 }
+            if at == count { return refuse(^body, 122) }
+        }
+        // Up to the first one out of order no field can stand twice.
+        if at != index { ordered = false }
+        if !ordered {
+            loop before in 0..<index { if fields[before].name.id == name { return refuse(^body, 122) } }
+        }
+        if program.late_field[first + at] { body.extended_literal = true }
+        if !handed_at(^body, ^program, file, names, tables, fields[index].value.id, program.field_type[first + at], start + at) { return -1 }
+        guess = at + 1
+    }
+    if fields.len() < count {
+        loop at in 0..<count {
+            if body.list[start + at] != FIELD_OPEN { skip }
+            if program.field_default[first + at] == U8{0} { return refuse(^body, 122) }
+            if program.late_field[first + at] { body.extended_literal = true }
+            value: node_add(^body, NODE_DEFAULT, program.field_type[first + at], U32{first + at}, U32{0}, node)
+            takes(^body, value, 119)
+            body.list[start + at] = U32{value}
+        }
+    }
+    count
+}
+
+// No row is this high: the slot of a field nothing was written for.
+FIELD_OPEN: U32{0xffffffff}
+
 expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, node: U32) -> Int {
     head: Int{tables.expr_a[row]}
     if head == 0 { return refuse(^body, 30) }
@@ -180,16 +227,8 @@ expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     ^count: 0
     if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == {
         .Fields(fields) -> {
-            if program.type_kind[Int{ty}] != KIND_STRUCT { return refuse(^body, 121) }
-            owner: Int{program.type_row[Int{ty}]}
-            first: Int{program.struct_start[owner]}
-            if fields.len() != Int{program.struct_start[owner + 1]} - first { return refuse(^body, 122) }
-            count = fields.len()
-            ^_: reserve_children(^body, count)
-            loop index in 0..<fields.len() {
-                if program.field_name[first + index] != fields[index].name.id { return refuse(^body, 122) }
-                if !handed_at(^body, ^program, file, names, tables, fields[index].value.id, program.field_type[first + index], start + index) { return -1 }
-            }
+            count = struct_fields(^body, ^program, file, names, tables, node, ty, fields)
+            if count < 0 { return -1 }
         }
         .Elements(elements) -> {
             if program.type_kind[Int{ty}] != KIND_LIST { return refuse(^body, 123) }
@@ -216,7 +255,10 @@ expr_literal: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         }
         .Empty -> {
             if program.type_kind[Int{ty}] == KIND_CORE { return collection_expr(^body, ^program, file, names, tables, node, ty) }
-            if program.type_kind[Int{ty}] != KIND_LIST { return refuse(^body, 127) }
+            if program.type_kind[Int{ty}] == KIND_STRUCT {
+                count = struct_fields(^body, ^program, file, names, tables, node, ty, [foundation.ExprField]{})
+                if count < 0 { return -1 }
+            } else if program.type_kind[Int{ty}] != KIND_LIST { return refuse(^body, 127) }
         }
         .Entries(_) | .ByteText(_) -> { return collection_expr(^body, ^program, file, names, tables, node, ty) }
     }
