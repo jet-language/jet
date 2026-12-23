@@ -9,14 +9,14 @@ shared: module {
 FAST_ROWS: 100
 
 // The end of the loop at row h when two copies pay, else -1.
-fast_end: fn(w: Work, h: Int) -> Int {
-    ^depth: 0
-    ^arm: 0
-    ^asks: 0
+fast_end: fn(w: Work, h: I64) -> I64 {
+    ^depth: I64{0}
+    ^arm: I64{0}
+    ^asks: I64{0}
     ^k: h
     ^room: FAST_ROWS
-    loop k < w.op.len() && k < h + 5 * FAST_ROWS && room > 0 {
-        op: w.op[k]
+    loop k < w.rows.len() && k < h + 5 * FAST_ROWS && room > 0 {
+        op: w.rows[k].op
         if arm == 0 { room -= 1 }
         if op == O_END {
             depth -= 1
@@ -26,7 +26,7 @@ fast_end: fn(w: Work, h: Int) -> Int {
             if op == O_LOOP && k > h && arm == 0 { return -1 }
             depth += 1
             // an arm that never comes back stands aside
-            if op == O_IF && w.b[k] == 1 && arm == 0 { arm = depth }
+            if op == O_IF && w.rows[k].b == 1 && arm == 0 { arm = depth }
         } else if arm == 0 {
             if op == O_CALL { return -1 }
             asks += asks_of(w, k)
@@ -37,35 +37,36 @@ fast_end: fn(w: Work, h: Int) -> Int {
 }
 
 // how often row k asks whether a number is a big one
-asks_of: fn(w: Work, k: Int) -> Int {
-    op: w.op[k]
-    a: w.a[k]
-    if op == O_CLONE || (op == O_DROP && w.c[k] == DROP_INT && w.b[k] == 0) { return if small(w, a) { 0 } else { 1 } }
-    if op < O_ADD || op > O_GE || w.kind[a] != KIND_INT || w.c[k] == MODE_WRAP || w.c[k] == MODE_NONNEG { return 0 }
-    b: w.b[k]
-    (if small(w, a) || w.c[k] == MODE_SMALL_LEFT || w.c[k] == MODE_SMALL { 0 } else { 1 }) + (if small(w, b) || w.c[k] == MODE_SMALL_RIGHT || w.c[k] == MODE_SMALL { 0 } else { 1 })
+asks_of: fn(w: Work, k: I64) -> I64 {
+    op: w.rows[k].op
+    a: w.rows[k].a
+    if op == O_CLONE || (op == O_DROP && w.rows[k].c == DROP_INT && w.rows[k].b == 0) { return if small(w, a) { 0 } else { 1 } }
+    if op < O_ADD || op > O_GE || w.vals[a].kind != KIND_INT || w.rows[k].c == MODE_WRAP || w.rows[k].c == MODE_NONNEG { return 0 }
+    b: w.rows[k].b
+    (if small(w, a) || w.rows[k].c == MODE_SMALL_LEFT || w.rows[k].c == MODE_SMALL { 0 } else { 1 }) + (if small(w, b) || w.rows[k].c == MODE_SMALL_RIGHT || w.rows[k].c == MODE_SMALL { 0 } else { 1 })
 }
 
 // The loop at row h begins: the numbers it starts with are asked, and the
 // second copy is noted to be written after the function.
-fast_begin: fn(w: ^Work, h: Int, end: Int) {
+fast_begin: fn(w: ^Work, h: I64, end: I64) {
     general: label(^w)
     back: label(^w)
     w.stamps += 1
-    ^arm: -1
-    loop k in h..<end {
+    ^arm: I64{-1}
+    loop k_at in Int{h}..<Int{end} {
+        k: I64{k_at}
         if k < arm { skip }
-        if w.op[k] == O_IF && w.b[k] == 1 {
+        if w.rows[k].op == O_IF && w.rows[k].b == 1 {
             arm = skip_arm(w, k)
             skip
         }
-        op: w.op[k]
+        op: w.rows[k].op
         if op == O_NOP || (op >= O_BLOCK && op != O_FIXED) || (op >= O_LOAD && op <= O_COPY_BYTES) { skip }
         if op == O_CONST || op == O_ADDRESS || op == O_STACK { skip }
-        a: w.a[k]
+        a: w.rows[k].a
         fast_ask(^w, a, h, general)
         if op >= O_ADD && op <= O_GE {
-            b: w.b[k]
+            b: w.rows[k].b
             fast_ask(^w, b, h, general)
         }
     }
@@ -75,8 +76,11 @@ fast_begin: fn(w: ^Work, h: Int, end: Int) {
     w.aside.push(w.aside_stack.len())
     w.aside.push(w.stack.len())
     loop v in w.stack { w.aside_stack.push(v) }
-    loop w.again_at.len() < w.op.len() { w.again_at.push(-1) }
-    loop k in h..<end { w.again_at[k] = -1 }
+    loop w.again_at.len() < w.rows.len() { w.again_at.push(-1) }
+    loop k_at in Int{h}..<Int{end} {
+        k: I64{k_at}
+        w.again_at[k] = -1
+    }
     w.fast = end
     w.fast_back = back
     w.fast_from = h
@@ -85,7 +89,7 @@ fast_begin: fn(w: ^Work, h: Int, end: Int) {
 
 // The arm of If row `i` of the first copy goes to label l. The second copy
 // may use the same code when every jump in it leaves the loop.
-share_arm: fn(w: ^Work, i: Int, l: Int) -> Bool {
+share_arm: fn(w: ^Work, i: I64, l: I64) -> Bool {
     if w.fast >= 0 {
         inner: (w.stack.len() - w.fast_level) /% 3
         if leaves(w, i, inner) { w.again_at[i] = l }
@@ -97,29 +101,30 @@ share_arm: fn(w: ^Work, i: Int, l: Int) -> Bool {
     true
 }
 
-leaves: fn(w: Work, i: Int, inner: Int) -> Bool {
+leaves: fn(w: Work, i: I64, inner: I64) -> Bool {
     end: skip_arm(w, i)
-    ^depth: 0
-    loop k in i..<end {
-        op: w.op[k]
+    ^depth: I64{0}
+    loop k_at in Int{i}..<Int{end} {
+        k: I64{k_at}
+        op: w.rows[k].op
         if op >= O_BLOCK && op <= O_IF { depth += 1 }
         if op == O_END { depth -= 1 }
         if op == O_BR || op == O_BR_IF {
-            out: (if op == O_BR { w.a[k] } else { w.b[k] }) - depth
+            out: (if op == O_BR { w.rows[k].a } else { w.rows[k].b }) - depth
             if out >= 0 && out < inner { return false }
         }
     }
     true
 }
 
-label_at: fn(w: Work, l: Int) -> Int {
+label_at: fn(w: Work, l: I64) -> I64 {
     ^v: w.labels[l]
     loop v < -1 { v = w.labels[-2 - v] }
     v
 }
 
-fast_ask: fn(w: ^Work, s: Int, h: Int, general: Int) {
-    if s < 0 || w.kind[s] != KIND_INT || is_made(w, s) || small(w, s) || w.first[s] >= h || w.stamp[s] == w.stamps { return }
+fast_ask: fn(w: ^Work, s: I64, h: I64, general: I64) {
+    if s < 0 || w.vals[s].kind != KIND_INT || is_made(w, s) || small(w, s) || w.vals[s].first >= h || w.stamp[s] == w.stamps { return }
     w.stamp[s] = w.stamps
     load_to(^w, s, RDX)
     rr(^w, 1, RDX, RDX)
@@ -127,7 +132,7 @@ fast_ask: fn(w: ^Work, s: Int, h: Int, general: Int) {
 }
 
 // Where the second copy stands after row i.
-after_row: fn(w: ^Work, i: Int) -> Int {
+after_row: fn(w: ^Work, i: I64) -> I64 {
     if w.again_at[i] < 0 {
         l: label(^w)
         w.again_at[i] = l
@@ -136,12 +141,12 @@ after_row: fn(w: ^Work, i: Int) -> Int {
 }
 
 // Row i of the first copy made an exact number no test has seen yet.
-fast_made: fn(w: ^Work, i: Int) {
-    op: w.op[i]
-    d: w.d[i]
+fast_made: fn(w: ^Work, i: I64) {
+    op: w.rows[i].op
+    d: w.rows[i].d
     // arithmetic asks its own result
     if d < 0 || (op != O_LOAD && op != O_MOVE && op < O_CELL) { return }
-    if w.kind[d] != KIND_INT || w.uses[d] == 0 || small(w, d) || (op == O_MOVE && w.kind[w.a[i]] == KIND_INT) { return }
+    if w.vals[d].kind != KIND_INT || w.vals[d].uses == 0 || small(w, d) || (op == O_MOVE && w.vals[w.rows[i].a].kind == KIND_INT) { return }
     l: after_row(^w, i)
     load_to(^w, d, RDX)
     rr(^w, 1, RDX, RDX)
@@ -149,5 +154,5 @@ fast_made: fn(w: ^Work, i: Int) {
 }
 
 // whether s fits a word here
-tame: fn(w: Work, s: Int) -> Bool { small(w, s) || (w.fast >= 0 && w.kind[s] == KIND_INT) }
+tame: fn(w: Work, s: I64) -> Bool { small(w, s) || (w.fast >= 0 && w.vals[s].kind == KIND_INT) }
 }

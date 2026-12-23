@@ -17,10 +17,10 @@ BRIDGE_HIGH: 1785033823
 
 R11: 11
 
-frame_bytes: fn(w: Work) -> Int { 16 + w.total }
+frame_bytes: fn(w: Work) -> I64 { 16 + w.total }
 
 // cmp rsp, gs:[limit]; jb l. A frame over the room compares where it will end.
-grow_check: fn(w: ^Work, l: Int) {
+grow_check: fn(w: ^Work, l: I64) {
     need: frame_bytes(w)
     far: need > FRAME_ROOM
     if far { lea(^w, R11, RSP, 0 - need) }
@@ -34,7 +34,7 @@ grow_check: fn(w: ^Work, l: Int) {
 }
 
 // xmm `x` and [base + disp]: 16 loads, 17 stores, eight bytes
-xmm_mem: fn(w: ^Work, op: Int, x: Int, base: Int, disp: Int) {
+xmm_mem: fn(w: ^Work, op: I64, x: I64, base: I64, disp: I64) {
     b1(^w, 242)
     if x > 7 || base > 7 { b1(^w, 64 | (x >> 3 << 2) | (base >> 3)) }
     b1(^w, 15)
@@ -42,9 +42,12 @@ xmm_mem: fn(w: ^Work, op: Int, x: Int, base: Int, disp: Int) {
     modrm(^w, x, base, disp)
 }
 
-argument_saves: fn(w: ^Work, base: Int, back: Bool) {
+argument_saves: fn(w: ^Work, base: I64, back: Bool) {
     loop (k, r) in ARGUMENTS { mem(^w, if back { 139 } else { 137 }, r, base, 8 * k - ARGUMENT_SAVES) }
-    loop x in 0..<8 { xmm_mem(^w, if back { 16 } else { 17 }, x, base, 8 * (6 + x) - ARGUMENT_SAVES) }
+    loop x_at in 0..<Int{8} {
+        x: I64{x_at}
+        xmm_mem(^w, if back { 16 } else { 17 }, x, base, 8 * (6 + x) - ARGUMENT_SAVES)
+    }
 }
 
 // The grow path at label l, for `stacked` arguments on the caller's stack.
@@ -52,7 +55,7 @@ argument_saves: fn(w: ^Work, base: Int, back: Bool) {
 // check. Else the segment's top gets the bridge frame (return address, frame
 // pointer, the bridge's word, this frame's rbp) and a copy of the stacked
 // arguments, and the function is called once more there.
-grow_path: fn(w: ^Work, l: Int, entered: Int, stacked: Int) {
+grow_path: fn(w: ^Work, l: I64, entered: I64, stacked: I64) {
     stands(^w, w.fn_line)
     bind(^w, l)
     w.marks.push(w.code.len())
@@ -80,7 +83,8 @@ grow_path: fn(w: ^Work, l: Int, entered: Int, stacked: Int) {
     b4(^w, BRIDGE_HIGH)
     mem(^w, 137, R11, RAX, -24)
     mem(^w, 137, RBP, RAX, -32)
-    loop k in 0..<stacked {
+    loop k_at in 0..<Int{stacked} {
+        k: I64{k_at}
         mem(^w, 139, R11, RBP, 16 + 8 * k)
         mem(^w, 137, R11, RAX, 8 * k - copied)
     }

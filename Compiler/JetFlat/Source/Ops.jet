@@ -1,11 +1,11 @@
 // The operation format and one worker's workspace.
 //
 // The contract:
-// - A value is a number. Its columns are `kind`, `size`, `bits`, `sign`, what
+// - A value is a number. Its record (Value) holds `kind`, `size`, `bits`, `sign`, what
 //   ends its life (`drop`) and what the walk found out about it: a constant or
 //   another value's name (`known`, `val`), its bounds (`lo`, `hi`), its uses
 //   and the first and last operation that touch it.
-// - An operation is a row of `op`, `d`, `a`, `b`, `c` and `line`. `d` is the
+// - An operation is a record (Row) of `op`, `d`, `a`, `b`, `c` and `line`. `d` is the
 //   value it makes, -1 for none. What a, b and c mean stands beside each O_*.
 // - `line` is packed as IRFunction.code_line: the source line below bit 24,
 //   the call-site row from bit 24, the inline site from bit 44. Every row has
@@ -16,9 +16,10 @@
 //   exit, node 1 the end of cleanup before it.
 // - All lists keep their buffers from function to function.
 //
-// Int columns, measured at 720 cycles an operation for everything after the
-// rows are built. ponytail: 8 bytes a cell; the seat that keeps finished
-// bodies for inlining packs its copies.
+// One record a row and a value, not a list for each part: a new one asks once
+// for room, and all of it lies in one place. The numbers are I64, so the
+// emitter's own sums need no test for big ones. ponytail: 8 bytes a part; the
+// copies kept for inlining may pack theirs.
 shared: module {
 KIND_UNIT: 0
 KIND_BOOL: 1
@@ -221,103 +222,117 @@ NO_OWNER: 20
 NO_FMA: 21
 REASONS: [String]{"taken", "float", "stack check", "frame bound", "asm leaf", "profiler zone", "tail jump", "big number", "conversion", "stream store", "atomic", "fixed time", "odd width", "way out", "far offset", "copy routine", "text compare", "c pair", "module setting", "logged", "ownership", "fma"}
 
-Work: struct {
-    // values
-    kind: [Int]{[Int]{}}, size: [Int]{[Int]{}}, bits: [Int]{[Int]{}}, sign: [Int]{[Int]{}}, drop: [Int]{[Int]{}},
-    known: [Int]{[Int]{}}, val: [Int]{[Int]{}}, lo: [Int]{[Int]{}}, hi: [Int]{[Int]{}},
-    defs: [Int]{[Int]{}}, uses: [Int]{[Int]{}}, first: [Int]{[Int]{}}, last: [Int]{[Int]{}}, seen: [Int]{[Int]{}},
+// One operation; what a, b and c mean stands beside each O_*.
+Row: struct { op: I64, d: I64, a: I64, b: I64, c: I64, line: I64 }
+
+// One value of the function.
+Value: struct {
+    kind: I64, size: I64, bits: I64, sign: I64, drop: I64,
+    known: I64, val: I64, lo: I64, hi: I64,
+    defs: I64, uses: I64, first: I64, last: I64, seen: I64,
     // the row where a value without a row of its own began
-    born: [Int]{[Int]{}},
+    born: I64,
     // 1: a way out reads it after a call, so it needs a kept register or the frame
-    keep: [Int]{[Int]{}},
+    keep: I64,
     // 0 nothing yet, 1 whole, 2 gone, 3 gone on one side, SHARED + s: whole, and s is another name of it
-    state: [Int]{[Int]{}}, log: [Int]{[Int]{}}, order: [Int]{[Int]{}},
+    state: I64,
+    // a register, 100 + an offset in the frame, -1
+    place: I64,
+}
+
+Work: struct {
+    vals: [Value]{[Value]{}},
+    rows: [Row]{[Row]{}},
+    log: [I64]{[I64]{}}, order: [I64]{[I64]{}},
     // what holds at the row the walk stands at (Ranges.jet, Loops.jet)
     f: Facts{Facts{}},
-    // operations
-    op: [Int]{[Int]{}}, d: [Int]{[Int]{}}, a: [Int]{[Int]{}}, b: [Int]{[Int]{}}, c: [Int]{[Int]{}}, line: [Int]{[Int]{}}, list: [Int]{[Int]{}},
+    // arguments of calls
+    list: [I64]{[I64]{}},
     // open constructs of the walk: kind, log mark, -1 for an If without Else, 2 for one laid out aside
     // who comes to the End of each, and with what (Owners.jet)
-    comes: [Int]{[Int]{}}, notes: [Int]{[Int]{}}, meet: [Int]{[Int]{}}, met: [Int]{[Int]{}},
-    open: [Int]{[Int]{}}, loops: [Int]{[Int]{}}, ext: [Int]{[Int]{}},
-    parent: [Int]{[Int]{}}, held: [Int]{[Int]{}}, how: [Int]{[Int]{}}, way_line: [Int]{[Int]{}}, reach: [Int]{[Int]{}}, node_of: [Int]{[Int]{}}, stamp: [Int]{[Int]{}}, stamps: Int{0},
+    comes: [I64]{[I64]{}}, notes: [I64]{[I64]{}}, meet: [I64]{[I64]{}}, met: [I64]{[I64]{}},
+    open: [I64]{[I64]{}}, loops: [I64]{[I64]{}}, ext: [I64]{[I64]{}},
+    parent: [I64]{[I64]{}}, held: [I64]{[I64]{}}, how: [I64]{[I64]{}}, way_line: [I64]{[I64]{}}, reach: [I64]{[I64]{}}, node_of: [I64]{[I64]{}}, stamp: [I64]{[I64]{}}, stamps: I64{0},
     // 1 + the line of the first stop that goes to the node, 0 for none
-    node_line: [Int]{[Int]{}},
+    node_line: [I64]{[I64]{}},
     // the function
-    params: Int{0}, result_kind: Int{0}, result_size: Int{0}, fn_line: Int{0}, code_line: Int{0}, fresh: Bool{false}, left: Bool{false}, side: Int{-1}, side_calls: Int{0}, sides: [Int]{[Int]{}},
+    params: I64{0}, result_kind: I64{0}, result_size: I64{0}, fn_line: I64{0}, code_line: I64{0}, fresh: Bool{false}, left: Bool{false}, side: I64{-1}, side_calls: I64{0}, sides: [I64]{[I64]{}},
     // fixed for the module: the routines' symbols, whether stops come back
-    routine: [Int]{[Int]{}}, stops: Bool{true},
+    routine: [I64]{[I64]{}}, stops: Bool{true},
     // the function's path and the texts of its number stops: symbol, length
-    texts: [Int]{[Int]{}},
+    texts: [I64]{[I64]{}},
     // the caller's own notes about data it named: two words each
-    data: [Int]{[Int]{}},
-    // places: a register, 100 + an offset in the frame, -1
-    place: [Int]{[Int]{}}, area: [Int]{[Int]{}}, calls: [Int]{[Int]{}}, free_at: [Int]{[Int]{}}, live: [Int]{[Int]{}}, spill: [Int]{[Int]{}}, saved: [Int]{[Int]{}}, frame: Int{0}, total: Int{0}, out_args: Int{0},
+    data: [I64]{[I64]{}},
+    // places (Place.jet)
+    area: [I64]{[I64]{}}, calls: [I64]{[I64]{}}, free_at: [I64]{[I64]{}}, live: [I64]{[I64]{}}, spill: [I64]{[I64]{}}, saved: [I64]{[I64]{}}, frame: I64{0}, total: I64{0}, out_args: I64{0},
     // whether a value is a float; the xmm registers in use
-    floats: Bool{false}, live_xmm: [Int]{[Int]{}},
+    floats: Bool{false}, live_xmm: [I64]{[I64]{}},
     // per row: the registers a call may change that a later row still reads,
     // a bit each, xmm x as 16 + x; and the mask of the row being written
-    busy: [Int]{[Int]{}}, now: Int{-1},
+    busy: [I64]{[I64]{}}, now: I64{-1},
     // the spare bytes of short jumps: where each ends, their sum so far, and
     // the first one to look at in each 32 bytes
-    cut_end: [Int]{[Int]{}}, cut_sum: [Int]{[Int]{}}, cut_from: [Int]{[Int]{}},
+    cut_end: [I64]{[I64]{}}, cut_sum: [I64]{[I64]{}}, cut_from: [I64]{[I64]{}},
     // the code without those bytes, before it becomes `code`
     lean: [U8]{[U8]{}},
     // where the arms that never come back begin, the slow paths, the ways
     // out, and where those end
-    parts: [Int]{[Int]{}},
+    parts: [I64]{[I64]{}},
     // whether rsp stands at the end of the frame
     steady: Bool{false},
     // code
-    code: [U8]{[U8]{}}, labels: [Int]{[Int]{}}, fix: [Int]{[Int]{}}, cold: [Int]{[Int]{}}, cold_mark: Int{0}, stack: [Int]{[Int]{}}, aside: [Int]{[Int]{}}, aside_stack: [Int]{[Int]{}}, exit: Int{0}, exits: Bool{false},
+    code: [U8]{[U8]{}}, labels: [I64]{[I64]{}}, fix: [I64]{[I64]{}}, cold: [I64]{[I64]{}}, cold_mark: I64{0}, stack: [I64]{[I64]{}}, aside: [I64]{[I64]{}}, aside_stack: [I64]{[I64]{}}, exit: I64{0}, exits: Bool{false},
     // relocations: where, symbol
-    rel: [Int]{[Int]{}},
+    rel: [I64]{[I64]{}},
     // lines: where, line. Call sites: where the call starts, where it returns, its row
-    line_at: [Int]{[Int]{}}, line_no: [Int]{[Int]{}}, site: [Int]{[Int]{}}, pos: [Int]{[Int]{}}, fin: [Int]{[Int]{}},
+    line_at: [I64]{[I64]{}}, line_no: [I64]{[I64]{}}, site: [I64]{[I64]{}}, pos: [I64]{[I64]{}}, fin: [I64]{[I64]{}},
     // the same for the rows of an arm laid out aside, 0 for the others
-    far: [Int]{[Int]{}}, outside: Bool{false},
+    far: [I64]{[I64]{}}, outside: Bool{false},
     // code offsets the frame description needs: push, frame, body, epilogue, return, each save;
     // with a stack check also the grow path's start, push, frame, return, way back, jump
-    marks: [Int]{[Int]{}},
+    marks: [I64]{[I64]{}},
     // the row that asks a loop's first question again at its end, -1 for none
-    again: Int{-1},
+    again: I64{-1},
     // In the first copy of a loop: its End's row, and where its second copy
     // goes on after it; per row where the second copy stands (Fast.jet).
-    fast: Int{-1}, fast_from: Int{0}, fast_level: Int{0}, fast_back: Int{0}, again_at: [Int]{[Int]{}},
+    fast: I64{-1}, fast_from: I64{0}, fast_level: I64{0}, fast_back: I64{0}, again_at: [I64]{[I64]{}},
     // the index register of the next memory operand, -1 for none, and its shift
-    index: Int{-1}, index_by: Int{0},
+    index: I64{-1}, index_by: I64{0},
     indirect: Bool{false},
     // where each tail jump stands
-    tails: [Int]{[Int]{}},
+    tails: [I64]{[I64]{}},
     // the function's own symbol when it checks its stack (Grow.jet), else -1
-    own: Int{-1},
+    own: I64{-1},
     // what the check found, and counts for the compare mode
-    found: Int{0}, maybe: Int{0}, edges: Int{0}, edge_drops: Int{0},
+    found: I64{0}, maybe: I64{0}, edges: I64{0}, edge_drops: I64{0},
 }
 
 work_new: fn() -> Work { Work{} }
 
-fill: fn(list: ^[Int], n: Int, v: Int) {
+fill: fn(list: ^[I64], n: I64, v: I64) {
     list.clear()
-    loop _ in 0..<n { list.push(v) }
+    loop _ in 0..<Int{n} { list.push(v) }
 }
 
 // The same for a table with a cell for each of `n` values, whose length nobody
 // reads: old cells are written over, which is cheaper than clearing and pushing.
-wipe: fn(list: ^[Int], n: Int, v: Int) {
+wipe: fn(list: ^[I64], n: I64, v: I64) {
     loop list.len() < n { list.push(v) }
-    loop k in 0..<n { list[k] = v }
+    loop k_at in 0..<Int{n} {
+        k: I64{k_at}
+        list[k] = v
+    }
 }
 
 // makes a column at least n long; what its cells hold is left
-stretch: fn(list: ^[Int], n: Int) { loop list.len() < n { list.push(0) } }
+stretch: fn(list: ^[I64], n: I64) { loop list.len() < n { list.push(0) } }
 
-small: fn(w: Work, s: Int) -> Bool { w.lo[s] > LO && w.hi[s] < HI }
-is_const: fn(w: Work, s: Int) -> Bool { w.known[s] == KNOWN_CONST }
+small: fn(w: Work, s: I64) -> Bool { w.vals[s].lo > LO && w.vals[s].hi < HI }
+is_const: fn(w: Work, s: I64) -> Bool { w.vals[s].known == KNOWN_CONST }
 // made again at each read, so it has no place and no uses
-is_made: fn(w: Work, s: Int) -> Bool { w.known[s] == KNOWN_CONST || w.known[s] == KNOWN_SYMBOL }
-fits: fn(v: Int) -> Bool { v >= -2147483648 && v <= 2147483647 }
-source_line: fn(line: Int) -> Int { if line >= 16777216 { line & 16777215 } else { line } }
-site_row: fn(line: Int) -> Int { if line >= 16777216 { (line >> 24) & 1048575 } else { 0 } }
-symbol: fn(row: Int, sort: Int) -> Int { row * 4 + sort }
+is_made: fn(w: Work, s: I64) -> Bool { w.vals[s].known == KNOWN_CONST || w.vals[s].known == KNOWN_SYMBOL }
+fits: fn(v: I64) -> Bool { v >= -2147483648 && v <= 2147483647 }
+source_line: fn(line: I64) -> I64 { if line >= 16777216 { line & 16777215 } else { line } }
+site_row: fn(line: I64) -> I64 { if line >= 16777216 { (line >> 24) & 1048575 } else { 0 } }
+symbol: fn(row: I64, sort: I64) -> I64 { row * 4 + sort }
 }

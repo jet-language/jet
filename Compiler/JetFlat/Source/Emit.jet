@@ -13,20 +13,20 @@ RSP: 4
 RBP: 5
 
 // ---- bytes
-b1: fn(w: ^Work, v: Int) { w.code.push(U8{v & 255}) }
-b4: fn(w: ^Work, v: Int) {
+b1: fn(w: ^Work, v: I64) { w.code.push(U8{v & 255}) }
+b4: fn(w: ^Work, v: I64) {
     b1(^w, v)
     b1(^w, v >> 8)
     b1(^w, v >> 16)
     b1(^w, v >> 24)
 }
-rr: fn(w: ^Work, op: Int, reg: Int, rm: Int) {
+rr: fn(w: ^Work, op: I64, reg: I64, rm: I64) {
     b1(^w, 72 | (reg >> 3 << 2) | (rm >> 3))
     b1(^w, op)
     b1(^w, 192 | ((reg & 7) << 3) | (rm & 7))
 }
-mov: fn(w: ^Work, to: Int, from: Int) { if to != from { rr(^w, 137, from, to) } }
-modrm: fn(w: ^Work, reg: Int, base: Int, disp: Int) {
+mov: fn(w: ^Work, to: I64, from: I64) { if to != from { rr(^w, 137, from, to) } }
+modrm: fn(w: ^Work, reg: I64, base: I64, disp: I64) {
     if w.index >= 0 {
         plain: disp == 0 && (base & 7) != 5
         near: disp >= -128 && disp < 128
@@ -52,14 +52,14 @@ modrm: fn(w: ^Work, reg: Int, base: Int, disp: Int) {
     if (base & 7) == 4 { b1(^w, 36) }
     if short { b1(^w, disp) } else { b4(^w, disp) }
 }
-mem: fn(w: ^Work, op: Int, reg: Int, base: Int, disp: Int) {
+mem: fn(w: ^Work, op: I64, reg: I64, base: I64, disp: I64) {
     b1(^w, 72 | (reg >> 3 << 2) | (base >> 3) | (if w.index > 7 { 2 } else { 0 }))
     b1(^w, op)
     modrm(^w, reg, base, disp)
 }
-lea: fn(w: ^Work, reg: Int, base: Int, disp: Int) { mem(^w, 141, reg, base, disp) }
+lea: fn(w: ^Work, reg: I64, base: I64, disp: I64) { mem(^w, 141, reg, base, disp) }
 // reg = x + y
-lea_sum: fn(w: ^Work, reg: Int, x: Int, y: Int) {
+lea_sum: fn(w: ^Work, reg: I64, x: I64, y: I64) {
     b1(^w, 72 | (reg >> 3 << 2) | (y >> 3 << 1) | (x >> 3))
     b1(^w, 141)
     inner: (x & 7) == 5
@@ -68,17 +68,17 @@ lea_sum: fn(w: ^Work, reg: Int, x: Int, y: Int) {
     if inner { b1(^w, 0) }
 }
 // add 0, or 1, and 4, sub 5, xor 6, cmp 7
-alu: fn(w: ^Work, ext: Int, reg: Int, v: Int) {
+alu: fn(w: ^Work, ext: I64, reg: I64, v: I64) {
     short: v >= -128 && v < 128
     rr(^w, if short { 131 } else { 129 }, ext, reg)
     if short { b1(^w, v) } else { b4(^w, v) }
 }
 // shl 4, shr 5, sar 7
-shift: fn(w: ^Work, ext: Int, reg: Int, by: Int) {
+shift: fn(w: ^Work, ext: I64, reg: I64, by: I64) {
     rr(^w, 193, ext, reg)
     b1(^w, by)
 }
-imm: fn(w: ^Work, reg: Int, v: Int) {
+imm: fn(w: ^Work, reg: I64, v: I64) {
     if v == 0 {
         if reg > 7 { b1(^w, 69) }
         b1(^w, 49)
@@ -99,18 +99,18 @@ imm: fn(w: ^Work, reg: Int, v: Int) {
         b4(^w, v >> 32)
     }
 }
-label: fn(w: ^Work) -> Int {
+label: fn(w: ^Work) -> I64 {
     w.labels.push(-1)
     w.labels.len() - 1
 }
-bind: fn(w: ^Work, l: Int) { w.labels[l] = w.code.len() }
+bind: fn(w: ^Work, l: I64) { w.labels[l] = w.code.len() }
 // one byte to a label already passed: written at the end (Short.jet)
-short_way: fn(w: ^Work, l: Int) {
+short_way: fn(w: ^Work, l: I64) {
     w.fix.push(w.code.len())
     w.fix.push(-1 - l)
     b1(^w, 0)
 }
-jump: fn(w: ^Work, l: Int) {
+jump: fn(w: ^Work, l: I64) {
     back: w.labels[l] - w.code.len() - 2
     if w.labels[l] >= 0 && back >= -128 {
         b1(^w, 235)
@@ -122,7 +122,7 @@ jump: fn(w: ^Work, l: Int) {
     w.fix.push(l)
     b4(^w, 0)
 }
-jcc: fn(w: ^Work, cc: Int, l: Int) {
+jcc: fn(w: ^Work, cc: I64, l: I64) {
     back: w.labels[l] - w.code.len() - 2
     if w.labels[l] >= 0 && back >= -128 {
         b1(^w, 112 | cc)
@@ -135,32 +135,32 @@ jcc: fn(w: ^Work, cc: Int, l: Int) {
     w.fix.push(l)
     b4(^w, 0)
 }
-symbol_here: fn(w: ^Work, sym: Int) {
+symbol_here: fn(w: ^Work, sym: I64) {
     w.rel.push(w.code.len())
     w.rel.push(sym)
     b4(^w, 0)
 }
-call: fn(w: ^Work, i: Int, sym: Int) {
+call: fn(w: ^Work, i: I64, sym: I64) {
     start: w.code.len()
     b1(^w, 232)
     symbol_here(^w, sym)
     called(^w, i, start)
 }
-address: fn(w: ^Work, reg: Int, sym: Int) {
+address: fn(w: ^Work, reg: I64, sym: I64) {
     b1(^w, 72 | (reg >> 3 << 2))
     b1(^w, 141)
     b1(^w, 5 | ((reg & 7) << 3))
     symbol_here(^w, sym)
 }
 // reg = the word at sym
-cell: fn(w: ^Work, reg: Int, sym: Int) {
+cell: fn(w: ^Work, reg: I64, sym: I64) {
     b1(^w, 72 | (reg >> 3 << 2))
     b1(^w, 139)
     b1(^w, 5 | ((reg & 7) << 3))
     symbol_here(^w, sym)
 }
-test: fn(w: ^Work, reg: Int) { rr(^w, 133, reg, reg) }
-set_bool: fn(w: ^Work, cc: Int) {
+test: fn(w: ^Work, reg: I64) { rr(^w, 133, reg, reg) }
+set_bool: fn(w: ^Work, cc: I64) {
     b1(^w, 15)
     b1(^w, 144 | cc)
     b1(^w, 192)
@@ -170,8 +170,8 @@ set_bool: fn(w: ^Work, cc: Int) {
 }
 
 // ---- values
-home: fn(w: Work, at: Int) -> Int { at - w.total }
-frame_load: fn(w: ^Work, reg: Int, at: Int) {
+home: fn(w: Work, at: I64) -> I64 { at - w.total }
+frame_load: fn(w: ^Work, reg: I64, at: I64) {
     h: home(w, at)
     // a memory operand under way keeps its index
     kept: w.index
@@ -179,21 +179,21 @@ frame_load: fn(w: ^Work, reg: Int, at: Int) {
     mem(^w, 139, reg, RBP, h)
     w.index = kept
 }
-frame_store: fn(w: ^Work, reg: Int, at: Int) {
+frame_store: fn(w: ^Work, reg: I64, at: I64) {
     h: home(w, at)
     mem(^w, 137, reg, RBP, h)
 }
-load_to: fn(w: ^Work, s: Int, reg: Int) {
-    if w.known[s] == KNOWN_CONST {
-        v: w.val[s]
+load_to: fn(w: ^Work, s: I64, reg: I64) {
+    if w.vals[s].known == KNOWN_CONST {
+        v: w.vals[s].val
         imm(^w, reg, v)
         return
     }
-    if w.known[s] == KNOWN_SYMBOL {
-        address(^w, reg, w.val[s])
+    if w.vals[s].known == KNOWN_SYMBOL {
+        address(^w, reg, w.vals[s].val)
         return
     }
-    p: w.place[s]
+    p: w.vals[s].place
     if p >= 100 { frame_load(^w, reg, p - 100) } else if p >= 0 { mov(^w, reg, p) } else if p < -1 {
         h: frame_part(w, s)
         kept: w.index
@@ -203,24 +203,24 @@ load_to: fn(w: ^Work, s: Int, reg: Int) {
     }
 }
 // where the part of the frame begins whose address s is
-in_frame: fn(w: Work, s: Int) -> Bool { w.known[s] == 0 && w.place[s] < -1 }
-frame_part: fn(w: Work, s: Int) -> Int { home(w, w.area[-2 - w.place[s]]) }
+in_frame: fn(w: Work, s: I64) -> Bool { w.vals[s].known == 0 && w.vals[s].place < -1 }
+frame_part: fn(w: Work, s: I64) -> I64 { home(w, w.area[-2 - w.vals[s].place]) }
 
-in_reg: fn(w: ^Work, s: Int, scratch: Int) -> Int {
-    if w.known[s] == 0 && w.place[s] >= 0 && w.place[s] < 100 { return w.place[s] }
+in_reg: fn(w: ^Work, s: I64, scratch: I64) -> I64 {
+    if w.vals[s].known == 0 && w.vals[s].place >= 0 && w.vals[s].place < 100 { return w.vals[s].place }
     load_to(^w, s, scratch)
     scratch
 }
-put: fn(w: ^Work, s: Int, reg: Int) {
+put: fn(w: ^Work, s: I64, reg: I64) {
     if s < 0 { return }
-    p: w.place[s]
+    p: w.vals[s].place
     if p >= 100 { frame_store(^w, reg, p - 100) } else if p >= 0 { mov(^w, p, reg) }
 }
-target: fn(w: Work, d: Int) -> Int { if d >= 0 && w.place[d] >= 0 && w.place[d] < 100 { w.place[d] } else { RAX } }
-held_in: fn(w: Work, s: Int, reg: Int) -> Bool { w.known[s] == 0 && w.place[s] == reg }
+target: fn(w: Work, d: I64) -> I64 { if d >= 0 && w.vals[d].place >= 0 && w.vals[d].place < 100 { w.vals[d].place } else { RAX } }
+held_in: fn(w: Work, s: I64, reg: I64) -> Bool { w.vals[s].known == 0 && w.vals[s].place == reg }
 
 // brings reg back to a value of `bits` bits
-narrow: fn(w: ^Work, reg: Int, sign: Int, bits: Int) {
+narrow: fn(w: ^Work, reg: I64, sign: I64, bits: I64) {
     if bits >= 64 || bits <= 0 { return }
     if bits == 32 {
         if sign == 1 {
@@ -243,22 +243,22 @@ narrow: fn(w: ^Work, reg: Int, sign: Int, bits: Int) {
     shift(^w, if sign == 1 { 7 } else { 5 }, reg, 64 - bits)
 }
 // what a caller or C may have left in the upper bits
-normal: fn(w: ^Work, s: Int, reg: Int) {
-    if w.kind[s] == KIND_BOOL { narrow(^w, reg, 0, 8) }
-    if w.kind[s] == KIND_WORD {
-        sign: w.sign[s]
-        bits: w.bits[s]
+normal: fn(w: ^Work, s: I64, reg: I64) {
+    if w.vals[s].kind == KIND_BOOL { narrow(^w, reg, 0, 8) }
+    if w.vals[s].kind == KIND_WORD {
+        sign: w.vals[s].sign
+        bits: w.vals[s].bits
         narrow(^w, reg, sign, bits)
     }
 }
-width: fn(w: Work, s: Int) -> Int {
-    if w.kind[s] == KIND_BOOL { return 1 }
-    if w.kind[s] == KIND_WORD && (w.size[s] == 1 || w.size[s] == 2 || w.size[s] == 4) { return w.size[s] }
+width: fn(w: Work, s: I64) -> I64 {
+    if w.vals[s].kind == KIND_BOOL { return 1 }
+    if w.vals[s].kind == KIND_WORD && (w.vals[s].size == 1 || w.vals[s].size == 2 || w.vals[s].size == 4) { return w.vals[s].size }
     8
 }
 
 // jumps to l when the number in reg is a big one
-test_big: fn(w: ^Work, reg: Int, l: Int) {
+test_big: fn(w: ^Work, reg: I64, l: I64) {
     mov(^w, RDX, reg)
     rr(^w, 1, RDX, RDX)
     jcc(^w, 0, l)
@@ -274,7 +274,7 @@ back_here: fn(w: ^Work) {
     bind(^w, l)
 }
 
-load_mem: fn(w: ^Work, reg: Int, base: Int, disp: Int, size: Int, sign: Int) {
+load_mem: fn(w: ^Work, reg: I64, base: I64, disp: I64, size: I64, sign: I64) {
     x: if w.index > 7 { 2 } else { 0 }
     if size >= 8 {
         b1(^w, 72 | (reg >> 3 << 2) | (base >> 3) | x)
@@ -289,14 +289,14 @@ load_mem: fn(w: ^Work, reg: Int, base: Int, disp: Int, size: Int, sign: Int) {
     }
     modrm(^w, reg, base, disp)
 }
-store_mem: fn(w: ^Work, reg: Int, base: Int, disp: Int, size: Int) {
+store_mem: fn(w: ^Work, reg: I64, base: I64, disp: I64, size: I64) {
     if size == 2 { b1(^w, 102) }
     b1(^w, (if size >= 8 { 72 } else { 64 }) | (reg >> 3 << 2) | (base >> 3) | (if w.index > 7 { 2 } else { 0 }))
     b1(^w, if size == 1 { 136 } else { 137 })
     modrm(^w, reg, base, disp)
 }
 // the word v, which fits 32 bits, to [base + disp]
-store_imm: fn(w: ^Work, base: Int, disp: Int, size: Int, v: Int) {
+store_imm: fn(w: ^Work, base: I64, disp: I64, size: I64, v: I64) {
     if size == 2 { b1(^w, 102) }
     b1(^w, (if size >= 8 { 72 } else { 64 }) | (base >> 3) | (if w.index > 7 { 2 } else { 0 }))
     b1(^w, if size == 1 { 198 } else { 199 })
@@ -309,8 +309,9 @@ store_imm: fn(w: ^Work, base: Int, disp: Int, size: Int, v: Int) {
     }
 }
 // one step of a copy over xmm0: sixteen bytes at k
-sixteen: fn(w: ^Work, to: Int, from: Int, k: Int) {
-    loop out in 0..<2 {
+sixteen: fn(w: ^Work, to: I64, from: I64, k: I64) {
+    loop out_at in 0..<Int{2} {
+        out: I64{out_at}
         base: if out == 0 { from } else { to }
         if base > 7 { b1(^w, 65) }
         b1(^w, 15)
@@ -322,9 +323,9 @@ sixteen: fn(w: ^Work, to: Int, from: Int, k: Int) {
 COPY_LONG: 512
 // `size` bytes from [from] to [to]; rdx and xmm0 carry them, a long copy also
 // spoils rax and rcx. The last step may go over bytes already copied.
-copy_block: fn(w: ^Work, to: Int, from: Int, size: Int) {
+copy_block: fn(w: ^Work, to: I64, from: I64, size: I64) {
     if size > COPY_LONG { return copy_long(^w, to, from, size) }
-    ^k: 0
+    ^k: I64{0}
     loop k + 16 <= size {
         sixteen(^w, to, from, k)
         k += 16
@@ -340,42 +341,48 @@ copy_block: fn(w: ^Work, to: Int, from: Int, size: Int) {
         if size > 8 && k < size && k + 8 > size { k = size - 8 }
     }
 }
-copy_long: fn(w: ^Work, to: Int, from: Int, size: Int) {
+copy_long: fn(w: ^Work, to: I64, from: I64, size: I64) {
     temp: w.out_args * 8 + TEMP
     // values that live in rsi and rdi come back after it
-    loop r in 6..<8 { if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_store(^w, r, temp + (r - 6) * 8) } }
+    loop r_at in 6..<Int{8} {
+        r: I64{r_at}
+        if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_store(^w, r, temp + (r - 6) * 8) }
+    }
     mov(^w, RDX, from)
     mov(^w, 7, to)
     mov(^w, 6, RDX)
     imm(^w, RCX, size)
     b1(^w, 243)
     b1(^w, 164)
-    loop r in 6..<8 { if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_load(^w, r, temp + (r - 6) * 8) } }
+    loop r_at in 6..<Int{8} {
+        r: I64{r_at}
+        if w.live.contains(r) && (w.now >> r) & 1 == 1 { frame_load(^w, r, temp + (r - 6) * 8) }
+    }
 }
 
 // ---- numbers
 
 // Leaves the flags of a op b and gives the condition. The slow path of a big
 // operand is noted; it comes back at the next `back_here`.
-compare: fn(w: ^Work, i: Int) -> Int {
-    op: w.op[i]
-    a: w.a[i]
-    b: w.b[i]
-    exact: w.kind[a] == KIND_INT && w.c[i] != MODE_WRAP && w.c[i] != MODE_NONNEG
+compare: fn(w: ^Work, i: I64) -> I64 {
+    op: w.rows[i].op
+    a: w.rows[i].a
+    b: w.rows[i].b
+    exact: w.vals[a].kind == KIND_INT && w.rows[i].c != MODE_WRAP && w.rows[i].c != MODE_NONNEG
     x: in_reg(^w, a, RAX)
-    constant: is_const(w, b) && fits(w.val[b])
+    constant: is_const(w, b) && fits(w.vals[b].val)
     y: if constant { 0 } else { in_reg(^w, b, RCX) }
     equal: op == O_EQ || op == O_NE
     if exact && !(equal && (is_const(w, a) || is_const(w, b))) && !(tame(w, a) && tame(w, b)) {
-        l: note(^w, i, C_COMPARE, a, b, w.d[i])
-        if !tame(w, a) && w.c[i] != MODE_SMALL_LEFT { test_big(^w, x, l) }
-        if !tame(w, b) && w.c[i] != MODE_SMALL_RIGHT { test_big(^w, y, l) }
+        l: note(^w, i, C_COMPARE, a, b, w.rows[i].d)
+        if !tame(w, a) && w.rows[i].c != MODE_SMALL_LEFT { test_big(^w, x, l) }
+        if !tame(w, b) && w.rows[i].c != MODE_SMALL_RIGHT { test_big(^w, y, l) }
     }
     if constant {
-        v: w.val[b]
+        v: w.vals[b].val
         if v == 0 { test(^w, x) } else { alu(^w, 7, x, v) }
     } else { rr(^w, 57, y, x) }
-    unsigned: w.kind[a] != KIND_INT && w.sign[a] == 0
+    unsigned: w.vals[a].kind != KIND_INT && w.vals[a].sign == 0
     if op == {
         O_EQ -> 4
         O_NE -> 5
@@ -388,24 +395,24 @@ compare: fn(w: ^Work, i: Int) -> Int {
 
 // The answer of a comparison, read by the If or BrIf right after it or put
 // in its place. Gives how many rows it took besides its own.
-answer: fn(w: ^Work, i: Int, cc: Int, colds: Int) -> Int {
-    d: w.d[i]
-    n: w.op.len()
+answer: fn(w: ^Work, i: I64, cc: I64, colds: I64) -> I64 {
+    d: w.rows[i].d
+    n: w.rows.len()
     ^next: i + 1
-    loop next < n && (w.op[next] == O_NOP || (w.op[next] == O_DROP && w.b[next] == 1)) { next += 1 }
+    loop next < n && (w.rows[next].op == O_NOP || (w.rows[next].op == O_DROP && w.rows[next].b == 1)) { next += 1 }
     h: w.cold.len()
-    if next < n && (w.op[next] == O_IF || w.op[next] == O_BR_IF) && w.a[next] == d && w.uses[d] == 1 {
+    if next < n && (w.rows[next].op == O_IF || w.rows[next].op == O_BR_IF) && w.rows[next].a == d && w.vals[d].uses == 1 {
         at_row(^w, next)
-        yes: (w.op[next] == O_BR_IF || w.b[next] == 1) != turned(w, next)
-        l: if next == w.again { w.d[next] } else if w.op[next] == O_BR_IF { go(w, w.b[next]) } else { open_if(^w, next) }
+        yes: (w.rows[next].op == O_BR_IF || w.rows[next].b == 1) != turned(w, next)
+        l: if next == w.again { w.rows[next].d } else if w.rows[next].op == O_BR_IF { go(w, w.rows[next].b) } else { open_if(^w, next) }
         jcc(^w, if yes { cc } else { cc ~ 1 }, l)
         if h > colds {
             w.cold[h - COLD_WORDS + 6] = l
             w.cold[h - COLD_WORDS + 7] = if yes { cc } else { cc ~ 1 }
             back_here(^w)
         }
-        if w.op[next] == O_BR_IF { asked_here(^w, next) }
-        if w.op[next] == O_IF && w.b[next] == 1 {
+        if w.rows[next].op == O_BR_IF { asked_here(^w, next) }
+        if w.rows[next].op == O_IF && w.rows[next].b == 1 {
             put_aside(^w, next, l)
             return skip_arm(w, next) - i
         }
@@ -421,38 +428,38 @@ answer: fn(w: ^Work, i: Int, cc: Int, colds: Int) -> Int {
 }
 
 // whether the If or BrIf at row i is taken when its answer is no
-turned: fn(w: Work, i: Int) -> Bool { (w.c[i] & TURNED == 1) != (i == w.again) }
+turned: fn(w: Work, i: I64) -> Bool { (w.rows[i].c & TURNED == 1) != (i == w.again) }
 
 // after a loop's first question a turn goes on here
-asked_here: fn(w: ^Work, i: Int) {
-    if w.c[i] < 2 || i == w.again { return }
+asked_here: fn(w: ^Work, i: I64) {
+    if w.rows[i].c < 2 || i == w.again { return }
     l: label(^w)
     bind(^w, l)
-    w.d[i] = l
+    w.rows[i].d = l
 }
 
-math: fn(w: ^Work, i: Int) {
-    op: w.op[i]
-    a: w.a[i]
-    b: w.b[i]
-    d: w.d[i]
-    mode: w.c[i]
-    exact: w.kind[a] == KIND_INT && mode != MODE_WRAP && mode != MODE_NONNEG
-    word_bits: if w.kind[a] == KIND_WORD { w.bits[a] } else { 64 }
-    unsigned: w.kind[a] != KIND_INT && w.sign[a] == 0
+math: fn(w: ^Work, i: I64) {
+    op: w.rows[i].op
+    a: w.rows[i].a
+    b: w.rows[i].b
+    d: w.rows[i].d
+    mode: w.rows[i].c
+    exact: w.vals[a].kind == KIND_INT && mode != MODE_WRAP && mode != MODE_NONNEG
+    word_bits: if w.vals[a].kind == KIND_WORD { w.vals[a].bits } else { 64 }
+    unsigned: w.vals[a].kind != KIND_INT && w.vals[a].sign == 0
     sign: if unsigned { 0 } else { 1 }
     left: tame(w, a) || mode == MODE_SMALL || mode == MODE_SMALL_LEFT
     right: tame(w, b) || mode == MODE_SMALL || mode == MODE_SMALL_RIGHT
-    constant: is_const(w, b) && fits(w.val[b]) && (op != O_SUB || fits(0 - w.val[b]))
+    constant: is_const(w, b) && fits(w.vals[b].val) && (op != O_SUB || fits(0 - w.vals[b].val))
     if op >= O_DIV && op <= O_MOD { return divide(^w, i, exact, left, right, unsigned, word_bits) }
     if op == O_SHL || op == O_SHR { return shifted(^w, i, exact, left, right, unsigned, word_bits) }
-    if !exact && (op >= O_BITAND || (mode == MODE_WRAP && word_bits == 64) || (w.kind[a] == KIND_INT)) {
+    if !exact && (op >= O_BITAND || (mode == MODE_WRAP && word_bits == 64) || (w.vals[a].kind == KIND_INT)) {
         // no slow path: straight into its own place
         t: target(w, d)
         if op == O_ADD || (op == O_SUB && constant) {
             x: in_reg(^w, a, RAX)
             if constant {
-                by: if op == O_ADD { w.val[b] } else { 0 - w.val[b] }
+                by: if op == O_ADD { w.vals[b].val } else { 0 - w.vals[b].val }
                 if x == t && t != RAX { alu(^w, 0, t, by) } else { lea(^w, t, x, by) }
             } else {
                 y: in_reg(^w, b, RCX)
@@ -463,7 +470,7 @@ math: fn(w: ^Work, i: Int) {
         }
         if constant && op == O_MUL {
             x: in_reg(^w, a, t)
-            times(^w, t, x, w.val[b])
+            times(^w, t, x, w.vals[b].val)
             put(^w, d, t)
             return
         }
@@ -481,7 +488,7 @@ math: fn(w: ^Work, i: Int) {
         own: target(w, d)
         t: if held_in(w, a, own) || held_in(w, b, own) { RAX } else { own }
         if constant {
-            v: w.val[b]
+            v: w.vals[b].val
             if op == O_ADD || op == O_SUB { lea(^w, t, x, if op == O_ADD { v } else { 0 - v }) } else if op == O_MUL { imul(^w, t, x, v) } else {
                 mov(^w, t, x)
                 apply(^w, op, t, b, true)
@@ -519,7 +526,7 @@ math: fn(w: ^Work, i: Int) {
 }
 
 // jumps to l unless r holds a value of `bits` bits
-in_range: fn(w: ^Work, r: Int, sign: Int, bits: Int, l: Int) {
+in_range: fn(w: ^Work, r: I64, sign: I64, bits: I64, l: I64) {
     mov(^w, RDX, r)
     narrow(^w, RDX, sign, bits)
     rr(^w, 57, r, RDX)
@@ -527,14 +534,14 @@ in_range: fn(w: ^Work, r: Int, sign: Int, bits: Int, l: Int) {
 }
 
 // t = x * v, with the overflow flag
-imul: fn(w: ^Work, t: Int, x: Int, v: Int) {
+imul: fn(w: ^Work, t: I64, x: I64, v: I64) {
     short: v >= -128 && v < 128
     rr(^w, if short { 107 } else { 105 }, t, x)
     if short { b1(^w, v) } else { b4(^w, v) }
 }
 
 // t = x * v in a word, without flags
-times: fn(w: ^Work, t: Int, x: Int, v: Int) {
+times: fn(w: ^Work, t: I64, x: I64, v: I64) {
     k: if v == { 2 | 3 -> 1 4 | 5 -> 2 8 | 9 -> 3 else -> 0 }
     if k == 0 || (k > 1 && v & 1 == 0 && x == t) {
         p: power(v)
@@ -561,9 +568,9 @@ times: fn(w: ^Work, t: Int, x: Int, v: Int) {
 }
 
 // r = r op b
-apply: fn(w: ^Work, op: Int, r: Int, b: Int, constant: Bool) {
+apply: fn(w: ^Work, op: I64, r: I64, b: I64, constant: Bool) {
     if constant {
-        v: w.val[b]
+        v: w.vals[b].val
         if op == O_MUL { return imul(^w, r, r, v) }
         alu(^w, if op == { O_ADD -> 0 O_SUB -> 5 O_BITAND -> 4 O_BITOR -> 1 else -> 6 }, r, v)
         return
@@ -579,25 +586,28 @@ apply: fn(w: ^Work, op: Int, r: Int, b: Int, constant: Bool) {
     rr(^w, if op == { O_ADD -> 1 O_SUB -> 41 O_BITAND -> 33 O_BITOR -> 9 else -> 49 }, y, r)
 }
 
-power: fn(v: Int) -> Int {
+power: fn(v: I64) -> I64 {
     if v < 2 { return 0 }
-    loop k in 1..<62 { if v == 1 << k { return k } }
+    loop k_at in 1..<Int{62} {
+        k: I64{k_at}
+        if v == 1 << k { return k }
+    }
     0
 }
 
-divide: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Bool, bits: Int) {
-    op: w.op[i]
-    a: w.a[i]
-    b: w.b[i]
-    d: w.d[i]
+divide: fn(w: ^Work, i: I64, exact: Bool, left: Bool, right: Bool, unsigned: Bool, bits: I64) {
+    op: w.rows[i].op
+    a: w.rows[i].a
+    b: w.rows[i].b
+    d: w.rows[i].d
     rest: op == O_REM || op == O_MOD
     floor: op == O_FLOORDIV || op == O_MOD
     colds: w.cold.len()
     known: is_const(w, b)
-    v: if known { w.val[b] } else { 0 }
+    v: if known { w.vals[b].val } else { 0 }
     l: if exact { note(^w, i, if known && v != 0 { C_ROUTE } else { C_STOPPING }, a, b, d) } else { -1 }
     k: if known { power(v) } else { 0 }
-    even: unsigned || w.c[i] == MODE_NONNEG || w.lo[a] >= 0
+    even: unsigned || w.rows[i].c == MODE_NONNEG || w.vals[a].lo >= 0
     if k > 0 && (floor || even) {
         // the one question comes before the number changes
         t: target(w, d)
@@ -617,7 +627,7 @@ divide: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Boo
     if exact && !left { test_big(^w, RAX, l) }
     load_to(^w, b, RCX)
     if exact && !right { test_big(^w, RCX, l) }
-    proven: w.c[i] == MODE_WRAP || w.c[i] == MODE_NONNEG
+    proven: w.rows[i].c == MODE_WRAP || w.rows[i].c == MODE_NONNEG
     safe: known && v != 0 && v != -1
     out: label(^w)
     if exact && !safe {
@@ -625,7 +635,7 @@ divide: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Boo
         alu(^w, 7, RDX, 1)
         jcc(^w, 6, l)
     }
-    if !exact && !safe && w.c[i] != MODE_GUARDED && !(proven && w.kind[a] == KIND_INT) {
+    if !exact && !safe && w.rows[i].c != MODE_GUARDED && !(proven && w.vals[a].kind == KIND_INT) {
         zero: note(^w, i, C_NUMBER, 3, -1, -1)
         test(^w, RCX)
         jcc(^w, 4, zero)
@@ -678,13 +688,13 @@ divide: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Boo
     if exact && w.cold.len() > colds { back_here(^w) }
 }
 
-shifted: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Bool, bits: Int) {
-    op: w.op[i]
-    a: w.a[i]
-    b: w.b[i]
-    d: w.d[i]
+shifted: fn(w: ^Work, i: I64, exact: Bool, left: Bool, right: Bool, unsigned: Bool, bits: I64) {
+    op: w.rows[i].op
+    a: w.rows[i].a
+    b: w.rows[i].b
+    d: w.rows[i].d
     known: is_const(w, b)
-    v: if known { w.val[b] } else { -1 }
+    v: if known { w.vals[b].val } else { -1 }
     limit: if !exact { bits } else if op == O_SHL { 62 } else { 64 }
     inside: v >= 0 && v < limit
     l: if exact { note(^w, i, C_STOPPING, a, b, d) } else { -1 }
@@ -693,7 +703,7 @@ shifted: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Bo
     if !inside {
         load_to(^w, b, RCX)
         if exact && !right { test_big(^w, RCX, l) }
-        if exact || w.c[i] != MODE_WRAP {
+        if exact || w.rows[i].c != MODE_WRAP {
             alu(^w, 7, RCX, limit)
             out: if exact { l } else { note(^w, i, C_SHIFT, b, bits, -1) }
             jcc(^w, 3, out)
@@ -722,13 +732,14 @@ shifted: fn(w: ^Work, i: Int, exact: Bool, left: Bool, right: Bool, unsigned: Bo
 
 // Puts list[from..<from + n] where a call wants them, after `hidden` registers:
 // first the ones on the stack, then the floats, then the general registers.
-pass: fn(w: ^Work, from: Int, n: Int, hidden: Int) {
+pass: fn(w: ^Work, from: I64, n: I64, hidden: I64) {
     temp: w.out_args * 8 + TEMP
     ^q: hidden
     if w.floats || n + hidden > 6 {
-        ^x: 0
-        ^down: 0
-        loop k in from..<from + n {
+        ^x: I64{0}
+        ^down: I64{0}
+        loop k_at in Int{from}..<Int{from + n} {
+            k: I64{k_at}
             s: w.list[k]
             if is_float(w, s) {
                 x += 1
@@ -746,15 +757,17 @@ pass: fn(w: ^Work, from: Int, n: Int, hidden: Int) {
         if x > 0 { pass_floats(^w, from, n) }
     }
     // a register that a former argument overwrites goes through the frame
-    ^clash: 0
+    ^clash: I64{0}
     q = hidden
-    loop k in from..<from + n {
+    loop k_at in Int{from}..<Int{from + n} {
+        k: I64{k_at}
         if q >= 6 { break }
         s: w.list[k]
         if is_float(w, s) { skip }
-        p: if is_made(w, s) { -1 } else { w.place[s] }
+        p: if is_made(w, s) { -1 } else { w.vals[s].place }
         if p >= 6 && p <= 9 {
-            loop j in 0..<q {
+            loop j_at in 0..<Int{q} {
+                j: I64{j_at}
                 if ARGUMENTS[j] == p && (clash & (1 << q)) == 0 {
                     clash = clash | (1 << q)
                     frame_store(^w, p, temp + q * 8)
@@ -764,7 +777,8 @@ pass: fn(w: ^Work, from: Int, n: Int, hidden: Int) {
         q += 1
     }
     q = hidden
-    loop k in from..<from + n {
+    loop k_at in Int{from}..<Int{from + n} {
+        k: I64{k_at}
         if q >= 6 { break }
         s: w.list[k]
         if is_float(w, s) { skip }
@@ -774,16 +788,16 @@ pass: fn(w: ^Work, from: Int, n: Int, hidden: Int) {
     }
 }
 
-emit_call: fn(w: ^Work, i: Int) {
-    d: w.d[i]
-    big: d >= 0 && w.kind[d] == KIND_AGGREGATE
-    who: w.a[i]
+emit_call: fn(w: ^Work, i: I64) {
+    d: w.rows[i].d
+    big: d >= 0 && w.vals[d].kind == KIND_AGGREGATE
+    who: w.rows[i].a
     if who < 0 {
         // the code address first: an argument register may hold it
         load_to(^w, -1 - who, RAX)
         frame_store(^w, RAX, w.out_args * 8 + TEMP + 56)
     }
-    pass(^w, w.b[i], w.c[i], if big { 1 } else { 0 })
+    pass(^w, w.rows[i].b, w.rows[i].c, if big { 1 } else { 0 })
     area: if big { home(w, w.area[i]) } else { 0 }
     if big { lea(^w, 7, RBP, area) }
     if who < 0 {
@@ -794,9 +808,9 @@ emit_call: fn(w: ^Work, i: Int) {
         called(^w, i, start)
         w.indirect = true
     } else { call(^w, i, who) }
-    if d < 0 || (w.uses[d] == 0 && !big) { return }
+    if d < 0 || (w.vals[d].uses == 0 && !big) { return }
     if big {
-        if w.place[d] < -1 { return }
+        if w.vals[d].place < -1 { return }
         r: target(w, d)
         lea(^w, r, RBP, area)
         put(^w, d, r)
@@ -807,32 +821,32 @@ emit_call: fn(w: ^Work, i: Int) {
     put(^w, d, RAX)
 }
 
-end_value: fn(w: ^Work, i: Int, s: Int, how: Int) {
+end_value: fn(w: ^Work, i: I64, s: I64, how: I64) {
     load_to(^w, s, 7)
     call(^w, i, if how == DROP_INT { w.routine[14] } else if how == DROP_TEXT { w.routine[22] } else { how })
 }
 
 // ---- shape
 
-go: fn(w: Work, depth: Int) -> Int {
+go: fn(w: Work, depth: I64) -> I64 {
     h: w.stack.len() - 3 * (depth + 1)
     if w.stack[h] == O_LOOP { w.stack[h + 1] } else { w.stack[h + 2] }
 }
 
 // whether nothing but Ends lies between row i and the end of the construct `depth` out
-falls_out: fn(w: Work, i: Int, depth: Int) -> Bool {
+falls_out: fn(w: Work, i: I64, depth: I64) -> Bool {
     ^k: i + 1
-    ^n: 0
-    loop k < w.op.len() && (w.op[k] == O_END || w.op[k] == O_NOP) {
-        if w.op[k] == O_END { n += 1 }
+    ^n: I64{0}
+    loop k < w.rows.len() && (w.rows[k].op == O_END || w.rows[k].op == O_NOP) {
+        if w.rows[k].op == O_END { n += 1 }
         k += 1
     }
     n > depth
 }
 
-open_if: fn(w: ^Work, i: Int) -> Int {
+open_if: fn(w: ^Work, i: I64) -> I64 {
     l: label(^w)
-    if w.b[i] == 1 { return l }
+    if w.rows[i].b == 1 { return l }
     e: label(^w)
     w.stack.push(O_IF)
     w.stack.push(l)
@@ -841,7 +855,7 @@ open_if: fn(w: ^Work, i: Int) -> Int {
 }
 
 // The arm of If row `i` is written later, at label l.
-put_aside: fn(w: ^Work, i: Int, l: Int) {
+put_aside: fn(w: ^Work, i: I64, l: I64) {
     if share_arm(^w, i, l) { return }
     back: label(^w)
     bind(^w, back)
@@ -854,12 +868,12 @@ put_aside: fn(w: ^Work, i: Int, l: Int) {
 }
 
 // the End of the If at row i
-skip_arm: fn(w: Work, i: Int) -> Int {
-    ^depth: 0
+skip_arm: fn(w: Work, i: I64) -> I64 {
+    ^depth: I64{0}
     ^k: i
-    loop k < w.op.len() {
-        if w.op[k] >= O_BLOCK && w.op[k] <= O_IF { depth += 1 }
-        if w.op[k] == O_END {
+    loop k < w.rows.len() {
+        if w.rows[k].op >= O_BLOCK && w.rows[k].op <= O_IF { depth += 1 }
+        if w.rows[k].op == O_END {
             depth -= 1
             if depth == 0 { return k }
         }
@@ -869,15 +883,15 @@ skip_arm: fn(w: Work, i: Int) -> Int {
 }
 
 // the armed word, or the poll itself, and what follows when it says stop
-ask: fn(w: ^Work, i: Int, out: Int) {
-    if w.b[i] == {
+ask: fn(w: ^Work, i: I64, out: I64) {
+    if w.rows[i].b == {
         ASK_EDX -> {
             b1(^w, 133)
             b1(^w, 210)
             jcc(^w, 5, out)
         }
         ASK_ARMED -> {
-            l: note(^w, i, C_POLL, out, w.c[i], -1)
+            l: note(^w, i, C_POLL, out, w.rows[i].c, -1)
             armed: w.routine[R_ARMED]
             cell(^w, RAX, armed)
             test(^w, RAX)
@@ -885,14 +899,14 @@ ask: fn(w: ^Work, i: Int, out: Int) {
             back_here(^w)
         }
         ASK_QUIET | ASK_QUIET_TURN -> {
-            still: quiet_tests(^w, w.b[i] == ASK_QUIET_TURN)
-            call(^w, i, w.c[i])
+            still: quiet_tests(^w, w.rows[i].b == ASK_QUIET_TURN)
+            call(^w, i, w.rows[i].c)
             test(^w, RAX)
             jcc(^w, 5, out)
             bind(^w, still)
         }
         ASK_CALL -> {
-            call(^w, i, w.c[i])
+            call(^w, i, w.rows[i].c)
             test(^w, RAX)
             jcc(^w, 5, out)
         }
@@ -901,9 +915,9 @@ ask: fn(w: ^Work, i: Int, out: Int) {
             ^c: w.cold_mark
             loop c < w.cold.len() {
                 what: w.cold[c]
-                if w.b[i] == ASK_COLD || what == C_NUMBER || what == C_SHIFT || what == C_STOPPING {
+                if w.rows[i].b == ASK_COLD || what == C_NUMBER || what == C_SHIFT || what == C_STOPPING {
                     w.cold[c + 8] = out
-                    if w.b[i] == ASK_COLD { w.cold[c + 9] = w.c[i] }
+                    if w.rows[i].b == ASK_COLD { w.cold[c + 9] = w.rows[i].c }
                 }
                 c += COLD_WORDS
             }
@@ -913,14 +927,14 @@ ask: fn(w: ^Work, i: Int, out: Int) {
 
 // The runtime's own first tests (X64Select.jet x64_stop_quiet), over rax: the
 // label it goes to when nobody asked; it runs on where the poll must answer.
-quiet_tests: fn(w: ^Work, turn: Bool) -> Int {
+quiet_tests: fn(w: ^Work, turn: Bool) -> I64 {
     still: label(^w)
     enter: label(^w)
-    loop v in [Int]{101, 72, 139, 4, 37, 0, 0, 0, 0} { b1(^w, v) }
+    loop v in [I64]{101, 72, 139, 4, 37, 0, 0, 0, 0} { b1(^w, v) }
     test(^w, RAX)
     jcc(^w, 4, still)
     // cmp qword gs:[448], 0: the scheduler wants this turn
-    loop v in [Int]{101, 72, 131, 60, 37, 192, 1, 0, 0, 0} { b1(^w, v) }
+    loop v in [I64]{101, 72, 131, 60, 37, 192, 1, 0, 0, 0} { b1(^w, v) }
     jcc(^w, 5, enter)
     mem(^w, 139, RAX, RAX, 16)
     test(^w, RAX)
@@ -938,20 +952,20 @@ quiet_tests: fn(w: ^Work, turn: Bool) -> Int {
     still
 }
 
-emit_rows: fn(w: ^Work, from: Int, end: Int) {
+emit_rows: fn(w: ^Work, from: I64, end: I64) {
     ^i: from
     ^before: w.cold.len()
     loop i < end {
-        op: w.op[i]
-        d: w.d[i]
-        a: w.a[i]
+        op: w.rows[i].op
+        d: w.rows[i].d
+        a: w.rows[i].a
         w.cold_mark = before
         w.now = w.busy[i]
         colds: w.cold.len()
         here: w.code.len()
         at: i
         // a drop the row before covers shares that row's slow path
-        if op != O_DROP || w.b[i] != 1 { before = colds }
+        if op != O_DROP || w.rows[i].b != 1 { before = colds }
         if op != O_NOP { at_row(^w, i) }
         if op == {
             O_NOP -> {}
@@ -966,7 +980,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 put(^w, d, r)
             }
             O_STACK -> {
-                if w.place[d] >= -1 {
+                if w.vals[d].place >= -1 {
                     r: target(w, d)
                     h: home(w, w.area[i])
                     lea(^w, r, RBP, h)
@@ -988,8 +1002,8 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 if asks { back_here(^w) }
             }
             O_DROP -> {
-                how: w.c[i]
-                if w.b[i] == 1 {
+                how: w.rows[i].c
+                if w.rows[i].b == 1 {
                     // the slow path before ends it
                 } else if how == DROP_INT && tame(w, a) {} else if how == DROP_INT {
                     l: note(^w, i, C_DROP, a, how, -1)
@@ -1019,13 +1033,13 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             O_NOT -> {
                 t: target(w, d)
                 load_to(^w, a, t)
-                if w.kind[a] == KIND_INT && !tame(w, a) {
+                if w.vals[a].kind == KIND_INT && !tame(w, a) {
                     l: note(^w, i, C_ROUTE, a, -1, d)
                     test_big(^w, t, l)
                 }
-                alu(^w, 6, t, if w.kind[a] == KIND_BOOL { 1 } else { -1 })
-                if w.kind[a] == KIND_WORD && w.sign[a] == 0 {
-                    bits: w.bits[a]
+                alu(^w, 6, t, if w.vals[a].kind == KIND_BOOL { 1 } else { -1 })
+                if w.vals[a].kind == KIND_WORD && w.vals[a].sign == 0 {
+                    bits: w.vals[a].bits
                     narrow(^w, t, 0, bits)
                 }
                 put(^w, d, t)
@@ -1033,7 +1047,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             }
             O_WIDE -> {
                 r: in_reg(^w, a, RAX)
-                bits: w.b[i]
+                bits: w.rows[i].b
                 if bits >= 34 { imul(^w, RDX, r, 1 << (64 - bits)) } else {
                     mov(^w, RDX, r)
                     shift(^w, 4, RDX, 64 - bits)
@@ -1045,51 +1059,51 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             O_LOAD -> {
                 framed: in_frame(w, a)
                 base: if framed { RBP } else { in_reg(^w, a, RCX) }
-                offset: if framed { w.b[i] + frame_part(w, a) } else { w.b[i] }
+                offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
                 if is_float(w, d) { float_load(^w, d, base, offset) } else {
                     r: target(w, d)
                     n: width(w, d)
-                    sign: if w.kind[d] == KIND_WORD { w.sign[d] } else { 0 }
+                    sign: if w.vals[d].kind == KIND_WORD { w.vals[d].sign } else { 0 }
                     load_mem(^w, r, base, offset, n, sign)
                     w.index = -1
                     put(^w, d, r)
                 }
             }
             O_STORE -> {
-                s: w.c[i]
+                s: w.rows[i].c
                 n: width(w, s)
                 framed: in_frame(w, a)
                 base: if framed { RBP } else { in_reg(^w, a, RCX) }
-                offset: if framed { w.b[i] + frame_part(w, a) } else { w.b[i] }
-                if is_float(w, s) { float_store(^w, s, base, offset) } else if is_const(w, s) && fits(w.val[s]) { store_imm(^w, base, offset, n, w.val[s]) } else {
+                offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
+                if is_float(w, s) { float_store(^w, s, base, offset) } else if is_const(w, s) && fits(w.vals[s].val) { store_imm(^w, base, offset, n, w.vals[s].val) } else {
                     r: in_reg(^w, s, RAX)
                     store_mem(^w, r, base, offset, n)
                 }
                 w.index = -1
             }
             O_INDEX -> {
-                by: w.b[i]
+                by: w.rows[i].b
                 x: in_reg(^w, by, RDX)
-                w.index_by = w.c[i]
+                w.index_by = w.rows[i].c
                 w.index = x
             }
             O_OFFSET -> {
                 r: target(w, d)
                 framed: in_frame(w, a)
                 base: if framed { RBP } else { in_reg(^w, a, RCX) }
-                offset: if framed { w.b[i] + frame_part(w, a) } else { w.b[i] }
+                offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
                 lea(^w, r, base, offset)
                 w.index = -1
                 put(^w, d, r)
             }
             O_COPY_BYTES -> {
                 to: in_reg(^w, a, RCX)
-                source: in_reg(^w, w.b[i], RAX)
-                copy_block(^w, to, source, w.c[i])
+                source: in_reg(^w, w.rows[i].b, RAX)
+                copy_block(^w, to, source, w.rows[i].c)
             }
             O_CALL -> emit_call(^w, i)
             O_TAIL -> {
-                pass(^w, w.b[i], w.c[i], 0)
+                pass(^w, w.rows[i].b, w.rows[i].c, 0)
                 leave(^w)
                 w.tails.push(w.code.len())
                 b1(^w, 233)
@@ -1110,7 +1124,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             O_FIXED -> fixed(^w, i)
             O_UNIQUE -> {
                 r: in_reg(^w, a, RAX)
-                l: note(^w, i, C_UNIQUE, a, w.c[i], -1)
+                l: note(^w, i, C_UNIQUE, a, w.rows[i].c, -1)
                 mem(^w, 131, 7, r, 8)
                 b1(^w, 0)
                 jcc(^w, 14, l)
@@ -1120,7 +1134,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 r: in_reg(^w, a, RAX)
                 mem(^w, 139, RCX, r, -8)
                 test(^w, RCX)
-                if w.b[i] == 0 { i += answer(^w, i, 5, colds) } else {
+                if w.rows[i].b == 0 { i += answer(^w, i, 5, colds) } else {
                     still: label(^w)
                     done: label(^w)
                     jcc(^w, 4, still)
@@ -1137,7 +1151,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             O_STOP -> {
                 if a >= 0 {
                     // the stub that runs node a's chain
-                    if w.node_line[a] == 0 { w.node_line[a] = 1 + source_line(w.line[i]) }
+                    if w.node_line[a] == 0 { w.node_line[a] = 1 + source_line(w.rows[i].line) }
                     out: 1 + a
                     ask(^w, i, out)
                     before = w.cold_mark
@@ -1166,7 +1180,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 r: in_reg(^w, a, RAX)
                 test(^w, r)
                 l: open_if(^w, i)
-                if w.b[i] == 1 {
+                if w.rows[i].b == 1 {
                     jcc(^w, 5, l)
                     put_aside(^w, i, l)
                     i = skip_arm(w, i)
@@ -1177,7 +1191,7 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             }
             O_ELSE -> {
                 h: w.stack.len()
-                last: w.op[i - 1]
+                last: w.rows[i - 1].op
                 if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, w.stack[h - 1]) }
                 bind(^w, w.stack[h - 2])
             }
@@ -1193,17 +1207,17 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 }
             }
             O_BR -> {
-                q: w.c[i]
+                q: w.rows[i].c
                 if q > 0 && w.again < 0 {
                     // the loop's first rows once more, from their end back in
                     ^top: q
-                    loop w.op[top] != O_LOOP { top -= 1 }
+                    loop w.rows[top].op != O_LOOP { top -= 1 }
                     kept: w.outside
                     w.again = q
                     emit_rows(^w, top + 1, q + 1)
                     w.again = -1
                     w.outside = kept
-                    depth: a + w.b[q]
+                    depth: a + w.rows[q].b
                     if !falls_out(w, i, depth) {
                         leave: go(w, depth)
                         jump(^w, leave)
@@ -1216,27 +1230,27 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
             O_BR_IF -> {
                 r: in_reg(^w, a, RAX)
                 test(^w, r)
-                l: if i == w.again { w.d[i] } else { go(w, w.b[i]) }
+                l: if i == w.again { w.rows[i].d } else { go(w, w.rows[i].b) }
                 other: turned(w, i)
                 jcc(^w, if other { 4 } else { 5 }, l)
                 asked_here(^w, i)
             }
             O_RETURN -> {
-                if w.b[i] == 1 {
+                if w.rows[i].b == 1 {
                     w.exits = true
                     jump(^w, w.exit)
                 } else {
                     if a >= 0 {
                         if w.result_kind == KIND_AGGREGATE {
                             source: in_reg(^w, a, RAX)
-                            to: in_reg(^w, w.kind.len() - 1, RCX)
+                            to: in_reg(^w, w.vals.len() - 1, RCX)
                             // the address of the result is read once more
                             w.now = -1
                             copy_block(^w, to, source, w.result_size)
-                            if w.result_size > COPY_LONG { load_to(^w, w.kind.len() - 1, RAX) } else { mov(^w, RAX, to) }
+                            if w.result_size > COPY_LONG { load_to(^w, w.vals.len() - 1, RAX) } else { mov(^w, RAX, to) }
                         } else if is_float(w, a) { to_xmm(^w, a, 0) } else { load_to(^w, a, RAX) }
                     }
-                    if i < w.op.len() - 1 { jump(^w, 0) }
+                    if i < w.rows.len() - 1 { jump(^w, 0) }
                 }
             }
             else -> {
@@ -1244,10 +1258,12 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
                 b1(^w, 11)
             }
         }
-        if w.fast >= 0 { fast_made(^w, at) } else if w.outside && at < w.again_at.len() && w.again_at[at] >= 0 && w.op[at] != O_IF && w.op[at] != O_STOP && w.labels[w.again_at[at]] < 0 { bind(^w, w.again_at[at]) }
+        if w.fast >= 0 { fast_made(^w, at) } else if w.outside && at < w.again_at.len() && w.again_at[at] >= 0 && w.rows[at].op != O_IF && w.rows[at].op != O_STOP && w.labels[w.again_at[at]] < 0 { bind(^w, w.again_at[at]) }
         end_here: w.code.len()
-        if w.again >= 0 {} else if w.outside { loop k in at..<(i + 1) { w.far[k] = end_here } } else {
-            loop k in at..<(i + 1) {
+        if w.again >= 0 {} else if w.outside { loop k_at in Int{at}..<Int{i + 1} { w.far[I64{k_at}] = end_here } } else {
+
+            loop k_at in Int{at}..<Int{(i + 1)} {
+                k: I64{k_at}
                 w.pos[k] = here
                 w.fin[k] = end_here
             }
@@ -1256,11 +1272,11 @@ emit_rows: fn(w: ^Work, from: Int, end: Int) {
     }
 }
 
-negate: fn(w: ^Work, i: Int) {
-    a: w.a[i]
-    d: w.d[i]
+negate: fn(w: ^Work, i: I64) {
+    a: w.rows[i].a
+    d: w.rows[i].d
     load_to(^w, a, RAX)
-    if w.kind[a] == KIND_INT {
+    if w.vals[a].kind == KIND_INT {
         l: note(^w, i, C_ROUTE, -1, a, d)
         if !tame(w, a) { test_big(^w, RAX, l) }
         rr(^w, 247, 3, RAX)
@@ -1269,9 +1285,9 @@ negate: fn(w: ^Work, i: Int) {
         back_here(^w)
         return
     }
-    sign: w.sign[a]
-    bits: w.bits[a]
-    if w.b[i] != MODE_WRAP {
+    sign: w.vals[a].sign
+    bits: w.vals[a].bits
+    if w.rows[i].b != MODE_WRAP {
         l: note(^w, i, C_NUMBER, 1, -1, -1)
         if sign == 0 {
             test(^w, RAX)
@@ -1285,11 +1301,11 @@ negate: fn(w: ^Work, i: Int) {
 }
 
 // kinds 0 to 3 are I8 to I64, 4 to 7 U8 to U64 with 6 as U32
-fixed: fn(w: ^Work, i: Int) {
-    a: w.a[i]
-    d: w.d[i]
-    sort: w.b[i]
-    l: note(^w, i, C_FIXED, a, w.c[i], d)
+fixed: fn(w: ^Work, i: I64) {
+    a: w.rows[i].a
+    d: w.rows[i].d
+    sort: w.rows[i].b
+    l: note(^w, i, C_FIXED, a, w.rows[i].c, d)
     r: in_reg(^w, a, RAX)
     if !tame(w, a) { test_big(^w, r, l) }
     if sort == {
@@ -1315,7 +1331,7 @@ fixed: fn(w: ^Work, i: Int) {
 
 // ---- the function
 
-push: fn(w: ^Work, r: Int) {
+push: fn(w: ^Work, r: I64) {
     if r > 7 { b1(^w, 65) }
     b1(^w, 80 | (r & 7))
 }
@@ -1354,9 +1370,9 @@ emit: fn(w: ^Work) {
     w.index = -1
     w.fast = -1
     w.again_at.clear()
-    wipe(^w.pos, w.op.len() + 1, 0)
-    wipe(^w.fin, w.op.len() + 1, 0)
-    wipe(^w.far, w.op.len() + 1, 0)
+    wipe(^w.pos, w.rows.len() + 1, 0)
+    wipe(^w.fin, w.rows.len() + 1, 0)
+    wipe(^w.far, w.rows.len() + 1, 0)
     w.outside = false
     w.steady = false
     nodes: w.parent.len()
@@ -1384,20 +1400,21 @@ emit: fn(w: ^Work) {
     alu(^w, 5, RSP, frame)
     w.steady = true
     hidden: if w.result_kind == KIND_AGGREGATE { 1 } else { 0 }
-    if hidden == 1 { put(^w, w.kind.len() - 1, 7) }
+    if hidden == 1 { put(^w, w.vals.len() - 1, 7) }
     ^q: hidden
-    ^came: 0
+    ^came: I64{0}
     // the words on the caller's stack
-    ^down: 0
-    loop s in 0..<w.params {
-        if w.kind[s] == KIND_UNIT { skip }
+    ^down: I64{0}
+    loop s_at in 0..<Int{w.params} {
+        s: I64{s_at}
+        if w.vals[s].kind == KIND_UNIT { skip }
         float: is_float(w, s)
         n: if float { came } else { q }
         if float { came += 1 } else { q += 1 }
         above: 16 + down * 8
         past: n >= (if float { 8 } else { 6 })
         if past { down += 1 }
-        if w.uses[s] == 0 || w.place[s] < 0 { skip }
+        if w.vals[s].uses == 0 || w.vals[s].place < 0 { skip }
         if float {
             if past { sse_mem(^w, 242, 16, 0, RBP, above) }
             xmm_put(^w, s, if past { 0 } else { n })
@@ -1410,7 +1427,7 @@ emit: fn(w: ^Work) {
     }
     body: w.code.len()
     w.marks[2] = body
-    count: w.op.len()
+    count: w.rows.len()
     emit_rows(^w, 0, count)
     w.pos[count] = w.code.len()
     // no stop: edx 0
@@ -1425,7 +1442,7 @@ emit: fn(w: ^Work) {
     w.outside = true
     w.parts.clear()
     w.parts.push(w.code.len())
-    ^at: 0
+    ^at: I64{0}
     loop at < w.aside.len() {
         first: w.aside[at]
         l: w.aside[at + 1]
@@ -1433,12 +1450,15 @@ emit: fn(w: ^Work) {
         start: w.aside[at + 3]
         size: w.aside[at + 4]
         w.stack.clear()
-        loop x in start..<start + size { w.stack.push(w.aside_stack[x]) }
+        loop x_at in Int{start}..<Int{start + size} {
+            x: I64{x_at}
+            w.stack.push(w.aside_stack[x])
+        }
         bind(^w, l)
         end: skip_arm(w, first)
         at_row(^w, first)
         w.far[first] = w.code.len()
-        if w.op[first] == O_LOOP {
+        if w.rows[first].op == O_LOOP {
             // the second copy of a loop
             emit_rows(^w, first, end + 1)
             jump(^w, back)
@@ -1449,7 +1469,7 @@ emit: fn(w: ^Work) {
         w.stack.push(l)
         w.stack.push(back)
         emit_rows(^w, first + 1, end)
-        last: w.op[end - 1]
+        last: w.rows[end - 1].op
         if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, back) }
         at += 5
     }
@@ -1461,13 +1481,16 @@ emit: fn(w: ^Work) {
     w.steady = false
     if w.own >= 0 { grow_path(^w, grown, entered, down) }
     // a label under another name takes its place
-    loop l in 0..<w.labels.len() { if w.labels[l] < -1 { w.labels[l] = label_at(w, l) } }
+    loop l_at in 0..<Int{w.labels.len()} {
+        l: I64{l_at}
+        if w.labels[l] < -1 { w.labels[l] = label_at(w, l) }
+    }
     shorten(^w)
 }
 
 // The slow paths, then the ways out: a stub enters cleanup and runs its chain.
 colds: fn(w: ^Work) {
-    ^c: 0
+    ^c: I64{0}
     loop c < w.cold.len() {
         slow(^w, c)
         c += COLD_WORDS
@@ -1475,7 +1498,8 @@ colds: fn(w: ^Work) {
 }
 
 saves: fn(w: ^Work, back: Bool) {
-    loop k in 0..<w.live.len() {
+    loop k_at in 0..<Int{w.live.len()} {
+        k: I64{k_at}
         r: w.live[k]
         if (w.now >> r) & 1 == 0 { skip }
         at: w.out_args * 8 + SAVE + (r - 6) * 8
@@ -1485,9 +1509,9 @@ saves: fn(w: ^Work, back: Bool) {
 }
 
 // The routine of a slow number operation
-route: fn(w: Work, i: Int) -> Int {
-    op: w.op[i]
-    if op == O_CLONE { return w.c[i] }
+route: fn(w: Work, i: I64) -> I64 {
+    op: w.rows[i].op
+    if op == O_CLONE { return w.rows[i].c }
     if op == O_NEG { return w.routine[R_SUB] }
     if op == O_NOT { return w.routine[R_BITXOR] }
     row: if op == { O_ADD -> 0 O_SUB -> 1 O_MUL -> 2 O_DIV -> 3 O_REM -> 4 O_FLOORDIV -> 5 O_MOD -> 6 O_SHL -> 7 O_SHR -> 8 O_BITAND -> 9 O_BITOR -> 10 else -> 11 }
@@ -1495,10 +1519,10 @@ route: fn(w: Work, i: Int) -> Int {
 }
 
 // the operands the rows after `i` leave to its slow path
-covered: fn(w: ^Work, i: Int) {
+covered: fn(w: ^Work, i: I64) {
     ^k: i + 1
-    loop k < w.op.len() && w.op[k] == O_DROP && w.b[k] == 1 {
-        s: w.a[k]
+    loop k < w.rows.len() && w.rows[k].op == O_DROP && w.rows[k].b == 1 {
+        s: w.rows[k].a
         end_value(^w, i, s, DROP_INT)
         // the routine spoiled what the next one, and the main line, read
         saves(^w, true)
@@ -1506,7 +1530,7 @@ covered: fn(w: ^Work, i: Int) {
     }
 }
 
-slow: fn(w: ^Work, c: Int) {
+slow: fn(w: ^Work, c: I64) {
     what: w.cold[c]
     a: w.cold[c + 1]
     b: w.cold[c + 2]
@@ -1530,7 +1554,7 @@ slow: fn(w: ^Work, c: Int) {
         return
     }
     if what == C_NUMBER || what == C_SHIFT {
-        no: source_line(w.line[i])
+        no: source_line(w.rows[i].line)
         if what == C_NUMBER {
             address(^w, 7, w.texts[0])
             imm(^w, 6, w.texts[1])
@@ -1540,8 +1564,8 @@ slow: fn(w: ^Work, c: Int) {
             call(^w, i, w.routine[15])
         } else {
             load_to(^w, a, 6)
-            imm(^w, 7, if w.op[i] == O_SHL { 0 } else { 1 })
-            imm(^w, 2, if w.sign[a] == 1 { 0 } else { 1 })
+            imm(^w, 7, if w.rows[i].op == O_SHL { 0 } else { 1 })
+            imm(^w, 2, if w.vals[a].sign == 1 { 0 } else { 1 })
             imm(^w, 1, b)
             address(^w, 8, w.texts[0])
             imm(^w, 9, w.texts[1])
@@ -1573,13 +1597,13 @@ slow: fn(w: ^Work, c: Int) {
                 mov(^w, 6, RAX)
             } else {
                 if a >= 0 { load_to(^w, a, 7) } else { imm(^w, 7, 0) }
-                if b >= 0 { if a >= 0 && held_in(w, b, 6) {} else { load_to(^w, b, 6) } } else if w.op[i] == O_NOT { imm(^w, 6, -1) }
+                if b >= 0 { if a >= 0 && held_in(w, b, 6) {} else { load_to(^w, b, 6) } } else if w.rows[i].op == O_NOT { imm(^w, 6, -1) }
             }
             if what == C_COMPARE {
                 call(^w, i, w.routine[12])
             } else {
-                if what == C_STOPPING || (w.op[i] >= O_DIV && w.op[i] <= O_MOD) {
-                    no: source_line(w.line[i])
+                if what == C_STOPPING || (w.rows[i].op >= O_DIV && w.rows[i].op <= O_MOD) {
+                    no: source_line(w.rows[i].line)
                     address(^w, 2, w.texts[0])
                     imm(^w, 1, w.texts[1])
                     imm(^w, 8, no)
@@ -1596,7 +1620,7 @@ slow: fn(w: ^Work, c: Int) {
                 jcc(^w, 5, stop_to)
             }
             saves(^w, true)
-            if i + 1 < w.op.len() && w.op[i + 1] == O_DROP && w.b[i + 1] == 1 {
+            if i + 1 < w.rows.len() && w.rows[i + 1].op == O_DROP && w.rows[i + 1].b == 1 {
                 frame_store(^w, RAX, temp)
                 covered(^w, i)
                 frame_load(^w, RAX, temp)
@@ -1659,7 +1683,7 @@ slow: fn(w: ^Work, c: Int) {
     jump(^w, back)
 }
 
-chains: fn(w: ^Work, leave_at: Int) {
+chains: fn(w: ^Work, leave_at: I64) {
     nodes: w.parent.len()
     token: w.out_args * 8 + TOKEN
     fill(^w.reach, nodes, 0)

@@ -55,7 +55,7 @@ Feed: struct {
     test: [Int]{[Int]{}},
     joins: [Int]{[Int]{}},
     // the last row of a choice's arm to the value it gives; other cells hold old numbers
-    gives: [Int]{[Int]{}},
+    gives: [I64]{[I64]{}},
     owned: [Int]{[Int]{}},
     frames: [Int]{[Int]{}},
     // line and column of each call, two words a site; site 1 is the first
@@ -115,7 +115,7 @@ value_add: fn(w: ^flat.Work, ty: U32) -> Int {
         size: 1 << (step >> 1)
         flat.w_value(^w, flat.KIND_WORD, size, size * 8, step & 1, flat.DROP_NONE)
     }
-    w.kind.len() - 1
+    w.vals.len() - 1
 }
 
 value_made: fn(w: ^flat.Work, ty: U32) -> Int {
@@ -222,7 +222,7 @@ rows_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program,
     f.one = value_made(^w, check.TYPE_INT)
     f.spare = value_made(^w, check.TYPE_INT)
     if f.fixed {
-        f.path = w.kind.len()
+        f.path = w.vals.len()
         flat.w_value(^w, flat.KIND_POINTER, 8, 64, 0, flat.DROP_NONE)
         flat.w_made(^w, f.path)
         f.path_len = value_made(^w, WORD)
@@ -250,7 +250,7 @@ tape_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTT
         kind: body.stmt_kind[s]
         value: Int{body.stmt_value[s]}
         local: Int{body.stmt_local[s]}
-        f.extra.push(w.kind.len())
+        f.extra.push(w.vals.len())
         f.after.push(0)
         f.end_of.push(0)
         f.test.push(-1)
@@ -331,7 +331,7 @@ tape_take: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTT
         if choices && value < body.node_kind.len() && body.node_kind[value] == check.NODE_CHOICE && f.value[value] >= 0 { choice_whole(^f, ^w, body, value) }
     }
     // every choice must have been claimed by a step
-    if chosen { loop n in 0..<body.node_kind.len() { if body.node_kind[n] == check.NODE_CHOICE && f.value[n] >= 0 && w.defs[f.value[n]] == 0 { return ROW_INNER_IF } } }
+    if chosen { loop n in 0..<body.node_kind.len() { if body.node_kind[n] == check.NODE_CHOICE && f.value[n] >= 0 && w.vals[f.value[n]].defs == 0 { return ROW_INNER_IF } } }
     // and every arm's value must have its choice
     if arms { loop s in 0..<body.stmt_kind.len() {
         value: Int{body.stmt_value[s]}
@@ -557,9 +557,9 @@ frame: fn(f: ^Feed, kind: Int, s: Int, skip_to: Int, break_to: Int) {
 }
 
 // The line of the step whose value is row `node`.
-step_line: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTTables, node: Int) { w.code_line = expr_line(^f, tables, body.node_expr[node]) }
+step_line: fn(f: ^Feed, w: ^flat.Work, body: check.Body, tables: foundation.ASTTables, node: Int) { w.code_line = I64{expr_line(^f, tables, body.node_expr[node])} }
 
-end_value: fn(w: ^flat.Work, v: Int) { if w.kind[v] == flat.KIND_INT { flat.w_drop(^w, v, flat.DROP_INT) } }
+end_value: fn(w: ^flat.Work, v: Int) { if w.vals[v].kind == flat.KIND_INT { flat.w_drop(^w, v, flat.DROP_INT) } }
 
 // Ends what this step still owns from `mark` on, in the order it was made.
 let_go: fn(f: ^Feed, w: ^flat.Work, mark: Int) {
@@ -592,7 +592,7 @@ leave: fn(f: ^Feed, w: ^flat.Work, v: Int) {
 
 // Leaves with `v`: an owned one is given away, someone else's Int is cloned.
 leave_value: fn(f: ^Feed, w: ^flat.Work, v: Int, mark: Int) {
-    if v < 0 || w.kind[v] != flat.KIND_INT || flat.is_const(w, v) || f.owned.len() > mark { return leave(^f, ^w, v) }
+    if v < 0 || w.vals[v].kind != flat.KIND_INT || flat.is_const(w, v) || f.owned.len() > mark { return leave(^f, ^w, v) }
     loop s in f.owned { if s == v { return leave(^f, ^w, v) } }
     routine: w.routine[flat.R_CLONE]
     flat.w_transfer(^w, f.spare, v, false, true, routine)
@@ -609,7 +609,7 @@ into: fn(f: ^Feed, w: ^flat.Work, body: check.Body, program: check.Program, tabl
 // Value `v` to `to`: one this step made goes over, another's is cloned.
 hand: fn(f: ^Feed, w: ^flat.Work, v: Int, to: Int, mark: Int) {
     own: f.owned.len() > mark
-    whole: w.kind[v] == flat.KIND_INT
+    whole: w.vals[v].kind == flat.KIND_INT
     routine: w.routine[flat.R_CLONE]
     flat.w_transfer(^w, to, v, own, whole && !own, routine)
     if own { ^_: f.owned.pop() }
@@ -658,7 +658,7 @@ stop: fn(f: ^Feed, w: ^flat.Work, ask: Int, routine: Int) {
     flat.w_way_begin(^w)
     // node 1 ends the runtime's cleanup, which a way out with nothing to free skips
     ^node: 1
-    loop v in f.owned { node = flat.w_way_drop(^w, node, v, flat.DROP_INT) }
+    loop v in f.owned { node = Int{flat.w_way_drop(^w, node, v, flat.DROP_INT)} }
     flat.w_stop(^w, if node == 1 { 0 } else { node }, ask, routine)
 }
 }

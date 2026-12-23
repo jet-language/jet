@@ -11,40 +11,41 @@ shared: module {
 SHAPE_WORDS: 9
 
 Facts: struct {
-    lo: [Int]{[Int]{}}, hi: [Int]{[Int]{}},
+    lo: [I64]{[I64]{}}, hi: [I64]{[I64]{}},
     // how often a value was written so far; the value that held the same
     // number when this one was made, and how often that was written then
-    version: [Int]{[Int]{}}, twin: [Int]{[Int]{}}, twin_at: [Int]{[Int]{}},
+    version: [I64]{[I64]{}}, twin: [I64]{[I64]{}}, twin_at: [I64]{[I64]{}},
     // value, bounds before
-    log: [Int]{[Int]{}},
+    log: [I64]{[I64]{}},
     // an open construct: its kind, its log mark, where its first arm's list
     // begins (-1 before an Else), whether that arm left, its mark in `wrote`,
     // whether a jump goes to its End, and the comparison it asks (-1), a and b
-    shape: [Int]{[Int]{}},
+    shape: [I64]{[I64]{}},
     // value, bounds: every write of a value that has more than one
-    wrote: [Int]{[Int]{}},
+    wrote: [I64]{[I64]{}},
     // value, bounds: how the first arm and the second one ended
-    first: [Int]{[Int]{}}, second: [Int]{[Int]{}},
-    tag: [Int]{[Int]{}}, tags: Int{0}, tag_lo: [Int]{[Int]{}}, tag_hi: [Int]{[Int]{}},
+    first: [I64]{[I64]{}}, second: [I64]{[I64]{}},
+    tag: [I64]{[I64]{}}, tags: I64{0}, tag_lo: [I64]{[I64]{}}, tag_hi: [I64]{[I64]{}},
     // bounds of what the next row writes
-    next_lo: Int{-4611686018427387904}, next_hi: Int{4611686018427387903},
+    next_lo: I64{-4611686018427387904}, next_hi: I64{4611686018427387903},
     // Before the walk (Loops.jet). Per value: what it was made from (a value, -1
     // unknown, -2 a constant) and by how much: value k added, -1 - k taken off,
     // or the constant itself.
-    from: [Int]{[Int]{}}, by: [Int]{[Int]{}},
+    from: [I64]{[I64]{}}, by: [I64]{[I64]{}},
     // value, from, by, through which value: the writes inside loops
-    writes: [Int]{[Int]{}},
+    writes: [I64]{[I64]{}},
     // per loop: its row, its first and last + 1 word in `writes`; the open ones
-    turns: [Int]{[Int]{}}, turning: [Int]{[Int]{}}, turn: Int{0},
+    turns: [I64]{[I64]{}}, turning: [I64]{[I64]{}}, turn: I64{0},
 }
 
 facts_start: fn(w: ^Work) {
-    n: w.kind.len()
+    n: w.vals.len()
     w.f.lo.clear()
     w.f.hi.clear()
-    loop s in 0..<n {
-        w.f.lo.push(w.lo[s])
-        w.f.hi.push(w.hi[s])
+    loop s_at in 0..<Int{n} {
+        s: I64{s_at}
+        w.f.lo.push(w.vals[s].lo)
+        w.f.hi.push(w.vals[s].hi)
     }
     wipe(^w.f.twin, n, -1)
     // `version` is only compared with a copy of itself and `tags` runs on, so
@@ -64,9 +65,9 @@ facts_start: fn(w: ^Work) {
     w.f.next_hi = HI
 }
 
-small_here: fn(w: Work, s: Int) -> Bool { w.f.lo[s] > LO && w.f.hi[s] < HI }
+small_here: fn(w: Work, s: I64) -> Bool { w.f.lo[s] > LO && w.f.hi[s] < HI }
 
-set_now: fn(w: ^Work, s: Int, lo: Int, hi: Int) {
+set_now: fn(w: ^Work, s: I64, lo: I64, hi: I64) {
     if w.f.lo[s] == lo && w.f.hi[s] == hi { return }
     w.f.log.push(s)
     w.f.log.push(w.f.lo[s])
@@ -76,7 +77,7 @@ set_now: fn(w: ^Work, s: Int, lo: Int, hi: Int) {
 }
 
 // s lies in lo...hi here, and so does each value it still equals.
-learn: fn(w: ^Work, s_in: Int, lo: Int, hi: Int) {
+learn: fn(w: ^Work, s_in: I64, lo: I64, hi: I64) {
     ^s: s_in
     loop s >= 0 {
         l: if lo > w.f.lo[s] && lo < HI { lo } else { w.f.lo[s] }
@@ -91,16 +92,16 @@ learn: fn(w: ^Work, s_in: Int, lo: Int, hi: Int) {
 }
 
 // d holds the number that s holds now
-twins: fn(w: ^Work, d: Int, s: Int) {
-    if w.defs[d] != 1 { return }
+twins: fn(w: ^Work, d: I64, s: I64) {
+    if w.vals[d].defs != 1 { return }
     w.f.twin[d] = s
     w.f.twin_at[d] = w.f.version[s]
 }
 
 // d, a value with more than one write, gets a number inside these bounds.
-written: fn(w: ^Work, d: Int, lo_in: Int, hi_in: Int) {
-    lo: if lo_in > w.lo[d] { lo_in } else { w.lo[d] }
-    hi: if hi_in < w.hi[d] { hi_in } else { w.hi[d] }
+written: fn(w: ^Work, d: I64, lo_in: I64, hi_in: I64) {
+    lo: if lo_in > w.vals[d].lo { lo_in } else { w.vals[d].lo }
+    hi: if hi_in < w.vals[d].hi { hi_in } else { w.vals[d].hi }
     w.f.version[d] += 1
     set_now(^w, d, lo, hi)
     if w.f.shape.len() > 0 {
@@ -110,14 +111,14 @@ written: fn(w: ^Work, d: Int, lo_in: Int, hi_in: Int) {
     }
 }
 
-unsigned_word: fn(w: Work, s: Int) -> Bool { w.kind[s] != KIND_INT && w.sign[s] == 0 && w.bits[s] > 61 }
-counts: fn(w: Work, s: Int) -> Bool { w.kind[s] == KIND_INT || w.kind[s] == KIND_WORD }
-natural: fn(w: Work, s: Int) -> Bool { w.f.lo[s] >= 0 && w.f.hi[s] < HI }
+unsigned_word: fn(w: Work, s: I64) -> Bool { w.vals[s].kind != KIND_INT && w.vals[s].sign == 0 && w.vals[s].bits > 61 }
+counts: fn(w: Work, s: I64) -> Bool { w.vals[s].kind == KIND_INT || w.vals[s].kind == KIND_WORD }
+natural: fn(w: Work, s: I64) -> Bool { w.f.lo[s] >= 0 && w.f.hi[s] < HI }
 
-opposite: fn(op: Int) -> Int { if op == O_WIDE || op == 0 - O_WIDE { 0 - op } else if op <= O_NE { O_EQ + O_NE - op } else { O_LT + O_GE - op } }
+opposite: fn(op: I64) -> I64 { if op == O_WIDE || op == 0 - O_WIDE { 0 - op } else if op <= O_NE { O_EQ + O_NE - op } else { O_LT + O_GE - op } }
 
 // a op b holds from here on. O_WIDE below 0: a does fit b bits.
-holds: fn(w: ^Work, op: Int, a: Int, b: Int) {
+holds: fn(w: ^Work, op: I64, a: I64, b: I64) {
     if op == O_WIDE { return }
     if op == 0 - O_WIDE {
         if b < 62 { learn(^w, a, 0 - (1 << (b - 1)), (1 << (b - 1)) - 1) }
@@ -151,14 +152,14 @@ holds: fn(w: ^Work, op: Int, a: Int, b: Int) {
 }
 
 // s is not v
-apart: fn(w: ^Work, s: Int, v: Int) {
+apart: fn(w: ^Work, s: I64, v: I64) {
     if v <= LO || v >= HI { return }
     if w.f.lo[s] == v { learn(^w, s, v + 1, HI) }
     if w.f.hi[s] == v { learn(^w, s, LO, v - 1) }
 }
 
 // Whether a op b: 0, 1 or -1 for unknown.
-decided: fn(w: Work, op: Int, a: Int, b: Int) -> Int {
+decided: fn(w: Work, op: I64, a: I64, b: I64) -> I64 {
     if !counts(w, a) || !counts(w, b) { return -1 }
     if unsigned_word(w, a) && !(natural(w, a) && natural(w, b)) { return -1 }
     al: w.f.lo[a]
@@ -182,15 +183,15 @@ decided: fn(w: Work, op: Int, a: Int, b: Int) -> Int {
 // ---- shape
 
 // The row that made the answer s, when nothing but drops stands after it.
-asked: fn(w: Work, s: Int) -> Int {
-    ^k: w.op.len() - 1
-    loop k >= 0 && w.op[k] == O_DROP { k -= 1 }
-    if s < 0 || k < 0 || w.d[k] != s || w.defs[s] != 1 || w.op[k] < O_EQ || w.op[k] > O_WIDE || w.op[k] == O_NEG || w.op[k] == O_NOT { return -1 }
+asked: fn(w: Work, s: I64) -> I64 {
+    ^k: w.rows.len() - 1
+    loop k >= 0 && w.rows[k].op == O_DROP { k -= 1 }
+    if s < 0 || k < 0 || w.rows[k].d != s || w.vals[s].defs != 1 || w.rows[k].op < O_EQ || w.rows[k].op > O_WIDE || w.rows[k].op == O_NEG || w.rows[k].op == O_NOT { return -1 }
     k
 }
 
 // Opens a construct; an If asks s, -1 for nothing known.
-facts_open: fn(w: ^Work, kind: Int, s: Int) {
+facts_open: fn(w: ^Work, kind: I64, s: I64) {
     k: if kind == O_IF { asked(w, s) } else { -1 }
     w.f.shape.push(kind)
     w.f.shape.push(w.f.log.len())
@@ -198,33 +199,33 @@ facts_open: fn(w: ^Work, kind: Int, s: Int) {
     w.f.shape.push(0)
     w.f.shape.push(w.f.wrote.len())
     w.f.shape.push(0)
-    w.f.shape.push(if k >= 0 { w.op[k] } else { -1 })
-    w.f.shape.push(if k >= 0 { w.a[k] } else { 0 })
-    w.f.shape.push(if k >= 0 { w.b[k] } else { 0 })
+    w.f.shape.push(if k >= 0 { w.rows[k].op } else { -1 })
+    w.f.shape.push(if k >= 0 { w.rows[k].a } else { 0 })
+    w.f.shape.push(if k >= 0 { w.rows[k].b } else { 0 })
     if k >= 0 {
-        op: w.op[k]
-        a: w.a[k]
-        b: w.b[k]
+        op: w.rows[k].op
+        a: w.rows[k].a
+        b: w.rows[k].b
         holds(^w, op, a, b)
     }
 }
 
 // A jump out of `depth` constructs, and what holds after it when it asks s.
-facts_jump: fn(w: ^Work, depth: Int, s: Int) {
+facts_jump: fn(w: ^Work, depth: I64, s: I64) {
     k: w.f.shape.len() - SHAPE_WORDS * (depth + 1)
     if k >= 0 { w.f.shape[k + 5] = 1 }
     q: asked(w, s)
     if q >= 0 {
-        op: opposite(w.op[q])
-        a: w.a[q]
-        b: w.b[q]
+        op: opposite(w.rows[q].op)
+        a: w.rows[q].a
+        b: w.rows[q].b
         holds(^w, op, a, b)
     }
 }
 
 // Takes the log back to `mark`. `to` 1 or 2: into which list the bounds that
 // the values end with go, 0 for none.
-facts_back: fn(w: ^Work, mark: Int, to: Int) {
+facts_back: fn(w: ^Work, mark: I64, to: I64) {
     if to > 0 { w.f.tags += 1 }
     loop w.f.log.len() > mark {
         hi: w.f.log.pop() ?? 0
@@ -259,7 +260,7 @@ facts_else: fn(w: ^Work) {
     otherwise(^w, k)
 }
 
-otherwise: fn(w: ^Work, k: Int) {
+otherwise: fn(w: ^Work, k: I64) {
     if w.f.shape[k + 6] < 0 { return }
     op: opposite(w.f.shape[k + 6])
     a: w.f.shape[k + 7]
@@ -267,7 +268,7 @@ otherwise: fn(w: ^Work, k: Int) {
     holds(^w, op, a, b)
 }
 
-wider: fn(w: ^Work, s: Int, lo: Int, hi: Int) {
+wider: fn(w: ^Work, s: I64, lo: I64, hi: I64) {
     l: if lo < w.f.lo[s] { lo } else { w.f.lo[s] }
     h: if hi > w.f.hi[s] { hi } else { w.f.hi[s] }
     set_now(^w, s, l, h)
@@ -316,13 +317,13 @@ facts_close: fn(w: ^Work) {
         }
     }
     if list >= 0 { loop w.f.first.len() > list { ^_: w.f.first.pop() } }
-    loop _ in 0..<SHAPE_WORDS { ^_: w.f.shape.pop() }
+    loop _ in 0..<Int{SHAPE_WORDS} { ^_: w.f.shape.pop() }
     if w.f.shape.len() == 0 { w.f.wrote.clear() }
 }
 
 // Both arms come here: the first one's list from `list` on, the second one's
 // in `second`, and every value as it was before them.
-meet: fn(w: ^Work, list: Int) {
+meet: fn(w: ^Work, list: I64) {
     w.f.tags += 1
     ^q: list
     loop q < w.f.first.len() {
@@ -357,26 +358,26 @@ meet: fn(w: ^Work, list: Int) {
 
 // ---- numbers
 
-clip_low: fn(v: Int) -> Int { if v <= LO { LO } else if v >= HI { HI - 1 } else { v } }
-clip_high: fn(v: Int) -> Int { if v >= HI { HI } else if v <= LO { LO + 1 } else { v } }
-size_of: fn(v: Int) -> Int { if v < 0 { 0 - v } else { v } }
-least_of: fn(a: Int, b: Int) -> Int { if a < b { a } else { b } }
-most_of: fn(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+clip_low: fn(v: I64) -> I64 { if v <= LO { LO } else if v >= HI { HI - 1 } else { v } }
+clip_high: fn(v: I64) -> I64 { if v >= HI { HI } else if v <= LO { LO + 1 } else { v } }
+size_of: fn(v: I64) -> I64 { if v < 0 { 0 - v } else { v } }
+least_of: fn(a: I64, b: I64) -> I64 { if a < b { a } else { b } }
+most_of: fn(a: I64, b: I64) -> I64 { if a > b { a } else { b } }
 
-Span: struct { lo: Int, hi: Int }
-range_of: fn(lo: Int, hi: Int) -> Span { Span{lo: lo, hi: hi} }
+Span: struct { lo: I64, hi: I64 }
+range_of: fn(lo: I64, hi: I64) -> Span { Span{lo: lo, hi: hi} }
 
 // The bounds of x op y as exact numbers. Whether a word can hold them the
 // caller asks.
-result_of: fn(w: Work, op: Int, x: Int, y: Int) -> Span {
+result_of: fn(w: Work, op: I64, x: I64, y: I64) -> Span {
     xl: w.f.lo[x]
     xh: w.f.hi[x]
     yl: w.f.lo[y]
     yh: w.f.hi[y]
     both: xl > LO && xh < HI && yl > LO && yh < HI
     by: if yl == yh && yl > 0 { yl } else { 0 }
-    ^lo: LO
-    ^hi: HI
+    ^lo: I64{LO}
+    ^hi: I64{HI}
     if op == {
         O_ADD -> {
             if xl > LO && yl > LO { lo = clip_low(xl + yl) }
@@ -425,7 +426,7 @@ result_of: fn(w: Work, op: Int, x: Int, y: Int) -> Span {
 }
 
 // The words of as many bits as these bounds need.
-mask_of: fn(xl: Int, xh: Int, yl: Int, yh: Int) -> Span {
+mask_of: fn(xl: I64, xh: I64, yl: I64, yh: I64) -> Span {
     top: most_of(most_of(size_of(xl), size_of(xh)), most_of(size_of(yl), size_of(yh)))
     if top >= FAR { return if xl >= 0 && yl >= 0 { range_of(0, HI - 1) } else { range_of(LO, HI) } }
     m: if top < 256 { 256 } else if top < 65536 { 65536 } else if top < 4294967296 { 4294967296 } else { FAR }
@@ -433,11 +434,11 @@ mask_of: fn(xl: Int, xh: Int, yl: Int, yh: Int) -> Span {
 }
 
 // How the row x op y ends (MODE_*), and into `next_lo/hi` what it gives.
-settle_mode: fn(w: ^Work, op: Int, d: Int, x: Int, y: Int, mode: Int) -> Int {
+settle_mode: fn(w: ^Work, op: I64, d: I64, x: I64, y: I64, mode: I64) -> I64 {
     w.f.next_lo = LO
     w.f.next_hi = HI
     if !counts(w, x) || !counts(w, y) { return mode }
-    exact: w.kind[x] == KIND_INT
+    exact: w.vals[x].kind == KIND_INT
     wide: unsigned_word(w, x)
     found: result_of(w, op, x, y)
     lo: found.lo
@@ -457,7 +458,7 @@ settle_mode: fn(w: ^Work, op: Int, d: Int, x: Int, y: Int, mode: Int) -> Int {
         return sides(left, right, if fits_well { plain } else { MODE_SMALL })
     }
     // a word: only what it can hold, and an unsigned one only as itself
-    if lo <= LO || hi >= HI || lo < w.lo[d] || hi > w.hi[d] { return mode }
+    if lo <= LO || hi >= HI || lo < w.vals[d].lo || hi > w.vals[d].hi { return mode }
     if wide && !(lo >= 0 && ((natural(w, x) && natural(w, y)) || op == O_MOD || op == O_REM || op == O_BITAND)) { return mode }
     if wide && (op == O_MOD || op == O_REM) && !natural(w, x) {
         // the bound of an unsigned rest is its divisor's
@@ -470,5 +471,5 @@ settle_mode: fn(w: ^Work, op: Int, d: Int, x: Int, y: Int, mode: Int) -> Int {
     if op <= O_MUL && mode == MODE_TRAP { MODE_WRAP } else { mode }
 }
 
-sides: fn(left: Bool, right: Bool, both: Int) -> Int { if left && right { both } else if left { MODE_SMALL_LEFT } else if right { MODE_SMALL_RIGHT } else { MODE_TRAP } }
+sides: fn(left: Bool, right: Bool, both: I64) -> I64 { if left && right { both } else if left { MODE_SMALL_LEFT } else if right { MODE_SMALL_RIGHT } else { MODE_TRAP } }
 }

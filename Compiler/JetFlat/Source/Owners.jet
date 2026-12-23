@@ -16,41 +16,41 @@ STOPPING: -2
 // says. SHARED + s: whole, and s is the next name of the same thing, in a ring.
 SHARED: 8
 
-set_state: fn(w: ^Work, s: Int, v: Int) {
-    was: w.state[s]
+set_state: fn(w: ^Work, s: I64, v: I64) {
+    was: w.vals[s].state
     if was == v { return }
     if was >= SHARED {
         // it gets something new: the old thing stays with its other names
         ^k: was - SHARED
         // a ring cut where ways met may lead round without s
-        ^steps: 0
-        loop w.state[k] >= SHARED && w.state[k] != SHARED + s && steps < 32 {
-            k = w.state[k] - SHARED
+        ^steps: I64{0}
+        loop w.vals[k].state >= SHARED && w.vals[k].state != SHARED + s && steps < 32 {
+            k = w.vals[k].state - SHARED
             steps += 1
         }
-        if w.state[k] == SHARED + s { put_state(^w, k, if was == SHARED + k { 1 } else { was }) }
+        if w.vals[k].state == SHARED + s { put_state(^w, k, if was == SHARED + k { 1 } else { was }) }
     }
     put_state(^w, s, v)
 }
 
-put_state: fn(w: ^Work, s: Int, v: Int) {
+put_state: fn(w: ^Work, s: I64, v: I64) {
     w.log.push(s)
-    w.log.push(w.state[s])
-    w.state[s] = v
+    w.log.push(w.vals[s].state)
+    w.vals[s].state = v
 }
 
-shared_by: fn(w: ^Work, d: Int, a: Int) {
-    was: w.state[a]
+shared_by: fn(w: ^Work, d: I64, a: I64) {
+    was: w.vals[a].state
     if !whole(was) { return }
     put_state(^w, d, if was >= SHARED { was } else { SHARED + a })
     put_state(^w, a, SHARED + d)
 }
 
 // s ends, and with it every name the thing goes by
-ended: fn(w: ^Work, s: Int) {
+ended: fn(w: ^Work, s: I64) {
     ^k: s
     loop {
-        was: w.state[k]
+        was: w.vals[k].state
         if was == 2 { return }
         put_state(^w, k, 2)
         if was < SHARED { return }
@@ -58,35 +58,35 @@ ended: fn(w: ^Work, s: Int) {
     }
 }
 
-whole: fn(v: Int) -> Bool { v == 1 || v >= SHARED }
+whole: fn(v: I64) -> Bool { v == 1 || v >= SHARED }
 
-check_read: fn(w: ^Work, s: Int) {
+check_read: fn(w: ^Work, s: I64) {
     // nobody comes here once the way has left
     if s < 0 || w.left { return }
-    v: w.state[s]
+    v: w.vals[s].state
     if v == 0 || v == 2 { w.found += 1 }
     if v == 3 { w.maybe += 1 }
 }
 
 // The bytes at address s are written: a record that was freed is filled again.
-refilled: fn(w: ^Work, s: Int) { if s >= 0 && w.kind[s] == KIND_AGGREGATE && w.state[s] == 2 { set_state(^w, s, 1) } }
+refilled: fn(w: ^Work, s: I64) { if s >= 0 && w.vals[s].kind == KIND_AGGREGATE && w.vals[s].state == 2 { set_state(^w, s, 1) } }
 
 // Every name of what s names counts as ended once on this way out.
-stamp_names: fn(w: ^Work, s: Int) {
+stamp_names: fn(w: ^Work, s: I64) {
     ^k: s
     loop {
         w.stamp[k] = w.stamps
-        if w.state[k] < SHARED { return }
-        k = w.state[k] - SHARED
+        if w.vals[k].state < SHARED { return }
+        k = w.vals[k].state - SHARED
         if w.stamp[k] == w.stamps { return }
     }
 }
 
-roll_back: fn(w: ^Work, mark: Int) {
+roll_back: fn(w: ^Work, mark: I64) {
     loop w.log.len() > mark {
         old: w.log.pop() ?? 0
         s: w.log.pop() ?? 0
-        w.state[s] = old
+        w.vals[s].state = old
     }
 }
 
@@ -99,13 +99,16 @@ owners_open: fn(w: ^Work) {
 
 // A jump to the construct `depth` levels out. One back to a loop's start is not
 // checked: what a turn ended and the next one needs is the caller's to know.
-owners_jump: fn(w: ^Work, depth: Int) {
+owners_jump: fn(w: ^Work, depth: I64) {
     h: w.open.len() - 4 * (depth + 1)
     if h < 0 || w.left { return }
     if w.open[h] == O_LOOP { return }
     k: w.comes.len() - COME_WORDS * (depth + 1)
-    ^on: 1
-    loop f in 0..depth { if w.open[w.open.len() - 4 * f - 2] == STOPPING { on = 2 } }
+    ^on: I64{1}
+    loop f_at in 0..Int{depth} {
+        f: I64{f_at}
+        if w.open[w.open.len() - 4 * f - 2] == STOPPING { on = 2 }
+    }
     w.comes[k + on] += 1
     w.stamps += 1
     ^q: w.open[h + 1]
@@ -117,7 +120,7 @@ owners_jump: fn(w: ^Work, depth: Int) {
         // only the oldest entry says what the value was at the start
         if w.stamp[s] == w.stamps { skip }
         w.stamp[s] = w.stamps
-        now: w.state[s]
+        now: w.vals[s].state
         if now == old { skip }
         next: w.comes[k]
         w.comes[k] = w.notes.len()
@@ -130,7 +133,7 @@ owners_jump: fn(w: ^Work, depth: Int) {
 
 // One value on two ways. Made on one of them only: fine to read on that way's
 // word, but in a loop it would have to live from turn to turn, which no range says.
-both: fn(w: Work, a: Int, b: Int) -> Int {
+both: fn(w: Work, a: I64, b: I64) -> I64 {
     if a == b { return a }
     if whole(a) && whole(b) { return 1 }
     if a > 0 && b > 0 { return 3 }
@@ -141,7 +144,7 @@ both: fn(w: Work, a: Int, b: Int) -> Int {
 // The End of a construct whose log starts at `mark`: the state is that of the
 // way that falls into it, if any. Joins the jumps and says whether anybody comes.
 // `past`: an If without Else, which may also be passed by.
-owners_close: fn(w: ^Work, mark: Int, past: Bool) {
+owners_close: fn(w: ^Work, mark: I64, past: Bool) {
     dead: (w.comes.pop() ?? 0) == 1
     stopping: w.comes.pop() ?? 0
     count: (w.comes.pop() ?? 0) + (if past { 1 } else { 0 })
@@ -165,7 +168,7 @@ owners_close: fn(w: ^Work, mark: Int, past: Bool) {
             s: w.log[q]
             old: w.log[q + 1]
             q += 2
-            now: w.state[s]
+            now: w.vals[s].state
             noted(^w, s, old, if falls { now } else { -1 })
         }
         ^n: head
@@ -174,7 +177,7 @@ owners_close: fn(w: ^Work, mark: Int, past: Bool) {
             came: w.notes[n + 1]
             on: w.notes[n + 2]
             n = w.notes[n + 3]
-            old: w.state[s]
+            old: w.vals[s].state
             noted(^w, s, old, if falls { old } else { -1 })
             m: w.met[s]
             was: w.meet[m + 2]
@@ -183,7 +186,7 @@ owners_close: fn(w: ^Work, mark: Int, past: Bool) {
         }
         // one entry for each value stands for all of them from here on
         loop w.log.len() > mark { ^_: w.log.pop() }
-        ^m: 0
+        ^m: I64{0}
         loop m < w.meet.len() {
             s: w.meet[m]
             old: w.meet[m + 1]
@@ -195,7 +198,7 @@ owners_close: fn(w: ^Work, mark: Int, past: Bool) {
                 w.log.push(s)
                 w.log.push(old)
             }
-            w.state[s] = now
+            w.vals[s].state = now
             m += 5
         }
         w.left = false
@@ -205,7 +208,7 @@ owners_close: fn(w: ^Work, mark: Int, past: Bool) {
 
 // The first word about value s at this End: what it was at the start, and
 // what it is on the way that falls in (-1: none does).
-noted: fn(w: ^Work, s: Int, old: Int, now: Int) {
+noted: fn(w: ^Work, s: I64, old: I64, now: I64) {
     if w.stamp[s] == w.stamps { return }
     w.stamp[s] = w.stamps
     w.met[s] = w.meet.len()

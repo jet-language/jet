@@ -3,7 +3,7 @@
 shared: module {
 
 // Kept across calls, then the ones a call may change.
-KEPT: [Int]{3, 12, 13, 14, 15}
+KEPT: [I64]{3, 12, 13, 14, 15}
 // The frame: words a call passes, then the cleanup token, eight words to
 // shuffle arguments, room for the six registers a slow path must bring back.
 TOKEN: 0
@@ -11,33 +11,33 @@ TEMP: 8
 SAVE: 72
 ROOM: 120
 
-ARGUMENTS: [Int]{7, 6, 2, 1, 8, 9}
+ARGUMENTS: [I64]{7, 6, 2, 1, 8, 9}
 
-unread: fn(op: Int) -> Bool { op == O_CONST || op == O_ADDRESS || op == O_STACK || op == O_CELL }
+unread: fn(op: I64) -> Bool { op == O_CONST || op == O_ADDRESS || op == O_STACK || op == O_CELL }
 
 // A row whose value nobody reads and that does nothing else. An exact number
 // that can grow makes a block, so it stays; its drop reads it anyway.
-idle: fn(w: Work, i: Int) -> Bool {
-    op: w.op[i]
+idle: fn(w: Work, i: I64) -> Bool {
+    op: w.rows[i].op
     if unread(op) || op == O_MOVE || op == O_LOAD || op == O_OFFSET || op == O_WIDE || op == O_NOT || float_idle(op) { return true }
-    op >= O_ADD && op <= O_GE && w.c[i] == 1
+    op >= O_ADD && op <= O_GE && w.rows[i].c == 1
 }
 
 prune: fn(w: ^Work) {
-    ^i: w.op.len() - 1
+    ^i: w.rows.len() - 1
     loop i >= 0 {
-        d: w.d[i]
-        if d >= 0 && w.uses[d] == 0 && idle(w, i) {
-            op: w.op[i]
+        d: w.rows[i].d
+        if d >= 0 && w.vals[d].uses == 0 && idle(w, i) {
+            op: w.rows[i].op
             if !unread(op) {
-                a: w.a[i]
-                if !is_made(w, a) { w.uses[a] -= 1 }
-                if ((op >= O_ADD && op <= O_GE) || (op >= O_FADD && op <= O_FGE)) && !is_made(w, w.b[i]) { w.uses[w.b[i]] -= 1 }
+                a: w.rows[i].a
+                if !is_made(w, a) { w.vals[a].uses -= 1 }
+                if ((op >= O_ADD && op <= O_GE) || (op >= O_FADD && op <= O_FGE)) && !is_made(w, w.rows[i].b) { w.vals[w.rows[i].b].uses -= 1 }
             }
-            w.op[i] = O_NOP
+            w.rows[i].op = O_NOP
             // it can't stop any more, and nobody else's slow path is meant
             next: i + 1
-            if next < w.op.len() && w.op[next] == O_STOP && w.a[next] >= 0 && (w.b[next] == ASK_COLD || w.b[next] == ASK_NUMBER) { w.op[next] = O_NOP }
+            if next < w.rows.len() && w.rows[next].op == O_STOP && w.rows[next].a >= 0 && (w.rows[next].b == ASK_COLD || w.rows[next].b == ASK_NUMBER) { w.rows[next].op = O_NOP }
         }
         i -= 1
     }
@@ -45,16 +45,17 @@ prune: fn(w: ^Work) {
     // comes back counts for nobody who only passes it by
     w.calls.clear()
     w.calls.push(0)
-    ^n: 0
-    ^depth: 0
-    ^aside: -1
-    ^before: 0
+    ^n: I64{0}
+    ^depth: I64{0}
+    ^aside: I64{-1}
+    ^before: I64{0}
     ^back: false
-    loop q in 0..<w.op.len() {
-        op: w.op[q]
-        if op == O_CALL || (op == O_DROP && w.c[q] != DROP_INT && w.c[q] != DROP_TEXT) { n += 1 }
+    loop q_at in 0..<Int{w.rows.len()} {
+        q: I64{q_at}
+        op: w.rows[q].op
+        if op == O_CALL || (op == O_DROP && w.rows[q].c != DROP_INT && w.rows[q].c != DROP_TEXT) { n += 1 }
         if op >= O_IF - 2 && op <= O_IF {
-            if op == O_IF && w.b[q] == 1 && aside < 0 {
+            if op == O_IF && w.rows[q].b == 1 && aside < 0 {
                 aside = depth
                 back = false
                 before = n
@@ -75,36 +76,36 @@ prune: fn(w: ^Work) {
 
 settle: fn(w: ^Work) {
     fuse(^w)
-    wipe(^w.place, w.kind.len(), -1)
     fill(^w.free_at, if w.floats { XMM + 16 } else { 16 }, -3)
     w.live_xmm.clear()
-    wipe(^w.busy, w.op.len() + 2, 0)
+    wipe(^w.busy, w.rows.len() + 2, 0)
     w.spill.clear()
     w.live.clear()
     w.area.clear()
     w.saved.clear()
-    ^round: 0
+    ^round: I64{0}
     base: w.out_args * 8 + ROOM + (if w.floats { XMM_ROOM } else { 0 })
     ^frame: base
     // the registers parameters arrive in are taken until the body starts
-    loop k in 0..<w.order.len() {
+    loop k_at in 0..<Int{w.order.len()} {
+        k: I64{k_at}
         s: w.order[k]
-        if w.uses[s] == 0 || w.known[s] != 0 || w.kind[s] == KIND_UNIT { skip }
-        start: w.first[s]
-        to: w.last[s]
+        if w.vals[s].uses == 0 || w.vals[s].known != 0 || w.vals[s].kind == KIND_UNIT { skip }
+        start: w.vals[s].first
+        to: w.vals[s].last
         // the address of a part of the frame needs no place: it is rbp and a number
-        if start >= 0 && w.defs[s] == 1 && w.d[start] == s && (w.op[start] == O_STACK || (w.op[start] == O_CALL && w.kind[s] == KIND_AGGREGATE)) {
-            w.place[s] = -2 - start
+        if start >= 0 && w.vals[s].defs == 1 && w.rows[start].d == s && (w.rows[start].op == O_STACK || (w.rows[start].op == O_CALL && w.vals[s].kind == KIND_AGGREGATE)) {
+            w.vals[s].place = -2 - start
             skip
         }
-        ^reg: -1
+        ^reg: I64{-1}
         float: w.floats && is_float(w, s)
-        short: w.keep[s] == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1])
+        short: w.vals[s].keep == 0 && !(to > start + 1 && w.calls[to] > w.calls[start + 1])
         // a copy whose source stays as it is while the copy lives (Shape.jet)
-        x: -2 - w.seen[s]
+        x: -2 - w.vals[s].seen
         if x >= 0 {
-            held: w.place[x]
-            if held >= 0 && held < 100 && w.last[x] >= start && (short || held < 6 || (held > 11 && held < 16)) {
+            held: w.vals[x].place
+            if held >= 0 && held < 100 && w.vals[x].last >= start && (short || held < 6 || (held > 11 && held < 16)) {
                 was: w.free_at[held]
                 if was < to {
                     if !KEPT.contains(held) {
@@ -114,7 +115,7 @@ settle: fn(w: ^Work) {
                     }
                     w.free_at[held] = to
                 }
-                w.place[s] = held
+                w.vals[s].place = held
                 skip
             }
         }
@@ -126,9 +127,15 @@ settle: fn(w: ^Work) {
             if reg >= 0 && w.free_at[reg] == -3 { w.live_xmm.push(reg - XMM) }
         } else if short {
             if start < 0 {
-                loop r in 10..<12 { if reg < 0 && w.free_at[r] <= start { reg = r } }
+                loop r_at in 10..<Int{12} {
+                    r: I64{r_at}
+                    if reg < 0 && w.free_at[r] <= start { reg = r }
+                }
             } else {
-                loop r in 6..<12 { if reg < 0 && w.free_at[r] <= start { reg = r } }
+                loop r_at in 6..<Int{12} {
+                    r: I64{r_at}
+                    if reg < 0 && w.free_at[r] <= start { reg = r }
+                }
             }
         }
         if float {} else if reg < 0 {
@@ -138,7 +145,7 @@ settle: fn(w: ^Work) {
         if reg >= 0 {
             // a parameter is written before row 0, so nothing else may start there
             w.free_at[reg] = to
-            w.place[s] = reg
+            w.vals[s].place = reg
             // both ends, joined to one mask a row below; ranges of one
             // register only touch
             if to > start + 1 && !KEPT.contains(reg) {
@@ -149,8 +156,8 @@ settle: fn(w: ^Work) {
             skip
         }
         m: w.spill.len() /% 2
-        ^at: -1
-        loop _ in 0..<8 {
+        ^at: I64{-1}
+        loop _ in 0..<Int{8} {
             if at >= 0 || m == 0 { break }
             round = if round + 1 >= m { 0 } else { round + 1 }
             if w.spill[round * 2 + 1] <= start { at = round }
@@ -162,21 +169,22 @@ settle: fn(w: ^Work) {
             frame += 8
         }
         w.spill[at * 2 + 1] = to
-        w.place[s] = 100 + w.spill[at * 2]
+        w.vals[s].place = 100 + w.spill[at * 2]
     }
-    ^busy: 0
-    loop i in 0..<w.op.len() {
-        op: w.op[i]
+    ^busy: I64{0}
+    loop i_at in 0..<Int{w.rows.len()} {
+        i: I64{i_at}
+        op: w.rows[i].op
         busy = busy ~ w.busy[i]
         w.busy[i] = busy
-        ^need: 0
-        ^align: 8
+        ^need: I64{0}
+        ^align: I64{8}
         if op == O_STACK {
-            need = w.a[i]
-            align = w.b[i]
+            need = w.rows[i].a
+            align = w.rows[i].b
         }
-        if op == O_CALL && w.d[i] >= 0 && w.kind[w.d[i]] == KIND_AGGREGATE {
-            need = w.size[w.d[i]]
+        if op == O_CALL && w.rows[i].d >= 0 && w.vals[w.rows[i].d].kind == KIND_AGGREGATE {
+            need = w.vals[w.rows[i].d].size
             align = 16
         }
         if need > 0 && align > 8 { frame = (frame + 15) /% 16 * 16 }

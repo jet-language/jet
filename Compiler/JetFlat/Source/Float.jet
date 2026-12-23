@@ -7,16 +7,16 @@ shared: module {
 // xmm x as a place: 32 + x
 XMM: 32
 // where values go first: behind the registers arguments travel in
-XMM_ORDER: [Int]{8, 9, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7}
+XMM_ORDER: [I64]{8, 9, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7}
 // what a slow path keeps of them, behind the frame's other rooms
 XMM_ROOM: 112
 
-is_float: fn(w: Work, s: Int) -> Bool { s >= 0 && (w.kind[s] == KIND_FLOAT || w.kind[s] == KIND_FLOAT32) }
-single: fn(w: Work, s: Int) -> Bool { w.kind[s] == KIND_FLOAT32 }
+is_float: fn(w: Work, s: I64) -> Bool { s >= 0 && (w.vals[s].kind == KIND_FLOAT || w.vals[s].kind == KIND_FLOAT32) }
+single: fn(w: Work, s: I64) -> Bool { w.vals[s].kind == KIND_FLOAT32 }
 
 // ---- the walk
 
-w_float: fn(w: ^Work, op: Int, d: Int, a: Int, b: Int) {
+w_float: fn(w: ^Work, op: I64, d: I64, a: I64, b: I64) {
     w.fresh = false
     x: from(^w, a)
     y: from(^w, b)
@@ -27,18 +27,18 @@ w_float: fn(w: ^Work, op: Int, d: Int, a: Int, b: Int) {
 }
 
 // d = the exact Int a, which is the first of the last `count` arguments; how: O_FWIDEN's b
-w_widen: fn(w: ^Work, d: Int, a: Int, how: Int, routine: Int, count: Int) {
+w_widen: fn(w: ^Work, d: I64, a: I64, how: I64, routine: I64, count: I64) {
     w_fixed(^w, d, a, how, routine, count)
-    w.op[w.op.len() - 1] = O_FWIDEN
+    w.rows[w.rows.len() - 1].op = O_FWIDEN
 }
 
 // a pure row of floats, which goes when nobody reads its value
-float_idle: fn(op: Int) -> Bool { op >= O_FADD && op <= O_TO_WIDTH }
+float_idle: fn(op: I64) -> Bool { op >= O_FADD && op <= O_TO_WIDTH }
 
 // ---- bytes
 
 // prefix (0: none), reg and rm are xmm or general numbers
-sse: fn(w: ^Work, prefix: Int, wide: Bool, op: Int, reg: Int, rm: Int) {
+sse: fn(w: ^Work, prefix: I64, wide: Bool, op: I64, reg: I64, rm: I64) {
     if prefix > 0 { b1(^w, prefix) }
     rex: (if wide { 72 } else { 64 }) | (reg >> 3 << 2) | (rm >> 3)
     if rex != 64 { b1(^w, rex) }
@@ -46,7 +46,7 @@ sse: fn(w: ^Work, prefix: Int, wide: Bool, op: Int, reg: Int, rm: Int) {
     b1(^w, op)
     b1(^w, 192 | ((reg & 7) << 3) | (rm & 7))
 }
-sse_mem: fn(w: ^Work, prefix: Int, op: Int, reg: Int, base: Int, disp: Int) {
+sse_mem: fn(w: ^Work, prefix: I64, op: I64, reg: I64, base: I64, disp: I64) {
     if prefix > 0 { b1(^w, prefix) }
     rex: 64 | (reg >> 3 << 2) | (base >> 3) | (if w.index > 7 { 2 } else { 0 })
     if rex != 64 { b1(^w, rex) }
@@ -54,12 +54,12 @@ sse_mem: fn(w: ^Work, prefix: Int, op: Int, reg: Int, base: Int, disp: Int) {
     b1(^w, op)
     modrm(^w, reg, base, disp)
 }
-sd: fn(one: Bool) -> Int { if one { 243 } else { 242 } }
-xmov: fn(w: ^Work, to: Int, from: Int) { if to != from { sse(^w, 0, false, 40, to, from) } }
+sd: fn(one: Bool) -> I64 { if one { 243 } else { 242 } }
+xmov: fn(w: ^Work, to: I64, from: I64) { if to != from { sse(^w, 0, false, 40, to, from) } }
 
 // the register that holds float s: its own, else `scratch` loaded
-in_xmm: fn(w: ^Work, s: Int, scratch: Int) -> Int {
-    p: w.place[s]
+in_xmm: fn(w: ^Work, s: I64, scratch: I64) -> I64 {
+    p: w.vals[s].place
     if p >= 100 {
         h: home(w, p - 100)
         one: single(w, s)
@@ -72,13 +72,13 @@ in_xmm: fn(w: ^Work, s: Int, scratch: Int) -> Int {
     }
     if p >= XMM { p - XMM } else { scratch }
 }
-to_xmm: fn(w: ^Work, s: Int, x: Int) {
+to_xmm: fn(w: ^Work, s: I64, x: I64) {
     from: in_xmm(^w, s, x)
     xmov(^w, x, from)
 }
-xmm_target: fn(w: Work, d: Int) -> Int { if w.place[d] >= XMM && w.place[d] < 100 { w.place[d] - XMM } else { 0 } }
-xmm_put: fn(w: ^Work, d: Int, x: Int) {
-    p: w.place[d]
+xmm_target: fn(w: Work, d: I64) -> I64 { if w.vals[d].place >= XMM && w.vals[d].place < 100 { w.vals[d].place - XMM } else { 0 } }
+xmm_put: fn(w: ^Work, d: I64, x: I64) {
+    p: w.vals[d].place
     if p >= 100 {
         h: home(w, p - 100)
         one: single(w, d)
@@ -87,7 +87,7 @@ xmm_put: fn(w: ^Work, d: Int, x: Int) {
 }
 
 // d = the bits v
-float_bits: fn(w: ^Work, d: Int, v: Int) {
+float_bits: fn(w: ^Work, d: I64, v: I64) {
     x: xmm_target(w, d)
     if v == 0 { sse(^w, 0, false, 87, x, x) } else {
         imm(^w, RAX, v)
@@ -97,26 +97,26 @@ float_bits: fn(w: ^Work, d: Int, v: Int) {
     xmm_put(^w, d, x)
 }
 
-float_move: fn(w: ^Work, d: Int, a: Int) {
+float_move: fn(w: ^Work, d: I64, a: I64) {
     t: xmm_target(w, d)
     x: in_xmm(^w, a, t)
     xmm_put(^w, d, x)
 }
-float_load: fn(w: ^Work, d: Int, base: Int, disp: Int) {
+float_load: fn(w: ^Work, d: I64, base: I64, disp: I64) {
     x: xmm_target(w, d)
     one: single(w, d)
     sse_mem(^w, sd(one), 16, x, base, disp)
     w.index = -1
     xmm_put(^w, d, x)
 }
-float_store: fn(w: ^Work, s: Int, base: Int, disp: Int) {
+float_store: fn(w: ^Work, s: I64, base: I64, disp: I64) {
     x: in_xmm(^w, s, 0)
     one: single(w, s)
     sse_mem(^w, sd(one), 17, x, base, disp)
 }
 
 // from an integer register; the target's old bits must not hold it up
-from_word: fn(w: ^Work, d: Int, r: Int) {
+from_word: fn(w: ^Work, d: I64, r: I64) {
     x: xmm_target(w, d)
     one: single(w, d)
     sse(^w, 0, false, 87, x, x)
@@ -124,18 +124,18 @@ from_word: fn(w: ^Work, d: Int, r: Int) {
     xmm_put(^w, d, x)
 }
 
-float_math: fn(w: ^Work, i: Int) {
-    op: w.op[i]
-    a: w.a[i]
-    b: w.b[i]
-    d: w.d[i]
+float_math: fn(w: ^Work, i: I64) {
+    op: w.rows[i].op
+    a: w.rows[i].a
+    b: w.rows[i].b
+    d: w.rows[i].d
     one: single(w, a)
     code: if op == { O_FADD -> 88 O_FSUB -> 92 O_FMUL -> 89 else -> 94 }
     ^t: xmm_target(w, d)
     // the right operand in the target: another one computes
-    if a != b && w.place[b] == XMM + t { t = 0 }
+    if a != b && w.vals[b].place == XMM + t { t = 0 }
     to_xmm(^w, a, t)
-    p: w.place[b]
+    p: w.vals[b].place
     if p >= 100 {
         h: home(w, p - 100)
         sse_mem(^w, sd(one), code, t, RBP, h)
@@ -148,11 +148,11 @@ float_math: fn(w: ^Work, i: Int) {
 
 // Leaves the flags of the comparison in row i and gives the condition; one
 // that is not a number makes every one false but !=.
-float_compare: fn(w: ^Work, i: Int) -> Int {
-    op: w.op[i]
+float_compare: fn(w: ^Work, i: I64) -> I64 {
+    op: w.rows[i].op
     turned: op == O_FLT || op == O_FLE
-    a: if turned { w.b[i] } else { w.a[i] }
-    b: if turned { w.a[i] } else { w.b[i] }
+    a: if turned { w.rows[i].b } else { w.rows[i].a }
+    b: if turned { w.rows[i].a } else { w.rows[i].b }
     x: in_xmm(^w, a, 0)
     y: in_xmm(^w, b, 1)
     one: single(w, a)
@@ -161,15 +161,15 @@ float_compare: fn(w: ^Work, i: Int) -> Int {
     if op == O_FLE || op == O_FGE { return 3 }
     // equal needs two flags: al and cl, and the zero flag says how they join
     equal: op == O_FEQ
-    bytes_of(^w, [Int]{15, if equal { 148 } else { 149 }, 192, 15, if equal { 155 } else { 154 }, 193, if equal { 32 } else { 8 }, 200})
+    bytes_of(^w, [I64]{15, if equal { 148 } else { 149 }, 192, 15, if equal { 155 } else { 154 }, 193, if equal { 32 } else { 8 }, 200})
     5
 }
-bytes_of: fn(w: ^Work, list: [Int]) { loop v in list { b1(^w, v) } }
+bytes_of: fn(w: ^Work, list: [I64]) { loop v in list { b1(^w, v) } }
 
-float_unary: fn(w: ^Work, i: Int) {
-    op: w.op[i]
-    a: w.a[i]
-    d: w.d[i]
+float_unary: fn(w: ^Work, i: I64) {
+    op: w.rows[i].op
+    a: w.rows[i].a
+    d: w.rows[i].d
     if op == O_TO_FLOAT {
         r: in_reg(^w, a, RAX)
         return from_word(^w, d, r)
@@ -197,14 +197,14 @@ float_unary: fn(w: ^Work, i: Int) {
 }
 
 // d = the exact Int a; past what the target holds exactly the routine does it
-widen: fn(w: ^Work, i: Int) {
-    a: w.a[i]
+widen: fn(w: ^Work, i: I64) {
+    a: w.rows[i].a
     r: in_reg(^w, a, RAX)
-    bits: if w.b[i] & 1 == 1 { 24 } else { 53 }
-    sure: w.b[i] & 2 != 0 || (w.lo[a] >= 0 - (1 << bits) && w.hi[a] < 1 << bits)
-    d: w.d[i]
+    bits: if w.rows[i].b & 1 == 1 { 24 } else { 53 }
+    sure: w.rows[i].b & 2 != 0 || (w.vals[a].lo >= 0 - (1 << bits) && w.vals[a].hi < 1 << bits)
+    d: w.rows[i].d
     if sure { return from_word(^w, d, r) }
-    l: note(^w, i, C_WIDEN, a, w.c[i], d)
+    l: note(^w, i, C_WIDEN, a, w.rows[i].c, d)
     mov(^w, RDX, r)
     shift(^w, 7, RDX, bits)
     alu(^w, 0, RDX, 1)
@@ -216,14 +216,15 @@ widen: fn(w: ^Work, i: Int) {
 
 // The float arguments of list[from..<from + n] into xmm0 on. One that a
 // former argument overwrites goes through the frame.
-pass_floats: fn(w: ^Work, from: Int, n: Int) {
+pass_floats: fn(w: ^Work, from: I64, n: I64) {
     temp: w.out_args * 8 + TEMP - 8
-    ^q: 0
-    ^clash: 0
-    loop k in 0..<n {
+    ^q: I64{0}
+    ^clash: I64{0}
+    loop k_at in 0..<Int{n} {
+        k: I64{k_at}
         s: w.list[from + k]
         if !is_float(w, s) || q >= 8 { skip }
-        p: w.place[s] - XMM
+        p: w.vals[s].place - XMM
         if p >= 0 && p < q {
             clash = clash | (1 << q)
             h: home(w, temp + q * 8)
@@ -232,7 +233,8 @@ pass_floats: fn(w: ^Work, from: Int, n: Int) {
         q += 1
     }
     q = 0
-    loop k in 0..<n {
+    loop k_at in 0..<Int{n} {
+        k: I64{k_at}
         s: w.list[from + k]
         if !is_float(w, s) || q >= 8 { skip }
         if clash & (1 << q) != 0 {
@@ -244,15 +246,19 @@ pass_floats: fn(w: ^Work, from: Int, n: Int) {
 }
 
 // how many words a call with these arguments puts on the stack
-stacked: fn(w: Work, from: Int, n: Int, hidden: Int) -> Int {
+stacked: fn(w: Work, from: I64, n: I64, hidden: I64) -> I64 {
     ^general: hidden
-    ^floats: 0
-    loop k in from..<from + n { if is_float(w, w.list[k]) { floats += 1 } else { general += 1 } }
+    ^floats: I64{0}
+    loop k_at in Int{from}..<Int{from + n} {
+        k: I64{k_at}
+        if is_float(w, w.list[k]) { floats += 1 } else { general += 1 }
+    }
     (if general > 6 { general - 6 } else { 0 }) + (if floats > 8 { floats - 8 } else { 0 })
 }
 
 xmm_saves: fn(w: ^Work, back: Bool) {
-    loop k in 0..<w.live_xmm.len() {
+    loop k_at in 0..<Int{w.live_xmm.len()} {
+        k: I64{k_at}
         x: w.live_xmm[k]
         if (w.now >> (16 + x)) & 1 == 0 { skip }
         h: home(w, w.out_args * 8 + ROOM + (x - 2) * 8)
