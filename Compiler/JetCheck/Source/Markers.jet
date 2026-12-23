@@ -17,8 +17,9 @@ MARK_REFUSED: U32{2}
 // A caller must vouch for the call: inside `#Raw("…")`, or with the duty itself.
 MARK_RAW: U32{4}
 
-// Preserve the signature for direct calls. Checking the declaration itself
-// requires complete use and cycle information, including refused bodies.
+// `#Inline(Always)`. Its messages need every use and every call: JetSema
+// MarkerRules.jet (check_inline_always, inline_always_check_calls) gives them
+// after the bodies.
 MARK_INLINE: U32{8}
 
 // An export. Only the explicit c argument names a C entry point.
@@ -52,7 +53,7 @@ marker_head: fn(program: Program, file: File, names: names_mod.NameTable, source
     ^contracts: 0
     loop marker in func.markers {
         // `#!Name`, a marker line inside the body, `#run` arguments, a shadowed name.
-        if marker.negated || marker.inside || marker.required.len() > 0 || file_decl(program, file, marker.name.id) != U32{0} || file_alias(file, marker.name.id) != U32{0} { return MARK_REFUSED }
+        if marker.negated || marker.inside || marker.required.len() > 0 || marker_hidden(program, file, marker.name.id) || file_alias(file, marker.name.id) != U32{0} { return MARK_REFUSED }
         bit: if names_mod.name_text(names, marker.name) == {
             "Inline" -> if func.is_inline_always && marker.args.len() == 1 && marker.arg_labels[0] == None { MARK_INLINE } else if func.is_inline && marker.args.len() == 0 { MARK_KNOWN } else { return MARK_REFUSED }
             "Export" -> {
@@ -84,6 +85,12 @@ marker_head: fn(program: Program, file: File, names: names_mod.NameTable, source
         marks = marks | MARK_ROW
     }
     marks
+}
+
+// Whether a declaration may stand for the marker `name`. An enum never does.
+marker_hidden: fn(program: Program, file: File, name: U32) -> Bool {
+    decl: file_decl(program, file, name)
+    decl != U32{0} && (decl & U32{7} != DECL_TYPE || program.type_kind[Int{decl >> 3}] != KIND_ENUM)
 }
 
 // The parts of a head no marker of this piece explains.
@@ -195,12 +202,6 @@ marker_enter: fn(body: ^Body, marks: U32, spots: [U32], func: foundation.Func) -
         ^_: refuse(^body, 400)
         return false
     }
-    // E0918 belongs to the declaration even if a different file takes its
-    // address. No complete set of uses or marked call edges (E0917) yet.
-    if marks & MARK_INLINE != U32{0} {
-        ^_: refuse(^body, 415)
-        return false
-    }
     if marker_hides(spots, func) {
         ^_: refuse(^body, 401)
         return false
@@ -212,17 +213,14 @@ marker_enter: fn(body: ^Body, marks: U32, spots: [U32], func: foundation.Func) -
 // Whether this body may call `function` here.
 marker_call: fn(body: ^Body, program: Program, function: Int) -> Bool {
     callee: program.func_marks[function]
-    caller: program.func_marks[Int{body.function}]
     // Whether a written row covers the call is for the effect stage to say
     // (JetSema Effects/), which sees every body.
-    if callee & ~MARK_ROW == MARK_KNOWN { return true }
+    if callee & ~(MARK_ROW | MARK_INLINE) == MARK_KNOWN { return true }
     why: if {
         callee & MARK_REFUSED != U32{0} -> 410
         callee & MARK_RAW != U32{0} && body.raw_depth == 0 -> 411
         // Only a verified runtime precondition with no other duties can pass.
         callee & MARK_CONTRACT != U32{0} && callee != (MARK_KNOWN | MARK_CONTRACT | MARK_RUNTIME_READY) -> 412
-        // Inlined into itself, or around a circle of others.
-        callee & MARK_INLINE != U32{0} && caller & MARK_INLINE != U32{0} -> 413
         else -> 0
     }
     if why != 0 {
