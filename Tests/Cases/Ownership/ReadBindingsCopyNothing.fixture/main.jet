@@ -1,0 +1,58 @@
+Call: struct { name: String, args: [Node] }
+
+Node: enum { Leaf(String), Call(Call), Empty }
+
+Tree: struct { nodes: [Node], id: Int }
+
+// The item of an indexed loop holds still for its pass, so `node` reads it.
+indexed: fn(trees: [Tree], out: ^[String]) {
+    loop (i, tree) in trees {
+        node: tree.nodes[0]
+        if node == .Leaf(text) { out.push("{i}{text}") }
+    }
+}
+
+plain: fn(trees: [Tree], out: ^[String]) {
+    loop tree in trees {
+        node: tree.nodes[0]
+        if node == .Leaf(text) { out.push("{tree.id}{text}") }
+    }
+}
+
+// A table used as a value reads its subject where the list holds it.
+subject: fn(tree: Tree, at: Int) -> Int {
+    if tree.nodes[at] == {
+        .Leaf(text) -> text.len()
+        .Call(call) -> call.args.len() + call.name.len()
+        .Empty -> 0
+    }
+}
+
+// Handing a value on still copies it, and the copy outlives its owner.
+kept: fn(at: Int) -> Node {
+    tree: Tree{nodes: [Node]{Node.Leaf("kept"), Node.Empty}, id: 0}
+    node: tree.nodes[at]
+    node
+}
+
+// So does a list that changes after the read: no borrow there.
+changed: fn() -> Int {
+    ^nodes: [Node]{Node.Leaf("before")}
+    node: nodes[0]
+    nodes[0] = Node.Leaf("after!!")
+    nodes.push(Node.Empty)
+    if node == .Leaf(text) { return text.len() }
+    0
+}
+
+run: fn() {
+    ^out: [String]{}
+    call: Node.Call(Call{name: "sum", args: [Node]{Node.Empty, Node.Empty}})
+    trees: [Tree]{Tree{nodes: [Node]{Node.Leaf("a"), call}, id: 7}, Tree{nodes: [Node]{Node.Leaf("b"), Node.Empty}, id: 8}}
+    indexed(trees, ^out)
+    plain(trees, ^out)
+    print(out.join(" "))
+    print("{subject(trees[0], 0)} {subject(trees[0], 1)} {subject(trees[1], 1)}")
+    if kept(0) == .Leaf(text) { print(text) }
+    print("{changed()}")
+}

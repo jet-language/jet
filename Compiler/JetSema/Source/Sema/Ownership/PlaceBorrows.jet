@@ -38,7 +38,8 @@
 // ir_or_fallback) instead of copying it.
 //
 // A loop variable is a root for the Lets of its body: it holds one item
-// for a whole pass, and every Let of the body ends with the pass.
+// for a whole pass, and every Let of the body ends with the pass. So is the
+// item of an indexed loop (`loop (i, row) in rows`), its second variable.
 //
 // Only statement-level Lets of a function body are marked; a Let inside an
 // expression block (whose value may leave the block) or a lambda is not.
@@ -827,11 +828,12 @@ place_borrow_nested: fn(type_delta: [foundation.InternerDelta], statement: ^shar
         .While(_, _, body, _) -> {
             place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
-        .ForIn(_, variable, _, _, collection, step, _, _, _, _, body, _) -> {
+        .ForIn(_, variable, variable_two, _, collection, step, _, _, _, _, body, _) -> {
             if step == None && place_borrow_text_walk(type_delta, collection, census, program, context, table) {
                 variable.place_borrow = true
             }
             place_borrow_loop_root(variable, census, ^table)
+            if variable_two == .Val(element) { place_borrow_loop_root(element, census, ^table) }
             place_borrow_statements(type_delta, ^body, census, program, ^context, ^table)
         }
         .Inline(body, _) -> { place_borrow_statements(type_delta, ^body, census, program, ^context, ^table) }
@@ -1095,8 +1097,9 @@ priv sema_place_borrow_row_statements: fn(type_delta: [foundation.InternerDelta]
             .ContractScope(_, body, _, _, _) | .ForRange(_, _, _, _, _, _, body, _, _) | .Range(_, _, _, _, _, _, _, _, body, _) | .CountedLoop(_, _, _, _, _, body, _) | .Loop(_, body, _) | .While(_, _, body, _) | .Inline(body, _) | .DebugOnly(body, _) | .DeepCheck(body, _) | .Unsafe(_, body) | .UnsafeBlock(_, body, _) | .Impure(body, _) -> {
                 sub_stmts.push(body.copy())
             }
-            .ForIn(_, variable, _, _, _, _, _, _, _, _, body, _) -> {
+            .ForIn(_, variable, variable_two, _, _, _, _, _, _, _, body, _) -> {
                 place_borrow_loop_root(variable, census, ^table)
+                if variable_two == .Val(element) { place_borrow_loop_root(element, census, ^table) }
                 sub_stmts.push(body.copy())
             }
             .If(_, then_body, else_body, _, _) -> {
