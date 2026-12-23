@@ -25,16 +25,31 @@ statement_let: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     if want != TYPE_NONE && !fits(program, ^body, tables, value, want) { return refuse(^body, 164) }
     ty: body.node_type[value]
     if ty == TYPE_UNIT || ty == TYPE_NEVER || ty == TYPE_ABSENT { return refuse(^body, 164) }
+    if tables.bindings[at].name == names_mod.NAME_UNDERSCORE { return thrown_away(^body, program, value) }
     flags: if {
         tables.bindings[at].mutable -> LOCAL_CHANGEABLE
         want == TYPE_NONE && type_number(ty) && number_constant(body, value) -> LOCAL_NUMBER
         else -> U8{0}
     }
+    // A list taken from a map to be grown and stored back owes L0534.
+    if tables.bindings[at].mutable && program.type_kind[Int{ty}] == KIND_LIST && got_or(tables, Int{tables.bindings[at].init.id - tables.expr_base}) { lint_due(^body, 162) }
     // Whether the name owns the value or views a place is the second pass's.
     if !local_add(^body, program, file, tables.bindings[at].name.id, ty, flags, U32{0}) { return -1 }
     own_add(^body, OWN_BIND, 192, U32{value}, U32{body.local_name.len() - 1}, body.block)
     stmt_add(^body, STMT_LET, value, body.local_name.len() - 1)
+    kind: body.node_kind[value]
+    if tables.bindings[at].mutable && tables.bindings[at].ty == None && kind != NODE_CALL && kind != NODE_METHOD && kind != NODE_LOCAL && kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_COPY {
+        body.fresh_end = body.stmt_kind.len()
+        body.fresh_name = U32{body.local_name.len() - 1}
+    }
     0
+}
+
+// `x.get(key) ?? other`.
+got_or: fn(tables: foundation.ASTTables, row: Int) -> Bool {
+    if tables.expr_tag[row] != .OrFallback { return false }
+    from: Int{tables.extra[Int{tables.expr_a[row]}] - tables.expr_base}
+    tables.expr_tag[from] == .MethodCall && tables.extra[Int{tables.expr_a[from]} + 1] == names_mod.NAME_GET.id
 }
 
 // `place = value` and `place += value`.
@@ -74,6 +89,19 @@ statement_set: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
     takes(^body, value, 169)
     changes(^body, place, 134)
     stmt_add(^body, STMT_SET, value, place)
+    0
+}
+
+// `_: value` and `^_: value` drop the value and make no name.
+thrown_away: fn(body: ^Body, program: Program, value: Int) -> Int {
+    ^ty: body.node_type[value]
+    kind: body.node_kind[value]
+    if !type_plain(ty) && (kind == NODE_LOCAL || kind == NODE_FIELD || kind == NODE_INDEX || kind == NODE_CONST) { return refuse(^body, 160) }
+    loop program.type_kind[Int{ty}] == KIND_OPTION || program.type_kind[Int{ty}] == KIND_LIST { ty = program.type_row[Int{ty}] }
+    // Some owe a use whatever stands before them (E0140).
+    shape: program.type_kind[Int{ty}]
+    if shape == KIND_CORE || shape == KIND_OPAQUE || shape == KIND_APPLY { return refuse(^body, 160) }
+    stmt_add(^body, STMT_CALL, value, 0)
     0
 }
 

@@ -11,6 +11,7 @@ use {
 
 shared: module {
 OP_EQ: U32{13}
+OP_NE: U32{14}
 OP_AND: U32{20}
 OP_OR: U32{21}
 
@@ -75,10 +76,73 @@ same_path: fn(tables: foundation.ASTTables, one: U32, other: U32) -> Bool {
     tables.expr_tag[a] == .Field && tables.expr_b[a] == tables.expr_b[b] && same_path(tables, tables.expr_a[a], tables.expr_a[b])
 }
 
+// A comparison of row `subject` with None. In a condition that can narrow the
+// name (none_named); everywhere else the option stays one.
 option_tested: fn(body: ^Body, subject: Int) {
-    if body.node_kind[subject] == NODE_LOCAL {
-        slot: Int{body.node_a[subject]}
-        body.local_flags[slot] = body.local_flags[slot] | LOCAL_OPTION_TESTED
+    if body.node_kind[subject] == NODE_LOCAL && body.local_flags[Int{body.node_a[subject]}] & LOCAL_CHANGEABLE == U8{0} { body.none_tests += 1 }
+}
+
+// `name == None` (op 13, either way round) or `name != None` (op 14), in any
+// parentheses, of a name that can't change: its local plus one, or 0.
+none_named: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32, op: U32) -> Int {
+    row: Int{bare(tables, node) - tables.expr_base}
+    ^name: node
+    // `name != None` is written as the test turned round. In `!(name == None)`,
+    // which narrows nothing, parentheses stand between.
+    test: if op == OP_NE && tables.expr_tag[row] == .Unary && tables.expr_a[row] == U32{1} { Int{tables.expr_b[row] - tables.expr_base} } else { row }
+    if tables.expr_tag[test] == .PatternTest {
+        if (op == OP_EQ) != (test == row) || !(tables.pattern_tag[Int{tables.expr_b[test] - tables.pattern_base}] == .Absent || none_case(names, tables, tables.expr_b[test])) { return 0 }
+        name = tables.expr_a[test]
+    } else if tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == op {
+        base: Int{tables.expr_a[row]}
+        if none_written(program, body, file, names, tables, tables.extra[base + 2]) { name = tables.extra[base + 1] } else if op == OP_EQ && none_written(program, body, file, names, tables, tables.extra[base + 1]) { name = tables.extra[base + 2] } else { return 0 }
+    } else { return 0 }
+    at: Int{name - tables.expr_base}
+    if tables.expr_tag[at] != .Ident { return 0 }
+    local: Int{body.name_local[Int{tables.expr_a[at]}]}
+    if local == 0 || body.local_flags[local - 1] & LOCAL_CHANGEABLE != U8{0} || program.type_kind[Int{body.local_type[local - 1]}] != KIND_OPTION { return 0 }
+    local
+}
+
+// The pattern `.None`.
+none_case: fn(names: names_mod.NameTable, tables: foundation.ASTTables, pattern: U32) -> Bool {
+    row: Int{pattern - tables.pattern_base}
+    tables.pattern_tag[row] == .Variant && tables.extra[Int{tables.pattern_a[row]} + 2] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.extra[Int{tables.pattern_a[row]}]}) == "None"
+}
+
+none_written: fn(program: Program, body: Body, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Bool {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] == .Absent { return true }
+    if tables.expr_tag[row] == .EnumLit {
+        base: Int{tables.expr_a[row]}
+        return tables.extra[base] == U32{0} && tables.extra[base + 5] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.extra[base + 1]}) == "None"
+    }
+    tables.expr_tag[row] == .Ident && body.name_local[Int{tables.expr_a[row]}] == U32{0} && names_mod.name_text(names, names_mod.Name{id: tables.expr_a[row]}) == "None" && file_decl(program, file, tables.expr_a[row]) == U32{0}
+}
+
+// From here on the option `local` (plus one) is read as its payload, until
+// refine_back. The name keeps its slot: giving the payload away gives it all.
+refine: fn(body: ^Body, program: Program, local: Int) {
+    if local == 0 { return }
+    body.refined.push(U32{local - 1})
+    body.refined.push(body.local_type[local - 1])
+    body.local_type[local - 1] = program.type_row[Int{body.local_type[local - 1]}]
+}
+
+// From here on `local` (plus one) can't be read, until refine_back.
+hide: fn(body: ^Body, local: Int) {
+    if local == 0 { return }
+    body.refined.push(U32{local - 1})
+    body.refined.push(TYPE_NONE)
+    body.local_flags[local - 1] = body.local_flags[local - 1] | LOCAL_OPTION_TESTED
+}
+
+// Every name refined or hidden since there were `mark` entries is itself again.
+refine_back: fn(body: ^Body, mark: Int) {
+    loop body.refined.len() > mark {
+        ty: body.refined.pop() ?? return
+        slot: Int{body.refined.pop() ?? return}
+        if ty == TYPE_NONE { body.local_flags[slot] = body.local_flags[slot] & (U8{255} - LOCAL_OPTION_TESTED) } else { body.local_type[slot] = ty }
     }
 }
 
@@ -101,12 +165,15 @@ pattern_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.N
 condition: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     // Only the outer guard resolves to its inner condition. Operands of
     // && keep their own parentheses, as in an ordinary expression.
-    condition_part(^body, ^program, file, names, tables, bare(tables, node))
+    value: condition_part(^body, ^program, file, names, tables, bare(tables, node))
+    body.none_name = none_named(body, program, file, names, tables, node, OP_EQ)
+    value
 }
 
+// One operand of the && at the top of a condition. After `name != None` the
+// name is its payload in the operands behind it and where the condition holds.
 condition_part: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
     row: Int{node - tables.expr_base}
-    if tables.expr_tag[row] == .PatternTest { return pattern_value(^body, ^program, file, names, tables, node) }
     if tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_AND {
         base: Int{tables.expr_a[row]}
         left: condition_part(^body, ^program, file, names, tables, tables.extra[base + 1])
@@ -117,6 +184,29 @@ condition_part: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
         if right < 0 { return -1 }
         return node_add(^body, NODE_BINARY + U8{20}, TYPE_BOOL, U32{left}, U32{right}, node)
     }
+    tests: body.none_tests
+    there: none_named(body, program, file, names, tables, node, OP_NE)
+    known: none_leaves(body, program, file, names, tables, node)
+    value: condition_value(^body, ^program, file, names, tables, node)
+    // A comparison deeper inside: the full checker may see through it.
+    if value >= 0 && body.none_tests - tests != known { return refuse(^body, 194) }
+    if value >= 0 { refine(^body, program, there) }
+    value
+}
+
+// How many operands of the || at `node`, or `node` itself, compare a name with None.
+none_leaves: fn(body: Body, program: Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{bare(tables, node) - tables.expr_base}
+    if tables.expr_tag[row] == .Binary && tables.extra[Int{tables.expr_a[row]}] == OP_OR {
+        base: Int{tables.expr_a[row]}
+        return none_leaves(body, program, file, names, tables, tables.extra[base + 1]) + none_leaves(body, program, file, names, tables, tables.extra[base + 2])
+    }
+    if none_named(body, program, file, names, tables, node, OP_EQ) + none_named(body, program, file, names, tables, node, OP_NE) > 0 { 1 } else { 0 }
+}
+
+condition_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, node: U32) -> Int {
+    row: Int{node - tables.expr_base}
+    if tables.expr_tag[row] == .PatternTest { return pattern_value(^body, ^program, file, names, tables, node) }
     value: expr(^body, ^program, file, names, tables, node, TYPE_BOOL)
     if value < 0 { return -1 }
     if body.node_type[value] != TYPE_BOOL || tables.expr_tag[row] == .Bool { return refuse(^body, 151) }
@@ -187,9 +277,18 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         body.table_expr = tables.extra[base]
         body.table_row = U32{subject}
     }
+    // `^name: 1` and then `if test { name = 2 }` is one value written as two
+    // (L0540), unless the test or the value reads the name.
+    once: if arms == 1 && plain && !other && body.fresh_end == body.stmt_kind.len() && body.loop_depth == 0 && tables.list_switch_arm[first].body.len() == 1 { sets_only(body, tables, tables.list_switch_arm[first].body[0].id, body.fresh_name) } else { false }
+    set: Int{body.fresh_name}
     ^all_leave: true
+    refined: body.refined.len()
+    // The name the one condition compared with None alone, plus one.
+    ^absent: 0
+    ^all_left: false
     ways_part(^body, FRAME_FORK, body.local_name.len())
     loop nth in first..<first + arms {
+        narrowed: body.refined.len()
         if tables.list_switch_arm[nth].through != None { return refuse(^body, 175) }
         mark: body.local_name.len()
         if patterns {
@@ -201,6 +300,7 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
             held: condition(^body, ^program, file, names, tables, tables.list_switch_arm[nth].cond.id)
             body.block = outer
             if held < 0 { return -1 }
+            absent = body.none_name
         }
         inner_expr: body.table_expr
         inner_row: body.table_row
@@ -209,6 +309,24 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
         body.table_expr = inner_expr
         body.table_row = inner_row
         if left == 0 { all_leave = false }
+        all_left = all_leave
+        if arms > 1 {
+            // How a list of conditions narrows the names of those above isn't
+            // proven, so the arms below can't read them.
+            ^at: body.refined.len()
+            loop at > narrowed {
+                hidden: Int{body.refined[at - 2]} + 1
+                at -= 2
+                if absent == 0 { absent = hidden }
+            }
+            refine_back(^body, narrowed)
+            hide(^body, absent)
+        } else {
+            refine_back(^body, narrowed)
+            // Behind a branch that leaves, `else` reads the option as one
+            // place and as its payload another.
+            if other { if left > 0 { hide(^body, absent) } else { refine(^body, program, absent) } }
+        }
     }
     if patterns {
         // An option or an enum is a closed set: its table names every case
@@ -226,13 +344,44 @@ statement_if: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Na
     ways_join(^body, other || patterns)
     body.table_expr = kept_expr
     body.table_row = kept_row
+    refine_back(^body, refined)
+    // `if name == None { leave }`: the rest of the block has the payload.
+    if arms == 1 && !other && all_left { refine(^body, program, absent) }
     stmt_add(^body, STMT_END, 0, 0)
+    if once && body.local_flags[set] & LOCAL_READ == U8{0} {
+        body.once_set.push(U32{set})
+        body.once_set.push(U32{body.own_op.len()})
+    }
     if tail && !all_leave { return refuse(^body, 179) }
     if arms == 1 && !other && category != U32{0} {
         body.guard_name = category
         body.guard_end = body.stmt_kind.len()
     }
     if all_leave { 1 } else { 0 }
+}
+
+// Whether statement `node` is `name = value` for the local `slot`.
+sets_only: fn(body: Body, tables: foundation.ASTTables, node: U32, slot: U32) -> Bool {
+    row: Int{node - tables.stmt_base}
+    if tables.stmt_tag[row] != .Assign { return false }
+    base: Int{tables.stmt_a[row]}
+    place: Int{tables.extra[base] - tables.expr_base}
+    tables.extra[base + 1] == U32{0} && tables.expr_tag[place] == .Ident && body.name_local[Int{tables.expr_a[place]}] == slot + U32{1}
+}
+
+// Whether a name set by one `if` alone (once_set) is changed again later.
+once_lint: fn(body: ^Body) {
+    ^at: 0
+    loop at < body.once_set.len() {
+        ^again: false
+        loop row in Int{body.once_set[at + 1]}..<body.own_op.len() {
+            if body.own_op[row] & U32{255} != OWN_WRITE { skip }
+            node: Int{body.own_a[row]}
+            if body.node_kind[node] == NODE_LOCAL && body.node_a[node] == body.once_set[at] { again = true }
+        }
+        if !again { lint_due(^body, 189) }
+        at += 2
+    }
 }
 
 // A list of conditions that all ask one name or one enum could name it once
@@ -282,14 +431,20 @@ if_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTa
         // `if { name == 1 -> … }`, whose links share one place in the source.
         if category != U32{0} && tables.extra[base + 5] == U32{0} && tables.expr_tag[next] == .If && tables.expr_span_start[next] == tables.expr_span_start[row] && lists_conditions(file, tables.expr_span_start[row]) && category_name(tables, tables.extra[Int{tables.expr_a[next]}]) == category { lint_due(^body, 188) }
         stmt_add(^body, STMT_IF, Int{tables.extra[base]}, body.node_kind.len())
+        refined: body.refined.len()
         ways_part(^body, FRAME_FORK, body.local_name.len())
         if condition(^body, ^program, file, names, tables, tables.extra[base]) < 0 { return -1 }
-        ^first: arm_value(^body, ^program, file, names, tables, base + 1, mark, want, tail, whole)
+        absent: body.none_name
+        first: arm_value(^body, ^program, file, names, tables, base + 1, mark, want, tail, whole)
         if first < 0 { return -1 }
+        refine_back(^body, refined)
+        // Two branches of statements, the first of which leaves: see statement_if.
+        if last && tables.expr_tag[Int{tables.extra[base + 3] - tables.expr_base}] == .NoElse { hide(^body, absent) } else { refine(^body, program, absent) }
         stmt_add(^body, STMT_ELSE, 0, 0)
         hint: if tail { want } else { arm_hint(body, program, first, want) }
         other: arm_value(^body, ^program, file, names, tables, base + 4, body.local_name.len(), hint, tail, whole)
         if other < 0 { return -1 }
+        refine_back(^body, refined)
         stmt_add(^body, STMT_END, if tail { Int{node} + 1 } else { 0 }, if tail { Int{body.returns} } else { 0 })
         value = if tail { 1 } else { arms_join(^body, program, tables, first, other, want, node) }
     }
@@ -351,6 +506,7 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
     outer: apart(^body)
     kept_expr: body.table_expr
     kept_row: body.table_row
+    refined: body.refined.len()
     body.depth += 1
     ways_enter(^body)
     ^left: block(^body, ^program, file, names, tables, list, first, count, false)
@@ -376,6 +532,7 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
     }
     ways_exit(^body)
     body.depth -= 1
+    refine_back(^body, refined)
     body.table_expr = kept_expr
     body.table_row = kept_row
     body.block = outer
