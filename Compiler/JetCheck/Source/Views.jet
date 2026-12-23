@@ -23,10 +23,14 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
         root = body.node_root[Int{body.node_a[node]}]
         // A plain item is read before the list it came from is freed.
         if root == U32{0} && !plain_value(body, body.node_type[node]) && !of_constant(body, node) { return refuse(^body, 307) }
+        // An item of a place that has no name gets none, nor does a part of it (E0120).
+        if !plain_value(body, body.node_type[node]) && root != U32{0} && !place_has_name(body, node) && part_named(body, node) { return refuse(^body, 145) }
     } else if kind == NODE_SLICE {
         if view_type(program, body.node_type[node]) {
             root = body.node_root[Int{body.node_a[node]}]
             if root == U32{0} { return refuse(^body, 387) }
+            // A name for a window of a View that has none itself (E2305).
+            if view_type(program, body.node_type[Int{body.node_a[node]}]) && !place_has_name(body, Int{body.node_a[node]}) && fills_owner(body, node) { return refuse(^body, 387) }
         }
     } else if kind == NODE_COPY {
         // A copy of a value just made owes a message.
@@ -43,6 +47,9 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
             // A payload that can't be copied can't be seen this way either (E0201).
             ^seen: [U32:Bool]{}
             if root != U32{0} && !copy_shape(program, body.node_type[node], ^seen, 128) { return refuse(^body, 145) }
+            // Nor does a name that only borrows its option give a payload a name or an owner (E0120).
+            borrowed: body.node_kind[option] == NODE_LOCAL && body.local_flags[Int{body.node_a[option]}] & LOCAL_BORROWED != U8{0}
+            if borrowed && !type_plain(body.node_type[node]) && fills_owner(body, node) { return refuse(^body, 145) }
             if root == U32{0} && !type_plain(body.node_type[node]) && !own_take(^body, option, U32{0}, false) { return refuse(^body, 145) }
         } else if !type_plain(body.node_type[node]) && !arms_made(^body, program, node, option, Int{body.node_b[node]} - 1) { return refuse(^body, 145) }
     } else if kind == NODE_CALL && !result_without_view(program, body, body.node_type[node]) {
@@ -54,12 +61,13 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
             owner: lent_owner(body, program, node, lent - FRESH_SEVERAL)
             if owner < 0 { return refuse(^body, 186) }
             if owner == 0 { return refuse(^body, 187) }
-            root = U32{owner}
+            if views_only(program, body, body.node_type[node], 4) { root = U32{owner} } else if !holder_kept(^body, program, node, U32{owner}) { return refuse(^body, 186) }
         } else if lent >= FRESH_LENDS {
             // A view of one argument: it lives and is pinned as a field of
             // that place would be. A view of a temporary owes a message.
             root = body.node_root[Int{body.list[start + Int{lent - FRESH_LENDS}]}]
             if root == U32{0} { return refuse(^body, 187) }
+            if lent_leaves(body, node, root) { return refuse(^body, 150) }
         } else if lent == FRESH_UNKNOWN {
             count: Int{program.func_start[function + 1] - program.func_start[function]}
             loop index in start..<(start + count) {
@@ -76,7 +84,6 @@ view_row: fn(body: ^Body, program: Program, node: Int, kind: U8) -> Int {
 // one of them is a temporary, -1 when one pin isn't enough. A borrowed name
 // that can't change neither moves nor changes while it is seen, so it needs none.
 lent_owner: fn(body: Body, program: Program, node: Int, mask: U8) -> Int {
-    if !views_only(program, body, body.node_type[node], 4) { return -1 }
     start: Int{body.node_a[node]}
     ^owner: 0
     ^still: true
@@ -112,6 +119,40 @@ views_only: fn(program: Program, body: Body, ty: U32, depth: Int) -> Bool {
     true
 }
 
+// Call `node` makes a value that owns something and also holds a view of
+// `owner`'s. It is read for a plain field and gone, or a name keeps it: then the
+// name pins its owner as a view does, and stays pinned itself, so that nothing
+// takes it or a part of it. It is freed as any other value.
+holder_kept: fn(body: ^Body, program: Program, node: Int, owner: U32) -> Bool {
+    if !view_inside(program, body.node_type[node], 4) { return false }
+    next: node + 1
+    if next < body.node_kind.len() && body.node_kind[next] == NODE_FIELD && Int{body.node_a[next]} == node { return plain_value(body, body.node_type[next]) }
+    loop step in 0..<body.own_op.len() {
+        if body.own_op[step] & U32{255} == OWN_BIND && Int{body.own_a[step]} == node {
+            local: Int{body.own_b[step]}
+            if local >= body.local_pins.len() || body.local_views[local] != U32{0} || body.local_flags[local] & LOCAL_CHANGEABLE != U8{0} { return false }
+            // What it holds came by a call, so no change to the owner spares it.
+            body.local_whole[local] = U32{node}
+            own_view(^body, local, owner)
+            body.local_pins[local] = body.local_pins[local] + U32{1}
+            return true
+        }
+    }
+    false
+}
+
+// Whether a value of type `ty` surely has a View in it, and so is no place itself.
+view_inside: fn(program: Program, ty: U32, depth: Int) -> Bool {
+    kind: program.type_kind[Int{ty}]
+    row: Int{program.type_row[Int{ty}]}
+    if kind == KIND_CORE { return program.core_head[row] == program.heads.view }
+    if kind != KIND_STRUCT || depth == 0 { return false }
+    loop field in Int{program.struct_start[row]}..<Int{program.struct_start[row + 1]} {
+        if view_inside(program, program.field_type[field], depth - 1) { return true }
+    }
+    false
+}
+
 // Rows whose value is made there, of parts the second pass takes one by one.
 // A new kind belongs to nobody until this list or an arm above names it.
 own_value: fn(kind: U8) -> Bool {
@@ -124,11 +165,57 @@ own_value: fn(kind: U8) -> Bool {
 arms_made: fn(body: ^Body, program: Program, node: Int, one: Int, other: Int) -> Bool {
     if !arm_made(^body, program, one, body.node_kind[node] == NODE_FALLBACK) || !arm_made(^body, program, other, false) { return false }
     if !arm_copied(body, one) && !arm_copied(body, other) { return true }
+    !fills_owner(body, node)
+}
+
+// Whether the name call `node` is bound to leaves the body, though what it
+// views, the local `root` names, is a value of this body's own (E2305).
+lent_leaves: fn(body: Body, node: Int, root: U32) -> Bool {
+    ^origin: Int{root} - 1
+    loop body.local_views[origin] != U32{0} { origin = Int{body.local_views[origin]} - 1 }
+    if body.local_flags[origin] & LOCAL_BORROWED != U8{0} { return false }
+    ^name: -1
     loop step in 0..<body.own_op.len() {
         op: body.own_op[step] & U32{255}
-        if (op == OWN_TAKE || op == OWN_BIND) && body.own_a[step] == U32{node} { return false }
+        if op == OWN_BIND && Int{body.own_a[step]} == node { name = Int{body.own_b[step]} }
+        if name >= 0 && op == OWN_LEAVE && names_local(body, Int{body.own_a[step]}, name) { return true }
     }
-    true
+    if name < 0 { return false }
+    // A way out of an arm isn't told apart from its other uses.
+    loop at in (node + 1)..<body.node_kind.len() {
+        kind: body.node_kind[at]
+        if kind == NODE_CHOICE && (names_local(body, Int{body.node_a[at]}, name) || names_local(body, Int{body.node_b[at]}, name)) { return true }
+        if kind == NODE_FALLBACK && body.node_b[at] != U32{0} && names_local(body, Int{body.node_b[at]} - 1, name) { return true }
+    }
+    false
+}
+
+names_local: fn(body: Body, node: Int, local: Int) -> Bool { body.node_kind[node] == NODE_LOCAL && Int{body.node_a[node]} == local }
+
+// Whether the place `node` begins with a name.
+place_has_name: fn(body: Body, node: Int) -> Bool {
+    ^at: node
+    loop body.node_kind[at] == NODE_FIELD || body.node_kind[at] == NODE_INDEX { at = Int{body.node_a[at]} }
+    body.node_kind[at] == NODE_LOCAL
+}
+
+// Whether place `node` or a part of it gets a name or a new owner.
+part_named: fn(body: Body, node: Int) -> Bool {
+    if fills_owner(body, node) { return true }
+    loop at in (node + 1)..<body.node_kind.len() {
+        kind: body.node_kind[at]
+        if (kind == NODE_FIELD || kind == NODE_INDEX) && Int{body.node_a[at]} == node && !plain_value(body, body.node_type[at]) && part_named(body, at) { return true }
+    }
+    false
+}
+
+// Whether row `node` gets a name or a new owner.
+fills_owner: fn(body: Body, node: Int) -> Bool {
+    loop step in 0..<body.own_op.len() {
+        op: body.own_op[step] & U32{255}
+        if (op == OWN_TAKE || op == OWN_BIND) && body.own_a[step] == U32{node} { return true }
+    }
+    false
 }
 
 arm_made: fn(body: ^Body, program: Program, node: Int, option: Bool) -> Bool {
