@@ -540,6 +540,7 @@ arm_value: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameT
 branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, list: [foundation.StmtNode], first: Int, count: Int, node: U32, mark: Int, want: U32, tail: Bool, whole: Bool) -> Int {
     first_node: body.first_node
     step: body.own_op.len()
+    start: body.node_kind.len()
     if whole { step_end(^body) }
     outer: apart(^body)
     kept_expr: body.table_expr
@@ -571,9 +572,9 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
     }
     ways_exit(^body)
     if !whole {
-        // What stands before the `if` in its step was read already: the
-        // branch may not change it or give it away.
-        if count > 0 && disturbs(body, step, mark) { return refuse(^body, 42) }
+        // What stands before the branch in its step was read already: a branch
+        // that comes back may not change it or give it away.
+        if count > 0 && value >= 0 && body.node_type[value] != TYPE_NEVER && disturbs(body, step, mark, Int{first_node}, start) { return refuse(^body, 42) }
         body.first_node = first_node
     }
     body.depth -= 1
@@ -586,15 +587,20 @@ branch: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTabl
 }
 
 // Whether anything since entry `step` of the tape changes or takes a name from
-// before local `mark`.
-disturbs: fn(body: Body, step: Int, mark: Int) -> Bool {
+// before local `mark` that rows `first..<start` read, or may read by another name.
+disturbs: fn(body: Body, step: Int, mark: Int, first: Int, start: Int) -> Bool {
+    ^lent: false
+    loop node in first..<start { if !type_plain(body.node_type[node]) && body.node_kind[node] != NODE_VALUE { lent = true } }
     loop at in step..<body.own_op.len() {
         op: body.own_op[at] & U32{255}
         if op != OWN_WRITE && op != OWN_CHANGE && op != OWN_PUSH && op != OWN_TAKE && op != OWN_BIND { skip }
         node: Int{if op == OWN_CHANGE { body.own_b[at] } else { body.own_a[at] }}
         kind: body.node_kind[node]
         if (op == OWN_TAKE || op == OWN_BIND) && ((kind != NODE_LOCAL && kind != NODE_FIELD && kind != NODE_INDEX) || type_plain(body.node_type[node])) { skip }
-        if place_local(body, node) < mark { return true }
+        local: place_local(body, node)
+        if local >= mark { skip }
+        if lent { return true }
+        loop before in first..<start { if place_local(body, before) == local { return true } }
     }
     false
 }
