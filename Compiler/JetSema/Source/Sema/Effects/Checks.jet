@@ -14760,57 +14760,6 @@ effect_shared_facts: fn(call_facts: [shared3.CallSiteFact]) -> [shared3.CallSite
     facts
 }
 
-// Every `#FX(…)` region of the functions of input module `module_index` stays
-// within its caps, every `#Transact` block's calls within the transaction
-// wall, and no call under a held edit lock reaches the network.
-effect_check_module_regions: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], functions: [foundation.FnBody], module_facts: [shared3.CallSiteFact], inputs: [shared3.EffectModuleInput], module_row: shared3.EffectModuleInput, module_index: Int, source_index: EffectSourceIndex, solved: [[String]], calls: shared3.EffectCallIndex, nodes: [shared3.EffectNode], diagnostics: ^[foundation.Diagnostic]) {
-    ^region_diagnostics: [foundation.Diagnostic]{}
-    loop (function_index, function) in functions {
-        at: effect_source_position(function, source_index) ?? skip
-        source: module_row.sources[at]
-        locks: lockers.get(function.key) != None
-        if source.fx_regions.len() == 0 && source.transact_spans.len() == 0 && !locks { skip }
-        node_index: sema_effect_function_row(calls, module_index, function_index)
-        if node_index < 0 { skip }
-        loop region in source.fx_regions {
-            walked: effect_region_walk(type_table, ^type_delta, nodes, node_index, function, region.span, "FX", calls, module_facts, module_index)
-            inferred: effect_region_inferred_from_walked(walked, solved, calls)
-            if region.deep {
-                over: effect_deep_check_over(inferred)
-                if over.len() > 0 { region_diagnostics.push(effect_deep_check_diagnostic(over, region.caps_span)) }
-                skip
-            }
-            if region.bounded {
-                over: shared3.effect_uncovered(inferred, region.caps)
-                if over.len() > 0 { region_diagnostics.push(shared3.effect_scope_diagnostic("FX", over, region.caps, region.caps_span)) }
-            }
-            if region.denied.len() > 0 {
-                reached: shared3.effect_covered(inferred, region.denied)
-                if reached.len() > 0 { region_diagnostics.push(effect_region_denied_diagnostic(reached, region.denied, region.caps_span)) }
-            }
-            if region.memory_denials.len() > 0 {
-                effect_check_region_memory_denials(nodes, walked, node_index, region, ^region_diagnostics)
-            }
-        }
-        loop span in source.transact_spans {
-            effect_check_transact_calls(type_table, ^type_delta, nodes, inputs, solved, node_index, function, span, calls, module_facts, module_index, ^region_diagnostics)
-        }
-    }
-    shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, region_diagnostics)
-}
-
-// A discarded call result of a function whose row has no outcome (L0508).
-effect_check_discarded: fn(call_facts: [shared3.CallSiteFact], module_row: shared3.EffectModuleInput, nodes: [shared3.EffectNode], node_by_key: shared3.EffectNodeKeys, symbols: types_mod.SymbolTable, solved: [[String]], diagnostics: ^[foundation.Diagnostic]) {
-    discarded: [loop fact in call_facts {
-        if !fact.discarded { skip }
-        callee: fact.callee ?? skip
-        callee_key: effect_run_key(symbols, callee) ?? skip
-        node_index: shared3.effect_node_index(node_by_key, callee_key) ?? skip
-        // What the call binds the callee's type parameters to does its own
-        // work (`measure(Square{…})` runs `Square.area`).
-        if nodes[node_index].rare == .Val(rare) && rare.param_dispatches.len() > 0 { skip }
-        if !effect_row_has_no_outcome(nodes[node_index], solved[node_index]) { skip }
-        effect_discarded_result_diagnostic(nodes[node_index], fact.span)
 // The held edit locks of `function`: each lock a binding keeps, from the
 // binding to the end of its block or to the first statement that gives the
 // guard away, and each `try_guard_edit()` an `if` binds, for the `if`'s body.
@@ -14979,11 +14928,11 @@ effect_network_under_lock_diagnostic: fn(api: String, guard: String, span: found
     )
 }
 
-    }]
-    shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, discarded)
-}
-
-// A call written in a hole table's header whose callee acts outside the
+// Every `#FX(…)` region of the functions of input module `module_index` stays
+// within its caps, every `#Transact` block's calls within the transaction
+// wall, and no call under a held edit lock reaches the network.
+effect_check_module_regions: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], functions: [foundation.FnBody], module_facts: [shared3.CallSiteFact], inputs: [shared3.EffectModuleInput], module_row: shared3.EffectModuleInput, module_index: Int, source_index: EffectSourceIndex, solved: [[String]], calls: shared3.EffectCallIndex, nodes: [shared3.EffectNode], diagnostics: ^[foundation.Diagnostic]) {
+    ^region_diagnostics: [foundation.Diagnostic]{}
     // The functions that take an edit lock by name; Core's own locks guard the
     // connection they send on.
     ^lockers: [String:Bool]{}
@@ -14992,15 +14941,66 @@ effect_network_under_lock_diagnostic: fn(api: String, guard: String, span: found
         api: detail.intrinsic_api ?? skip
         if api.ends_with(".guard_edit") || api.ends_with(".try_guard_edit") { lockers[fact.caller_key.copy()] = true }
     }
+    loop (function_index, function) in functions {
+        at: effect_source_position(function, source_index) ?? skip
+        source: module_row.sources[at]
+        locks: lockers.get(function.key) != None
+        if source.fx_regions.len() == 0 && source.transact_spans.len() == 0 && !locks { skip }
+        node_index: sema_effect_function_row(calls, module_index, function_index)
+        if node_index < 0 { skip }
+        if locks && !names_mod.module_is_core(nodes[node_index].module_identity) && effect_row_reaches_network(solved[node_index]) {
+            effect_check_held_locks(type_table, ^type_delta, nodes, solved, node_index, function, calls, module_facts, module_index, ^region_diagnostics)
+        }
+        loop region in source.fx_regions {
+            walked: effect_region_walk(type_table, ^type_delta, nodes, node_index, function, region.span, "FX", calls, module_facts, module_index)
+            inferred: effect_region_inferred_from_walked(walked, solved, calls)
+            if region.deep {
+                over: effect_deep_check_over(inferred)
+                if over.len() > 0 { region_diagnostics.push(effect_deep_check_diagnostic(over, region.caps_span)) }
+                skip
+            }
+            if region.bounded {
+                over: shared3.effect_uncovered(inferred, region.caps)
+                if over.len() > 0 { region_diagnostics.push(shared3.effect_scope_diagnostic("FX", over, region.caps, region.caps_span)) }
+            }
+            if region.denied.len() > 0 {
+                reached: shared3.effect_covered(inferred, region.denied)
+                if reached.len() > 0 { region_diagnostics.push(effect_region_denied_diagnostic(reached, region.denied, region.caps_span)) }
+            }
+            if region.memory_denials.len() > 0 {
+                effect_check_region_memory_denials(nodes, walked, node_index, region, ^region_diagnostics)
+            }
+        }
+        loop span in source.transact_spans {
+            effect_check_transact_calls(type_table, ^type_delta, nodes, inputs, solved, node_index, function, span, calls, module_facts, module_index, ^region_diagnostics)
+        }
+    }
+    shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, region_diagnostics)
+}
+
+// A discarded call result of a function whose row has no outcome (L0508).
+effect_check_discarded: fn(call_facts: [shared3.CallSiteFact], module_row: shared3.EffectModuleInput, nodes: [shared3.EffectNode], node_by_key: shared3.EffectNodeKeys, symbols: types_mod.SymbolTable, solved: [[String]], diagnostics: ^[foundation.Diagnostic]) {
+    discarded: [loop fact in call_facts {
+        if !fact.discarded { skip }
+        callee: fact.callee ?? skip
+        callee_key: effect_run_key(symbols, callee) ?? skip
+        node_index: shared3.effect_node_index(node_by_key, callee_key) ?? skip
+        // What the call binds the callee's type parameters to does its own
+        // work (`measure(Square{…})` runs `Square.area`).
+        if nodes[node_index].rare == .Val(rare) && rare.param_dispatches.len() > 0 { skip }
+        if !effect_row_has_no_outcome(nodes[node_index], solved[node_index]) { skip }
+        effect_discarded_result_diagnostic(nodes[node_index], fact.span)
+    }]
+    shared3.effect_publish_diagnostics(^diagnostics, module_row.source_segments, discarded)
+}
+
+// A call written in a hole table's header whose callee acts outside the
 // program: the header runs once per arm tried, so the action would repeat
 // once per arm (E0442). The parser checks the header once per arm, so one
 // written call reports once, with the fix its check found
 // (sema_expr_hole_header_fix); a call already refused for a change it makes
 // is not refused again.
 effect_check_hole_headers: fn(call_facts: [shared3.CallSiteFact], module_row: shared3.EffectModuleInput, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], diagnostics: ^[foundation.Diagnostic]) {
-        if locks && !names_mod.module_is_core(nodes[node_index].module_identity) && effect_row_reaches_network(solved[node_index]) {
-            effect_check_held_locks(type_table, ^type_delta, nodes, solved, node_index, function, calls, module_facts, module_index, ^region_diagnostics)
-        }
     ^reported: [foundation.Diagnostic]{}
     ^seen: [foundation.Span]{}
     loop fact in call_facts {
