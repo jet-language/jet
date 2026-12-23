@@ -6,11 +6,11 @@
 // belongs to values (Place.jet).
 shared: module {
 
-RAX: 0
-RCX: 1
-RDX: 2
-RSP: 4
-RBP: 5
+RAX: I64{0}
+RCX: I64{1}
+RDX: I64{2}
+RSP: I64{4}
+RBP: I64{5}
 
 // ---- bytes
 b1: fn(w: ^Work, v: I64) { w.code.push(U8{v & 255}) }
@@ -321,7 +321,7 @@ sixteen: fn(w: ^Work, to: I64, from: I64, k: I64) {
     }
 }
 // Past this many bytes a copy is `rep movsb`.
-COPY_LONG: 512
+COPY_LONG: I64{512}
 // `size` bytes from [from] to [to]; rdx and xmm0 carry them, a long copy also
 // spoils rax and rcx. The last step may go over bytes already copied.
 copy_block: fn(w: ^Work, to: I64, from: I64, size: I64) {
@@ -968,295 +968,296 @@ emit_rows: fn(w: ^Work, from: I64, end: I64) {
         // a drop the row before covers shares that row's slow path
         if op != O_DROP || w.rows[i].b != 1 { before = colds }
         if op != O_NOP { at_row(^w, i) }
-        if op == {
-            O_NOP -> {}
-            O_CONST -> if is_float(w, d) { float_bits(^w, d, a) } else {
-                r: target(w, d)
-                imm(^w, r, a)
-                put(^w, d, r)
+        // the frequent sorts by their range: as single tests, a row of the
+        // last sorts would pass thirty of them
+        if op == O_NOP {} else if op >= O_ADD && op <= O_SHR { math(^w, i) } else if op >= O_EQ && op <= O_GE {
+            cc: compare(^w, i)
+            i += answer(^w, i, cc, colds)
+        } else if op >= O_BLOCK && op <= O_STOP && op != O_UNREACHABLE {
+            if op == {
+                O_STOP -> {
+                    if a >= 0 {
+                        // the stub that runs node a's chain
+                        if w.node_line[a] == 0 { w.node_line[a] = 1 + source_line(w.rows[i].line) }
+                        out: 1 + a
+                        ask(^w, i, out)
+                        before = w.cold_mark
+                    } else {
+                        l: label(^w)
+                        ask(^w, i, l)
+                        before = w.cold_mark
+                        i += 1
+                        put_aside(^w, i, l)
+                        i = skip_arm(w, i)
+                    }
+                }
+                O_END -> {
+                    e: I64{w.stack.pop() ?? 0}
+                    l: I64{w.stack.pop() ?? 0}
+                    ^_: w.stack.pop()
+                    bind(^w, e)
+                    if w.labels[l] < 0 { bind(^w, l) }
+                    if i == w.fast {
+                        w.fast = -1
+                        bind(^w, w.fast_back)
+                    }
+                }
+                O_BLOCK | O_LOOP -> {
+                    if op == O_LOOP && !w.outside && w.fast < 0 {
+                        close: fast_end(w, i)
+                        if close > 0 { fast_begin(^w, i, close) }
+                    }
+                    l: label(^w)
+                    e: label(^w)
+                    w.stack.push(Int{op})
+                    w.stack.push(Int{l})
+                    w.stack.push(Int{e})
+                    bind(^w, l)
+                }
+                O_IF -> {
+                    r: in_reg(^w, a, RAX)
+                    test(^w, r)
+                    l: open_if(^w, i)
+                    if w.rows[i].b == 1 {
+                        jcc(^w, 5, l)
+                        put_aside(^w, i, l)
+                        i = skip_arm(w, i)
+                    } else {
+                        other: turned(w, i)
+                        jcc(^w, if other { 5 } else { 4 }, l)
+                    }
+                }
+                O_BR -> {
+                    q: w.rows[i].c
+                    if q > 0 && w.again < 0 {
+                        // the loop's first rows once more, from their end back in
+                        ^top: q
+                        loop w.rows[top].op != O_LOOP { top -= 1 }
+                        kept: w.outside
+                        w.again = q
+                        emit_rows(^w, top + 1, q + 1)
+                        w.again = -1
+                        w.outside = kept
+                        depth: a + w.rows[q].b
+                        if !falls_out(w, i, depth) {
+                            leave: go(w, depth)
+                            jump(^w, leave)
+                        }
+                    } else {
+                        l: go(w, a)
+                        jump(^w, l)
+                    }
+                }
+                O_BR_IF -> {
+                    r: in_reg(^w, a, RAX)
+                    test(^w, r)
+                    l: if i == w.again { w.rows[i].d } else { go(w, w.rows[i].b) }
+                    other: turned(w, i)
+                    jcc(^w, if other { 4 } else { 5 }, l)
+                    asked_here(^w, i)
+                }
+                O_ELSE -> {
+                    h: w.stack.len()
+                    last: w.rows[i - 1].op
+                    if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, I64{w.stack[h - 1]}) }
+                    bind(^w, I64{w.stack[h - 2]})
+                }
+                O_CALL -> emit_call(^w, i)
+                O_RETURN -> {
+                    if w.rows[i].b == 1 {
+                        w.exits = true
+                        jump(^w, w.exit)
+                    } else {
+                        if a >= 0 {
+                            if w.result_kind == KIND_AGGREGATE {
+                                source: in_reg(^w, a, RAX)
+                                to: in_reg(^w, w.vals.len() - 1, RCX)
+                                // the address of the result is read once more
+                                w.now = -1
+                                copy_block(^w, to, source, w.result_size)
+                                if w.result_size > COPY_LONG { load_to(^w, w.vals.len() - 1, RAX) } else { mov(^w, RAX, to) }
+                            } else if is_float(w, a) { to_xmm(^w, a, 0) } else { load_to(^w, a, RAX) }
+                        }
+                        if i < w.rows.len() - 1 { jump(^w, 0) }
+                    }
+                }
+                else -> {}
             }
-            O_ADDRESS -> {
-                r: target(w, d)
-                address(^w, r, a)
-                put(^w, d, r)
-            }
-            O_STACK -> {
-                if w.vals[d].place >= -1 {
+        } else {
+            if op == {
+                O_CONST -> if is_float(w, d) { float_bits(^w, d, a) } else {
                     r: target(w, d)
-                    h: home(w, w.area[i])
-                    lea(^w, r, RBP, h)
+                    imm(^w, r, a)
                     put(^w, d, r)
                 }
-            }
-            O_MOVE -> if is_float(w, d) { float_move(^w, d, a) } else {
-                t: target(w, d)
-                r: in_reg(^w, a, t)
-                put(^w, d, r)
-            }
-            O_CLONE -> {
-                asks: !tame(w, a)
-                l: if asks { note(^w, i, C_ROUTE, a, -1, d) } else { -1 }
-                t: if asks { RAX } else { target(w, d) }
-                r: in_reg(^w, a, t)
-                if asks { test_big(^w, r, l) }
-                put(^w, d, r)
-                if asks { back_here(^w) }
-            }
-            O_DROP -> {
-                how: w.rows[i].c
-                if w.rows[i].b == 1 {
-                    // the slow path before ends it
-                } else if how == DROP_INT && tame(w, a) {} else if how == DROP_INT {
-                    l: note(^w, i, C_DROP, a, how, -1)
+                O_MOVE -> if is_float(w, d) { float_move(^w, d, a) } else {
+                    t: target(w, d)
+                    r: in_reg(^w, a, t)
+                    put(^w, d, r)
+                }
+                O_LOAD -> {
+                    framed: in_frame(w, a)
+                    base: if framed { RBP } else { in_reg(^w, a, RCX) }
+                    offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
+                    if is_float(w, d) { float_load(^w, d, base, offset) } else {
+                        r: target(w, d)
+                        n: width(w, d)
+                        sign: if w.vals[d].kind == KIND_WORD { w.vals[d].sign } else { 0 }
+                        load_mem(^w, r, base, offset, n, sign)
+                        w.index = -1
+                        put(^w, d, r)
+                    }
+                }
+                O_STORE -> {
+                    s: w.rows[i].c
+                    n: width(w, s)
+                    framed: in_frame(w, a)
+                    base: if framed { RBP } else { in_reg(^w, a, RCX) }
+                    offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
+                    if is_float(w, s) { float_store(^w, s, base, offset) } else if is_const(w, s) && fits(w.vals[s].val) { store_imm(^w, base, offset, n, w.vals[s].val) } else {
+                        r: in_reg(^w, s, RAX)
+                        store_mem(^w, r, base, offset, n)
+                    }
+                    w.index = -1
+                }
+                O_DROP -> {
+                    how: w.rows[i].c
+                    if w.rows[i].b == 1 {
+                        // the slow path before ends it
+                    } else if how == DROP_INT && tame(w, a) {} else if how == DROP_INT {
+                        l: note(^w, i, C_DROP, a, how, -1)
+                        r: in_reg(^w, a, RAX)
+                        test_big(^w, r, l)
+                        back_here(^w)
+                    } else if how == DROP_TEXT {
+                        l: note(^w, i, C_TEXT_DROP, a, how, -1)
+                        r: in_reg(^w, a, RAX)
+                        gone: label(^w)
+                        test(^w, r)
+                        jcc(^w, 4, gone)
+                        mem(^w, 139, RCX, r, 16)
+                        shift(^w, 7, RCX, 60)
+                        alu(^w, 7, RCX, -8)
+                        jcc(^w, 4, l)
+                        bind(^w, gone)
+                        back_here(^w)
+                    } else { end_value(^w, i, a, how) }
+                }
+                O_STACK -> {
+                    if w.vals[d].place >= -1 {
+                        r: target(w, d)
+                        h: home(w, w.area[i])
+                        lea(^w, r, RBP, h)
+                        put(^w, d, r)
+                    }
+                }
+                O_CLONE -> {
+                    asks: !tame(w, a)
+                    l: if asks { note(^w, i, C_ROUTE, a, -1, d) } else { -1 }
+                    t: if asks { RAX } else { target(w, d) }
+                    r: in_reg(^w, a, t)
+                    if asks { test_big(^w, r, l) }
+                    put(^w, d, r)
+                    if asks { back_here(^w) }
+                }
+                O_ADD | O_SUB | O_MUL | O_DIV | O_REM | O_FLOORDIV | O_MOD | O_BITAND | O_BITOR | O_BITXOR | O_SHL | O_SHR -> math(^w, i)
+                O_NEG -> negate(^w, i)
+                O_NOT -> {
+                    t: target(w, d)
+                    load_to(^w, a, t)
+                    if w.vals[a].kind == KIND_INT && !tame(w, a) {
+                        l: note(^w, i, C_ROUTE, a, -1, d)
+                        test_big(^w, t, l)
+                    }
+                    alu(^w, 6, t, if w.vals[a].kind == KIND_BOOL { 1 } else { -1 })
+                    if w.vals[a].kind == KIND_WORD && w.vals[a].sign == 0 {
+                        bits: w.vals[a].bits
+                        narrow(^w, t, 0, bits)
+                    }
+                    put(^w, d, t)
+                    if w.cold.len() > colds { back_here(^w) }
+                }
+                O_WIDE -> {
                     r: in_reg(^w, a, RAX)
-                    test_big(^w, r, l)
-                    back_here(^w)
-                } else if how == DROP_TEXT {
-                    l: note(^w, i, C_TEXT_DROP, a, how, -1)
-                    r: in_reg(^w, a, RAX)
-                    gone: label(^w)
-                    test(^w, r)
-                    jcc(^w, 4, gone)
-                    mem(^w, 139, RCX, r, 16)
-                    shift(^w, 7, RCX, 60)
-                    alu(^w, 7, RCX, -8)
-                    jcc(^w, 4, l)
-                    bind(^w, gone)
-                    back_here(^w)
-                } else { end_value(^w, i, a, how) }
-            }
-            O_ADD | O_SUB | O_MUL | O_DIV | O_REM | O_FLOORDIV | O_MOD | O_BITAND | O_BITOR | O_BITXOR | O_SHL | O_SHR -> math(^w, i)
-            O_EQ | O_NE | O_LT | O_LE | O_GT | O_GE -> {
-                cc: compare(^w, i)
-                i += answer(^w, i, cc, colds)
-            }
-            O_NEG -> negate(^w, i)
-            O_NOT -> {
-                t: target(w, d)
-                load_to(^w, a, t)
-                if w.vals[a].kind == KIND_INT && !tame(w, a) {
-                    l: note(^w, i, C_ROUTE, a, -1, d)
-                    test_big(^w, t, l)
+                    bits: w.rows[i].b
+                    if bits >= 34 { imul(^w, RDX, r, 1 << (64 - bits)) } else {
+                        mov(^w, RDX, r)
+                        shift(^w, 4, RDX, 64 - bits)
+                        shift(^w, 7, RDX, 64 - bits)
+                        rr(^w, 57, r, RDX)
+                    }
+                    i += answer(^w, i, if bits >= 34 { 0 } else { 5 }, colds)
                 }
-                alu(^w, 6, t, if w.vals[a].kind == KIND_BOOL { 1 } else { -1 })
-                if w.vals[a].kind == KIND_WORD && w.vals[a].sign == 0 {
-                    bits: w.vals[a].bits
-                    narrow(^w, t, 0, bits)
+                O_INDEX -> {
+                    by: w.rows[i].b
+                    x: in_reg(^w, by, RDX)
+                    w.index_by = w.rows[i].c
+                    w.index = x
                 }
-                put(^w, d, t)
-                if w.cold.len() > colds { back_here(^w) }
-            }
-            O_WIDE -> {
-                r: in_reg(^w, a, RAX)
-                bits: w.rows[i].b
-                if bits >= 34 { imul(^w, RDX, r, 1 << (64 - bits)) } else {
-                    mov(^w, RDX, r)
-                    shift(^w, 4, RDX, 64 - bits)
-                    shift(^w, 7, RDX, 64 - bits)
-                    rr(^w, 57, r, RDX)
-                }
-                i += answer(^w, i, if bits >= 34 { 0 } else { 5 }, colds)
-            }
-            O_LOAD -> {
-                framed: in_frame(w, a)
-                base: if framed { RBP } else { in_reg(^w, a, RCX) }
-                offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
-                if is_float(w, d) { float_load(^w, d, base, offset) } else {
+                O_OFFSET -> {
                     r: target(w, d)
-                    n: width(w, d)
-                    sign: if w.vals[d].kind == KIND_WORD { w.vals[d].sign } else { 0 }
-                    load_mem(^w, r, base, offset, n, sign)
+                    framed: in_frame(w, a)
+                    base: if framed { RBP } else { in_reg(^w, a, RCX) }
+                    offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
+                    lea(^w, r, base, offset)
                     w.index = -1
                     put(^w, d, r)
                 }
-            }
-            O_STORE -> {
-                s: w.rows[i].c
-                n: width(w, s)
-                framed: in_frame(w, a)
-                base: if framed { RBP } else { in_reg(^w, a, RCX) }
-                offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
-                if is_float(w, s) { float_store(^w, s, base, offset) } else if is_const(w, s) && fits(w.vals[s].val) { store_imm(^w, base, offset, n, w.vals[s].val) } else {
-                    r: in_reg(^w, s, RAX)
-                    store_mem(^w, r, base, offset, n)
+                O_COPY_BYTES -> {
+                    to: in_reg(^w, a, RCX)
+                    source: in_reg(^w, w.rows[i].b, RAX)
+                    copy_block(^w, to, source, w.rows[i].c)
                 }
-                w.index = -1
-            }
-            O_INDEX -> {
-                by: w.rows[i].b
-                x: in_reg(^w, by, RDX)
-                w.index_by = w.rows[i].c
-                w.index = x
-            }
-            O_OFFSET -> {
-                r: target(w, d)
-                framed: in_frame(w, a)
-                base: if framed { RBP } else { in_reg(^w, a, RCX) }
-                offset: if framed { w.rows[i].b + frame_part(w, a) } else { w.rows[i].b }
-                lea(^w, r, base, offset)
-                w.index = -1
-                put(^w, d, r)
-            }
-            O_COPY_BYTES -> {
-                to: in_reg(^w, a, RCX)
-                source: in_reg(^w, w.rows[i].b, RAX)
-                copy_block(^w, to, source, w.rows[i].c)
-            }
-            O_CALL -> emit_call(^w, i)
-            O_TAIL -> {
-                pass(^w, w.rows[i].b, w.rows[i].c, 0)
-                leave(^w)
-                w.tails.push(w.code.len())
-                b1(^w, 233)
-                symbol_here(^w, a)
-            }
-            O_FADD | O_FSUB | O_FMUL | O_FDIV -> float_math(^w, i)
-            O_FEQ | O_FNE | O_FLT | O_FLE | O_FGT | O_FGE -> {
-                cc: float_compare(^w, i)
-                i += answer(^w, i, cc, colds)
-            }
-            O_FNEG | O_FSQRT | O_TO_FLOAT | O_TO_WORD | O_TO_WIDTH -> float_unary(^w, i)
-            O_FWIDEN -> widen(^w, i)
-            O_CELL -> {
-                r: target(w, d)
-                cell(^w, r, a)
-                put(^w, d, r)
-            }
-            O_FIXED -> fixed(^w, i)
-            O_UNIQUE -> {
-                r: in_reg(^w, a, RAX)
-                l: note(^w, i, C_UNIQUE, a, w.rows[i].c, -1)
-                mem(^w, 131, 7, r, 8)
-                b1(^w, 0)
-                jcc(^w, 14, l)
-                back_here(^w)
-            }
-            O_BLOCK_TEST -> {
-                r: in_reg(^w, a, RAX)
-                mem(^w, 139, RCX, r, -8)
-                test(^w, RCX)
-                if w.rows[i].b == 0 { i += answer(^w, i, 5, colds) } else {
-                    still: label(^w)
-                    done: label(^w)
-                    jcc(^w, 4, still)
-                    ending: w.routine[R_ENDING]
-                    cell(^w, RCX, ending)
+                O_TAIL -> {
+                    pass(^w, w.rows[i].b, w.rows[i].c, 0)
+                    leave(^w)
+                    w.tails.push(w.code.len())
+                    b1(^w, 233)
+                    symbol_here(^w, a)
+                }
+                O_FADD | O_FSUB | O_FMUL | O_FDIV -> float_math(^w, i)
+                O_FEQ | O_FNE | O_FLT | O_FLE | O_FGT | O_FGE -> {
+                    cc: float_compare(^w, i)
+                    i += answer(^w, i, cc, colds)
+                }
+                O_FNEG | O_FSQRT | O_TO_FLOAT | O_TO_WORD | O_TO_WIDTH -> float_unary(^w, i)
+                O_FWIDEN -> widen(^w, i)
+                O_CELL -> {
+                    r: target(w, d)
+                    cell(^w, r, a)
+                    put(^w, d, r)
+                }
+                O_FIXED -> fixed(^w, i)
+                O_UNIQUE -> {
+                    r: in_reg(^w, a, RAX)
+                    l: note(^w, i, C_UNIQUE, a, w.rows[i].c, -1)
+                    mem(^w, 131, 7, r, 8)
+                    b1(^w, 0)
+                    jcc(^w, 14, l)
+                    back_here(^w)
+                }
+                O_BLOCK_TEST -> {
+                    r: in_reg(^w, a, RAX)
+                    mem(^w, 139, RCX, r, -8)
                     test(^w, RCX)
-                    jump(^w, done)
-                    bind(^w, still)
-                    alu(^w, 7, RCX, 1)
-                    bind(^w, done)
-                    i += answer(^w, i, 4, colds)
-                }
-            }
-            O_STOP -> {
-                if a >= 0 {
-                    // the stub that runs node a's chain
-                    if w.node_line[a] == 0 { w.node_line[a] = 1 + source_line(w.rows[i].line) }
-                    out: 1 + a
-                    ask(^w, i, out)
-                    before = w.cold_mark
-                } else {
-                    l: label(^w)
-                    ask(^w, i, l)
-                    before = w.cold_mark
-                    i += 1
-                    put_aside(^w, i, l)
-                    i = skip_arm(w, i)
-                }
-            }
-            O_BLOCK | O_LOOP -> {
-                if op == O_LOOP && !w.outside && w.fast < 0 {
-                    close: fast_end(w, i)
-                    if close > 0 { fast_begin(^w, i, close) }
-                }
-                l: label(^w)
-                e: label(^w)
-                w.stack.push(Int{op})
-                w.stack.push(Int{l})
-                w.stack.push(Int{e})
-                bind(^w, l)
-            }
-            O_IF -> {
-                r: in_reg(^w, a, RAX)
-                test(^w, r)
-                l: open_if(^w, i)
-                if w.rows[i].b == 1 {
-                    jcc(^w, 5, l)
-                    put_aside(^w, i, l)
-                    i = skip_arm(w, i)
-                } else {
-                    other: turned(w, i)
-                    jcc(^w, if other { 5 } else { 4 }, l)
-                }
-            }
-            O_ELSE -> {
-                h: w.stack.len()
-                last: w.rows[i - 1].op
-                if last != O_RETURN && last != O_BR && last != O_UNREACHABLE && last != O_TAIL { jump(^w, I64{w.stack[h - 1]}) }
-                bind(^w, I64{w.stack[h - 2]})
-            }
-            O_END -> {
-                e: I64{w.stack.pop() ?? 0}
-                l: I64{w.stack.pop() ?? 0}
-                ^_: w.stack.pop()
-                bind(^w, e)
-                if w.labels[l] < 0 { bind(^w, l) }
-                if i == w.fast {
-                    w.fast = -1
-                    bind(^w, w.fast_back)
-                }
-            }
-            O_BR -> {
-                q: w.rows[i].c
-                if q > 0 && w.again < 0 {
-                    // the loop's first rows once more, from their end back in
-                    ^top: q
-                    loop w.rows[top].op != O_LOOP { top -= 1 }
-                    kept: w.outside
-                    w.again = q
-                    emit_rows(^w, top + 1, q + 1)
-                    w.again = -1
-                    w.outside = kept
-                    depth: a + w.rows[q].b
-                    if !falls_out(w, i, depth) {
-                        leave: go(w, depth)
-                        jump(^w, leave)
+                    if w.rows[i].b == 0 { i += answer(^w, i, 5, colds) } else {
+                        still: label(^w)
+                        done: label(^w)
+                        jcc(^w, 4, still)
+                        ending: w.routine[R_ENDING]
+                        cell(^w, RCX, ending)
+                        test(^w, RCX)
+                        jump(^w, done)
+                        bind(^w, still)
+                        alu(^w, 7, RCX, 1)
+                        bind(^w, done)
+                        i += answer(^w, i, 4, colds)
                     }
-                } else {
-                    l: go(w, a)
-                    jump(^w, l)
                 }
-            }
-            O_BR_IF -> {
-                r: in_reg(^w, a, RAX)
-                test(^w, r)
-                l: if i == w.again { w.rows[i].d } else { go(w, w.rows[i].b) }
-                other: turned(w, i)
-                jcc(^w, if other { 4 } else { 5 }, l)
-                asked_here(^w, i)
-            }
-            O_RETURN -> {
-                if w.rows[i].b == 1 {
-                    w.exits = true
-                    jump(^w, w.exit)
-                } else {
-                    if a >= 0 {
-                        if w.result_kind == KIND_AGGREGATE {
-                            source: in_reg(^w, a, RAX)
-                            to: in_reg(^w, w.vals.len() - 1, RCX)
-                            // the address of the result is read once more
-                            w.now = -1
-                            copy_block(^w, to, source, w.result_size)
-                            if w.result_size > COPY_LONG { load_to(^w, w.vals.len() - 1, RAX) } else { mov(^w, RAX, to) }
-                        } else if is_float(w, a) { to_xmm(^w, a, 0) } else { load_to(^w, a, RAX) }
-                    }
-                    if i < w.rows.len() - 1 { jump(^w, 0) }
+                else -> {
+                    b1(^w, 15)
+                    b1(^w, 11)
                 }
-            }
-            else -> {
-                b1(^w, 15)
-                b1(^w, 11)
             }
         }
         if w.fast >= 0 { fast_made(^w, at) } else if w.outside && at < w.again_at.len() && w.again_at[at] >= 0 && w.rows[at].op != O_IF && w.labels[w.again_at[at]] < 0 { bind(^w, w.again_at[at]) }
