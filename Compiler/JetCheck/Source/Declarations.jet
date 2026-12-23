@@ -416,7 +416,12 @@ default_settled: fn(program: ^Program, file: File, names: names_mod.NameTable, t
     if tag != .TypedLit || tables.expr_a[row] == U32{0} { return false }
     if type_written(^program, file, names, tables.list_type[Int{tables.expr_a[row]} - 1]) != ty { return false }
     if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Empty { return kind == KIND_LIST || kind == KIND_CORE }
-    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return kind == KIND_OPTION && default_settled(^program, file, names, tables, ty, inner.id) }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Value(inner) { return (kind == KIND_OPTION && default_settled(^program, file, names, tables, ty, inner.id)) || (kind == KIND_LIST && default_settled(^program, file, names, tables, program.type_row[Int{ty}], inner.id)) }
+    if tables.typed_lit_bodies[Int{tables.expr_b[row]}] == .Elements(items) {
+        if kind != KIND_LIST { return false }
+        loop item in items { if !default_settled(^program, file, names, tables, program.type_row[Int{ty}], item.id) { return false } }
+        return true
+    }
     false
 }
 
@@ -640,6 +645,8 @@ finish_payloads: fn(program: ^Program, columns: ^Columns, names: names_mod.NameT
                     }
                     ^settled: U8{0}
                     if field.default == .Val(value) && default_settled(^program, files[at], names, source.parsed.program.tables, columns.field_type[field_index], value.id) { settled = U8{1} }
+                    // A call with plain arguments: whoever writes the literal makes it.
+                    if settled == U8{0} && field.default == .Val(value) && columns.field_type[field_index] != TYPE_NONE && simple_constant(program, files[at], names, source.parsed.program.tables, value.id, true, 4) == columns.field_type[field_index] { settled = U8{2} }
                     program.field_default.push(settled)
                     resolved: if prior != TYPE_NONE { prior } else { copy_component(^program, files[at], names, field.ty) }
                     program.copy_field.push(resolved)
