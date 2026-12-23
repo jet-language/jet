@@ -12,7 +12,10 @@ STMT_GROUP: U8{46}
 // `name: #Task call(…)` in a group: a is the row of the call, which runs beside
 // the rest of the group. A `^^name` moves into the task; a parameter stays
 // where it is, as nothing can change it meanwhile; a plain value is copied
-// when the task starts. The value is the task's handle.
+// when the task starts, and so may a name of the function be that nothing
+// changes before the group ends (names_still). The value is the task's handle.
+// `#Task ^^name { value }` runs `value`, which reads the names handed over.
+// b is the slot of [first row of the value, count of those names, their rows].
 NODE_TASK: U8{51}
 
 // A task group that starts its tasks at its own level and hands every handle
@@ -48,6 +51,7 @@ task_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     loop node in first_node..<body.node_kind.len() { if body.node_kind[node] == NODE_FALLBACK && body.node_b[node] == U32{0} && tables.expr_tag[Int{body.node_expr[node] - tables.expr_base}] == .Try { leaves -= 1 } }
     if leaves != 0 { return refuse(^body, 471) }
     if !handles_given(body, program, first_node, first_step) { return refuse(^body, 472) }
+    if !names_still(body, program, first_node, first_step, mark) { return refuse(^body, 476) }
     refine_back(^body, refined)
     locals_end(^body, mark)
     stmt_add(^body, STMT_END, 0, 0)
@@ -74,17 +78,38 @@ task_spawn: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     held: Int{tables.list_call_arg[Int{tables.extra[base + 6]}].expr.id - tables.expr_base}
     if tables.expr_tag[held] != .Lambda { return refuse(^body, 473) }
     at: Int{tables.expr_a[held]}
-    if tables.lambdas[at].take_names.len() + tables.lambdas[at].write_names.len() + tables.lambdas[at].params.len() != 0 || tables.lambdas[at].effects != None { return refuse(^body, 473) }
+    if tables.lambdas[at].write_names.len() + tables.lambdas[at].params.len() != 0 || tables.lambdas[at].effects != None { return refuse(^body, 473) }
+    named: tables.lambdas[at].take_names.len()
     inner: if tables.lambdas[at].body == {
         .Expr(value) -> value.id
-        .Block(_) -> { return refuse(^body, 474) }
+        .Block(statements) -> {
+            if statements.len() != 1 || tables.stmt_tag[Int{statements[0].id - tables.stmt_base}] != .Expr { return refuse(^body, 474) }
+            tables.stmt_a[Int{statements[0].id - tables.stmt_base}]
+        }
     }
+    slot: reserve_children(^body, named + 2)
     first: body.node_kind.len()
     step: body.own_op.len()
     value: expr(^body, ^program, file, names, tables, inner, TYPE_NONE)
     if value < 0 { return -1 }
     result: body.node_type[value]
-    if body.node_kind[value] != NODE_CALL || result == TYPE_UNIT || program.type_kind[Int{result}] == KIND_RESULT { return refuse(^body, 475) }
+    if (body.node_kind[value] != NODE_CALL && !method_reads(body, program, value) && !(body.node_kind[value] == NODE_VALUE && type_plain(result))) || result == TYPE_UNIT || result == TYPE_NEVER || result == TYPE_ABSENT || program.type_kind[Int{result}] == KIND_RESULT { return refuse(^body, 475) }
+    body.list[slot] = U32{first}
+    body.list[slot + 1] = U32{named}
+    loop index in 0..<named {
+        local: Int{body.name_local[Int{tables.lambdas[at].take_names[index].name.id}]} - 1
+        ^read: -1
+        ^taken: -1
+        loop row in first..value { if body.node_kind[row] == NODE_LOCAL && Int{body.node_a[row]} == local { read = row } }
+        if read < 0 { return refuse(^body, 473) }
+        loop turn in step..<body.own_op.len() { if body.own_op[turn] & U32{255} == OWN_TAKE && body.node_kind[Int{body.own_a[turn]}] == NODE_LOCAL && Int{body.node_a[Int{body.own_a[turn]}]} == local { taken = Int{body.own_a[turn]} } }
+        // What is read in the task is gone here, as if the task took it.
+        if taken < 0 {
+            taken = node_add(^body, NODE_LOCAL, body.local_type[local], U32{local}, U32{0}, body.node_expr[read])
+            own_add(^body, OWN_TAKE, 478, U32{taken}, body.block, U32{1})
+        }
+        body.list[slot + 2 + index] = U32{taken}
+    }
     if !task_reads(body, program, first, value, step) { return refuse(^body, 476) }
     ^seen: [U32:Bool]{}
     if program.type_kind[Int{result}] == KIND_FN || !crosses(program, result, ^seen) { return refuse(^body, 477) }
@@ -97,7 +122,7 @@ task_spawn: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
     takes(^body, value, 478)
     // What the task does counts as the function's own doing.
     fact(^body, FACT_OPEN, U32{0}, node)
-    node_add(^body, NODE_TASK, type_core(^program, program.heads.task, [U32]{result}), U32{value}, U32{0}, node)
+    node_add(^body, NODE_TASK, type_core(^program, program.heads.task, [U32]{result}), U32{value}, U32{slot}, node)
 }
 
 // Whether the rows `first` to `call`, and the call itself, only read plain
@@ -106,7 +131,8 @@ task_spawn: fn(body: ^Body, program: ^Program, file: File, names: names_mod.Name
 task_reads: fn(body: Body, program: Program, first: Int, call: Int, step: Int) -> Bool {
     loop at in step..<body.own_op.len() {
         op: body.own_op[at] & U32{255}
-        if op != OWN_TAKE || body.own_c[at] & U32{1} != U32{1} || body.node_kind[Int{body.own_a[at]}] != NODE_LOCAL { return false }
+        marked: if body.own_op[at] >> 8 == U32{136} { body.own_c[at] & U32{1} } else { body.own_c[at] }
+        if op != OWN_TAKE || marked != U32{1} || body.node_kind[Int{body.own_a[at]}] != NODE_LOCAL { return false }
     }
     head: Int{program.func_start[Int{body.function}]}
     given: Int{program.func_start[Int{body.function} + 1]} - head
@@ -120,13 +146,70 @@ task_reads: fn(body: Body, program: Program, first: Int, call: Int, step: Int) -
                 if Int{body.refined[slot]} == local { return false }
                 slot += 2
             }
+            // names_still asks about a name of the function itself.
+            if type_plain(body.node_type[row]) || local >= given { skip }
             ^taken: false
-            loop at in step..<body.own_op.len() { if Int{body.own_a[at]} == row { taken = true } }
-            if taken || type_plain(body.node_type[row]) { skip }
-            if local >= given || program.param_type[head + local] & (PARAM_WRITE | PARAM_TAKE) != U32{0} { return false }
-        } else if kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_LITERAL && kind != NODE_CONVERT && kind != NODE_CONST && kind != NODE_CHAR && !(kind == NODE_VALUE && type_plain(body.node_type[row])) && !binary_kind(kind) { return false }
+            loop at in step..<body.own_op.len() {
+                from: Int{body.own_a[at]}
+                if body.own_op[at] & U32{255} == OWN_TAKE && body.node_kind[from] == NODE_LOCAL && Int{body.node_a[from]} == local { taken = true }
+            }
+            if !taken && program.param_type[head + local] & (PARAM_WRITE | PARAM_TAKE) != U32{0} { return false }
+        } else if kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_LITERAL && kind != NODE_CONVERT && kind != NODE_CONST && kind != NODE_CHAR && !method_reads(body, program, row) && !(kind == NODE_VALUE && type_plain(body.node_type[row])) && !binary_kind(kind) { return false }
     }
     true
+}
+
+// Whether row `row` is a method that only reads, and gives a plain value.
+method_reads: fn(body: Body, program: Program, row: Int) -> Bool {
+    if body.node_kind[row] != NODE_METHOD || !type_plain(body.node_type[row]) { return false }
+    method: Int{body.node_a[row]}
+    program.methods.row_access[method] == ACCESS_READ && program.methods.row_judge[method] == U8{0} && !program.methods.effect_open[method] && program.methods.effect_start[method] == program.methods.effect_start[method + 1]
+}
+
+// Whether every name of the function that a task since row `from` reads holds a
+// value of its own from before the group (`mark`) and is left as it is from the
+// task's start to the group's end.
+names_still: fn(body: Body, program: Program, from: Int, step: Int, mark: Int) -> Bool {
+    given: Int{program.func_start[Int{body.function} + 1]} - Int{program.func_start[Int{body.function}]}
+    loop node in from..<body.node_kind.len() {
+        if body.node_kind[node] != NODE_TASK { skip }
+        value: Int{body.node_a[node]}
+        slot: Int{body.node_b[node]}
+        first: Int{body.list[slot]}
+        ^start: step
+        loop start < body.own_op.len() && !(body.own_op[start] == OWN_TAKE | (U32{478} << 8) && Int{body.own_a[start]} == value) { start += 1 }
+        loop row in first..<value {
+            if body.node_kind[row] != NODE_LOCAL || type_plain(body.node_type[row]) { skip }
+            local: Int{body.node_a[row]}
+            if local < given || handed_over(body, slot, local) { skip }
+            // One a call in the task took needs no more than that.
+            ^taken: false
+            loop at in step..<start { if body.own_op[at] & U32{255} == OWN_TAKE && Int{body.own_a[at]} == row { taken = true } }
+            if taken { skip }
+            if local >= mark || !bound_whole(body, program, local) { return false }
+            loop at in start..<body.own_op.len() {
+                op: body.own_op[at] & U32{255}
+                if op != OWN_WRITE && op != OWN_CHANGE && op != OWN_PUSH && op != OWN_TAKE && op != OWN_TARGET && op != OWN_BIND && op != OWN_LEAVE { skip }
+                if place_local(body, Int{if op == OWN_CHANGE { body.own_b[at] } else { body.own_a[at] }}) == local { return false }
+            }
+        }
+    }
+    true
+}
+handed_over: fn(body: Body, slot: Int, local: Int) -> Bool {
+    loop index in 0..<Int{body.list[slot + 1]} { if Int{body.node_a[Int{body.list[slot + 2 + index]}]} == local { return true } }
+    false
+}
+// Whether name `local` was given a value that is no place of another name.
+bound_whole: fn(body: Body, program: Program, local: Int) -> Bool {
+    if body.local_flags[local] & LOCAL_BORROWED != U8{0} { return false }
+    loop at in 0..<body.own_op.len() {
+        if body.own_op[at] & U32{255} != OWN_BIND || Int{body.own_b[at]} != local { skip }
+        value: Int{body.own_a[at]}
+        kind: body.node_kind[value]
+        return (kind == NODE_CALL && program.func_views.get(body.node_a[value]) == None) || (kind == NODE_METHOD && program.methods.row_lends[Int{body.node_a[value]}] == U8{0}) || kind == NODE_VALUE || kind == NODE_LIST || kind == NODE_BUILT || kind == NODE_COPY
+    }
+    false
 }
 
 // Whether another thread may have a value of type `ty`: nothing in it stays
@@ -142,7 +225,10 @@ crosses: fn(program: Program, ty: U32, seen: ^[U32:Bool]) -> Bool {
     if kind == KIND_LIST || kind == KIND_OPTION { return crosses(program, U32{row}, ^seen) }
     if kind == KIND_FN { return true }
     // Core says of its own types elsewhere which thread may have them.
-    if program.core_home.get(ty) != None { return false }
+    if program.core_home.get(ty) == .Val(head) {
+        // A table and its handles are records of Core like any other.
+        return (head == program.heads.rows || head == program.heads.row) && program.argument[Int{ty}] != TYPE_NONE && crosses(program, program.argument[Int{ty}], ^seen)
+    }
     if kind == KIND_STRUCT {
         return crosses_parts(program, row, ^seen)
     }
