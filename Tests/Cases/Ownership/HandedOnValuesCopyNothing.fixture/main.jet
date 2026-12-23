@@ -1,0 +1,99 @@
+use core.time
+
+Part: struct { tail: [Int], at: Int }
+
+Step: enum { Made(Part), Failed(String) }
+
+make: fn(n: Int) -> Part { Part{tail: [loop i in 0..<n { i }], at: n} }
+
+// A valued block, or an arm, that ends in its own variable hands it on.
+tail: fn(n: Int) -> Part {
+    built: if n < 0 { make(1) } else {
+        part: make(n)
+        if part.at > 2 { print("big {part.tail.len()}") }
+        part
+    }
+    built
+}
+
+// Each arm takes its payload out of the matched value.
+taken: fn(step: ^^Step) -> Part {
+    if step.move() == {
+        .Made(part) -> part.move()
+        .Failed(what) -> make(what.len())
+    }
+}
+
+named: fn(n: Int) -> Part {
+    step: Step.Made(make(n))
+    if step == {
+        .Made(part) -> { return part.move() }
+        .Failed(what) -> { return make(what.len()) }
+    }
+}
+
+// A child of a group reads a variable the group doesn't change in place.
+group: fn(n: Int) -> Int {
+    part: make(n)
+    ^sum: 0
+    both: #Task(.Group) {
+        first: #Task total(part, 1)
+        second: #Task total(part, 2)
+        sum = part.tail.len()
+        sum += first.join() !! 0
+        sum += second.join() !! 0
+    }
+    sum + part.at
+}
+
+// What follows still copies: the group changes the variable beside the child.
+changed: fn(n: Int) -> Int {
+    ^part: make(n)
+    ^sum: 0
+    both: #Task(.Group) {
+        first: #Task total(part, 1)
+        part.tail.push(100)
+        part.at = 50
+        sum = first.join() !! 0
+    }
+    sum * 1000 + part.at + part.tail.len()
+}
+
+// A deferred body still reads the variable after the block's value is made.
+deferred: fn(n: Int) -> Part {
+    built: if n < 0 { make(1) } else {
+        part: make(n)
+        #Defer { print("deferred {part.tail.len()}") }
+        part
+    }
+    built
+}
+
+total: fn(part: Part, extra: Int) -> Int {
+    ^sum: extra
+    loop x in part.tail { sum += x }
+    sum
+}
+
+run: fn() {
+    n: if time.start().elapsed_millis() < 0 { 1 } else { 4 }
+    a: tail(n)
+    b: taken(Step.Made(make(n)))
+    c: taken(Step.Failed("four"))
+    d: named(n)
+    e: deferred(n)
+    print("{a.tail} {b.tail} {c.tail} {d.tail} {e.tail}")
+    print("{group(n)} {changed(n)}")
+    ^kept: 0
+    loop i in 0..<3 {
+        step: if i == 1 { Step.Failed("one") } else { Step.Made(make(i + 1)) }
+        if step == {
+            .Made(part) -> {
+                mine: part.move()
+                kept += mine.tail.len()
+            }
+            .Failed(what) -> kept += 10 * what.len()
+        }
+    }
+    print("{kept}")
+}
