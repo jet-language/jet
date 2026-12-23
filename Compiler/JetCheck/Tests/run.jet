@@ -1,8 +1,10 @@
+// run CORE core-lending: what Core's syntax says about lending, for JET_CORE_LENDING.
 // run LIST REPEATS [refused|typed|own|walk]: reads the files LIST names (rows of
 // `path package module`), then checks every function body REPEATS times.
 //   refused  one line a body: taken or refused, the refusal's number, the place
 //   typed    the same for the first pass alone (names and types)
 //   own      the rows and what the second pass decided, for each body taken
+//   lent     the names of functions that may hand back a place of another's
 //   walk     the processor time of the bodies alone
 use {
     files: core.files
@@ -21,6 +23,12 @@ use {
 
 run: fn() Err! {
     args: process.args()
+    if args.get(1) == .Val(word) {
+        if word == "core-lending" {
+            core_lending(args[0])
+            return
+        }
+    }
     listing: files.read(args[0])!
     repeats: Int.parse(args[1]) !! 1
     mode: args.get(2) ?? ""
@@ -78,6 +86,7 @@ run: fn() Err! {
         walk.core_rows(^program.methods, ^names, "core.collections.set", set_module)
     }
     loop at in 0..<sources.len() { linked[at].spots = walk.marker_spots(program, names, linked[at], sources[at]) }
+    lending(^program, ^names, linked, sources, mode == "lent")
     program.field_type = columns.field_type.move()
     program.payload_type = columns.payload_type.move()
     print("read {sources.len()} files, {program.func_result.len()} functions, {program.type_kind.len()} types, {program.const_type.len()} constants")
@@ -102,7 +111,7 @@ run: fn() Err! {
                     tried += 1
                     if accepted {
                         // A call only reads whether an earlier body gave its result fresh.
-                        program.func_fresh[function] = U8{1}
+                        if program.func_fresh[function] == walk.FRESH_UNKNOWN { program.func_fresh[function] = walk.FRESH_OWNED }
                         taken += 1
                         nodes += body.node_kind.len()
                     }
@@ -121,6 +130,57 @@ run: fn() Err! {
     }
     if mode == "walk" { print("body_cpu_ns {tasks.cpu_ns() - started}") }
     print("taken {taken} of {tried} nodes {nodes}")
+}
+
+// Which functions may hand back a place of someone else's. Core's part is the
+// same for every program and takes two seconds, so `core_lending` prints it
+// once and JET_CORE_LENDING names the file. Without it nothing is known, and
+// calls whose result might be another's place stay refused.
+lending: fn(program: ^walk.Program, names: ^names_mod.NameTable, linked: [walk.File], sources: [walk.Source], show: Bool) {
+    kept: sys.get("JET_CORE_LENDING") ?? return
+    ^known: walk.lending_new()
+    text: files.read(kept) !! panic("{kept} can't be read")
+    if !text.ends_with("end\n") { panic("{kept} is cut short") }
+    loop line in text.lines() {
+        parts: line.split(" ").to_list()
+        if parts.len() == 5 { walk.lending_known(^known, ^names, parts[0], if parts[1] == "1" { 1 } else { 0 }, parts[2] == "1", parts[3] == "1", parts[4] == "1") }
+    }
+    loop at in 0..<sources.len() { walk.lending_source(^known, program, linked[at], names, sources[at]) }
+    walk.lending_close(^known)
+    walk.lending_answer(^program, known, sources)
+    if show {
+        // name, 0 Core's 1 a method 2 the program's, whether the result holds a View, number, cause
+        ^called: [names_mod.Name]{}
+        loop source in sources { loop item in source.items { if item == .Func(func) { called.push(func.name) } } }
+        loop at in 0..<known.lends.len() {
+            if known.lends[at] == U8{0} { skip }
+            own: at >= Int{known.base}
+            name: if own { called[at - Int{known.base}] } else { names_mod.Name{id: U32{at >> 1}} }
+            print("lent {names_mod.name_text(names, name)} {if own { 2 } else { at % 2 }} {known.holds[at]} {at} {known.cause[at]}")
+        }
+    }
+}
+
+core_lending: fn(root: String) {
+    ^names: names_mod.name_table_compilation()
+    ^core: walk.lending_new()
+    ^folders: [String]{root.copy()}
+    loop folders.len() > 0 {
+        folder: folders.pop() ?? break
+        loop name in files.listdir(folder) !! panic("{folder} can't be read") {
+            if name.ends_with(".fixture") || name == "Tests" { skip }
+            path: files.join(folder, name)
+            if name.ends_with(".jet") {
+                parsed: parse(^names, files.read_bytes(path) !! panic("{path} can't be read"))
+                walk.lending_core(^core, ^names, parsed)
+            } else if files.is_dir(path) { folders.push(path) }
+        }
+    }
+    walk.lending_close(^core)
+    loop at in 0..<core.lends.len() {
+        if core.lends[at] != U8{0} || core.holds[at] != U8{0} || core.nominal[at] != U8{0} { print("{names_mod.name_text(names, names_mod.Name{id: U32{at >> 1}})} {at % 2} {core.lends[at]} {core.holds[at]} {core.nominal[at]}") }
+    }
+    print("end")
 }
 
 // Parses a file and renumbers its names as the program's, as JetDriver does.
