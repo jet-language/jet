@@ -118,6 +118,7 @@ method_table: fn(names: ^names_mod.NameTable) -> MethodTable {
     table.arg_access.push(ACCESS_READ)
     map_name: names_mod.name_intern(^names, "map").id
     row_end(^table, OWNER_OPTION, map_name, 1, ACCESS_READ, U32{0}, true, None, true)
+    channel_rows(^table, ^names)
     table.static_first = table.row_owner.len()
     loop row in foundation.BUILTIN_STATIC_ROWS { static_row(^table, ^names, row) }
     table.static_end = table.row_owner.len()
@@ -293,11 +294,20 @@ shape_type: fn(program: ^Program, shape: U32, args: [U32]) -> U32 {
         failure: program.methods.shape_part[start + 1]
         if failure < SHAPE_FIRST { return TYPE_NONE }
         target: Int{failure - SHAPE_FIRST}
-        if program.methods.shape_kind[target] != SHAPE_NAMED || program.methods.shape_start[target] != program.methods.shape_start[target + 1] { return TYPE_NONE }
+        if program.methods.shape_kind[target] != SHAPE_NAMED { return TYPE_NONE }
         value: shape_type(^program, ok, args)
         error_head: program.methods.shape_name[target]
         if value == TYPE_NONE { return TYPE_NONE }
-        error: type_core(^program, error_head, [U32]{})
+        // `SendError<T>` keeps what was sent.
+        ^inside: [U32]{}
+        loop index in Int{program.methods.shape_start[target]}..<Int{program.methods.shape_start[target + 1]} {
+            part: program.methods.shape_part[index]
+            inside.push(shape_type(^program, part, args))
+        }
+        error: type_core(^program, error_head, inside)
+        // Core's errors pass up like the program's own; that of the memory
+        // tier has a gate of its own (E3102).
+        if error != TYPE_NONE && error_head != program.heads.alloc_error && program.type_error[Int{error}] == U8{0} { program.type_error[Int{error}] = ERROR_OPEN }
         return type_result(^program, value, error)
     }
     if kind == SHAPE_TUPLE {

@@ -18,6 +18,15 @@ STMT_GROUP: U8{46}
 // b is the slot of [first row of the value, count of those names, their rows].
 NODE_TASK: U8{51}
 
+// `channel<T>()` and `channel<T>(capacity: n)`: b is the row of the capacity
+// plus one, or 0. The value is the record of the two ends.
+NODE_CHANNEL: U8{53}
+
+// `{one, other}: call(…)`: stmt_value is the slot of the call's row and, for
+// each name in turn, its field's place in the record. stmt_local is the first
+// of the names, and there is one for every field.
+STMT_PARTS: U8{47}
+
 // A task group that starts its tasks at its own level and hands every handle
 // to a function that takes it. `defer` and the rest are the full checker's.
 task_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, row: Int, tail: Bool) -> Int {
@@ -56,6 +65,106 @@ task_statement: fn(body: ^Body, program: ^Program, file: File, names: names_mod.
     locals_end(^body, mark)
     stmt_add(^body, STMT_END, 0, 0)
     left
+}
+
+channel_made: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int, node: U32) -> Int {
+    count: tables.calls[at].args.len()
+    if tables.calls[at].type_args.len() != 1 || count > 1 { return refuse(^body, 138) }
+    item: type_written(^program, file, names, tables.calls[at].type_args[0])
+    if item == TYPE_NONE || item == TYPE_UNIT || item == TYPE_ABSENT || item == TYPE_NEVER || view_inside(program, item, 8) { return refuse(^body, 138) }
+    first: names_mod.name_find(names, "sender") ?? return refuse(^body, 138)
+    second: names_mod.name_find(names, "receiver") ?? return refuse(^body, 138)
+    ^room: -1
+    if count == 1 {
+        if tables.calls[at].args[0].label == .Val(label) { if names_mod.name_text(names, label.name) != "capacity" { return refuse(^body, 138) } }
+        if tables.calls[at].args[0].spread || tables.calls[at].args[0].mark != None || tables.calls[at].args[0].convention != foundation.AccessConvention.Read { return refuse(^body, 138) }
+        room = expr(^body, ^program, file, names, tables, tables.calls[at].args[0].expr.id, TYPE_INT)
+        if room < 0 { return -1 }
+        if !fits(program, ^body, tables, room, TYPE_INT) { return refuse(^body, 138) }
+        // A written capacity holds at least one value (E0395).
+        if number_constant(body, room) {
+            if body.node_kind[room] != NODE_LITERAL || body.node_b[room] != U32{0} || number_zero(body, tables, room) { return refuse(^body, 138) }
+        }
+    }
+    sender: program.heads.sender
+    receiver: program.heads.receiver
+    ends: [U32]{type_core(^program, sender, [U32]{item}), type_core(^program, receiver, [U32]{item})}
+    made: type_record(^program, [U32]{first.id, second.id}, ends)
+    if made == TYPE_NONE { return refuse(^body, 138) }
+    fact(^body, FACT_OPEN, U32{0}, node)
+    node_add(^body, NODE_CHANNEL, made, U32{0}, U32{room + 1}, node)
+}
+
+// `{one, other}: call(…)`: every field of the record a call makes gets a name.
+statement_parts: fn(body: ^Body, program: ^Program, file: File, names: names_mod.NameTable, tables: foundation.ASTTables, at: Int) -> Int {
+    if tables.bindings[at].markers.len() != 0 || tables.bindings[at].reactive_upgrade || tables.bindings[at].meta != None || tables.bindings[at].is_comptime || tables.bindings[at].ct != None || tables.bindings[at].uninit || tables.bindings[at].arena_view || tables.bindings[at].string_view || tables.bindings[at].ty != None { return refuse(^body, 162) }
+    init: tables.bindings[at].init.id
+    tag: tables.expr_tag[Int{init - tables.expr_base}]
+    if tag != .Call && tag != .MethodCall { return refuse(^body, 162) }
+    body.whole_expr = init
+    value: expr(^body, ^program, file, names, tables, init, TYPE_NONE)
+    body.whole_expr = U32{0}
+    if value < 0 { return -1 }
+    kind: body.node_kind[value]
+    if kind != NODE_CHANNEL && (kind != NODE_CALL || program.func_views.get(body.node_a[value]) != None) { return refuse(^body, 162) }
+    ty: body.node_type[value]
+    if program.type_kind[Int{ty}] != KIND_STRUCT || !program.record_type.contains(ty) || view_inside(program, ty, 8) { return refuse(^body, 162) }
+    from: Int{program.struct_start[Int{program.type_row[Int{ty}]}]}
+    end: Int{program.struct_start[Int{program.type_row[Int{ty}]} + 1]}
+    mark: body.local_name.len()
+    fields: reserve_children(^body, end - from + 1)
+    body.list[fields] = U32{value}
+    if tables.bindings[at].pattern == .Val(.Tuple(elements, _)) {
+        if elements.len() != end - from { return refuse(^body, 162) }
+        takes(^body, value, 162)
+        loop (nth, element) in elements {
+            ^field: from
+            loop field < end && program.field_name[field] != element.name.id { field += 1 }
+            if field == end { return refuse(^body, 162) }
+            loop before in 0..<nth { if body.list[fields + 1 + before] == U32{field - from} { return refuse(^body, 162) } }
+            body.list[fields + 1 + nth] = U32{field - from}
+            name: if element.rename == .Val(rename) { rename.name.id } else { element.name.id }
+            if name == names_mod.NAME_UNDERSCORE.id { return refuse(^body, 162) }
+            if !local_add(^body, program, file, name, program.field_type[field], if tables.bindings[at].mutable || element.mutable { LOCAL_CHANGEABLE } else { U8{0} }, U32{0}) { return -1 }
+        }
+    } else { return refuse(^body, 162) }
+    stmt_add(^body, STMT_PARTS, fields, mark)
+    0
+}
+
+// Whether a channel may hand on values of type `item`: `send` asks. What a
+// function in it holds and what a type parameter stands for is known elsewhere.
+payload_crosses: fn(program: Program, item: U32) -> Bool {
+    ^seen: [U32:Bool]{}
+    if !crosses(program, item, ^seen) { return false }
+    loop (ty, _) in seen { if program.type_kind[Int{ty}] == KIND_FN || program.type_kind[Int{ty}] == KIND_PARAM { return false } }
+    true
+}
+
+// What the ends of a channel do (Core/Tasks/Channel.jet).
+channel_rows: fn(table: ^MethodTable, names: ^names_mod.NameTable) {
+    sender: owner_named(^names, "Sender")
+    receiver: owner_named(^names, "Receiver")
+    item: shape_param(^table, 0)
+    ends: [U32]{item}
+    kept: shape_named(^table, ^names, "SendError", ends)
+    refused: shape_named(^table, ^names, "SendRefused", ends)
+    closed: shape_named(^table, ^names, "Closed", [U32]{})
+    waits: [foundation.EffectRowEntry]{foundation.EffectRowEntry{name: "Time.Wait", span: foundation.Span{start: 0, end: 0}}}
+    table.arg_shape.push(item)
+    table.arg_access.push(ACCESS_TAKE)
+    result: shape_make(^table, SHAPE_RESULT, U32{0}, [U32]{TYPE_UNIT, kept})
+    row_end(^table, sender, names_mod.name_intern(^names, "send").id, 1, ACCESS_READ, result, false, Val(waits), false)
+    table.arg_shape.push(item)
+    table.arg_access.push(ACCESS_TAKE)
+    tried: shape_make(^table, SHAPE_RESULT, U32{0}, [U32]{TYPE_UNIT, refused})
+    row_end(^table, sender, names_mod.name_intern(^names, "try_send").id, 1, ACCESS_READ, tried, false, None, true)
+    got: shape_make(^table, SHAPE_RESULT, U32{0}, [U32]{item, closed})
+    row_end(^table, receiver, names_mod.name_intern(^names, "receive").id, 0, ACCESS_READ, got, false, Val(waits), false)
+    maybe: shape_make(^table, SHAPE_OPTION, U32{0}, ends)
+    row_end(^table, receiver, names_mod.name_intern(^names, "try_receive").id, 0, ACCESS_READ, maybe, false, None, true)
+    loop owner in ([U32]{sender, receiver}) { row_end(^table, owner, names_mod.name_intern(^names, "close").id, 0, ACCESS_READ, TYPE_UNIT, false, None, true) }
+    loop name in ([String]{"is_ready", "is_canceled"}) { row_end(^table, receiver, names_mod.name_intern(^names, name).id, 0, ACCESS_READ, TYPE_BOOL, false, None, true) }
 }
 
 // Whether every handle named since row `from` goes to a parameter that takes it.
@@ -154,7 +263,7 @@ task_reads: fn(body: Body, program: Program, first: Int, call: Int, step: Int) -
                 if body.own_op[at] & U32{255} == OWN_TAKE && body.node_kind[from] == NODE_LOCAL && Int{body.node_a[from]} == local { taken = true }
             }
             if !taken && program.param_type[head + local] & (PARAM_WRITE | PARAM_TAKE) != U32{0} { return false }
-        } else if kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_LITERAL && kind != NODE_CONVERT && kind != NODE_CONST && kind != NODE_CHAR && !method_reads(body, program, row) && kind != NODE_VALUE && kind != NODE_LIST && kind != NODE_COPY && !binary_kind(kind) { return false }
+        } else if kind != NODE_FIELD && kind != NODE_INDEX && kind != NODE_LITERAL && kind != NODE_CONVERT && kind != NODE_CONST && kind != NODE_CHAR && !method_reads(body, program, row) && kind != NODE_VALUE && kind != NODE_TEXT && kind != NODE_LIST && kind != NODE_COPY && !binary_kind(kind) { return false }
     }
     true
 }
