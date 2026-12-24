@@ -199,6 +199,10 @@ input_virtual: fn(path: String) -> Bool { path.starts_with("/proc/") || path.sta
 
 input_now: fn() -[Time]> Int { input_time.now_utc().to_unix_ns() !! 0 }
 
+// Whether the file was old enough when its digest was taken that a later
+// change gives it another stamp.
+input_settled: fn(record: InputRecord) -> Bool { record.stamp.changed_ns + INPUT_SETTLED_NS < record.taken_ns }
+
 input_unchanged: fn(record: InputRecord, memo: ^InputMemo) -[FS.Read]> Bool {
     key: "{input_form_name(record.form)} {record.path}"
     now: if memo.stamps.get(key) == {
@@ -211,7 +215,7 @@ input_unchanged: fn(record: InputRecord, memo: ^InputMemo) -[FS.Read]> Bool {
     }
     if now.kind != record.stamp.kind || now.mode != record.stamp.mode { return false }
     if now.kind == INPUT_ABSENT || record.form == InputForm.Presence { return true }
-    if !input_virtual(record.path) && input_same_stamp(now, record.stamp) && record.stamp.changed_ns + INPUT_SETTLED_NS < record.taken_ns {
+    if !input_virtual(record.path) && input_same_stamp(now, record.stamp) && input_settled(record) {
         return true
     }
     if record.form == InputForm.Contents && !input_virtual(record.path) && now.size != record.stamp.size {

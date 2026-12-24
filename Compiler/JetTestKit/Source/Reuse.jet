@@ -84,6 +84,49 @@ store_off: fn() -> Store { Store{path: ""} }
 // The store of `suite` in the state directory `dir`. A missing, older or
 // damaged one is empty.
 store_open: fn(dir: String, suite: String) -> Store {
+    ^store: store_read(dir, suite)
+    text: files.read(large_path(store)) !! return store
+    loop line in text.split("\n") {
+        record: state.input_line_read(line) ?? skip
+        if record.form != state.InputForm.Contents || !state.input_settled(record) { skip }
+        row: store.rows.get(line) ?? store.records.len()
+        store.taken["{state.input_form_name(record.form)} {record.path}"] = row
+        if row < store.records.len() { skip }
+        store.rows[line.to_string()] = row
+        store.records.push(record)
+        store.found.push(0)
+    }
+    store
+}
+
+// The digests of large files, shared by every store of a state directory: a
+// compiler of 1 GB is hashed once, not once per store.
+large_path: fn(store: Store) -> String { "{files.dirname(store.path)}/large.files" }
+
+LARGE_BYTES: 16777216
+
+large_save: fn(store: Store) {
+    ^lines: [String]{}
+    loop row in store.taken.values() {
+        record: store.records[row]
+        if record.form != state.InputForm.Contents || record.stamp.size < LARGE_BYTES || !state.input_settled(record) { skip }
+        lines.push(state.input_line(record) ?? skip)
+    }
+    lines.sort()
+    text: lines.join("\n")
+    saved: files.read(large_path(store)) !! ""
+    if lines.len() > 0 && text != saved { file_replace(large_path(store), text) }
+}
+
+// Written beside itself and renamed, so a reader meets a whole file.
+file_replace: fn(path: String, text: String) {
+    files.create_dir_all(files.dirname(path)) !! return
+    staged: "{path}.{process.current_pid()}.new"
+    files.write(staged, text) !! return
+    files.rename(staged, path).drop("a lost file only costs the work again")
+}
+
+store_read: fn(dir: String, suite: String) -> Store {
     ^store: Store{
         path: files.join(dir, "reuse/{suite}.tsv"),
         // What `jet test` hands a code suite reaches none of the suite's runs.
@@ -117,8 +160,7 @@ store_open: fn(dir: String, suite: String) -> Store {
     store
 }
 
-// Written beside itself and renamed, so a reader meets a whole file. Records
-// no unit names any more are left out.
+// Records no unit names any more are left out.
 store_save: fn(store: ^Store) {
     if store.path == "" {
         return
@@ -139,10 +181,8 @@ store_save: fn(store: ^Store) {
     }
     lines.extend(units)
     lines.push("end")
-    files.create_dir_all(files.dirname(store.path)) !! return
-    staged: "{store.path}.{process.current_pid()}.new"
-    files.write(staged, lines.join("\n")) !! return
-    files.rename(staged, store.path).drop("a lost store only runs its units again")
+    file_replace(store.path, lines.join("\n"))
+    large_save(store)
 }
 
 // Rows as ranges, `0-1392,1400`: most units read the same table's start.
@@ -352,6 +392,23 @@ store_summary: fn(store: Store) -> String {
     assert_eq(find("O0").note, "ran: no kept result")
     assert(all_passed("a: pass\n2 passed, 0 failed, 0 skipped\n") && !all_passed("a: pass\n"))
     assert(!all_passed("1 passed, 0 failed, 1 skipped\n2 passed, 0 failed, 0 skipped\n"))
+    // A large file's digest serves another store while its stamp stands.
+    large: "{root}/large"
+    write_text(large, "x".repeat(LARGE_BYTES))
+    time.sleep(2100ms)
+    write_text(trace, "{TRACE_HEAD}\t\n{record(large)}\nend")
+    ^first: store_open(root, "s")
+    assert_eq(store_keep(^first, "row", "O0", trace, "PASS"), "")
+    store_save(^first)
+    ^second: store_open(root, "other")
+    assert_eq(second.records.len(), 1)
+    assert_eq(store_keep(^second, "row", "O0", trace, "PASS"), "")
+    assert_eq(second.records.len(), 1)
+    write_text(large, "y".repeat(LARGE_BYTES))
+    write_text(trace, "{TRACE_HEAD}\t\n{record(large)}\nend")
+    ^third: store_open(root, "other")
+    assert_eq(store_keep(^third, "row", "O0", trace, "PASS"), "")
+    assert(third.records.len() == 2 && third.records[1].digest != third.records[0].digest)
     assert_eq(rows_line([5, 1, 2, 3]), "1-3,5")
     assert_eq(rows_read("1-3,5", 6), Val([1, 2, 3, 5]))
     assert_eq(rows_read("1-3,5", 5), None)
