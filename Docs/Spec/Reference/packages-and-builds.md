@@ -759,11 +759,7 @@ selects; `build: fn`'s own option calls and flags such as `-O0` still go over
 it, and an unknown name is E1219. `#build.profile` and the profile's settings
 follow the output. A native output is the file `.jet/build/<name>`, a web
 output the directory `.jet/build/<name>/`, and the build receipt of each names
-its profile and target. Two outputs that would write over each other, a name
-outside the build folder and a name of Jet's own build records are E3502. Jet
-writes x86-64 Linux programs and web pages only: an output on a toolchain for
-another machine reads that machine's facts, and the build says that its file
-still runs on x86-64 Linux. Example:
+its profile and target. Example:
 [`Examples/Metaprogramming/BuildTime/OutputProfiles`](../../../Examples/Metaprogramming/BuildTime/OutputProfiles/run.jet).
 
 A dependency's settings are its options, given a value in the package that
