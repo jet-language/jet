@@ -8,28 +8,28 @@ CaptureConsentScope: struct {
     mode: CaptureMode,
     source_kinds: [CaptureSource],
 
-    default: fn() -> CaptureConsentScope Never! {
+    default: fn() -> CaptureConsentScope {
         CaptureConsentScope{authorities: [String]{}, hosts: [String]{}, streams: [String]{}, disclosures: [String]{}, destination: "", byte_limit: DEFAULT_CAPTURE_BUDGET_BYTES, mode: CaptureMode.Development, source_kinds: [CaptureSource]{}}
     }
 
-    new: fn(authorities: ^^[String], hosts: ^^[String], streams: ^^[String], disclosures: ^^[String], destination: ^^String, byte_limit: U64) -> CaptureConsentScope Never! {
+    new: fn(authorities: ^^[String], hosts: ^^[String], streams: ^^[String], disclosures: ^^[String], destination: ^^String, byte_limit: U64) -> CaptureConsentScope {
         ^scope: CaptureConsentScope{authorities: authorities.move(), hosts: hosts.move(), streams: streams.move(), disclosures: disclosures.move(), destination: destination.move(), byte_limit, mode: CaptureMode.Development, source_kinds: [CaptureSource]{}}
         scope.canonicalize()
         scope
     }
 
-    for_budget: fn(budget: CaptureBudget) -> CaptureConsentScope Never! {
+    for_budget: fn(budget: CaptureBudget) -> CaptureConsentScope {
         ^scope: CaptureConsentScope.default()
         scope.byte_limit = budget.max_bytes
         scope
     }
 
     // Same-package C3 calls this after applying policy mode and budget.
-    canonicalize: fn(^self) Never! {
-        capture_consent_sort_unique(self.authorities)
-        capture_consent_sort_unique(self.hosts)
-        capture_consent_sort_unique(self.streams)
-        capture_consent_sort_unique(self.disclosures)
+    canonicalize: fn(^self) {
+        capture_consent_sort_unique(^self.authorities)
+        capture_consent_sort_unique(^self.hosts)
+        capture_consent_sort_unique(^self.streams)
+        capture_consent_sort_unique(^self.disclosures)
         // Rust's derived enum order, not lexical order of Time/Rand/Input/Net.
         loop index in 1..<self.source_kinds.len() {
             value: self.source_kinds[index].copy()
@@ -47,35 +47,72 @@ CaptureConsentScope: struct {
                 count += 1
             }
         }
-        loop self.source_kinds.len() > count { self.source_kinds.pop().drop("discard canonical duplicate") }
+        loop self.source_kinds.len() > count {
+            self.source_kinds.pop().drop("discard canonical duplicate")
+        }
     }
 
-    digest: fn(self) -> String Never! {
+    digest: fn(self) -> String {
         ^bytes: "capture-consent-scope-v1".bytes()
         bytes.push(U8{0})
-        capture_consent_frame_vec(bytes, "authorities", self.authorities)
-        capture_consent_frame_vec(bytes, "hosts", self.hosts)
-        capture_consent_frame_vec(bytes, "streams", self.streams)
-        capture_consent_frame_vec(bytes, "disclosures", self.disclosures)
-        capture_consent_frame(bytes, "destination", self.destination)
-        capture_consent_frame(bytes, "byte_limit", "{self.byte_limit}")
-        capture_consent_frame(bytes, "mode", self.mode.as_str())
-        capture_consent_frame(bytes, "source_kinds.count", "{self.source_kinds.len()}")
+        capture_consent_frame_vec(^bytes, "authorities", self.authorities)
+        capture_consent_frame_vec(^bytes, "hosts", self.hosts)
+        capture_consent_frame_vec(^bytes, "streams", self.streams)
+        capture_consent_frame_vec(^bytes, "disclosures", self.disclosures)
+        capture_consent_frame(^bytes, "destination", self.destination)
+        capture_consent_frame(^bytes, "byte_limit", "{self.byte_limit}")
+        capture_consent_frame(^bytes, "mode", self.mode.as_str())
+        capture_consent_frame(^bytes, "source_kinds.count", "{self.source_kinds.len()}")
         loop (index, source) in self.source_kinds {
-            capture_consent_frame(bytes, "source_kinds.{index}", source.as_str())
+            capture_consent_frame(^bytes, "source_kinds.{index}", source.as_str())
         }
         sha256_hex_bytes(sha256_bytes(bytes))
     }
 }
 
-capture_consent_sort_unique: fn(values: ^[String]) Never! {
+capture_consent_sort_unique: fn(values: ^[String]) {
     values.sort()
     ^count: 0
     loop index in 0..<values.len() {
         if count == 0 || values[count - 1] != values[index] {
-            if count != index { values[count] = values[index] }
+            if count != index { values[count] = values[index].copy() }
             count += 1
         }
     }
     loop values.len() > count { values.pop().drop("discard canonical duplicate") }
 }
+
+DEFAULT_CAPTURE_BUDGET_BYTES: 1024
+
+CaptureMode: enum {
+    Development,
+
+    as_str: fn(self) -> String { "development" }
+}
+
+CaptureSource: enum {
+    Time,
+    Rand,
+
+    as_str: fn(self) -> String { if self == .Time { "time" } else { "rand" } }
+}
+
+CaptureBudget: struct {
+    max_bytes: U64,
+}
+
+capture_consent_source_rank: fn(source: CaptureSource) -> Int {
+    if source == .Time { 0 } else { 1 }
+}
+
+capture_consent_frame: fn(bytes: ^[U8], name: String, value: String) {
+    bytes.extend("{name}={value};".bytes())
+}
+
+capture_consent_frame_vec: fn(bytes: ^[U8], name: String, values: [String]) {
+    capture_consent_frame(^bytes, name, values.join(","))
+}
+
+sha256_bytes: fn(bytes: [U8]) -> [U8] { bytes.copy() }
+
+sha256_hex_bytes: fn(bytes: [U8]) -> String { "{bytes.len()}" }

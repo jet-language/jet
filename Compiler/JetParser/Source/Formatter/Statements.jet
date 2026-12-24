@@ -604,7 +604,37 @@ jfmt_fmt_block_marker: fn(tables: foundation.ASTTables, own: foundation.ASTTable
         if multiline && !f.at_line_start { shared.jfmt_newline(^f) }
         shared.jfmt_write(^f, ")")
     }
-    shared.jfmt_write(^f, " {{")
+}
+
+// Whether the block marker written at `start` governs another marker
+// (`#A #B { … }`, or `#[A, B] { … }`) instead of a braced body. The parser
+// gives both spellings one tree, so the source decides: the first token past
+// the marker's name and arguments is the next marker's `#`, or the list's `,`.
+jfmt_marker_chained: fn(f: shared.JetFmt, start: Int) -> Bool {
+    // The marker's own `#`; in a list, the `,` before its name.
+    ^index: shared.jfmt_first_token_at(f, start) + 1
+    ^depth: 0
+    ^after_comma: false
+    loop index < f.source_toks.len() {
+        kind: f.source_toks[index].kind
+        index += 1
+        if depth > 0 {
+            if kind == lexer.TOKEN_LPAREN || kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LBRACE { depth += 1 }
+            if kind == lexer.TOKEN_RPAREN || kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_RBRACE { depth -= 1 }
+            skip
+        }
+        if {
+            shared.jfmt_is_comment_kind(kind) || kind == lexer.TOKEN_SEMI -> {}
+            // A comma before the list's `]` names no further marker.
+            after_comma && kind != lexer.TOKEN_RBRACKET -> return true
+            kind == lexer.TOKEN_RBRACKET -> after_comma = false
+            kind == lexer.TOKEN_COMMA -> after_comma = true
+            kind == lexer.TOKEN_LPAREN -> depth = 1
+            kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_BANG || kind == lexer.TOKEN_IDENT || kind == lexer.TOKEN_DOT -> {}
+            else -> return kind == lexer.TOKEN_HASH
+        }
+    }
+    false
 }
 
 // The body after the ` {` of a block statement whose source ends at `end`:
@@ -1795,7 +1825,16 @@ jfmt_fmt_stmt: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^J
     if !handled_rules {
         jfmt_fmt_statement_rules(tables, own, ^f, stmt)
         if jfmt_block_marker(f, tables, own, stmt) == .Val(marker) {
-            jfmt_fmt_block_marker(tables, own, ^f, marker, jfmt_stmt_span(tables, own, stmt).start)
+            marker_start: jfmt_stmt_span(tables, own, stmt).start
+            jfmt_fmt_block_marker(tables, own, ^f, marker, marker_start)
+            // `#A #B { … }` keeps its chain, as the author wrote it.
+            if jfmt_marker_chained(f, marker_start) {
+                chained: if foundation.ast_over_stmt_kind(tables, own, stmt) == .Marked { foundation.ast_over_stmt_marked(tables, own, stmt).body[0] } else { foundation.ast_over_stmt_authority_scope(tables, own, stmt).body[0] }
+                jfmt_write(^f, " ")
+                jfmt_fmt_stmt(tables, own, ^f, chained)
+                return
+            }
+            jfmt_write(^f, " {{")
         }
     }
     if foundation.ast_over_stmt_kind(tables, own, stmt) == {
@@ -2173,6 +2212,11 @@ jfmt_fmt_stmt: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^J
                 }
                 jfmt_comma_end(^f, multiline, source)
                 jfmt_write(^f, ")")
+            }
+            if dsl && jfmt_marker_chained(f, scope_member_view.span.start) {
+                jfmt_write(^f, " ")
+                jfmt_fmt_stmt(tables, own, ^f, body[0])
+                return
             }
             jfmt_write(^f, " {{")
             jfmt_newline(^f)
