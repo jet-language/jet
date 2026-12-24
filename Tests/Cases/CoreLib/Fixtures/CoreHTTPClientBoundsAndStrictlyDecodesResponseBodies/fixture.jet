@@ -5,7 +5,7 @@ use {
     sys: core.sys
 }
 
-fixture_build: fn(address: String) {
+build_guest: fn(address: String) {
     original: files.read("guest.template") !! panic("read original guest")
     source: original.replace("@ADDR@", address)
     files.write("guest.jet", source) !! panic("write guest")
@@ -14,7 +14,7 @@ fixture_build: fn(address: String) {
     assert(build.code == 0, "original guest compilation must succeed")
 }
 
-fixture_run: fn() -> ProcessReceipt {
+run_guest: fn() -> ProcessReceipt {
     process.cmd([".jet/build/guest"]).stdout(.Capture).stderr(.Capture).run() !! panic("run original guest")
 }
 
@@ -24,7 +24,7 @@ http_body_bytes: fn(byte: U8, n: Int) -> [U8] {
     out
 }
 
-http_bounds_original: fn() Err! {
+#Test("core_http_client_bounds_and_strictly_decodes_response_bodies") {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     address: net.socket_to_string(net.listener_local_socket_addr(listener) !! panic("address"))
     peer: #Task {
@@ -65,13 +65,9 @@ http_bounds_original: fn() Err! {
             net.tcp_close(stream) !! panic("drop peer stream")
         }
     }
-    fixture_build(address)
-    observed: fixture_run()
+    build_guest(address)
+    observed: run_guest()
     peer.join() !! panic("peer")
     assert(observed.code == 0, "original guest exit")
     assert(observed.output == "8388608\nunsupported HTTP content encoding\n404:missing\nHTTP body exceeded limit of 8388608 bytes\n8388608\nHTTP body exceeded limit of 8388608 bytes\nHTTP I/O error: transport\nHTTP I/O error: transport\ninvalid HTTP framing\ninvalid HTTP header\n", "original exact ten-case output")
-}
-
-#Test("core_http_client_bounds_and_strictly_decodes_response_bodies") {
-    http_bounds_original()!
 }
