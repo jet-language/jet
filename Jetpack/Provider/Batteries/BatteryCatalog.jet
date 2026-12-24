@@ -1,8 +1,14 @@
-// The first-party Jet library battery catalog. It lives beside the battery
-// packages, and their text sources are embedded from there, so the catalog
-// stays byte-identical to the bundled batteries; the two binary game assets
-// (not UTF-8, so not `embed_file` text) are carried as their exact bytes.
-// Packages are in slug order and files in relative-path order.
+// The first-party packages Jet ships: `web`, `tui`, `infra` and the others. A
+// project names one by its version (`web: "0.1.0"`), a loose file with
+// `use web#0.1.0`. `jet` and `jetpack` both carry every file of every package
+// here, so an installed Jet needs no source tree for them. A compile and a
+// fetch read files, so the packages are written once to the user's cache
+// (env_battery_tree) and read from there.
+use {
+    crypto: core.crypto
+    files: core.files
+    sys: core.sys
+}
 
 // The named source and upstream the embedded batteries resolve through.
 BATTERIES_SOURCE_NAME: "batteries"
@@ -11,299 +17,198 @@ BATTERIES_UPSTREAM: "embedded:batteries"
 
 BATTERIES_FILE_MODE: 0o644
 
-// One bundled battery file: its package-relative path, mode, and bytes.
+// How many staging folders one process may find taken before it gives up.
+BATTERIES_STAGING_TRIES: 64
+
+// One file of a first-party package: its path from this folder, the package's
+// name first, and its bytes.
 BatteryFile: struct {
     path: String,
-    mode: Int,
     bytes: [U8],
 }
 
-// One bundled battery package.
-BatteryPackage: struct {
-    slug: String,
-    files: [BatteryFile],
+// Why the packages could not be written to the cache or read back.
+#Error
+BatteryError: struct {
+    message: String,
 }
 
-env_battery_text: fn(path: String, text: String) -> BatteryFile {
-    BatteryFile{path: path.copy(), mode: BATTERIES_FILE_MODE, bytes: text.bytes()}
-}
+// Every file of every first-party package, in path order. A package is its
+// whole folder: a lock pins the folder's hash, which must be the same for the
+// packages jet carries and for a source tree's.
+BATTERY_FILES: #run env_battery_files()
 
-// Module-level constants: `#run` evaluates a binding's whole value, so each
-// embedded file is bound here and the packages below read the names.
-BATTERY_BACKEND_JET: #run embed_file("backend/backend.jet")
-
-BATTERY_BACKEND_PACKAGE: #run embed_file("backend/package.jet")
-
-BATTERY_CLI_JET: #run embed_file("cli/cli.jet")
-
-BATTERY_CLI_PACKAGE: #run embed_file("cli/package.jet")
-
-BATTERY_DATA_JET: #run embed_file("data/data.jet")
-
-BATTERY_DATA_PACKAGE: #run embed_file("data/package.jet")
-
-BATTERY_EMBEDDED_JET: #run embed_file("embedded/embedded.jet")
-
-BATTERY_EMBEDDED_PACKAGE: #run embed_file("embedded/package.jet")
-
-BATTERY_FONT_JET: #run embed_file("font/font.jet")
-
-BATTERY_FONT_PACKAGE: #run embed_file("font/package.jet")
-
-BATTERY_GAME_REPLAY: #run embed_file("game/Assets/demo.jetreplay")
-
-BATTERY_GAME_ATLAS: #run embed_file("game/Assets/player.atlas")
-
-BATTERY_GAME_JET: #run embed_file("game/game.jet")
-
-BATTERY_GAME_PACKAGE: #run embed_file("game/package.jet")
-
-BATTERY_INFRA_BIND_JET: #run embed_file("infra/bind.jet")
-
-BATTERY_INFRA_GRPC_JET: #run embed_file("infra/grpc.jet")
-
-BATTERY_INFRA_INFRA_JET: #run embed_file("infra/infra.jet")
-
-BATTERY_INFRA_PACKAGE: #run embed_file("infra/package.jet")
-
-BATTERY_INFRA_REGISTRY_JET: #run embed_file("infra/registry.jet")
-
-BATTERY_INFRA_SCHEMA_JET: #run embed_file("infra/schema.jet")
-
-BATTERY_INFRA_SECRECY_JET: #run embed_file("infra/secrecy.jet")
-
-BATTERY_INFRA_WIRE_JET: #run embed_file("infra/wire.jet")
-
-BATTERY_INFERENCE_JET: #run embed_file("inference/inference.jet")
-
-BATTERY_INFERENCE_PACKAGE: #run embed_file("inference/package.jet")
-
-BATTERY_TUI_JET: #run embed_file("tui/tui.jet")
-
-BATTERY_TUI_PACKAGE: #run embed_file("tui/package.jet")
-
-BATTERY_UI_JET: #run embed_file("ui/ui.jet")
-
-BATTERY_UI_PACKAGE: #run embed_file("ui/package.jet")
-
-BATTERY_WEB_PACKAGE: #run embed_file("web/package.jet")
-
-BATTERY_WEB_JET: #run embed_file("web/web.jet")
-
-// Every bundled battery package.
-env_battery_packages: fn() -> [BatteryPackage] {
-    [BatteryPackage]{
-        {
-            slug: "backend",
-            files: [BatteryFile]{
-                env_battery_text("backend.jet", BATTERY_BACKEND_JET),
-                env_battery_text("package.jet", BATTERY_BACKEND_PACKAGE),
-            },
-        },
-        {
-            slug: "cli",
-            files: [BatteryFile]{
-                env_battery_text("cli.jet", BATTERY_CLI_JET),
-                env_battery_text("package.jet", BATTERY_CLI_PACKAGE),
-            },
-        },
-        {
-            slug: "data",
-            files: [BatteryFile]{
-                env_battery_text("data.jet", BATTERY_DATA_JET),
-                env_battery_text("package.jet", BATTERY_DATA_PACKAGE),
-            },
-        },
-        {
-            slug: "embedded",
-            files: [BatteryFile]{
-                env_battery_text("embedded.jet", BATTERY_EMBEDDED_JET),
-                env_battery_text("package.jet", BATTERY_EMBEDDED_PACKAGE),
-            },
-        },
-        {
-            slug: "font",
-            files: [BatteryFile]{
-                env_battery_text("font.jet", BATTERY_FONT_JET),
-                env_battery_text("package.jet", BATTERY_FONT_PACKAGE),
-            },
-        },
-        {
-            slug: "game",
-            files: [BatteryFile]{
-                env_battery_text("assets/demo.jetreplay", BATTERY_GAME_REPLAY),
-                BatteryFile{path: "assets/jump.wav", mode: BATTERIES_FILE_MODE, bytes: env_battery_jump_wav()},
-                env_battery_text("assets/player.atlas", BATTERY_GAME_ATLAS),
-                BatteryFile{path: "assets/player.png", mode: BATTERIES_FILE_MODE, bytes: env_battery_player_png()},
-                env_battery_text("game.jet", BATTERY_GAME_JET),
-                env_battery_text("package.jet", BATTERY_GAME_PACKAGE),
-            },
-        },
-        {
-            slug: "inference",
-            files: [BatteryFile]{
-                env_battery_text("inference.jet", BATTERY_INFERENCE_JET),
-                env_battery_text("package.jet", BATTERY_INFERENCE_PACKAGE),
-            },
-        },
-        {
-            slug: "infra",
-            files: [BatteryFile]{
-                env_battery_text("bind.jet", BATTERY_INFRA_BIND_JET),
-                env_battery_text("grpc.jet", BATTERY_INFRA_GRPC_JET),
-                env_battery_text("infra.jet", BATTERY_INFRA_INFRA_JET),
-                env_battery_text("package.jet", BATTERY_INFRA_PACKAGE),
-                env_battery_text("registry.jet", BATTERY_INFRA_REGISTRY_JET),
-                env_battery_text("schema.jet", BATTERY_INFRA_SCHEMA_JET),
-                env_battery_text("secrecy.jet", BATTERY_INFRA_SECRECY_JET),
-                env_battery_text("wire.jet", BATTERY_INFRA_WIRE_JET),
-            },
-        },
-        {
-            slug: "tui",
-            files: [BatteryFile]{
-                env_battery_text("package.jet", BATTERY_TUI_PACKAGE),
-                env_battery_text("tui.jet", BATTERY_TUI_JET),
-            },
-        },
-        {
-            slug: "ui",
-            files: [BatteryFile]{
-                env_battery_text("package.jet", BATTERY_UI_PACKAGE),
-                env_battery_text("ui.jet", BATTERY_UI_JET),
-            },
-        },
-        {
-            slug: "web",
-            files: [BatteryFile]{
-                env_battery_text("package.jet", BATTERY_WEB_PACKAGE),
-                env_battery_text("web.jet", BATTERY_WEB_JET),
-            },
-        },
+env_battery_files: fn() -> [BatteryFile] {
+    [BatteryFile]{
+        {path: "backend/backend.jet", bytes: embed_file("backend/backend.jet").bytes()},
+        {path: "backend/package.jet", bytes: embed_file("backend/package.jet").bytes()},
+        {path: "cli/cli.jet", bytes: embed_file("cli/cli.jet").bytes()},
+        {path: "cli/package.jet", bytes: embed_file("cli/package.jet").bytes()},
+        {path: "data/data.jet", bytes: embed_file("data/data.jet").bytes()},
+        {path: "data/package.jet", bytes: embed_file("data/package.jet").bytes()},
+        {path: "embedded/embedded.jet", bytes: embed_file("embedded/embedded.jet").bytes()},
+        {path: "embedded/package.jet", bytes: embed_file("embedded/package.jet").bytes()},
+        {path: "font/font.jet", bytes: embed_file("font/font.jet").bytes()},
+        {path: "font/package.jet", bytes: embed_file("font/package.jet").bytes()},
+        {path: "game/Assets/demo.jetreplay", bytes: embed_file("game/Assets/demo.jetreplay").bytes()},
+        {path: "game/Assets/jump.wav", bytes: embed_bytes("game/Assets/jump.wav")},
+        {path: "game/Assets/player.atlas", bytes: embed_file("game/Assets/player.atlas").bytes()},
+        {path: "game/Assets/player.png", bytes: embed_bytes("game/Assets/player.png")},
+        {path: "game/game.jet", bytes: embed_file("game/game.jet").bytes()},
+        {path: "game/package.jet", bytes: embed_file("game/package.jet").bytes()},
+        {path: "inference/inference.jet", bytes: embed_file("inference/inference.jet").bytes()},
+        {path: "inference/package.jet", bytes: embed_file("inference/package.jet").bytes()},
+        {path: "inference/tests.jet", bytes: embed_file("inference/tests.jet").bytes()},
+        {path: "infra/Fixtures/Granted/cases.jet", bytes: embed_file("infra/Fixtures/Granted/cases.jet").bytes()},
+        {path: "infra/Fixtures/Granted/fake.jet", bytes: embed_file("infra/Fixtures/Granted/fake.jet").bytes()},
+        {path: "infra/Fixtures/Granted/histories.jet", bytes: embed_file("infra/Fixtures/Granted/histories.jet").bytes()},
+        {path: "infra/Fixtures/Granted/hostile.jet", bytes: embed_file("infra/Fixtures/Granted/hostile.jet").bytes()},
+        {path: "infra/Fixtures/Granted/package.jet", bytes: embed_file("infra/Fixtures/Granted/package.jet").bytes()},
+        {path: "infra/Fixtures/Granted/pairs.jet", bytes: embed_file("infra/Fixtures/Granted/pairs.jet").bytes()},
+        {path: "infra/Fixtures/Granted/run.jet", bytes: embed_file("infra/Fixtures/Granted/run.jet").bytes()},
+        {path: "infra/Fixtures/Granted/wire.jet", bytes: embed_file("infra/Fixtures/Granted/wire.jet").bytes()},
+        {path: "infra/Fixtures/Live/core_mock.jet", bytes: embed_file("infra/Fixtures/Live/core_mock.jet").bytes()},
+        {path: "infra/Fixtures/Live/package.jet", bytes: embed_file("infra/Fixtures/Live/package.jet").bytes()},
+        {path: "infra/Fixtures/Live/random.jet", bytes: embed_file("infra/Fixtures/Live/random.jet").bytes()},
+        {path: "infra/Fixtures/Live/run.jet", bytes: embed_file("infra/Fixtures/Live/run.jet").bytes()},
+        {path: "infra/README.md", bytes: embed_file("infra/README.md").bytes()},
+        {path: "infra/bind.jet", bytes: embed_file("infra/bind.jet").bytes()},
+        {path: "infra/grpc.jet", bytes: embed_file("infra/grpc.jet").bytes()},
+        {path: "infra/infra.jet", bytes: embed_file("infra/infra.jet").bytes()},
+        {path: "infra/package.jet", bytes: embed_file("infra/package.jet").bytes()},
+        {path: "infra/registry.jet", bytes: embed_file("infra/registry.jet").bytes()},
+        {path: "infra/schema.jet", bytes: embed_file("infra/schema.jet").bytes()},
+        {path: "infra/secrecy.jet", bytes: embed_file("infra/secrecy.jet").bytes()},
+        {path: "infra/tests.jet", bytes: embed_file("infra/tests.jet").bytes()},
+        {path: "infra/wire.jet", bytes: embed_file("infra/wire.jet").bytes()},
+        {path: "tui/package.jet", bytes: embed_file("tui/package.jet").bytes()},
+        {path: "tui/tui.jet", bytes: embed_file("tui/tui.jet").bytes()},
+        {path: "ui/package.jet", bytes: embed_file("ui/package.jet").bytes()},
+        {path: "ui/ui.jet", bytes: embed_file("ui/ui.jet").bytes()},
+        {path: "web/package.jet", bytes: embed_file("web/package.jet").bytes()},
+        {path: "web/web.jet", bytes: embed_file("web/web.jet").bytes()},
     }
 }
 
-// Jetpack/Provider/Batteries/game/Assets/jump.wav (45 bytes).
-env_battery_jump_wav: fn() -> [U8] {
-    [U8]{
-        {82},
-        U8{73},
-        U8{70},
-        U8{70},
-        U8{37},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{87},
-        U8{65},
-        U8{86},
-        U8{69},
-        U8{102},
-        U8{109},
-        U8{116},
-        U8{32},
-        {16},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{1},
-        U8{0},
-        U8{1},
-        U8{0},
-        U8{64},
-        U8{31},
-        U8{0},
-        U8{0},
-        U8{64},
-        U8{31},
-        U8{0},
-        U8{0},
-        {1},
-        U8{0},
-        U8{8},
-        U8{0},
-        U8{100},
-        U8{97},
-        U8{116},
-        U8{97},
-        U8{1},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{128},
+// The folder that holds every first-party package, `<folder>/<name>/`, under
+// the source store `store`: `<store>/batteries/<hash of all files>`. The first
+// use writes it beside its place and renames it there, so no run reads part
+// of it; each later use checks every file against the one Jet carries.
+env_battery_tree: fn(store: String) -[FS, Env]> String BatteryError! {
+    home: files.join(store, BATTERIES_SOURCE_NAME)
+    tree: files.join(home, env_battery_key(BATTERY_FILES))
+    if files.exists(tree) {
+        env_battery_check(tree, BATTERY_FILES)!
+        return Ok(tree)
+    }
+    files.create_dir_all(home) !! return Err(env_battery_io("create", home, err))
+    staging: env_battery_staging(home)!
+    if env_battery_write(staging, BATTERY_FILES) == .Err(error) {
+        files.remove_all(staging).drop("the write's own error says what failed")
+        return Err(error)
+    }
+    if files.rename(staging, tree, if_exists: .Refuse) == .Err(error) {
+        files.remove_all(staging).drop("no run reads a staging folder")
+        // Another run wrote the same packages first.
+        if !files.exists(tree) { return Err(env_battery_io("write", tree, error)) }
+        env_battery_check(tree, BATTERY_FILES)!
+    }
+    Ok(tree)
+}
+
+// The hash that names the written packages: each file's path and bytes, each
+// after its length.
+env_battery_key: fn(carried: [BatteryFile]) -> String {
+    ^identity: "jet-batteries-v2".bytes()
+    loop file in carried {
+        identity.extend("|{file.path.count_bytes()}|{file.path}|{file.bytes.len()}|".bytes())
+        identity.extend(file.bytes.copy())  // copy: the file is written too
+    }
+    crypto.sha256(identity).hex()
+}
+
+// A new, empty folder in `home` that no other run writes to.
+env_battery_staging: fn(home: String) -[FS, Env]> String BatteryError! {
+    folder: files.open_directory(home) !! return Err(env_battery_io("open", home, err))
+    loop turn in 0..<BATTERIES_STAGING_TRIES {
+        name: ".staging-{sys.pid()}-{turn}"
+        path: files.join(home, name)
+        if folder.create_directory(name, mode: Val(0o755)) == {
+            .Ok(_) -> return Ok(path)
+            .Err(error) -> {
+                if !files.exists(path) { return Err(env_battery_io("create", path, error)) }
+            }
+        }
+    }
+    Err(BatteryError{message: "`{home}` holds {BATTERIES_STAGING_TRIES} abandoned `.staging-*` folders; remove them"})
+}
+
+env_battery_write: fn(root: String, carried: [BatteryFile]) -[FS, Env]> BatteryError! {
+    loop file in carried {
+        path: files.join(root, file.path)
+        folder: files.dirname(path)
+        files.create_dir_all(folder) !! return Err(env_battery_io("create", folder, err))
+        files.write_bytes(path, file.bytes) !! return Err(env_battery_io("write", path, err))
+        if !sys.is_windows() {
+            files.set_mode(path, BATTERIES_FILE_MODE) !! return Err(env_battery_io("set the mode of", path, err))
+        }
     }
 }
 
-// Jetpack/Provider/Batteries/game/Assets/player.png (68 bytes).
-env_battery_player_png: fn() -> [U8] {
-    [U8]{
-        {137},
-        U8{80},
-        U8{78},
-        U8{71},
-        U8{13},
-        U8{10},
-        U8{26},
-        U8{10},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{13},
-        U8{73},
-        U8{72},
-        U8{68},
-        U8{82},
-        {0},
-        U8{0},
-        U8{0},
-        U8{1},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{1},
-        U8{8},
-        U8{4},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{181},
-        U8{28},
-        U8{12},
-        {2},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{11},
-        U8{73},
-        U8{68},
-        U8{65},
-        U8{84},
-        U8{120},
-        U8{218},
-        U8{99},
-        U8{100},
-        U8{248},
-        U8{15},
-        U8{0},
-        {1},
-        U8{5},
-        U8{1},
-        U8{1},
-        U8{39},
-        U8{24},
-        U8{227},
-        U8{102},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{0},
-        U8{73},
-        U8{69},
-        U8{78},
-        U8{68},
-        {174},
-        U8{66},
-        U8{96},
-        U8{130},
+// Refuses `tree` unless it holds exactly the files Jet carries.
+env_battery_check: fn(tree: String, carried: [BatteryFile]) -[FS]> BatteryError! {
+    loop file in carried {
+        path: files.join(tree, file.path)
+        bytes: files.read_bytes(path) !! return Err(env_battery_io("read", path, err))
+        if bytes != file.bytes { return Err(env_battery_changed(tree, "`{path}` was changed")) }
     }
+    held: env_battery_count(tree, tree)!
+    if held != carried.len() {
+        return Err(env_battery_changed(tree, "it holds {held} files, not {carried.len()}"))
+    }
+}
+
+// How many files are below `folder`, which may hold no link.
+env_battery_count: fn(tree: String, folder: String) -[FS]> Int BatteryError! {
+    ^count: 0
+    entries: files.list_dir(folder) !! return Err(env_battery_io("read", folder, err))
+    loop entry in entries {
+        info: files.stat(entry.path) !! return Err(env_battery_io("read", entry.path, err))
+        if info.is_symlink { return Err(env_battery_changed(tree, "`{entry.path}` is a link")) }
+        count += if info.is_dir { env_battery_count(tree, entry.path)! } else { 1 }
+    }
+    Ok(count)
+}
+
+env_battery_changed: fn(tree: String, what: String) -> BatteryError {
+    BatteryError{message: "`{tree}` no longer holds the packages Jet wrote there: {what}; remove that folder and Jet writes it again"}
+}
+
+env_battery_io: fn(action: String, path: String, error: IOError) -> BatteryError {
+    BatteryError{message: "can't {action} `{path}`: {error}"}
+}
+
+#Test("the packages that come with Jet are written once and refused when changed") {
+    store: files.tmpdir("jet-batteries-") !! panic("fixture")
+    tree: env_battery_tree(store) !! panic(err.message)
+    loop file in BATTERY_FILES {
+        assert((files.read_bytes(files.join(tree, file.path)) !! panic(file.path)) == file.bytes, file.path)
+    }
+    assert_eq(env_battery_tree(store) !! panic(err.message), tree)
+    assert_eq((files.list_dir(files.join(store, BATTERIES_SOURCE_NAME)) !! panic("fixture")).len(), 1)  // no staging folder stays
+    files.write(files.join(tree, "web/package.jet"), "name: \"web\"\n") !! panic("fixture")
+    changed: if env_battery_tree(store) == {
+        .Ok(_) -> panic("changed packages must be refused")
+        .Err(error) -> error.message.copy()
+    }
+    assert(changed.contains("web/package.jet` was changed; remove that folder"), changed)
+    files.remove_all(tree) !! panic("fixture")
+    env_battery_tree(store) !! panic(err.message)
+    files.write(files.join(tree, "web/extra.jet"), "") !! panic("fixture")
+    held: if env_battery_tree(store) == {
+        .Ok(_) -> panic("an added file must be refused")
+        .Err(error) -> error.message.copy()
+    }
+    assert(held.contains("it holds {BATTERY_FILES.len() + 1} files, not {BATTERY_FILES.len()}"), held)
+    files.remove_all(store).drop("a test folder")
 }

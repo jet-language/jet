@@ -17,6 +17,7 @@ use {
     identity_mod: jet_driver.identity
     eval: jet_eval.shared
     backend: jet_backend.common
+    battery_catalog: jetpack_batteries.battery_catalog
     eval_link: jet_ir.eval_link
     shared5_mod: jet_pkg_model.shared5
     shared3_mod: jet_sema.shared3
@@ -1424,7 +1425,8 @@ path_dependency_links: fn(
         if dependencies[name] == .Registry(source) {
             // No battery leaves the dependency unbound: the driver emits
             // E0603 at the declaration.
-            battery: first_party_battery(name, source, entry) ?? skip
+            batteries: shared5.batteries_dir(entry) !! return Val(shared5.batteries_refusal(err, color))
+            battery: first_party_battery(name, source, batteries) ?? skip
             if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, battery, "", color) == .Val(refusal) {
                 return Val(refusal)
             }
@@ -1528,19 +1530,17 @@ locked_content_hash: fn(lock: shared5_mod.LockFile?, name: String) -> String {
     package.content_hash.copy() ?? ""
 }
 
-// The toolchain directory of the first-party batteries.
+// The folder of the first-party packages in a toolchain tree.
 BATTERIES_DIR: "Jetpack/Provider/Batteries"
 
 // The canonical root of the first-party battery a version dependency `name`
-// (`source`, its selector) names, or None. The toolchain ships the
-// first-party batteries: `<toolchain root>/Jetpack/Provider/Batteries/<name>`
-// (jet_cli_batteries_dir of `entry`, the entry root) resolves only when its
-// package.jet declares that name and a version the selector matches. A loose
-// script's inline `use name#version` reaches the same batteries
-// (pkg_inline_deps_resolve).
-first_party_battery: fn(name: String, source: String, entry: String) -[FS, Env]> String? {
+// (`source`, its selector) names, or None. `<batteries>/<name>`
+// (jet_cli_batteries_dir) resolves only when its package.jet declares that
+// name and a version the selector matches. A loose script's inline
+// `use name#version` reaches the same batteries (pkg_inline_deps_resolve).
+first_party_battery: fn(name: String, source: String, batteries: String) -[FS]> String? {
     selector: shared4.dependency_selector(source, name) ?? return None
-    directory: shared5.authority_path(shared5.batteries_dir(entry) ?? return None, name)
+    directory: shared5.authority_path(batteries, name)
     manifest_path: shared5.authority_path(directory, "package.jet")
     text: cli_files.read(manifest_path) !! return None
     manifest: manifest_mod.pkg_manifest_parse(manifest_path, text) !! return None
@@ -3291,12 +3291,18 @@ reached_paths: fn(ast_names: names_mod.NameTable, root: String, relative: String
     true
 }
 
-// The canonical first-party batteries directory of the toolchain
-// (jet_cli_named_toolchain of `entry`), or None when the compile names no
-// tree.
-batteries_dir: fn(entry: String) -[FS, Env]> String? {
-    toolchain: named_toolchain(entry) ?? return None
-    Val(cli_files.realpath(authority_path(toolchain, BATTERIES_DIR)) !! return None)
+// The canonical folder of the first-party packages: that of the tree a compile
+// of `entry` takes Core from (jet_cli_named_toolchain) when it has one, else the one this jet
+// carries, written to the user's source store (Jetpack BatteryCatalog.jet).
+batteries_dir: fn(entry: String) -[FS, Env]> String battery_catalog.BatteryError! {
+    named: if named_toolchain(entry) == .Val(toolchain) { authority_path(toolchain, BATTERIES_DIR) } else { "" }
+    folder: if cli_files.is_dir(named) { named } else { battery_catalog.env_battery_tree(source_store.pkg_source_store_dir())! }
+    cli_files.realpath(folder) !! return Err(battery_catalog.env_battery_io("find", folder, err))
+}
+
+// The refusal of a compile that needs a first-party package jet can't reach.
+batteries_refusal: fn(error: battery_catalog.BatteryError, color: Bool) -> verbs.VerbOutput {
+    report_output("", "E2105", "can't reach the packages that come with Jet", error.message, "name a folder Jet may write to with `XDG_CACHE_HOME`, then run it again", color, verbs.EXIT_USER_ERROR2)
 }
 
 // The nearest directory at or above `entry_path` that holds `package.jet`, or

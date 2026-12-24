@@ -119,6 +119,7 @@ PACKAGE_NAMES: [String]{
     "jet_pkg_model",
     "jet_env_model",
     "jetpack_trust",
+    "jetpack_batteries",
     "jetpack_build",
     "jetpack_nix_eval",
     "jetpack_nix",
@@ -1148,8 +1149,8 @@ jetpack_area: fn(path: String) -> String {
     if parts.sep == "" || parts.head == "" { "" } else { parts.head.copy() }
 }
 
-// `embed_file("rel")` is written relative to its own source file, as in any
-// package. The assembled unit lives elsewhere and an embed may not leave its
+// `embed_file("rel")`, as `embed_bytes("rel")`, is written relative to its own
+// source file, as in any package. The assembled unit lives elsewhere and an embed may not leave its
 // project (E0957), so each embedded file is copied into the unit's project as
 // `src/embedded/<repository path>.embed` and the call is rebased onto that
 // copy. The suffix keeps an embedded `.jet` asset from becoming a package
@@ -1162,12 +1163,17 @@ rebase_embeds: fn(root: String, text: String, source_path: String, place: String
     ^out: [U8]{}
     ^at: 0
     loop at < raw.len() {
-        if !starts_at(raw, at, "embed_file(\"") {
+        call: if {
+            starts_at(raw, at, "embed_file(\"") -> "embed_file"
+            starts_at(raw, at, "embed_bytes(\"") -> "embed_bytes"
+            else -> ""
+        }
+        if call == "" {
             out.push(raw[at])
             at += 1
             skip
         }
-        open: at + 12
+        open: at + call.count_bytes() + 2
         ^end: open
         loop end < raw.len() && raw[end] != (U8{34}) && raw[end] != (U8{92}) && raw[end] != (U8{123}) && raw[end] != (U8{125}) {
             end += 1
@@ -1179,21 +1185,21 @@ rebase_embeds: fn(root: String, text: String, source_path: String, place: String
         }
         rel: text_of(raw, open, end)
         if rel.starts_with("/") {
-            return Err("{place}: {source_path}: embed_file paths are relative to their source file")
+            return Err("{place}: {source_path}: {call} paths are relative to their source file")
         }
         if rel.starts_with("toolchain:") {
-            out.extend("embed_file(\"{rel}\")".bytes())
+            out.extend("{call}(\"{rel}\")".bytes())
             at = end + 2
             skip
         }
         target: normalize_join(files.dirname("{root}/{source_path}"), rel)
         if target == "" || !contained(root, target) {
-            return Err("{place}: {source_path}: embed_file(\"{rel}\") resolves outside the source root")
+            return Err("{place}: {source_path}: {call}(\"{rel}\") resolves outside the source root")
         }
         staged: "embedded/{relative_to(root, target)}.embed"
         if embeds.targets.get(staged) == None { embeds.copies.push(staged.copy()) }  // copy: the target map keys it too
         embeds.targets[staged.copy()] = target  // copy: the call below names it
-        out.extend("embed_file(\"{staged}\")".bytes())
+        out.extend("{call}(\"{staged}\")".bytes())
         at = end + 2
     }
     Ok(String.from_bytes(out) !! panic("rebase_embeds: rewriting at ASCII delimiters keeps UTF-8 valid"))
