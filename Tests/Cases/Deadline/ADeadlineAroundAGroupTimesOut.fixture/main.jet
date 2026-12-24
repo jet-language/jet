@@ -1,0 +1,51 @@
+use time: core.time
+
+// The group's brace joins its children: one the deadline stops makes the
+// block time out, waiting or computing.
+sleeps: fn() -> String TimeoutError! {
+    #Deadline(50ms) {
+        workers: #Task(.Group) { #Task { time.sleep(20s) } }
+        print("unreachable: a child was stopped")
+    }
+    "finished"
+}
+
+computes: fn() -> String TimeoutError! {
+    #Deadline(50ms) {
+        workers: #Task(.Group) {
+            #Task {
+                ^n: 0
+                loop n >= 0 { n += 1 }
+            }
+        }
+    }
+    "finished"
+}
+
+// Every child ends in time, one of them past a deadline of its own.
+in_time: fn() -> String TimeoutError! {
+    #Deadline(60s) {
+        workers: #Task(.Group) {
+            #Task { (#Deadline(1ms) { time.sleep(20s) }) !! print("the child's own: {err}") }
+            #Task { time.sleep(1ms) }
+        }
+    }
+    "finished"
+}
+
+// The enclosing deadline is not the inner block's.
+outer: fn() -> String TimeoutError! {
+    #Deadline(50ms) {
+        (#Deadline(60s) {
+            workers: #Task(.Group) { #Task { time.sleep(20s) } }
+        }) !! print("wrong: the inner block took its caller's deadline")
+    }
+    "finished"
+}
+
+run: fn() {
+    print("sleeps: {sleeps() !! "timed out"}")
+    print("computes: {computes() !! "timed out"}")
+    print("in time: {in_time() !! "timed out"}")
+    print("outer: {outer() !! "timed out"}")
+}
