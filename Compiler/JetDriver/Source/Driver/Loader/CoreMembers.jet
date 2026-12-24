@@ -47,6 +47,11 @@ member_rows_in_place: fn(ast_names: ^names.NameTable, imports: ^[foundation.Impo
 }
 
 member_import: fn(ast_names: ^names.NameTable, declaration: foundation.ImportDecl, imports: [foundation.ImportDecl], outer_imports: [foundation.ImportDecl], scope: [foundation.Item], outer: [foundation.Item], request: shared4.CompileRequest, source_units: [shared4.SourceUnit], unit: shared4.SourceUnit, packages: [shared4.PackageInfo], index: shared4.SourceIndex) -> foundation.ImportDecl? {
+    if declaration.kind == .Unqualified(owner_name, _, _, _, _) {
+        owner: names.ast_name_text(ast_names, owner_name)
+        if owner_in_scope(ast_names, imports, scope, owner) || owner_in_scope(ast_names, outer_imports, outer, owner) { return None }
+        return folder_import(^ast_names, declaration, owner, source_units, unit, packages, index)
+    }
     if declaration.kind == .Module(name, span) {
         name_text: names.ast_name_text(ast_names, name)
         parts: name_text.split(".").to_list()
@@ -79,6 +84,38 @@ member_import: fn(ast_names: ^names.NameTable, declaration: foundation.ImportDec
         return Val(foundation.ImportDecl{kind: foundation.ImportKind.Unqualified{module_alias: owner_name, module_alias_span: owner_span, items: [foundation.ImportedItem]{foundation.ImportedItem{original: member_name, alias: local}}, items_span: member_span, span: declaration.span}, alias: owner_name, alias_span: owner_span, span: declaration.span, item_spans: [foundation.Span]{member_span}, local_spans: [foundation.Span]{local_span}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: declaration.inline_version.copy(), comptime_span: declaration.comptime_span.copy()})
     }
     None
+}
+
+// `use net.http_client` whose `net` is no module: the path names a folder
+// too, so the row is the module import `http_client: net.http_client`. A
+// member list (`net.[http_client]`) selects from a module and stays one.
+folder_import: fn(ast_names: ^names.NameTable, declaration: foundation.ImportDecl, owner: String, source_units: [shared4.SourceUnit], unit: shared4.SourceUnit, packages: [shared4.PackageInfo], index: shared4.SourceIndex) -> foundation.ImportDecl? {
+    if declaration.kind == .Unqualified(_, owner_span, items, items_span, _) {
+        // A member list's span covers its brackets, a bare member's does not.
+        if items.len() != 1 || declaration.item_spans.len() != 1 || items_span.start != declaration.item_spans[0].start { return None }
+        if owner == "core" || shared4.is_foreign_provider_import(ast_names, declaration) { return None }
+        path: "{owner}.{names.ast_name_text(ast_names, items[0].original)}"
+        if !shared4.path_names_module(ast_names, declaration, path, source_units, unit, packages, index) { return None }
+        if shared4.path_names_module(ast_names, declaration, owner, source_units, unit, packages, index) { return None }
+        path_name: names.name_intern(^ast_names, path)
+        return Val(foundation.ImportDecl{kind: foundation.ImportKind.Module{name: path_name, span: foundation.Span{start: owner_span.start, end: items_span.end}}, alias: items[0].original, alias_span: items_span, span: declaration.span, item_spans: [foundation.Span]{}, local_spans: [foundation.Span]{}, is_pub: declaration.is_pub, is_package_pub: declaration.is_package_pub, inline_version: declaration.inline_version.copy(), comptime_span: declaration.comptime_span.copy()})
+    }
+    None
+}
+
+// Whether `items` declare a module `owner`, or a row of `imports` binds it.
+owner_in_scope: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], items: [foundation.Item], owner: String) -> Bool {
+    loop item in items {
+        if item == .Module(code_module) && names.ast_name_text(ast_names, code_module.name) == owner { return true }
+    }
+    loop row in imports {
+        if row.kind == .Unqualified(_, _, selected, _, _) {
+            loop chosen in selected {
+                if names.ast_name_text(ast_names, if chosen.alias != names.name_empty() { chosen.alias } else { chosen.original }) == owner { return true }
+            }
+        }
+    }
+    owner_import(ast_names, imports, owner) != None
 }
 
 // Whether `module_name` is a Core module: a public export row or a source row.

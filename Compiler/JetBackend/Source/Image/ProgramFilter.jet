@@ -1,0 +1,94 @@
+// The system calls a Linux program may make when it neither starts programs
+// nor calls foreign code, from its checked effects and the columns of
+// OS/LinuxX64Leaves.jet. The entry function hands the text to the runtime
+// (JetRuntime ProgramFilter.jet), which makes the kernel's filter from it.
+
+use {
+    effect_scope: jet_foundation.effect_scope
+    linux_x64_leaves
+}
+
+// One list: the calls 0..<448, four to a letter from `a`, lowest first
+// (JetRuntime ProgramFilter.jet reads the same width).
+LETTERS: 112
+
+// The filter's text for a program whose entry requires `effects`: the list
+// of allowed calls, that list with what a profiled run adds, then a line
+// `number name` for each other call the table knows. Empty when an effect
+// starts programs or calls foreign code: such a program has no filter.
+// `own` names the runtime's own files this build keeps, which no effect
+// covers: `Device`, the device store, and `Sentry`, the memory sentry's
+// ledger.
+x64_program_filter: fn(effects: [String], own: [String]{[String]{}}) -> String {
+    ^bases: own.copy()
+    loop effect_name in effects {
+        base: effect_scope.effect_param_base(effect_name)
+        if x64_program_unfiltered(base) { return "" }
+        if !bases.contains(base) { bases.push(base) }
+    }
+    ^lists: ([loop _ in 0..<2 * LETTERS { 0 }])
+    ^names: ""
+    loop row in linux_x64_leaves.LINUX_X64_LEAVES {
+        letter: row.number /% 4
+        if letter >= LETTERS { panic("system call {row.number} is past the filter's list") }
+        bit: 1 << (row.number & 3)
+        ^allowed: row.runtime_need
+        loop leaf in row.leaves {
+            loop base in bases { if leaf == base || leaf.starts_with("{base}.") { allowed = true } }
+        }
+        if allowed { lists[letter] = lists[letter] | bit } else { names = "{names}{row.number} {row.name}\n" }
+        if allowed || row.leaves.contains("Observe") {
+            lists[LETTERS + letter] = lists[LETTERS + letter] | bit
+        }
+    }
+    ^text: [U8]{}
+    loop list in lists { text.push(U8{97 + list}) }
+    "{String.from_bytes(text) !! panic("letters are UTF-8")}{names}"
+}
+
+// Whether a program with the effect `base` has no filter: it may start other
+// programs, which would inherit it, or call foreign code, whose calls no
+// table knows. Reading its arguments (`Exec.Args`) and ending itself
+// (`Exec.Exit`) do neither.
+x64_program_unfiltered: fn(base: String) -> Bool {
+    if base == "Exec.Args" || base == "Exec.Exit" { return false }
+    base == "Exec" || base.starts_with("Exec.") || base == "FFI" || base.starts_with("FFI.") || base.ends_with(".FFI")
+}
+
+// Whether list `list` of `text` (0 the program's, 1 a profiled run's) allows
+// system call `name`.
+x64_program_filter_allows: fn(text: String, list: Int, name: String) -> Bool {
+    at: linux_x64_leaves.linux_x64_leaf_index(name)
+    if at < 0 { return false }
+    number: linux_x64_leaves.LINUX_X64_LEAVES[at].number
+    letter: Int{text.bytes()[list * LETTERS + number /% 4]} - 97
+    (letter >> (number & 3)) & 1 != 0
+}
+
+#Test("a program's filter allows what its effects need, and only a profiled run's list what profiling adds") {
+    text: x64_program_filter([String]{"FS.Read(\"data\")", "IO", "Exec.Args", "Panic"})
+    loop name in ["read", "write", "openat", "getdents64", "mmap", "futex", "exit_group", "rt_sigreturn"] {
+        assert(x64_program_filter_allows(text, 0, name))
+    }
+    loop name in ["socket", "connect", "unlink", "rename", "execve", "fork", "ptrace", "mount"] {
+        assert(!x64_program_filter_allows(text, 0, name))
+    }
+    assert(!x64_program_filter_allows(text, 1, "socket") && x64_program_filter_allows(text, 1, "pwrite64"))
+    assert(text.contains("\n41 socket\n") && !text.contains(" openat\n"))
+    // A child effect grants its own calls, its parent all of theirs.
+    assert(!x64_program_filter_allows(x64_program_filter([String]{"Env.Read"}), 0, "setuid"))
+    assert(x64_program_filter_allows(x64_program_filter([String]{"FS"}), 0, "unlink"))
+    // The runtime's own files open their calls only in a build that keeps them.
+    loop name in ["rename", "mkdir", "link", "symlink", "chmod"] {
+        assert(!x64_program_filter_allows(x64_program_filter([String]{"IO"}), 0, name))
+    }
+    assert(x64_program_filter_allows(x64_program_filter([String]{"IO"}, [String]{"Device"}), 0, "rename"))
+    sentry: x64_program_filter([String]{"IO"}, [String]{"Sentry"})
+    assert(x64_program_filter_allows(sentry, 0, "chmod") && !x64_program_filter_allows(sentry, 0, "rename"))
+}
+
+#Test("a program that may start programs or call foreign code has no filter") {
+    loop name in ["Exec", "Exec(\"git\")", "FFI", "FFI(\"m\")", "c.FFI(\"m\")", "python.FFI"] {
+        assert_eq(x64_program_filter([String]{"IO", name.copy()}), "")
+    }
+}
