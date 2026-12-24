@@ -2100,7 +2100,7 @@ rsqrt: fn(n: Float) -> Float {
 /// pow_n(-2.0, 3) // => -8.0
 /// ```
 pow_n: fn(base: Float, exponent: Int) -> Float {
-    if exponent == 0 { return Float{1.0} }
+    if exponent == 0 && !is_signaling(base) { return Float{1.0} }
     if is_nan(base) { return base + base }
     sign_factor: if exponent & 1 == 1 && to_bits(base) < 0 { Float{-1.0} } else { Float{1.0} }
     a: fabs(base)
@@ -2240,7 +2240,7 @@ root_n: fn(x: Float, n: Int) -> Float {
 /// ```
 compound_n: fn(x: Float, n: Int) -> Float {
     if is_nan(x) {
-        if n == 0 { return Float{1.0} }
+        if n == 0 && !is_signaling(x) { return Float{1.0} }
         return x + x
     }
     if (x < Float{-1.0}) { return NAN }
@@ -2260,7 +2260,15 @@ compound_n: fn(x: Float, n: Int) -> Float {
 // rounded binary32 result as a Float, which then narrows exactly. The Float
 // result narrows correctly unless it is the midpoint of two binary32 values;
 // then the exact power's side of that midpoint decides.
-#Builtin.Role(.PowNF32) priv __pow_n_f32: fn(x: Float, n: Int) -> Float {
+// The F32 forms of pow_n, compound_n, pow and hypot take their operands as they
+// are: these four answer a number for some quiet NaN (IEEE 754-2019 9.2.1), a
+// signaling one is NaN (6.2), and widening an operand would quiet it.
+#Builtin.Role(.PowNF32) priv __pow_n_f32: fn(x: F32, n: Int) -> F32 {
+    if n == 0 && __is_signaling_f32(x) { return x + x }
+    f32_narrow(pow_n_wide(Float.from_f32(x), n))
+}
+
+priv pow_n_wide: fn(x: Float, n: Int) -> Float {
     r: pow_n(x, n)
     if !f32_midpoint(r) { return r }
     p: float_parts(x)
@@ -2276,9 +2284,15 @@ compound_n: fn(x: Float, n: Int) -> Float {
     f32_step(r, pow_side(a.m, a.e, yn, b.e, 1, r))
 }
 
-// The F32 form of pow (both operands F32, widened exactly): pow_float's
-// zeros, infinities, NaN and signs, a midpoint settled as __pow_r_f32 does.
-#Builtin.Role(.PowF32) priv pow_f32: fn(x: Float, y: Float) -> Float {
+#Builtin.Role(.PowF32) priv pow_f32: fn(x: F32, y: F32) -> F32 {
+    wide: pow_wide(Float.from_f32(x), Float.from_f32(y))
+    if (wide == Float{1.0}) && (__is_signaling_f32(x) || __is_signaling_f32(y)) { return x + y }
+    f32_narrow(wide)
+}
+
+// pow on two exactly widened F32 operands: pow_float's zeros, infinities, NaN
+// and signs, a midpoint settled as __pow_r_f32 does.
+priv pow_wide: fn(x: Float, y: Float) -> Float {
     r: pow_float(x, y)
     if !f32_midpoint(r) { return r }
     a: float_parts(x)
@@ -2295,7 +2309,12 @@ compound_n: fn(x: Float, n: Int) -> Float {
     f32_step(r, pow_side(p.m, p.e, 1, 0, n, fabs(r)))
 }
 
-#Builtin.Role(.CompoundNF32) priv __compound_n_f32: fn(x: Float, n: Int) -> Float {
+#Builtin.Role(.CompoundNF32) priv __compound_n_f32: fn(x: F32, n: Int) -> F32 {
+    if n == 0 && __is_signaling_f32(x) { return x + x }
+    f32_narrow(compound_n_wide(Float.from_f32(x), n))
+}
+
+priv compound_n_wide: fn(x: Float, n: Int) -> Float {
     r: compound_n(x, n)
     if !f32_midpoint(r) { return r }
     // 1 + x = bm 2^be exactly
@@ -2387,7 +2406,13 @@ compound_n: fn(x: Float, n: Int) -> Float {
 // hypot(a, b) itself could round twice when that lands on a binary32
 // midpoint, so a result within one binary64 step of a binary32 boundary is
 // recomputed with its error term and moved off the midpoint to its own side.
-#Builtin.Role(.HypotF32) priv __hypot_f32: fn(a: Float, b: Float) -> Float {
+#Builtin.Role(.HypotF32) priv __hypot_f32: fn(a: F32, b: F32) -> F32 {
+    wide: hypot_wide(Float.from_f32(a), Float.from_f32(b))
+    if is_inf(wide) && (__is_signaling_f32(a) || __is_signaling_f32(b)) { return a + b }
+    f32_narrow(wide)
+}
+
+priv hypot_wide: fn(a: Float, b: Float) -> Float {
     ax: fabs(a)
     bx: fabs(b)
     if !is_finite(ax) || !is_finite(bx) { return hypot(a, b) }
@@ -6228,13 +6253,13 @@ set_payload_signaling: fn(payload: Float) -> Float? {
 
 #Test("math F32 forms of the correctly rounded functions round once") {
     // exact binary32 midpoints tie to even
-    assert_eq(Float.from_f32(F32{__pow_n_f32(257.0, 3)}), 16974592.0)
-    assert_eq(Float.from_f32(F32{__pow_n_f32(2.6469779601696886e-23, 2)}), 0.0)
+    assert_eq(Float.from_f32(F32{pow_n_wide(257.0, 3)}), 16974592.0)
+    assert_eq(Float.from_f32(F32{pow_n_wide(2.6469779601696886e-23, 2)}), 0.0)
     assert_eq(Float.from_f32(F32{__pow_r_f32(66049.0, 1.5)}), 16974592.0)
-    assert_eq(Float.from_f32(F32{__compound_n_f32(4096.0, 2)}), 16785408.0)
+    assert_eq(Float.from_f32(F32{compound_n_wide(4096.0, 2)}), 16785408.0)
     // the Float result is a binary32 midpoint the exact result is not
-    assert_eq(Float.from_f32(F32{__pow_n_f32(1.591674566268921, -101)}), 4.099379080532444e-21)
-    assert_eq(Float.from_f32(F32{__compound_n_f32(0.5916745662689209, -101)}), 4.099379080532444e-21)
+    assert_eq(Float.from_f32(F32{pow_n_wide(1.591674566268921, -101)}), 4.099379080532444e-21)
+    assert_eq(Float.from_f32(F32{compound_n_wide(0.5916745662689209, -101)}), 4.099379080532444e-21)
     assert_eq(Float.from_f32(F32{__pow_r_f32(1.6949651046854058e-13, 1.00834059715271)}), 1.3263079057333066e-13)
     assert_eq(Float.from_f32(F32{__atan2_pi_f32(1054548.75, -6951173.0)}), 0.9520753026008606)
     assert_eq(Float.from_f32(F32{__exp10_m1_f32(15.843597412109375)}), 6975854206779392.0)
@@ -6259,8 +6284,8 @@ set_payload_signaling: fn(payload: Float) -> Float? {
     assert_eq(Float.from_f32(F32{__erfc_f32(-0.000014103805369813927)}), 1.0000158548355103)
     assert_eq(Float.from_f32(F32{__gamma_f32(6.1763376700649675e-15)}), 161908237795328.0)
     assert_eq(Float.from_f32(F32{__lgamma_f32(-1.5639554096225083e-9)}), 20.27604866027832)
-    assert_eq(Float.from_f32(F32{__hypot_f32(1.7750831842422485, 0.0004600069660227746)}), 1.7750831842422485)
-    assert_eq(Float.from_f32(F32{pow_f32(1.6949651046854058e-13, 1.00834059715271)}), 1.3263079057333066e-13)
+    assert_eq(Float.from_f32(F32{hypot_wide(1.7750831842422485, 0.0004600069660227746)}), 1.7750831842422485)
+    assert_eq(Float.from_f32(F32{pow_wide(1.6949651046854058e-13, 1.00834059715271)}), 1.3263079057333066e-13)
     assert_eq(Float.from_f32(F32{__atan2_f32(1.0, 1.0)}), 0.7853981852531433)
     assert_eq(__atan2_f32(-0.0, -2.0), -3.141592653589793)
     assert(is_nan(__pow_r_f32(-2.0, 0.5)))
@@ -13097,7 +13122,7 @@ Transform2: struct<T, From, To> {
     r_sinh: exact_f32(__sinh_f32(x))
     r_asinh: exact_f32(__asinh_f32(x))
     r_acosh: exact_f32(__acosh_f32(y))
-    r_hypot: exact_f32(__hypot_f32(3.0, 4.0))
+    r_hypot: exact_f32(hypot_wide(3.0, 4.0))
     r_erf: exact_f32(__erf_f32(x))
     r_erfc: exact_f32(__erfc_f32(x))
     r_gamma: exact_f32(__gamma_f32(4.0))
@@ -13341,15 +13366,15 @@ Transform2: struct<T, From, To> {
     record("cbrt", cbrt(27.0) == 3.0)
     record("cbrtf", to_f32(cbrt(Float.from_f32(F32{27.0}))) == F32{3.0})
     record("compoundn", compound_n(1.0, 3) == 8.0)
-    record("compoundnf", to_f32(__compound_n_f32(1.0, 3)) == F32{8.0})
+    record("compoundnf", to_f32(compound_n_wide(1.0, 3)) == F32{8.0})
     record("fabs", fabs(-3.5) == 3.5 && abs(Float{-3.5}) == 3.5)
     record("fabsf", __fabs_f32(F32{-3.5}) == F32{3.5} && abs_f32(F32{-3.5}) == F32{3.5})
     record("hypot", hypot(3.0, 4.0) == 5.0)
-    record("hypotf", to_f32(__hypot_f32(3.0, 4.0)) == F32{5.0})
+    record("hypotf", to_f32(hypot_wide(3.0, 4.0)) == F32{5.0})
     record("pow", pow_float(2.0, 5.0) == 32.0)
-    record("powf", to_f32(pow_f32(2.0, 5.0)) == F32{32.0})
+    record("powf", to_f32(pow_wide(2.0, 5.0)) == F32{32.0})
     record("pown", pow_n(3.0, 4) == 81.0)
-    record("pownf", to_f32(__pow_n_f32(3.0, 4)) == F32{81.0})
+    record("pownf", to_f32(pow_n_wide(3.0, 4)) == F32{81.0})
     record("powr", pow_r(2.0, 4.0) == 16.0)
     record("powrf", to_f32(__pow_r_f32(2.0, 4.0)) == F32{16.0})
     record("rootn", root_n(81.0, 4) == 3.0)
