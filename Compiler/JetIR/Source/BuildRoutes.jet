@@ -2806,11 +2806,10 @@ closure_sort: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     if by_key {
         // The key callback's stop point is the sort's own: a key Stop retires
         // exactly the initialized prefix (ir_sort_key_stop).
-        stopping: b.stopping
-        b.stopping = true
-        called: shared3.call_closure(^m, p, ^b, callback, [Int]{fill.item}, ret_row)
-        b.stopping = stopping
+        call: shared3.call_closure_unpolled(^m, p, ^b, callback, [Int]{fill.item}, ret_row)
+        called: call.slot
         sort_key_stop(p, ^m, ^b, keys, key_row, key_stride, computed, close_glue, [{data: Int, bytes: Int}]{{data: order, bytes: order_bytes}, {data: keys, bytes: key_bytes}})
+        shared3.call_closure_polled(m, ^b, call.guard)
         b.fresh[called] = false
         key_address: shared3.element_address(p, ^m, ^b, keys, fill.index, key_stride)
         if fallible {
@@ -7334,18 +7333,30 @@ atomic_word_new: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, 
 // (ir_code_row), which IR Lint checks the call against; a Result
 // `result_row` reads the box's form word (ir_closure_code_call).
 call_closure: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, args: [Int], result_row: Int) -> Int {
+    called: call_closure_unpolled(^m, p, ^b, boxed, args, result_row)
+    stop_check(^m, ^b)
+    call_closure_polled(m, ^b, called.guard)
+    called.slot
+}
+
+// The call of call_closure without the poll after it, for a caller whose stop
+// edge does more than end what is pending (sort_key_stop). It polls, then
+// calls call_closure_polled with `guard`, which until then answers for a
+// result box the call left whole.
+call_closure_unpolled: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, args: [Int], result_row: Int) -> {slot: Int, guard: Int} {
     boxed_ty: row_ty2(m, p, b.f.slot_type[boxed])
     code_row: code_row2(^m, p, boxed_ty)
     ^operands: [Int]{boxed}
     loop arg in args { operands.push(arg) }
     ledger_follow(m, ^b)
     b.ledger_closure_takes = closure_takes(m, p, boxed_ty, args.len())
-    called: closure_code_call(^m, p, ^b, boxed, code_row, operands, result_row, foundation.Span{start: 0, end: 0})
-    stop_check(^m, ^b)
+    closure_code_call(^m, p, ^b, boxed, code_row, operands, result_row, foundation.Span{start: 0, end: 0})
+}
+
+call_closure_polled: fn(m: Module, b: ^Builder, guard: Int) {
     ledger_follow(m, ^b)
     b.ledger_closure_takes = -1
-    unguard_lent_handle_base(^b, called.guard)
-    called.slot
+    unguard_lent_handle_base(^b, guard)
 }
 
 // What a call of a closure of type `ty` with `count` arguments takes, one bit
