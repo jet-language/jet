@@ -327,6 +327,60 @@ alloc_test_slab_stack: fn() {
     }
 }
 
+// alloc_trim gives the free slabs' and shelved mappings' pages back (they read
+// zero again), leaves a live block's bytes, and the slabs serve on.
+alloc_test_trim: fn() {
+    kept: jet_rt_alloc(I64{2048}, I64{16})
+    sync_store(kept, I64{77})
+    large: jet_rt_alloc(I64{2097152}, I64{16})
+    ^chain: I64{0}
+    ^count: I64{0}
+    loop count < (I64{49152}) {
+        pointer: jet_rt_alloc(I64{2048}, I64{16})
+        sync_store(pointer, chain)
+        sync_store(wrapping(pointer + I64{8}), I64{-1})
+        chain = pointer
+        count = wrapping(count + I64{1})
+    }
+    loop chain != (I64{0}) {
+        pointer: chain
+        chain = sync_load(pointer)
+        jet_rt_free(pointer, I64{2048}, I64{16})
+    }
+    jet_rt_free(large, I64{2097152}, I64{16})
+    alloc_cache_flush()
+    stack: wrapping(alloc_root + I64{760})
+    alloc_test_require(alloc_test_page_used(sync_load(stack)))
+    alloc_test_require(sync_load(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES)) != I64{0})
+    alloc_trim()
+    ^slab: sync_load(stack)
+    ^slabs: I64{0}
+    loop slab != (I64{0}) {
+        alloc_test_require(!alloc_test_page_used(slab))
+        slabs = wrapping(slabs + I64{1})
+        slab = sync_load(slab)
+    }
+    alloc_test_require(slabs > I64{1024})
+    alloc_test_require(sync_load(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES)) == I64{0})
+    alloc_test_require(sync_load(kept) == I64{77})
+    alloc_test_payload(I64{2048}, I64{16})
+    alloc_test_payload(I64{2097152}, I64{16})
+    jet_rt_free(kept, I64{2048}, I64{16})
+    // Nothing left to give back: the second call only relinks the stack.
+    alloc_trim()
+    alloc_test_require(sync_load(stack) != I64{0})
+}
+
+// Whether any word of `slab`'s second page is set.
+alloc_test_page_used: fn(slab: I64) -> Bool {
+    ^at: I64{4096}
+    loop at < (I64{8192}) {
+        if (sync_load(wrapping(slab + at)) != I64{0}) { return true }
+        at = wrapping(at + I64{8})
+    }
+    false
+}
+
 alloc_test_nullable: fn() {
     alloc_test_require(alloc_try(I64{1}, I64{0}) == I64{0})
     alloc_test_require(alloc_try(I64{1}, I64{3}) == I64{0})
@@ -701,6 +755,8 @@ alloc_tests: fn() {
     alloc_test_full_slabs()
     alloc_test_named(rt_static_text("slab stack"))
     alloc_test_slab_stack()
+    alloc_test_named(rt_static_text("trim"))
+    alloc_test_trim()
     alloc_test_named(rt_static_text("counts"))
     alloc_test_counts()
     alloc_test_named(rt_static_text("zero marks"))

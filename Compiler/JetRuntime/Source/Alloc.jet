@@ -1048,7 +1048,8 @@ priv alloc_link: fn(slab: I64, head: I64) {
 // its arena than ALLOC_RETAINED_EMPTY_SLABS) goes on its arena's free-slab stack and serves
 // that arena's next new slab of any class; past ALLOC_ARENA_FREE_SLAB_CAP the
 // arena moves ALLOC_ARENA_FREE_SLAB_BATCH of them to the shared stack, which
-// serves every arena. Its pages are never returned, so they never fault again.
+// serves every arena. Its pages are kept, so they fault again only after a
+// wait for a child gave them back (alloc_trim).
 // An arena takes a slab from its own stack, else from its own batch of
 // ALLOC_ARENA_REGION_BATCH slabs carved off the region at once, both under
 // its own lock alone: the shared slab-region lock is taken once per batch,
@@ -1782,6 +1783,9 @@ alloc_large_class: fn(bytes: I64) -> I64 {
 // lists (alloc_root + 28672) for virtual-address reuse without munmap/mmap.
 ALLOC_MEDIUM_MAX_CLASS: I64{14}
 
+// The classes of alloc_large_class_pages, 0 through 58.
+ALLOC_LARGE_CLASS_COUNT: I64{59}
+
 ALLOC_MEDIUM_LIMIT: I64{131072}
 
 ALLOC_MEDIUM_REGION_FIRST: I64{2097152}
@@ -2187,6 +2191,97 @@ alloc_large_free: fn(mapping: I64, bytes: I64) {
         }
     }
     alloc_unmap(mapping, bytes)
+}
+
+// Free bytes the heap may keep while a program waits for a child process.
+ALLOC_TRIM_KEEP: I64{67108864}
+
+// Word 8 of a stacked slab whose pages past page 0 were given back. A slab
+// that leaves its class list has a slab address or 0 there, and
+// alloc_new_slab clears it.
+ALLOC_SLAB_TRIMMED: I64{1}
+
+// Gives the heap's free pages back to the system, live blocks untouched: the
+// slabs of the shared stack and the shelved large mappings, when they hold
+// more than ALLOC_TRIM_KEEP. A program that waits for a child
+// (ProcessExecutionRoutes.jet jet_process_child_wait) does it, so a burst
+// before the wait is not carried through it: a REPL that compiles a turn and
+// then runs it would otherwise add each turn's free slabs to the next one's
+// peak. Every address stays the heap's; a page faults in again on reuse. The
+// checked heap keeps its freed bytes on purpose, so it trims nothing.
+alloc_trim: fn() {
+    if (alloc_class_limit == I64{0}) {
+        return
+    }
+    alloc_carrier_rest()
+    lock: wrapping(alloc_root + I64{736})
+    stack: wrapping(alloc_root + I64{760})
+    // Off the stack, the chain is this thread's alone; an arena that needs a
+    // slab meanwhile carves one.
+    alloc_lock(lock)
+    chain: sync_load(stack)
+    sync_store(stack, I64{0})
+    alloc_unlock(lock)
+    ^free: sync_load(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES))
+    ^tail: I64{0}
+    ^slab: chain
+    loop slab != (I64{0}) {
+        if (sync_load(wrapping(slab + I64{8})) != ALLOC_SLAB_TRIMMED) { free = wrapping(free + ALLOC_SLAB_BYTES) }
+        tail = slab
+        slab = sync_load(slab)
+    }
+    if (free > ALLOC_TRIM_KEEP) {
+        slab = chain
+        loop slab != (I64{0}) {
+            if (sync_load(wrapping(slab + I64{8})) != ALLOC_SLAB_TRIMMED) {
+                ^_: host_sys_madvise(HostSysPages{address: wrapping(slab + I64{4096}), size: wrapping(ALLOC_SLAB_BYTES - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
+                sync_store(wrapping(slab + I64{8}), ALLOC_SLAB_TRIMMED)
+            }
+            slab = sync_load(slab)
+        }
+        ^index: I64{0}
+        loop index < (I64{32}) {
+            alloc_large_trim(index)
+            index = wrapping(index + I64{1})
+        }
+    }
+    if (chain != I64{0}) {
+        alloc_lock(lock)
+        sync_store(tail, sync_load(stack))
+        sync_store(stack, chain)
+        alloc_unlock(lock)
+    }
+}
+
+// Gives back the pages of the mappings shelved in shard `index`, as
+// alloc_large_free does past the cache's budget: a medium block goes on the
+// purged list, a larger mapping is unmapped.
+priv alloc_large_trim: fn(index: I64) {
+    shard: alloc_large_shard(index)
+    ^class: I64{0}
+    loop class < ALLOC_LARGE_CLASS_COUNT {
+        head: wrapping(shard + wrapping(I64{8} + (class << I64{3})))
+        bytes: wrapping(alloc_large_class_pages(class) * I64{4096})
+        ^mapping: I64{0}
+        if (sync_load(head) != I64{0}) {
+            alloc_lock(shard)
+            mapping = sync_load(head)
+            sync_store(head, I64{0})
+            alloc_unlock(shard)
+        }
+        loop mapping != (I64{0}) {
+            next: sync_load(mapping)
+            ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES), wrapping(I64{0} - bytes))
+            if (class <= ALLOC_MEDIUM_MAX_CLASS) {
+                ^_: host_sys_madvise(HostSysPages{address: wrapping(mapping + I64{4096}), size: wrapping(bytes - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
+                alloc_large_shelve_purged(index, shard, mapping, class)
+            } else {
+                alloc_unmap(mapping, bytes)
+            }
+            mapping = next
+        }
+        class = wrapping(class + I64{1})
+    }
 }
 
 priv alloc_large: fn(size: I64, align: I64) -> I64 {
