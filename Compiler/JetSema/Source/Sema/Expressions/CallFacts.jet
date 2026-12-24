@@ -7,12 +7,20 @@ use {
     types: jet_foundation.types
 }
 
-expr_call_callee: fn(program: shared3.ProgramTables, value: shared3.TExpr) -> foundation.SymbolID? {
+expr_call_callee: fn(program: shared3.ProgramTables, context: shared3.CheckContext, value: shared3.TExpr) -> foundation.SymbolID? {
     if value.kind == {
         // The declaration already carries the run-wide id. Going through
         // its key would allocate and hash the same text at every call.
         .Call(callee, _, _) -> return Val(program.registration_graph.decls.rows[callee.row].symbol)
         .MethodCall(_, method, _, _) -> return Val(method.symbol)
+        // `(name)(…)`, as a route's rule writes its handler's call, calls the
+        // function it names.
+        .IndirectCall(callee, _, _, _) -> {
+            node: if callee.kind == .Flat(index) { index - context.arena.tree.node_base } else { return None }
+            named: if context.arena.tree.nodes[node].kind == .ConstRef(symbol) { symbol } else { return None }
+            if shared3.registration_callable_row_of(program.registration_graph, named) == None { return None }
+            return Val(named)
+        }
         // A call behind its generated argument pins keeps its callee.
         .InlineBlock(body) -> {
             if body.len() == 0 { return None }
@@ -22,11 +30,11 @@ expr_call_callee: fn(program: shared3.ProgramTables, value: shared3.TExpr) -> fo
                 return None
             }
             if body[body.len() - 1] == .ExprStmt(tail, _) {
-                return expr_call_callee(program, tail)
+                return expr_call_callee(program, context, tail)
             }
             return None
         }
-        .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
+        .IntLit(_, _) | .StrLit(_) | .Local(_) | .CtLit(_) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
     }
 }
 
@@ -374,7 +382,7 @@ expr_record_call_fact: fn(type_delta: [foundation.InternerDelta], program: Progr
     wall: effect_check_transaction_wall(environment, program, check.scopes, checked.facts.effect_bound, api, span, ^check.diagnostics)
     allowed: wall ?? return false
     if !allowed { return false }
-    callee: expr_call_callee(program, checked.value)
+    callee: expr_call_callee(program, check.context, checked.value)
     foreign: sema_expr_call_needs_foreign_facts(program.registration_graph, callee)
     foreign_effect_root: if foreign { expr_call_foreign_effect_root(program, callee) } else { None }
     // A foreign call is a boundary of an authored `#Transact` block unless its
