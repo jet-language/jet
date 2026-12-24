@@ -329,6 +329,45 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     assert(b.error.contains("before the ledger knows whether it closes"), b.error)
 }
 
+// A comparison, a key and a copy only read their operands: a stop in the
+// helper that makes one still ends them. Any other callee that states no
+// takes may have them.
+#Test("a stop in a call that only reads ends the values it was reading") {
+    loop reads in [Bool]{true, false} {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.read", "", "ledger.jet", 1))
+        value_node: ledger_operand(^m, p, ^b, "a", foundation.TYPE_ID_STRING)
+        value: shared3.expr2(^m, p, ^b, value_node)
+        start: shared3.args2(^b.f, [Int]{value})
+        _: if reads { shared3.read_call(m, ^b, -1, -1, start, 1) } else { shared3.emit2(^b.f, shared3.Op2.Call, -1, -1, start, 1, 1) }
+        shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+        assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), if reads { [Int]{value} } else { [Int]{} })
+    }
+}
+
+// A List in a record grows as one on its own does: its old buffer is freed,
+// and the record is still owed.
+#Test("a List that grows inside a value leaves the value owed") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.member", "", "ledger.jet", 1))
+    list_type: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_STRING})
+    list_row: shared3.value_type2(^m, p, list_type) ?? panic("missing List row")
+    text_row: shared3.value_type2(^m, p, foundation.TYPE_ID_STRING) ?? panic("missing String row")
+    whole: shared3.list_empty(^m, p, ^b, list_row)
+    member: shared3.temp2(m, ^b, list_row)
+    shared3.emit2(^b.f, shared3.Op2.Offset, member, whole, 0, -1, 1)
+    item_node: ledger_operand(^m, p, ^b, "a", foundation.TYPE_ID_STRING)
+    item: shared3.expr2(^m, p, ^b, item_node)
+    shared3.list_push(^m, p, ^b, member, text_row, item)
+    assert_eq(b.error, "")
+    shared3.stop_point_open(^m, ^b, shared3.STOP_POLL_KEY)
+    assert_eq(shared3.ledger_owed(m, b, -1, [Int]{}), [Int]{whole})
+}
+
 // A branch that ends a value and leaves says nothing about the path that goes
 // on: the value is still owed there, and by nobody where the two meet.
 #Test("a value ended on a path that leaves stays owed on the other") {
@@ -423,6 +462,26 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     shared3.stop_point_end(^m, ^b)
     shared3.release_statement_guards(m, ^b, 0)
     assert_eq(ledger_calls(b.f, glue, slot), 2)
+}
+
+// The registry answers a slot even when a stop is delivered there, so the
+// stop's own edge gives it up too.
+#Test("a UI slot is whole on every stop edge from its call on") {
+    loop export in [String]{"jet_ui_click_slot", "jet_ui_drop_slot"} {
+        ^m: shared3.module_new()
+        m.stop_points = true
+        p: shared3.program_standalone()
+        ^b: shared3.builder_new(shared3.function_new(^m, "run", "test:ledger.ui_whole", "", "ledger.jet", 1))
+        unit: shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.Unit, LEDGER_SPAN)
+        handler: ledger_lambda_value([String]{}, foundation.TYPE_ID_INT, foundation.TYPE_ID_UNIT, unit)
+        _: shared3.ui_slot(^m, p, ^b, foundation.TYPE_ID_INT, handler, export, "callback", LEDGER_SPAN)
+        shared3.release_statement_guards(m, ^b, 0)
+        _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+        assert_eq(b.error, "")
+        m.functions.push(b.f.move())
+        found: [loop finding in shared3.module4(^m, "ir.build", threads.compiler_threads_single()) { "{finding.rule} {finding.message}" }]
+        assert_eq(found.join("\n"), "")
+    }
 }
 
 // How often `f` calls function `callee` on `slot`.
