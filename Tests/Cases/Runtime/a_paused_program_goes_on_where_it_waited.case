@@ -1,0 +1,110 @@
+# A program paused & resumed (STOP then CONT, as Ctrl+Z & `fg` do) goes on
+# where it waited: in a sleep, in a wait with a deadline, in a read & in a wait
+# for a child. For a wait with a time limit the kernel itself then makes the
+# program call restart_syscall, a call no program asks for; the filter of a
+# locked program must let it through. The plain & the permitted program are
+# locked (Seccomp: 2), each to its own list; one that starts a child never is.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: PausedProgramsGoOnWhereTheyWaited.fixture
+env: NO_COLOR=1
+step: jet build -O0 plain.jet
+exit: 0
+session plain_o0 raw: {work}/.jet/build/plain
+recv plain_o0 until ~ "sleeping\n" timeout 30s # it is at this wait
+step: cat /proc/{pid:plain_o0}/status
+exit: 0
+stdout: ~ "Seccomp:\t2\n" # the filter is on
+await: process {pid:plain_o0} state in ["S"] timeout 10s every 10ms
+signal plain_o0: STOP
+await: process {pid:plain_o0} state in ["T"] timeout 10s every 10ms
+signal plain_o0: CONT
+await: process {pid:plain_o0} state not-in ["T"] timeout 10s every 10ms
+recv plain_o0 until ~ "reading\n" timeout 30s # it is at this wait
+await: process {pid:plain_o0} state in ["S"] timeout 10s every 10ms
+signal plain_o0: STOP
+await: process {pid:plain_o0} state in ["T"] timeout 10s every 10ms
+signal plain_o0: CONT
+await: process {pid:plain_o0} state not-in ["T"] timeout 10s every 10ms
+send plain_o0: "line\n"
+close plain_o0
+exit: 0
+stdout: ~ "read line\n" # it went on to its end
+step: jet build -O2 plain.jet
+exit: 0
+session plain_o2 raw: {work}/.jet/build/plain
+recv plain_o2 until ~ "sleeping\n" timeout 30s # it is at this wait
+step: cat /proc/{pid:plain_o2}/status
+exit: 0
+stdout: ~ "Seccomp:\t2\n" # the filter is on
+await: process {pid:plain_o2} state in ["S"] timeout 10s every 10ms
+signal plain_o2: STOP
+await: process {pid:plain_o2} state in ["T"] timeout 10s every 10ms
+signal plain_o2: CONT
+await: process {pid:plain_o2} state not-in ["T"] timeout 10s every 10ms
+recv plain_o2 until ~ "reading\n" timeout 30s # it is at this wait
+await: process {pid:plain_o2} state in ["S"] timeout 10s every 10ms
+signal plain_o2: STOP
+await: process {pid:plain_o2} state in ["T"] timeout 10s every 10ms
+signal plain_o2: CONT
+await: process {pid:plain_o2} state not-in ["T"] timeout 10s every 10ms
+send plain_o2: "line\n"
+close plain_o2
+exit: 0
+stdout: ~ "read line\n" # it went on to its end
+step: jet build -O2 --allow FS,Net permitted.jet
+exit: 0
+session permitted raw: {work}/.jet/build/permitted
+recv permitted until ~ "sleeping\n" timeout 30s # it is at this wait
+step: cat /proc/{pid:permitted}/status
+exit: 0
+stdout: ~ "Seccomp:\t2\n" # the filter is on
+await: process {pid:permitted} state in ["S"] timeout 10s every 10ms
+signal permitted: STOP
+await: process {pid:permitted} state in ["T"] timeout 10s every 10ms
+signal permitted: CONT
+await: process {pid:permitted} state not-in ["T"] timeout 10s every 10ms
+recv permitted until ~ "accepting\n" timeout 30s # it is at this wait
+await: process {pid:permitted} state in ["S"] timeout 10s every 10ms
+signal permitted: STOP
+await: process {pid:permitted} state in ["T"] timeout 10s every 10ms
+signal permitted: CONT
+await: process {pid:permitted} state not-in ["T"] timeout 10s every 10ms
+recv permitted until ~ "reading, nobody came\n" timeout 30s # it is at this wait
+await: process {pid:permitted} state in ["S"] timeout 10s every 10ms
+signal permitted: STOP
+await: process {pid:permitted} state in ["T"] timeout 10s every 10ms
+signal permitted: CONT
+await: process {pid:permitted} state not-in ["T"] timeout 10s every 10ms
+send permitted: "line\n"
+close permitted
+exit: 0
+stdout: ~ "read line, kept true\n" # it went on to its end
+step: jet build -O2 --allow Exec starts_a_child.jet
+exit: 0
+session child raw: {work}/.jet/build/starts_a_child
+recv child until ~ "sleeping\n" timeout 30s # it is at this wait
+step: cat /proc/{pid:child}/status
+exit: 0
+stdout: ~ "Seccomp:\t0\n" # no filter
+await: process {pid:child} state in ["S"] timeout 10s every 10ms
+signal child: STOP
+await: process {pid:child} state in ["T"] timeout 10s every 10ms
+signal child: CONT
+await: process {pid:child} state not-in ["T"] timeout 10s every 10ms
+recv child until ~ "waiting for a child\n" timeout 30s # it is at this wait
+await: process {pid:child} state in ["S"] timeout 10s every 10ms
+signal child: STOP
+await: process {pid:child} state in ["T"] timeout 10s every 10ms
+signal child: CONT
+await: process {pid:child} state not-in ["T"] timeout 10s every 10ms
+recv child until ~ "reading, the child ended 0\n" timeout 30s # the wait gave the child's own exit code
+await: process {pid:child} state in ["S"] timeout 10s every 10ms
+signal child: STOP
+await: process {pid:child} state in ["T"] timeout 10s every 10ms
+signal child: CONT
+await: process {pid:child} state not-in ["T"] timeout 10s every 10ms
+send child: "line\n"
+close child
+exit: 0
+stdout: ~ "read line\n" # it went on to its end
