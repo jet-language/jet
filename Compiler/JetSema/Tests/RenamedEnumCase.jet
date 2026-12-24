@@ -1,9 +1,14 @@
 // The old name of a renamed case is reported once wherever a case is named,
 // and checking goes on with the current one.
 use {
+    files: core.files
+    shared5: jet_cli.shared5
+    shared4: jet_driver.shared4
+    diagnostic_mod: jet_foundation.diagnostic
     entry: jet_parser.entry
     shared3: jet_sema.shared3
 }
+use verbs: jet_driver.verbs
 
 RenamedCaseReports: struct {
     texts: [String],
@@ -46,14 +51,28 @@ renamed_case_expect: fn(body: String, count: Int) {
     assert(!found.fixed.contains("Capability"), "every old name has its edit:\n{found.fixed}")
 }
 
-#Test("an old case name in an or-pattern raises no report beside the rename") {
-    renamed_case_expect("run: fn() {{\n    h: DataInvalidationCause.Capability\n    if h == {{\n        .Manual | .Capability -> print(\"or\")\n    }}\n}}", 2)
-}
-
 #Test("one check reports every old case name of a list") {
     renamed_case_expect("run: fn() {{\n    xs: [DataInvalidationCause]{{.Capability, .Capability, DataInvalidationCause.Capability}}\n    print(xs.len())\n}}", 3)
 }
 
-#Test("one check reports an old case name in a value and in the arms that test it") {
-    renamed_case_expect("make: fn() -> DataInvalidationCause? {{ Val(.Capability) }}\nrun: fn() {{\n    h: DataInvalidationCause.Capability\n    if h == .Capability {{ print(\"eq\") }}\n    if make() == {{\n        .Val(.Capability) -> print(\"some\")\n        .Val(.Manual) | .None -> print(\"other\")\n    }}\n}}", 4)
+// Patterns are checked only with the whole program loaded, so these two files
+// go through the compiler's own entry.
+#Test("one check reports every old case name in a value, an arm and an or-pattern, and nothing beside it") {
+    loop name in ["every_place", "value_and_arm"] {
+        file: "Tests/Cases/UIFixes/RenamedCaseIsMendedInOneRun.fixture/{name}.jet"
+        source: files.read(file)!
+        checked: shared5.compile_file(file, false, None, shared4.CompileMode.Program)!
+        ^count: 0
+        if checked == {
+            .Refused(refusal) -> { panic("{file}: {refusal.stderr}") }
+            .Compiled(result, snapshot) -> {
+                loop diagnostic in verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                    if diagnostic.severity != diagnostic_mod.ERROR { skip }
+                    assert(diagnostic.code == "E0304", "only the rename is reported, not: {diagnostic.code} {diagnostic.what}")
+                    count += 1
+                }
+            }
+        }
+        assert_eq(count, source.split("Capability").to_list().len() - 1)
+    }
 }
