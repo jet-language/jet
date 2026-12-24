@@ -43,7 +43,7 @@ cut: fn(t: String, limit: Int) -> String {
 node: fn(repo: String, command: Sh) -> String Err! {
     r: command.spec().cwd(repo).env_remove("GIT_INDEX_FILE").stderr(.Inherit).run() !! return Err("Command failed: {command}")
     if r.code != 0 { return Err("Command failed: {command}") }
-    Ok(r.output)
+    Ok(r.output.move())
 }
 
 card: fn(repo: String, num: String) -> Dyn Err! {
@@ -84,12 +84,20 @@ apply: fn(s: Dyn, repo: String, writer: String, patches: String, go: Bool{false}
         crit[at]["text"] = Dyn.Text(new)
     }
     loop step in list(s, "replace") {
-        p: if step == .Array(l) { l.concat([Dyn.Null, Dyn.Null, Dyn.Null]) } else { [Dyn.Null, Dyn.Null, Dyn.Null] }
+        p: if step == .Array(l) {
+            l.concat([Dyn.Null, Dyn.Null, Dyn.Null])
+        } else {
+            [Dyn.Null, Dyn.Null, Dyn.Null]
+        }
         from: str(p[1])
         to: str(p[2])
         // The criteria a step names: one by number, or with `*` every open one holding `from`.
         held: from.copy()
-        targets: if p[0] == Dyn.Text("*") { crit.indexed().filter(fn(k) { text(k.item, "status") == "open" && text(k.item, "text").contains(held) }).map(fn(k) { k.idx }).to_list() } else { [by_n(crit, p[0], num) !! return Err(err)] }
+        targets: if p[0] == Dyn.Text("*") {
+            crit.indexed().filter(fn(k) { text(k.item, "status") == "open" && text(k.item, "text").contains(held) }).map(fn(k) { k.idx }).to_list()
+        } else {
+            [by_n(crit, p[0], num) !! return Err(err)]
+        }
         if targets.len() == 0 { return Err("#{num} *: no open criterion has {from}") }
         loop at in targets {
             n: label(crit[at].get("n"))
@@ -168,7 +176,11 @@ run: fn() {
     }
     spec: json.parse(files.read(args[0])!)!
     tool: "/Tools/Agent/Orchestrator/TowerSpecApply.jet"
-    checkout: if sys.executable().ends_with(tool) { sys.executable().removesuffix(tool) } else { "." }
+    checkout: if sys.executable().ends_with(tool) {
+        sys.executable().removesuffix(tool)
+    } else {
+        "."
+    }
     r: roots.all()!
     repo: files.absolute(process.env_nonempty("TOWER_SPEC_REPO") ?? checkout)!
     writer: files.absolute(process.env_nonempty("TOWER_SPEC_WRITER") ?? "{r["JET_STATE_ROOT"]}/scratch/Main/tower-dev.mjs")!

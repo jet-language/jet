@@ -239,9 +239,7 @@ real: fn(g: ^Gen) -> Float { Float{draw(^g)} / 4294967296.0 }
 
 chance: fn(g: ^Gen, p: Float) -> Bool { real(^g) < p }
 
-choice: fn(name: String, weight: Float) -> Choice {
-    Choice{name: name.copy(), weight: weight}
-}
+choice: fn(name: String, weight: Float) -> Choice { Choice{name: name.copy(), weight: weight} }
 
 // `weight` when there are `count` candidates, else no weight.
 live: fn(count: Int, weight: Float) -> Float { if count > 0 { weight } else { 0.0 } }
@@ -300,9 +298,7 @@ vars_of: fn(g: Gen, ty: String) -> [Int] {
     out
 }
 
-mutable_of: fn(g: Gen, ty: String) -> [Int] {
-    vars_of(g, ty).filter(fn(at) { g.vars[at].mutable })
-}
+mutable_of: fn(g: Gen, ty: String) -> [Int] { vars_of(g, ty).filter(fn(at) { g.vars[at].mutable }) }
 
 // A mutable local binding nothing has assigned yet.
 local_var: fn(name: String, ty: String, loops: Int) -> Var {
@@ -472,8 +468,8 @@ call: fn(g: ^Gen, f: Int, depth: Int) -> Int {
     loop i in 0..<params.len() {
         ty: g.vars[params[i]].ty.copy()
         if ty != "Int" {
-            live: vars_of(g, ty)
-            arg: var_ref(^g, "var", live)
+            bound: vars_of(g, ty)
+            arg: var_ref(^g, "var", bound)
             args.push(arg)
             skip
         }
@@ -793,10 +789,10 @@ stmt: fn(g: ^Gen, ctx: Ctx) -> [Int] {
             return assign(^g, name, "=", e)
         }
         "move" -> {
-            source: pick_index(^g, movable)
-            moved: g.vars[source].name.copy()
+            taken: pick_index(^g, movable)
+            moved: g.vars[taken].name.copy()
             init: named_node(^g, "var", moved)
-            g.vars[source].moved = true
+            g.vars[taken].moved = true
             v: local_var(fresh(^g, "s"), "Str", ctx.loops)
             return declare_new(^g, v, init)
         }
@@ -1052,8 +1048,8 @@ program: fn(g: ^Gen) -> () {
         all: [String]{"x", "y", "z", "w"}
         count: 2 + rand_int(^g, 3)
         g.fields = all[0..<count]
-        number: rand_int(^g, 10)
-        g.sname = "Pt{number}"
+        digit: rand_int(^g, 10)
+        g.sname = "Pt{digit}"
         g.has_struct = true
     }
     helpers: rand_int(^g, 4)
@@ -1130,7 +1126,11 @@ render_bin: fn(g: Gen, e: Expr) -> Rendered {
     l: render(g, e.l)
     r: render(g, e.r)
     // Comparisons do not chain, and `&&` mixed with `||` needs parentheses (E0082).
-    left: if l.prec < p || (p == 3 && l.prec == 3) || logic(p, l.prec) { "({l.text})" } else { l.text.copy() }
+    left: if l.prec < p || (p == 3 && l.prec == 3) || logic(p, l.prec) {
+        "({l.text})"
+    } else {
+        l.text.copy()
+    }
     right: if r.prec <= p || logic(p, r.prec) { "({r.text})" } else { r.text.copy() }
     Rendered{text: "{left} {e.op} {right}", prec: p}
 }
@@ -1149,7 +1149,11 @@ grouped: fn(g: Gen, at: Int) -> String {
 parts_text: fn(g: Gen, parts: [Int]) -> String {
     ^out: ""
     loop part in parts {
-        piece: if g.exprs[part].k == "text" { g.exprs[part].s.copy() } else { "{{{expr(g, part)}}}" }
+        piece: if g.exprs[part].k == "text" {
+            g.exprs[part].s.copy()
+        } else {
+            "{{{expr(g, part)}}}"
+        }
         out = "{out}{piece}"
     }
     out
@@ -1342,9 +1346,7 @@ compared: fn(op: String, order: Ordering) -> Value {
     Value{k: "bool", i: 0, b: holds, s: "", items: [Int]{}}
 }
 
-str_value: fn(s: String) -> Value {
-    Value{k: "str", i: 0, b: false, s: s.copy(), items: [Int]{}}
-}
+str_value: fn(s: String) -> Value { Value{k: "str", i: 0, b: false, s: s.copy(), items: [Int]{}} }
 
 items_value: fn(k: String, items: [Int]) -> Value {
     Value{k: k.copy(), i: 0, b: false, s: "", items: items.copy()}
@@ -1536,7 +1538,7 @@ call_fn: fn(m: ^Machine, g: Gen, e: Expr) -> Value Reject! {
     m.base = saved
     m.depth -= 1
     if signal.k != "return" { panic("model: {f.name} fell off its end") }
-    Ok(signal.v)
+    Ok(signal.v.move())
 }
 
 update: fn(op: String, current: Value, value: Value) -> Value Reject! {
@@ -1607,7 +1609,9 @@ run_stmt: fn(m: ^Machine, g: Gen, at: Int) -> Signal Reject! {
         "return" -> return Ok(Signal{k: "return", v: eval(^m, g, s.e) !! return Err(err)})
         "if" -> {
             loop i in 0..<s.conds.len() {
-                if (eval(^m, g, s.conds[i]) !! return Err(err)).b { return scoped(^m, g, s.bodies[i])! }
+                if (eval(^m, g, s.conds[i]) !! return Err(err)).b {
+                    return scoped(^m, g, s.bodies[i])!
+                }
             }
             if s.has_otherwise { return scoped(^m, g, s.otherwise)! }
         }
@@ -1825,7 +1829,11 @@ prepare_corpus: fn(out: String, seed: Int, count: Int) -[FS]> Corpus GateError! 
         files.create_dir_all("{features}/expected/{kind}") !! return Err(gate_fail("`{features}/expected/{kind}` cannot be created: {err:Debug}"))
         loop index in 0..<count {
             stem: "{kind}/s{seed}_{pad4(index)}"
-            made: if kind == "fuzz" { generate_case(seed, index) !! return Err(err) } else { generate_core_case(seed, index) }
+            made: if kind == "fuzz" {
+                generate_case(seed, index) !! return Err(err)
+            } else {
+                generate_core_case(seed, index)
+            }
             files.write("{features}/{stem}.jet", made.source) !! return Err(gate_fail("`{stem}.jet` cannot be written: {err:Debug}"))
             files.write("{features}/expected/{stem}.out", made.stdout) !! return Err(gate_fail("`{stem}.out` cannot be written: {err:Debug}"))
             digest.extend(stem.bytes())
@@ -1893,7 +1901,7 @@ falsy: fn(value: Dyn) -> Bool {
         .Null -> true
         .Bool(flag) -> !flag
         .Text(word) -> word == ""
-        .Int(number) -> number == 0
+        .Int(whole) -> whole == 0
         .Number(lexeme) -> (Float.parse(lexeme) !! 1.0) == 0.0
         .Float(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> false
     }
@@ -1967,7 +1975,11 @@ coverage_receipt: fn(input: Dyn, head: String, coverage: String) -[FS]> Bool {
     bytes: files.read_bytes(path) !! return false
     receipt: json.parse(String.from_bytes(bytes) !! return false) !! return false
     checked_cases: int_field(receipt, "checked_cases") ?? return false
-    failures_empty: if field(receipt, "failures") == .Array(items) { items.len() == 0 } else { false }
+    failures_empty: if field(receipt, "failures") == .Array(items) {
+        items.len() == 0
+    } else {
+        false
+    }
     hash(bytes) == text_field(input, "sha256") && text_field(receipt, "head") == head && text_field(receipt, "coverage") == coverage && text_field(receipt, "verdict") == "PASS" && checked_cases > 0 && checked_cases <= 9007199254740991 && failures_empty
 }
 
@@ -1999,7 +2011,11 @@ command: fn(gate: Gate, name: String, argv: [String]) -[Env, Exec, FS, IO, Time,
     }
     output: "{receipt.output}{receipt.errors}"
     files.write(log, output) !! ()
-    detail: if receipt.signal != None || receipt.timed_out { "signal" } else { "exit {receipt.code}" }
+    detail: if receipt.signal != None || receipt.timed_out {
+        "signal"
+    } else {
+        "exit {receipt.code}"
+    }
     code: if receipt.signal != None || receipt.timed_out { -1 } else { receipt.code }
     Ran{code: code, detail: detail, output: output}
 }
@@ -2213,7 +2229,11 @@ native_tier: fn(gate: ^Gate, head: String, seed: Int, count: Int, tier: String, 
     }
     runtime: field(input, "runtime")
     library: text_field(runtime, "library")
-    library_hash: if library != "" && files.exists(library) { hash(files.read_bytes(library) !! [U8]{}) } else { "" }
+    library_hash: if library != "" && files.exists(library) {
+        hash(files.read_bytes(library) !! [U8]{})
+    } else {
+        ""
+    }
     negative: field(runtime, "negative_control")
     admitted: library_hash != "" && library_hash == text_field(runtime, "sha256") && text_field(runtime, "head") == head && text_field(runtime, "instrumentation") == "address" && text_field(negative, "receipt") != ""
     if !admitted {
@@ -2235,7 +2255,11 @@ native_tier: fn(gate: ^Gate, head: String, seed: Int, count: Int, tier: String, 
 negative_control: fn(negative: Dyn, head: String, runtime_sha256: String) -[FS]> Bool {
     bytes: files.read_bytes(text_field(negative, "receipt")) !! return false
     receipt: json.parse(String.from_bytes(bytes) !! return false) !! return false
-    detected: if field(receipt, "detected") == .Array(items) { items.map(fn(item) { if item == .Text(word) { word.copy() } else { "" } }) } else { [String]{} }
+    detected: if field(receipt, "detected") == .Array(items) {
+        items.map(fn(item) { if item == .Text(word) { word.copy() } else { "" } })
+    } else {
+        [String]{}
+    }
     hash(bytes) == text_field(negative, "sha256") && text_field(receipt, "head") == head && text_field(receipt, "runtime_sha256") == runtime_sha256 && ([String]{"heap-buffer-overflow", "heap-use-after-free", "leak"}).all(fn(kind) { detected.contains(kind) })
 }
 

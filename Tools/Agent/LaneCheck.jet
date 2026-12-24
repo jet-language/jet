@@ -432,11 +432,19 @@ PRELUDE_ROWS_OUTPUT: "Compiler/JetSema/Source/Sema/PreludeRows.jet"
 // the generator by path, not contents: moving or removing the last provider
 // must trigger the same check as adding one. Foundation scans all Jet shapes.
 extra_prelude_rows_check: fn(relative: String) -> Bool {
-    if relative == "Compiler" || relative == "Compiler/Prelude" || relative == "Core" { return true }
-    if relative == "Compiler/JetFoundation" || relative == "Compiler/JetSema" || relative == "Compiler/Toolchain/PreludeRows" { return true }
+    if relative == "Compiler" || relative == "Compiler/Prelude" || relative == "Core" {
+        return true
+    }
+    if relative == "Compiler/JetFoundation" || relative == "Compiler/JetSema" || relative == "Compiler/Toolchain/PreludeRows" {
+        return true
+    }
     if relative == PRELUDE_ROWS_GENERATOR || relative == PRELUDE_ROWS_OUTPUT { return true }
-    if relative == "Compiler/JetSema/Source/Sema/Calls/CheckRules.jet" || relative == "Tools/Agent/ASTSchema.jet" { return true }
-    if relative.starts_with("Compiler/JetFoundation/Source/") && relative.ends_with(".jet") { return true }
+    if relative == "Compiler/JetSema/Source/Sema/Calls/CheckRules.jet" || relative == "Tools/Agent/ASTSchema.jet.schema" {
+        return true
+    }
+    if relative.starts_with("Compiler/JetFoundation/Source/") && relative.ends_with(".jet") {
+        return true
+    }
     relative.starts_with("Core/") && relative.ends_with(".jet") && !relative.contains("/Tests/") && !relative.contains("/.jet/")
 }
 
@@ -559,13 +567,21 @@ compiler_check: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time
     // Scratch, the assembled unit and logs stay on disk, never on a RAM-backed
     // /tmp: JET_TEST_SCRATCH, else <JET_SCRATCH_ROOT>/lane-check, else Jet's
     // user cache.
-    scratch: process.env_nonempty("JET_TEST_SCRATCH") ?? (if (process.env_nonempty("JET_SCRATCH_ROOT") ?? "") != "" { "{process.env_nonempty("JET_SCRATCH_ROOT") ?? ""}/lane-check" } else { "{user_cache()}/lane-check" })
+    scratch: process.env_nonempty("JET_TEST_SCRATCH") ?? (if (process.env_nonempty("JET_SCRATCH_ROOT") ?? "") != "" {
+        "{process.env_nonempty("JET_SCRATCH_ROOT") ?? ""}/lane-check"
+    } else {
+        "{user_cache()}/lane-check"
+    })
     files.create_dir_all(scratch) !! {
         term.eprint("lane-check: cannot create {scratch}: {err:Debug}")
         return 1
     }
     log: "{scratch}/jet-lane-check.{sys.pid()}{time.unix_ns() % 1000000}"
-    target: if args.len() == 1 { files.realpath(args[0]) !! args[0].copy() } else { "{repo}/Compiler" }
+    target: if args.len() == 1 {
+        files.realpath(args[0]) !! args[0].copy()
+    } else {
+        "{repo}/Compiler"
+    }
 
     // A memory floor alone is not enough: concurrent callers can read "plenty
     // free" in the same instant and then all start together, so at most
@@ -581,7 +597,11 @@ compiler_check: fn(repo: String, args: [String]) -[Env, Exec, FS, IO, Time, Time
     }
     ^held: [FileLock]{}
     loop slot in 1..<(if slots < 1 { 2 } else { slots + 1 }) {
-        lock: if files.try_lock("{lockdir}/{slot}") == { .Val(lock) -> lock, .None -> skip, .Err(_) -> skip }
+        lock: if files.try_lock("{lockdir}/{slot}") == {
+            .Val(lock) -> lock
+            .None -> skip
+            .Err(_) -> skip
+        }
         held.push(lock)
         break
     }
@@ -710,7 +730,13 @@ run_check: fn(repo: String, jet: String, command: [String], scratch: String) -[E
     results: process.run_all([ProcessSpec]{spec}, 1) !! return Ran{code: 127, text: "lane-check: {argv[0]} could not start: {err:Debug}\n"}
     if results[0] == {
         .Ok(receipt) -> {
-            code: if receipt.timed_out { 124 } else if receipt.signal == .Val(number) { 128 + number } else { receipt.code }
+            code: if receipt.timed_out {
+                124
+            } else if receipt.signal == .Val(number) {
+                128 + number
+            } else {
+                receipt.code
+            }
             Ran{code: code, text: "{receipt.output}{receipt.errors}"}
         }
         .Err(error) -> if error == {
@@ -767,7 +793,11 @@ report: fn(text: String, code: Int) -> String {
         loop index in 0..<found.len() {
             if keys[index] != key { skip }
             entry: found[index]
-            shown: if entry.location == "" { entry.head.copy() } else { "{entry.location}: {entry.head}" }
+            shown: if entry.location == "" {
+                entry.head.copy()
+            } else {
+                "{entry.location}: {entry.head}"
+            }
             out = "{out}  {shown}\n"
         }
     }
@@ -805,14 +835,19 @@ core_row: fn(structure: String, relative: String) -> CoreRow? {
     answer: json.parse(structure) !! return None
     core: answer.get("core") ?? return None
     listed: core.get("sources") ?? return None
-    sources: if listed == .Array(rows) { rows.copy() } else {
+    sources: if listed == .Array(rows) {
+        rows.copy()
+    } else {
         return None
     }
     loop source in sources {
         if json_text(source, "path") != relative { skip }
         owner: json_text(source, "owner")
         runtime: (source.get("runtime") ?? Dyn.Null) == .Bool(true)
-        return Val(CoreRow{probe_module: if owner != "" { owner } else { json_text(source, "module") }, runtime: runtime})
+        return Val(CoreRow{
+            probe_module: if owner != "" { owner } else { json_text(source, "module") },
+            runtime: runtime,
+        })
     }
     None
 }
@@ -1034,7 +1069,13 @@ runtime_manifest: fn(repo: String, manifest: String, lines: [UnitLine]) -[FS]> S
     loop line in manifest.split("\n") {
         field: line.partition("memory:")
         kernel_field: field.sep != "" && field.tail.contains(".Kernel(")
-        rows.push(if kernel_field { "{field.head}{memory}{field.tail.partition("])").tail}" } else { line.copy() })
+        rows.push(
+            if kernel_field {
+                "{field.head}{memory}{field.tail.partition("])").tail}"
+            } else {
+                line.copy()
+            },
+        )
         if kernel_field { replaced = true }
     }
     if replaced { return rows.join("\n") }
@@ -1110,9 +1151,7 @@ escape_pcre: fn(text: String) -> String {
     out
 }
 
-within: fn(path: String, root: String) -> Bool {
-    path == root || path.starts_with("{root}/")
-}
+within: fn(path: String, root: String) -> Bool { path == root || path.starts_with("{root}/") }
 
 trim_slashes: fn(text: String) -> String {
     ^out: text
@@ -1231,7 +1270,11 @@ personal_info_rules: fn(identity: Identity) -> [Rule] {
     ^set: RuleSet{rules: [Rule]{}, seen: [String]{}}
     home: identity.home
     login: if identity.user != "root" { identity.user.copy() } else { "" }
-    scratch: if identity.scratch_root != "" && !within(identity.scratch_root, home) && !within(identity.scratch_root, "/tmp") { trim_slashes(identity.scratch_root) } else { "" }
+    scratch: if identity.scratch_root != "" && !within(identity.scratch_root, home) && !within(identity.scratch_root, "/tmp") {
+        trim_slashes(identity.scratch_root)
+    } else {
+        ""
+    }
     if login != "" { add_path(^set, "/etc/profiles/per-user/{login}") }
     if scratch != "" { add_path(^set, scratch) }
     loop mount in identity.mounts { add_path(^set, mount) }
@@ -1334,9 +1377,7 @@ personal_info_guard: fn(dir: String) -[Env, Exec, FS, IO, Time.Wait]> Int {
 }
 
 // A hit line as the guard shows it: its first 200 bytes.
-hit_text: fn(line: String) -> String {
-    if line.len() > 200 { line[0..<200] } else { line.copy() }
-}
+hit_text: fn(line: String) -> String { if line.len() > 200 { line[0..<200] } else { line.copy() } }
 
 first_hit: fn(dir: String, file: String, args: [String], flags: [String]) -[Exec, Time.Wait]> String {
     if args.len() == 0 { return "" }
@@ -1448,7 +1489,7 @@ first_hit: fn(dir: String, file: String, args: [String], flags: [String]) -[Exec
     assert(extra_prelude_rows_check("Compiler/Prelude"))
     assert(extra_prelude_rows_check("Compiler/Toolchain/PreludeRows"))
     assert(extra_prelude_rows_check("Core"))
-    assert(extra_prelude_rows_check("Tools/Agent/ASTSchema.jet"))
+    assert(extra_prelude_rows_check("Tools/Agent/ASTSchema.jet.schema"))
     assert(extra_prelude_rows_check("Compiler/JetFoundation/Source/AST/Names.jet"))
     assert(extra_prelude_rows_check("Compiler/Toolchain/PreludeRows/Main.jet"))
     assert(extra_prelude_rows_check("Compiler/JetSema/Source/Sema/Calls/CheckRules.jet"))

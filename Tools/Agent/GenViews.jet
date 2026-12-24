@@ -1,7 +1,7 @@
 #!/usr/bin/env jet
 // Generate Compiler/JetFoundation/Source/AST/Views.jet from the AST declarations.
 //
-// Deterministic: output depends on ASTSchema.jet, ASTCopyHelpers.jet, the
+// Deterministic: output depends on ASTSchema.jet.schema, ASTCopyHelpers.jet.template, the
 // scalar types declared in JetFoundation and JetLexer, and the functions
 // and common module declarations in Compiler/JetFoundation/Source.
 //
@@ -46,11 +46,11 @@ COPY_HEADER: "// Deep subtree copy across ASTTables (walks src/own via overlay r
 EQUAL_HEADER: "// Structural equality across ASTTables (compares node kinds and payloads\n// recursively; handles themselves are #!Equatable).\n"
 
 #Error
-GenViewsError: struct {
+ViewsError: struct {
     message: String,
 }
 
-views_fail: fn(message: String) -> GenViewsError { GenViewsError{message: "gen-views: {message}"} }
+views_fail: fn(message: String) -> ViewsError { ViewsError{message: "gen-views: {message}"} }
 
 Category: struct {
     key: String,
@@ -322,7 +322,7 @@ struct_fields: fn(body: [String]) -> [FieldDef] {
     out
 }
 
-collect_jet_files: fn(directory: String, out: ^[String]) -[FS]> GenViewsError! {
+collect_jet_files: fn(directory: String, out: ^[String]) -[FS]> ViewsError! {
     entries: files.list_dir(directory) !! return Err(views_fail("cannot list {directory}: {err:Debug}"))
     loop entry in entries {
         if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" { skip }
@@ -334,7 +334,7 @@ collect_jet_files: fn(directory: String, out: ^[String]) -[FS]> GenViewsError! {
     }
 }
 
-scalar_types: fn() -[FS]> [String:Bool] GenViewsError! {
+scalar_types: fn() -[FS]> [String:Bool] ViewsError! {
     ^paths: [String]{}
     collect_jet_files(FOUNDATION_DIR, ^paths)!
     collect_jet_files(LEXER_DIR, ^paths)!
@@ -501,7 +501,7 @@ parse_top_level_fn: fn(line: String) -> String? {
 
 // Foundation files put their shared declarations in a trailing common block.
 // Index the generated block separately so regeneration never needs Views.jet.
-foundation_functions: fn(common_names: ^[String:Bool]) -[FS]> [String:Bool] GenViewsError! {
+foundation_functions: fn(common_names: ^[String:Bool]) -[FS]> [String:Bool] ViewsError! {
     ^paths: [String]{}
     collect_jet_files(FOUNDATION_DIR, ^paths)!
     paths.sort()
@@ -568,9 +568,9 @@ qualify_views: fn(text: String, common_names: [String:Bool]) -> String {
     parts.join("")
 }
 
-SCHEMA_FILE: "Tools/Agent/ASTSchema.jet"
+SCHEMA_FILE: "Tools/Agent/ASTSchema.jet.schema"
 
-ast_enums: fn() -[FS]> [String:[VariantDef]] GenViewsError! {
+ast_enums: fn() -[FS]> [String:[VariantDef]] ViewsError! {
     ^result: [String:[VariantDef]]{}
     text: files.read(SCHEMA_FILE) !! return Err(views_fail("cannot read {SCHEMA_FILE}: {err:Debug}"))
     blocks: read_blocks_text(text)
@@ -590,7 +590,7 @@ ast_enums: fn() -[FS]> [String:[VariantDef]] GenViewsError! {
 // --- SoA column mapping for each field type ---
 
 // Flat list column name in ASTTables for a list element type `elem`.
-list_pool_name: fn(elem: String) -> String GenViewsError! {
+list_pool_name: fn(elem: String) -> String ViewsError! {
     if elem == {
         "ExprNode" -> Ok("list_expr")
         "StmtNode" -> Ok("list_stmt")
@@ -644,7 +644,7 @@ field_word_count: fn(vt: String) -> Int {
 
 // Emit U32 word expression(s) to push field `arg` of view type `vt` into `^tables`.
 // Appends any pre-statements to `pre` and pushes 1 or 2 word expressions to `words`.
-encode_field: fn(vt: String, arg: String, idx: Int, pre: ^[String], words: ^[String]) GenViewsError! {
+encode_field: fn(vt: String, arg: String, idx: Int, pre: ^[String], words: ^[String]) ViewsError! {
     if match_list_type(vt) == .Val(list) {
         pool: list_pool_name(list.element)!
         prefix: if list.optional { "ast_push_opt_" } else { "ast_push_" }
@@ -705,7 +705,7 @@ encode_field: fn(vt: String, arg: String, idx: Int, pre: ^[String], words: ^[Str
 }
 
 // Decode expression reading field of view type `vt` from word expressions `w0` (and `w1` for 2-word fields).
-decode_field: fn(vt: String, w0: String, w1: String) -> String GenViewsError! {
+decode_field: fn(vt: String, w0: String, w1: String) -> String ViewsError! {
     if match_list_type(vt) == .Val(list) {
         pool: list_pool_name(list.element)!
         if list.optional {
@@ -881,7 +881,7 @@ emit_equal_field: fn(out: ^[String], vt: String, fname: String) {
 // belong to the views file module.
 COMMON_BUILDERS: [String]{"ast_add_expr_ident", "ast_add_expr_call", "ast_add_expr_method_call"}
 
-emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String:Bool], functions: [String:Bool], in_common: Bool) GenViewsError! {
+emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String:Bool], functions: [String:Bool], in_common: Bool) ViewsError! {
     if in_common { out.push(BUILDERS_HEADER) }
     loop cat in CATEGORIES {
         variants: enums[cat.key]
@@ -897,7 +897,11 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
                 ^fidx: 0
                 loop f in variant.fields {
                     vt: view_type(f.ty)
-                    param: if functions.has_key(f.name) || f.name == "tables" { "{f.name}_value" } else { f.name.copy() }
+                    param: if functions.has_key(f.name) || f.name == "tables" {
+                        "{f.name}_value"
+                    } else {
+                        f.name.copy()
+                    }
                     if {
                         is_scalar(vt, scalars) -> params.push("{param}: {vt}")
                         else -> params.push("{param}: ^^{vt}")
@@ -943,9 +947,7 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
             ^b_expr: "U32{LBRACE}0{RBRACE}"
             if {
                 word_vars.len() == 0 -> {}
-                word_vars.len() == 1 -> {
-                    a_expr = "w0"
-                }
+                word_vars.len() == 1 -> { a_expr = "w0" }
                 word_vars.len() == 2 -> {
                     a_expr = "w0"
                     b_expr = "w1"
@@ -958,9 +960,15 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
                 }
             }
             if cat.key == {
-                "expr" -> out.push("    ast_push_expr_row(^tables, ASTExprKind.{variant.name}, {span_expr}, {id_expr}, {a_expr}, {b_expr})")
-                "stmt" -> out.push("    ast_push_stmt_row(^tables, ASTStmtKind.{variant.name}, {a_expr}, {b_expr})")
-                else -> out.push("    ast_push_pattern_row(^tables, ASTPatternKind.{variant.name}, {a_expr}, {b_expr})")
+                "expr" -> {
+                    out.push("    ast_push_expr_row(^tables, ASTExprKind.{variant.name}, {span_expr}, {id_expr}, {a_expr}, {b_expr})")
+                }
+                "stmt" -> {
+                    out.push("    ast_push_stmt_row(^tables, ASTStmtKind.{variant.name}, {a_expr}, {b_expr})")
+                }
+                else -> {
+                    out.push("    ast_push_pattern_row(^tables, ASTPatternKind.{variant.name}, {a_expr}, {b_expr})")
+                }
             }
             out.push("}}")
             out.push("")
@@ -1248,7 +1256,7 @@ emit_codec_node_names: fn(out: ^[String], enums: [String:[VariantDef]]) {
     out.push("")
 }
 
-emit_readers: fn(out: ^[String], enums: [String:[VariantDef]]) GenViewsError! {
+emit_readers: fn(out: ^[String], enums: [String:[VariantDef]]) ViewsError! {
     loop cat in CATEGORIES {
         variants: enums[cat.key]
         loop variant in variants {
@@ -1276,16 +1284,12 @@ emit_readers: fn(out: ^[String], enums: [String:[VariantDef]]) GenViewsError! {
             out.push("    if tables.{cat.key}_tag[row] != .{variant.name} {LBRACE} ast_view_kind_mismatch(\"{reader}\", \"{variant.name}\") {RBRACE}")
             if total_words == {
                 0 -> {}
-                1 -> {
-                    out.push("    w0: tables.{cat.key}_a[row]")
-                }
+                1 -> { out.push("    w0: tables.{cat.key}_a[row]") }
                 2 -> {
                     out.push("    w0: tables.{cat.key}_a[row]")
                     out.push("    w1: tables.{cat.key}_b[row]")
                 }
-                else -> {
-                    out.push("    base: Int{LBRACE}tables.{cat.key}_a[row]{RBRACE}")
-                }
+                else -> { out.push("    base: Int{LBRACE}tables.{cat.key}_a[row]{RBRACE}") }
             }
             ^inits: [String]{}
             ^cursor: 0
@@ -1308,7 +1312,11 @@ emit_readers: fn(out: ^[String], enums: [String:[VariantDef]]) GenViewsError! {
                 wcount: field_word_count(vt)
                 w0: if total_words <= 2 { "w{cursor}" } else { "tables.extra[base + {cursor}]" }
                 w1: if wcount == 2 {
-                    if total_words <= 2 { "w{cursor + 1}" } else { "tables.extra[base + {cursor + 1}]" }
+                    if total_words <= 2 {
+                        "w{cursor + 1}"
+                    } else {
+                        "tables.extra[base + {cursor + 1}]"
+                    }
                 } else {
                     ""
                 }
@@ -1324,12 +1332,12 @@ emit_readers: fn(out: ^[String], enums: [String:[VariantDef]]) GenViewsError! {
     Ok()
 }
 
-render_views: fn() -[FS]> String GenViewsError! {
+render_views: fn() -[FS]> String ViewsError! {
     enums: ast_enums()!
     scalars: scalar_types()!
     ^common_names: [String:Bool]{}
     functions: foundation_functions(^common_names)!
-    ^shared: [String]{"common: module {LBRACE}"}
+    ^shared: [String]{"common: module {LBRACE}", MISMATCH}
     emit_readers(^shared, enums)!
     emit_builders(^shared, enums, scalars, functions, true)!
     emit_remap_names(^shared, enums)
@@ -1338,13 +1346,13 @@ render_views: fn() -[FS]> String GenViewsError! {
         if parse_top_level_fn(line) == .Val(name) { common_names[name] = true }
     }
 
-    ^out: [String]{HEADER, "use names_mod: \"Names.jet\"\n", MISMATCH}
+    ^out: [String]{HEADER, "use names_mod: \"Names.jet\"\n"}
     emit_builders(^out, enums, scalars, functions, false)!
     emit_copies(^out, enums, scalars)
     emit_equals(^out, enums)
     emit_debug(^out, enums)
     emit_codec_node_names(^out, enums)
-    copy_helpers: files.read("Tools/Agent/ASTCopyHelpers.jet") !! return Err(views_fail("cannot read Tools/Agent/ASTCopyHelpers.jet: {err:Debug}"))
+    copy_helpers: files.read("Tools/Agent/ASTCopyHelpers.jet.template") !! return Err(views_fail("cannot read Tools/Agent/ASTCopyHelpers.jet.template: {err:Debug}"))
     out.push(copy_helpers)
     ^text: out.join("\n")
     loop text.ends_with("\n") { text = text.removesuffix("\n") }
@@ -1353,7 +1361,7 @@ render_views: fn() -[FS]> String GenViewsError! {
     Ok("{file_text}\n\n{shared_text}\n")
 }
 
-gen_views_main: fn(args: [String]) -[FS]> String GenViewsError! {
+from_args: fn(args: [String]) -[FS]> String ViewsError! {
     ^check: false
     loop arg in args {
         if arg == {
@@ -1373,7 +1381,7 @@ gen_views_main: fn(args: [String]) -[FS]> String GenViewsError! {
     Ok(VIEWS_PATH)
 }
 
-run: fn() { print(gen_views_main(process.args()) !! process.fail(1, err.message)) }
+run: fn() { print(from_args(process.args()) !! process.fail(1, err.message)) }
 
 #Test("snake, view_type, split_top, strip_default and list matching") {
     assert_eq(snake("StrMatchLit"), "str_match_lit")
@@ -1401,6 +1409,6 @@ run: fn() { print(gen_views_main(process.args()) !! process.fail(1, err.message)
 }
 
 #Test("Views.jet matches generator output") {
-    passed: gen_views_main([String]{"--check"}) !! panic(err.message)
+    passed: from_args([String]{"--check"}) !! panic(err.message)
     assert(passed.contains(VIEWS_PATH))
 }
