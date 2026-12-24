@@ -13,12 +13,17 @@ use {
     sys: core.sys
 }
 use {
+    accept: jetpack_publication.accept
+    capability_digest: jet_pkg_model.capability_digest
     device_login: jetpack_publication.device_login
     sign: jetpack_publication.sign
     tier: jetpack_publication.tier
+    trust: jetpack_publication.trust
+    registry_identity: jet_pkg_model.registry_identity
     trusted_publisher: jetpack_publication.trusted_publisher
     tuf: jetpack_publication.tuf
 }
+use publish_harness_support
 
 TRUSTED_TEST_ISSUER: "https://token.actions.githubusercontent.com"
 TRUSTED_TEST_NOW: 1700000000
@@ -311,4 +316,77 @@ trusted_test_login_claims: fn(audience: String, person: String) -> String {
     assert(device_login.publication_device_answer("{{\"access_token\":\"a\"}}") == .Refused("it gave no identity token"))
     assert(device_login.publication_device_answer("{{\"access_token\":\"a\",\"id_token\":\"h.c.s\"}}") == .Token("h.c.s"))
     assert_eq(device_login.publication_job_token("{{\"count\":1,\"value\":\"h.c.s\"}}"), Val("h.c.s"))
+}
+
+trusted_test_set_env: fn(name: String, value: String?) -[Env]> {
+    if value == {
+        .Val(text) -> { sys.set(name, text) !! panic("set {name}") }
+        .None -> { _: sys.unset(name) !! panic("unset {name}") }
+    }
+}
+
+// The code a registry refuses `release` with.
+trusted_test_accept_refusal: fn(registry: registry_identity.PublicationRegistryConfig, release: accept.PublicationRelease, pass: String?) -[FS, Env, Exec, Net, Time, Time.Wait, State]> String {
+    if accept.publication_accept(registry, release, pass, TRUSTED_TEST_NOW) == {
+        .Ok(who) -> panic("accepted a release by `{who}`")
+        .Err(error) -> error.diagnostic.code.copy()
+    }
+}
+
+// The accepting side holds the registry's key; the publisher hands over its
+// source and a pass. Each refusal leaves every ref of the registry as it was.
+#Test("Publish/the_accepting_side_signs_what_a_pass_allows_and_refuses_the_rest") {
+    seed: trusted_test_seed()
+    root: publish_harness_support.publish_harness_root("accept")
+    project: publish_harness_support.publish_harness_project(files.join(root, "project"), "textkit", "first release")
+    bare: publish_harness_support.publish_harness_registry(root, [String]{"textkit"})
+    publish_harness_support.publish_harness_push_files(root, bare, [{path: String, text: String}]{
+        {path: "trusted-publishers/textkit", text: "jet-registry-trusted-publisher-v1\nissuer={TRUSTED_TEST_ISSUER}\nrepository=acme/textkit\nworkflow=release.yml\n"},
+        {path: "oidc-issuers/token.actions.githubusercontent.com.jwks", text: trusted_test_jwks(seed, "ci-1")},
+    }, "pin the publisher")
+    names: [String]{"JET_KEYS_DIR", "JET_REGISTRY_CACHE_DIR", "TMPDIR"}
+    before_env: [loop name in names { sys.get(name) }]
+    loop name in names { trusted_test_set_env(name, Val(files.join(root, if name == { "JET_KEYS_DIR" -> "keys", "TMPDIR" -> "tmp", else -> "cache" }))) }
+
+    registry: registry_identity.PublicationRegistryConfig.private("jet", "file://{bare}", false)
+    pass: trusted_test_token(seed, "EdDSA", "ci-1", trusted_test_claims(TRUSTED_TEST_NOW - 30, TRUSTED_TEST_NOW + 270, "acme/textkit", "release.yml"))
+    fork: trusted_test_token(seed, "EdDSA", "ci-1", trusted_test_claims(TRUSTED_TEST_NOW - 30, TRUSTED_TEST_NOW + 270, "mallory/textkit", "release.yml"))
+    api: capability_digest.pkg_api_snapshot_render("textkit", "1.0.0", [String]{"fn trim(s: String) -> String", "fn wrap(s: String) -> String"})
+    release: accept.PublicationRelease{name: "textkit", version: "1.0.0", source: project.copy(), api_snapshot: api, coverage: tier.publication_no_example_coverage(), fingerprint: "sha256-fp"}
+    before: publish_harness_support.publish_harness_refs(root, bare)
+
+    // No pass, another repository's pass, then a machine without the key.
+    assert_eq(trusted_test_accept_refusal(registry, release, None), "E2615")
+    assert_eq(trusted_test_accept_refusal(registry, release, Val(fork)), "E2615")
+    assert_eq(trusted_test_accept_refusal(registry, release, Val(pass.copy())), "E2607")
+    // A package the registry binds no publisher for.
+    ^unbound: release.copy()
+    unbound.name = "otherkit"
+    assert_eq(trusted_test_accept_refusal(registry, unbound, None), "E2615")
+    assert_eq(publish_harness_support.publish_harness_refs(root, bare), before)
+
+    key: sign.publication_keygen("jet", false) !! panic("registry key: {err.diagnostic.what}")
+    _: trust.publication_ensure_registry_root_key("jet", key.public_key_hex) !! panic("registry root key: {err:Debug}")
+    who: accept.publication_accept(registry, release, Val(pass.copy()), TRUSTED_TEST_NOW) !! panic("accept: {err.diagnostic.what}")
+    assert(who.contains("repository=acme/textkit"))
+    index: publish_harness_support.publish_harness_show(root, bare, "index/textkit/textkit.jsonl")
+    entry: jetpack_publication_mod.publication_index_parse_line(index.trim()) ?? panic("index entry: {index}")
+    assert_eq(entry.publisher, who)
+    assert_eq(entry.public_key.trim(), key.public_key_hex)
+    assert(entry.signature != "")
+    assert(entry.content_hash != "")
+    assert(publish_harness_support.publish_harness_show(root, bare, "artifacts/textkit/1.0.0/run.jet").contains("first release"))
+    published: publish_harness_support.publish_harness_refs(root, bare)
+    assert(published != before)
+
+    // The same version again, then a patch release that drops a function.
+    assert_eq(trusted_test_accept_refusal(registry, release, Val(pass.copy())), "E1234")
+    ^patch: release.copy()
+    patch.version = "1.0.1"
+    patch.api_snapshot = capability_digest.pkg_api_snapshot_render("textkit", "1.0.1", [String]{"fn trim(s: String) -> String"})
+    assert_eq(trusted_test_accept_refusal(registry, patch, Val(pass)), "E1218")
+    assert_eq(publish_harness_support.publish_harness_refs(root, bare), published)
+    publish_harness_support.publish_harness_assert_no_checkout(root)
+    loop at in 0..<names.len() { trusted_test_set_env(names[at], before_env[at]) }
+    files.remove_all(root) !! panic("cleanup")
 }

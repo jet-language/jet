@@ -1,0 +1,193 @@
+// How one release enters a registry: the gates of the registry's own, its
+// signature and the entries it writes. The machine that holds the registry's
+// key records its own release this way, and so does the accepting side, which
+// takes a release and the short-lived pass it comes with from a publisher that
+// holds no key and signs nothing.
+use {
+    foundation: jet_foundation.common
+    registry_identity: jet_pkg_model.registry_identity
+    files: core.files
+}
+use {
+    advisory
+    artifact_mod: artifact
+    checkout
+    diff
+    index_mod: index
+    name_policy_mod: name_policy
+    policy
+    resolve
+    sem_ver
+    sign
+    tier
+    trusted_publisher
+    tuf
+    verify
+}
+
+// One release as its publisher hands it over.
+PublicationRelease: struct {
+    name: String,
+    version: String,
+    // The folder that holds the package's source.
+    source: String,
+    // What the publisher's own checks found; a registry compiles nothing.
+    api_snapshot: String,
+    coverage: tier.PublicationExampleCoverage,
+    fingerprint: String,
+}
+
+// The names already in the registry checkout `repo` decide about `name`: a
+// block fails, a mere warning comes back.
+publication_check_name: fn(repo: String, name: String) -[FS]> {decision: name_policy_mod.PublicationNamePolicyDecision, warning: foundation.Diagnostic?} resolve.PublicationDiagnosticError! {
+    names: index_mod.publication_package_names(repo) !! return Err(publication_accept_failure("registry index", "{err:Debug}"))
+    decision: name_policy_mod.publication_assess_name(name, names)
+    found: name_policy_mod.publication_name_diagnostic(decision, name)
+    if name_policy_mod.publication_name_is_blocked(decision) && found == .Val(refusal) {
+        return Err(resolve.PublicationDiagnosticError{diagnostic: refusal})
+    }
+    Ok({decision: decision, warning: found})
+}
+
+// Whether the registry checkout `repo` is signed. Anything unreadable there
+// counts as a signature, so that it is checked rather than skipped.
+publication_has_metadata_chain: fn(repo: String) -[FS]> Bool {
+    if files.stat(files.join(files.join(repo, "transparency"), "checkpoint")) == {
+        .Ok(_) -> return true
+        .Err(error) -> if !publication_is_missing(error) { return true }
+    }
+    metadata: files.join(repo, "metadata")
+    info: files.stat(metadata) !! return !publication_is_missing(err)
+    if info.is_symlink || !info.is_dir { return true }
+    entries: files.list_dir(metadata) !! return true
+    entries.len() > 0
+}
+
+publication_is_missing: fn(error: IOError) -> Bool {
+    if error == {
+        .NotFound(_) -> true
+        .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
+    }
+}
+
+// Writes `release` by `publisher` into the registry checkout `repo` and pushes
+// it. The content hash is taken here, never believed; with `signed` the
+// registry's own key signs it. A refusal leaves the registry as it was.
+publication_record_release: fn(registry: registry_identity.PublicationRegistryConfig, repo: String, release: PublicationRelease, publisher: String, signed: Bool) -[FS, Env, Exec, Net, Time, Time.Wait, State]> resolve.PublicationDiagnosticError! {
+    name: release.name
+    version: release.version
+    entries: shared.publication_read_entries(repo, name) !! return Err(publication_accept_failure("registry index", "{err:Debug}"))
+    loop published in entries {
+        if published.version == version { return Err(resolve.PublicationDiagnosticError{diagnostic: verify.publication_e1234(name, version)}) }
+    }
+    named: publication_check_name(repo, name)!
+    content_hash: artifact_mod.publication_registry_artifact_hash(release.source) !! return Err(publication_accept_failure("registry source artifact", "{err:Debug}"))
+
+    // The public key is pinned into the index with the first version and
+    // repeated only for a reviewed takeover.
+    ^public_key: ""
+    ^signature: ""
+    if signed {
+        signature = sign.publication_sign(sign.publication_key_paths(registry.name).seed_path, content_hash)!
+        own: sign.publication_read_public_key(registry.name) ?? ""
+        pinned: shared.publication_pinned_public_key(entries) ?? ""
+        if pinned == "" || pinned != own.trim() { public_key = own }
+    }
+    ^entry: shared.PublicationIndexEntry{
+        name: name.copy(),
+        version: version.copy(),
+        content_hash: content_hash.copy(),
+        fingerprint: release.fingerprint.copy(),
+        yanked: false,
+        tier: registry.tier.copy(),
+        gate_status: tier.publication_core_reviewed(),
+        public_key: public_key,
+        signature: signature,
+        publisher: publisher.copy(),
+    }
+    if registry.tier == {
+        .Core -> tier.publication_require_core_review(repo, name, version)!
+        .Community -> {
+            status: tier.publication_examples_passed(policy.publication_community_gate_status(release.source, entries, entry, registry.name, publication_has_metadata_chain(repo), named.decision), release.coverage)
+            if !tier.publication_community_open(status) {
+                return Err(resolve.PublicationDiagnosticError{diagnostic: shared.publication_community_gate_error(name, version, status)})
+            }
+            entry.gate_status = status
+        }
+    }
+    entry.gate_status = tier.publication_examples_passed(entry.gate_status, release.coverage)
+
+    index: shared.publication_index_entry_path(repo, name) !! return Err(publication_accept_failure("registry index", "{err:Debug}"))
+    artifact: shared.publication_artifact_path(repo, name, version) !! return Err(publication_accept_failure("registry source artifact", "{err:Debug}"))
+    artifact_mod.publication_publish_artifact(repo, release.source, name, version, content_hash) !! return Err(publication_accept_failure("registry source artifact", "{err:Debug}"))
+    api: artifact_mod.publication_write_api_snapshot(repo, name, version, release.api_snapshot) !! return Err(publication_accept_failure("registry API snapshot", "{err:Debug}"))
+    index_mod.publication_validate_takeover(repo, entries, entry)!
+    if index_mod.publication_write_index_entry(repo, entry) == .Err(error) {
+        return Err(if error == {
+            .AlreadyExists(_) -> resolve.PublicationDiagnosticError{diagnostic: verify.publication_e1234(name, version)}
+            .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .NotFound(_) | .Unsupported(_) -> publication_accept_failure("registry index", "{error:Debug}")
+        })
+    }
+    ^paths: [String]{artifact, index, api}
+    // An unsigned first release has no metadata chain to carry on; a signed
+    // registry still fails closed without its key.
+    if signed || publication_has_metadata_chain(repo) {
+        metadata: tuf.publication_refresh_registry_metadata(repo, registry.name)!
+        loop path in metadata.paths { paths.push(path) }
+    }
+    checkout.publication_push_index(registry, repo, "publish {name} {version}", paths, Val(entry))!
+}
+
+// The accepting side: takes `release` with the pass it is published with into
+// `registry` at Unix time `now`, and says who published it. Nobody without a
+// pass for the package learns or changes anything.
+publication_accept: fn(registry: registry_identity.PublicationRegistryConfig, release: PublicationRelease, pass: String?, now: Int) -[FS, Env, Exec, Net, Time, Time.Wait, State]> String resolve.PublicationDiagnosticError! {
+    held: checkout.publication_prepare_publish_checkout(registry)!
+    ^publisher: ""
+    ^failure: resolve.PublicationDiagnosticError?{None}
+    if publication_accept_in(registry, held.path, release, pass, now) == {
+        .Ok(who) -> publisher = who.copy()
+        .Err(error) -> failure = Val(error)
+    }
+    if checkout.publication_finish_publish_checkout(held, failure) == .Val(error) { return Err(error) }
+    Ok(publisher)
+}
+
+publication_accept_in: fn(registry: registry_identity.PublicationRegistryConfig, repo: String, release: PublicationRelease, pass: String?, now: Int) -[FS, Env, Exec, Net, Time, Time.Wait, State]> String resolve.PublicationDiagnosticError! {
+    publisher: trusted_publisher.publication_trusted_publish(repo, registry.name, release.name, pass, now)!
+    if publisher == "" {
+        return Err(trusted_publisher.publication_e2615(release.name, "the registry names no trusted publisher for `{release.name}` and no login issuer"))
+    }
+    if sign.publication_read_public_key(registry.name) == None {
+        return Err(publication_accept_failure("registry signing key", "the accepting side of registry `{registry.name}` doesn't hold its key"))
+    }
+    publication_check_release_size(repo, release)!
+    publication_record_release(registry, repo, release, publisher, true)!
+    Ok(publisher)
+}
+
+// A version too small for how the public API changed since the last release is
+// refused here too, whatever the publisher's own check said.
+publication_check_release_size: fn(repo: String, release: PublicationRelease) -[FS, Env]> resolve.PublicationDiagnosticError! {
+    version: sem_ver.publication_parse_semver(release.version) ?? return Err(publication_accept_failure("release version", "`{release.version}` is not major.minor.patch"))
+    entries: shared.publication_read_entries(repo, release.name) !! return Err(publication_accept_failure("registry index", "{err:Debug}"))
+    baseline: diff.publication_api_baseline(entries, version) ?? return
+    unread: publication_accept_failure("registry API snapshot", "the API of `{release.name}` v{baseline.version} can't be read")
+    old: (artifact_mod.publication_read_api_snapshot(repo, release.name, baseline.version) !! return Err(unread)) ?? return Err(unread)
+    new: artifact_mod.publication_parse_api_snapshot(release.api_snapshot, "the release's API snapshot", release.name, release.version) !! return Err(publication_accept_failure("release API snapshot", "{err:Debug}"))
+    before: sem_ver.publication_parse_semver(baseline.version) ?? version
+    changes: diff.publication_api_changes(diff.publication_api_snapshot_items(old), diff.publication_api_snapshot_items(new))
+    required: diff.publication_required_release(before, diff.publication_classify_api_change(changes))
+    if diff.publication_release_covers(version, required) { return }
+    bump: sem_ver.publication_classify_bump(before, version)
+    if changes.breaking.len() > 0 {
+        return Err(resolve.PublicationDiagnosticError{diagnostic: diff.publication_e1218(baseline.version, release.version, bump, changes.breaking[0], required)})
+    }
+    Err(resolve.PublicationDiagnosticError{diagnostic: diff.publication_e2612(baseline.version, release.version, bump, changes.compatible[0], required)})
+}
+
+publication_accept_failure: fn(what: String, detail: String) -> resolve.PublicationDiagnosticError {
+    resolve.PublicationDiagnosticError{diagnostic: advisory.publication_e2607(what, detail)}
+}
+
+shared: module {}
