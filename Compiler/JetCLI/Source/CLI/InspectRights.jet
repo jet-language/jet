@@ -20,6 +20,7 @@ use {
     foundation: jet_foundation.common
     marker_names: jet_foundation.marker_names
     names: jet_foundation.names
+    program_filter: jet_backend.program_filter
     shared5_mod: jet_pkg_model.shared5
     status
     verbs: jet_driver.verbs
@@ -189,6 +190,14 @@ rights_authority: fn(result: shared4.CompileResult) -> shared5.Authority2 {
 }
 
 rights_text: fn(rights: [String]) -> String { rights.join(", ") }
+
+rights_lock_text: fn(unlocked_by: String?) -> String {
+    if unlocked_by == .Val(effect_name) {
+        "not locked, because the program uses {effect_name}"
+    } else {
+        "locked to the ones its effects need"
+    }
+}
 
 rights_row_text: fn(row: RightsRow) -> String {
     allow: if row.allow == .Val(rights) { rights_text(rights) } else { "unbounded" }
@@ -519,7 +528,13 @@ inspect_rights: fn(result: shared4.CompileResult, project: Bool, target: String,
     scope_chain: [ScopeFrame]{ScopeFrame{scope: "package", name: application.authority.copy(), grants: rights_normalize(application.granted), provenance: RightsProvenance{source: application.authority.copy(), reason: "selected application authority"}}}
     scope_name: if project { "project" } else { "explicit-file" }
     ^text: "Rights\nScope: {scope_name}\nTarget: {target}\nEvidence: checked_static\nRuntime observation: not_run\nProvenance scope: checked_semantic_index\n"
-    text = "{text}Authority: {application.authority}\nGranted: {rights_text(application.granted)}\nDenied: {rights_text(application.denied)}\nAuthority facts:\n"
+    text = "{text}Authority: {application.authority}\nGranted: {rights_text(application.granted)}\nDenied: {rights_text(application.denied)}\n"
+    // Whether the program runs locked to its system calls, and if not, which
+    // effect is the reason. A library has no entry, so it has no line.
+    has_entry: application.required.len() > 0 || callables.any(fn(view) { view.name == "run" })
+    unlocked_by: program_filter.x64_program_unlocked_by(application.required)
+    if has_entry { text = "{text}System Calls on Linux: {rights_lock_text(unlocked_by)}\n" }
+    text = "{text}Authority facts:\n"
     ^facts: [status.Value2]{}
     loop declaration in foundation.VOCABULARY_ROWS {
         access_name: effect_vocabulary.effect_access_name(declaration.access)
@@ -667,6 +682,10 @@ inspect_rights: fn(result: shared4.CompileResult, project: Bool, target: String,
         }
         if ledger.len() > 0 {
             authority_fields.push(status.field4("ledger", status.array3(ledger)))
+        }
+        if has_entry {
+            authority_fields.push(status.field4("system_calls_locked", status.bool4(unlocked_by == None)))
+            if unlocked_by == .Val(effect_name) { authority_fields.push(status.field4("unlocked_by", status.text10(effect_name))) }
         }
         authority: status.object3(authority_fields)
         fields: [status.Field2]{

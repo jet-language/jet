@@ -4721,6 +4721,9 @@ set-user-ID executable.
   `--dead-code keep` have none either: they run code the entry's effects
   don't cover. A debugger or `jet perf` attaches to a locked program from
   outside as to any other.
+- `jet inspect rights` says which of the two a program is, and names the effect
+  that leaves it unlocked: `System Calls on Linux: not locked, because the
+  program uses Exec`.
 - A profiled or recorded run may also make the calls that profiling adds.
 - A web program makes no system calls: the browser's own sandbox confines it.
 
