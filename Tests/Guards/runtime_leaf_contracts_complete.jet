@@ -14,14 +14,16 @@ use {
 // Rows whose contract documents no errno.
 EDGE_INFALLIBLE: [String]{
     "rt_sigreturn", "sched_yield", "getpid", "exit", "umask", "getuid", "getgid", "geteuid",
-    "getegid", "getppid", "getpgrp", "sync", "gettid", "set_tid_address", "exit_group",
+    "getegid", "getppid", "getpgrp", "sync", "gettid", "set_tid_address", "restart_syscall",
+    "exit_group",
 }
 
 // Fallible rows only the C library's own threads and signals enter.
 EDGE_NO_WRAPPER: [String]{"tkill", "set_robust_list", "rseq", "clone3"}
 
-// Infallible rows with no wrapper either: the assembly enters the first two.
-EDGE_NO_ERRNO: [String]{"rt_sigreturn", "exit", "set_tid_address"}
+// Infallible rows with no wrapper either: the assembly enters the first two,
+// the kernel alone the last.
+EDGE_NO_ERRNO: [String]{"rt_sigreturn", "exit", "set_tid_address", "restart_syscall"}
 
 edge_contract_name: fn(symbol: String) -> String {
     name: symbol.remove_prefix("os_").remove_suffix("_i64")
@@ -43,7 +45,7 @@ edge_contract_arities: fn(constants: String) -> [String:Int] {
     check: edge_contract_files.read("Compiler/JetRuntime/Source/LeafCheck.jet") !! panic("leaf contracts")
     frames: [loop line in check.lines() if line.starts_with("// leaf ") { line.remove_prefix("// leaf ").copy() }]
     rows: [loop line in table.lines() if line.trim().starts_with("{{name: \"") && line.contains("arity: ") { line.copy() }]
-    assert(frames.len() == 180 && rows.len() == frames.len(), "leaf frame inventory")
+    assert(frames.len() == 181 && rows.len() == frames.len(), "leaf frame inventory")
     availability: check.partition("linux_leaf_unavailable: fn").tail.partition("\n}}").head
     ^arities: [String:Int]{}
     loop (i, frame) in frames {
@@ -515,7 +517,7 @@ edge_contract_refusable: fn(name: String, leaf: String) -> Bool {
         rows += 1
     }
     assert(rows == swept.len() + EDGE_NO_WRAPPER.len() + EDGE_NO_ERRNO.len(), "a swept leaf has no contract row")
-    assert(rows == 180, "leaf frame inventory")
+    assert(rows == 181, "leaf frame inventory")
 
     // The runtime's callers use the typed entries. Only HostSyscalls may
     // reach the word hooks or the OS leaves; fixtures are not runtime units.

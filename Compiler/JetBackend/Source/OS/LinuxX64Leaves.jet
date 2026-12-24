@@ -3,7 +3,9 @@
 // Covers every system call wrapped in OS/Linux.jet, every call named in
 // Image/ComptimeWire.jet (allow, reissue, descriptor-checked, and refusal
 // checks), every call in JetIR's IR_EVAL_SYSCALLS, and the five the process
-// sandbox makes through os_syscall_forwarded_i64 (180 rows total), plus flag
+// sandbox makes through os_syscall_forwarded_i64, and restart_syscall, which
+// the kernel itself makes to go on with a timed wait that a stop interrupted
+// (Ctrl+Z and fg, a debugger's breakpoint) (181 rows total), plus flag
 // rows near or above the Linux 5.14 floor.
 //
 // Tools/Release/LinuxSyscallTable.jet validates this file against the kernel
@@ -236,6 +238,7 @@ LINUX_X64_LEAVES: [LinuxLeafRow]{
     {name: "sched_getaffinity", number: 204, arity: 3, args: [LinuxLeafArg]{.Value, .Length, .Out}, use: .Raw, since: "2.6.16", missing: .Floor, fallback: "", unavailable: [Int]{}, errnos: [Int]{linux_x64_syscalls.OS_ERRNO_EFAULT, linux_x64_syscalls.OS_ERRNO_EINVAL, linux_x64_syscalls.OS_ERRNO_ESRCH}, selector: "sys.sched_getaffinity", eval_allowed: false, eval_link: false, reissue: false, fd_checked: false, runtime_need: true, leaves: [String]{"Env"}, tiers: "native, web: emulated"},
     {name: "getdents64", number: 217, arity: 3, args: [LinuxLeafArg]{.Fd, .Out, .Length}, use: .Raw, since: "2.6.16", missing: .Refuse, fallback: "", unavailable: [Int]{linux_x64_syscalls.OS_ERRNO_ENOSYS}, errnos: [Int]{linux_x64_syscalls.OS_ERRNO_EBADF, linux_x64_syscalls.OS_ERRNO_EFAULT, linux_x64_syscalls.OS_ERRNO_EINVAL, linux_x64_syscalls.OS_ERRNO_ENOENT, linux_x64_syscalls.OS_ERRNO_ENOSYS, linux_x64_syscalls.OS_ERRNO_ENOTDIR}, selector: "sys.getdents64", eval_allowed: false, eval_link: false, reissue: true, fd_checked: true, runtime_need: false, leaves: [String]{"FS.Read", "FS.Replace", "IO", "Observe", "FS.Add", "Temp"}, tiers: "native, web: emulated"},
     {name: "set_tid_address", number: 218, arity: 1, args: [LinuxLeafArg]{.Address}, use: .Raw, since: "2.6.16", missing: .Floor, fallback: "", unavailable: [Int]{}, errnos: [Int]{}, selector: "sys.set_tid_address", eval_allowed: true, eval_link: false, reissue: false, fd_checked: false, runtime_need: true, leaves: [String]{}, tiers: "native, web: emulated"},
+    {name: "restart_syscall", number: 219, arity: 0, args: [LinuxLeafArg]{}, use: .Raw, since: "2.6.16", missing: .Floor, fallback: "", unavailable: [Int]{}, errnos: [Int]{}, selector: "sys.restart_syscall", eval_allowed: true, eval_link: true, reissue: false, fd_checked: false, runtime_need: true, leaves: [String]{}, tiers: "native, web: unsupported"},
     {name: "fadvise64", number: 221, arity: 4, args: [LinuxLeafArg]{.Fd, .Value, .Length, .Value}, use: .Raw, since: "2.6.16", missing: .Refuse, fallback: "", unavailable: [Int]{linux_x64_syscalls.OS_ERRNO_ENOSYS, linux_x64_syscalls.OS_ERRNO_ESPIPE}, errnos: [Int]{linux_x64_syscalls.OS_ERRNO_EBADF, linux_x64_syscalls.OS_ERRNO_EINVAL, linux_x64_syscalls.OS_ERRNO_ENOSYS, linux_x64_syscalls.OS_ERRNO_ESPIPE}, selector: "sys.fadvise64", eval_allowed: false, eval_link: false, reissue: false, fd_checked: false, runtime_need: false, leaves: [String]{"FS.Read"}, tiers: "native, web: unsupported"},
     {name: "timer_create", number: 222, arity: 3, args: [LinuxLeafArg]{.Value, .Address, .Out}, use: .Raw, since: "2.6.16", missing: .Refuse, fallback: "", unavailable: [Int]{linux_x64_syscalls.OS_ERRNO_ENOSYS}, errnos: [Int]{linux_x64_syscalls.OS_ERRNO_EAGAIN, linux_x64_syscalls.OS_ERRNO_EFAULT, linux_x64_syscalls.OS_ERRNO_EINVAL, linux_x64_syscalls.OS_ERRNO_ENOMEM, linux_x64_syscalls.OS_ERRNO_ENOSYS, linux_x64_syscalls.OS_ERRNO_EOPNOTSUPP, linux_x64_syscalls.OS_ERRNO_EPERM}, selector: "sys.timer_create", eval_allowed: false, eval_link: false, reissue: false, fd_checked: false, runtime_need: true, leaves: [String]{"Time.Wait"}, tiers: "native, web: unsupported"},
     {name: "timer_settime", number: 223, arity: 4, args: [LinuxLeafArg]{.Value, .Flags, .Address, .Out}, use: .Raw, since: "2.6.16", missing: .Refuse, fallback: "", unavailable: [Int]{linux_x64_syscalls.OS_ERRNO_ENOSYS}, errnos: [Int]{linux_x64_syscalls.OS_ERRNO_EFAULT, linux_x64_syscalls.OS_ERRNO_EINVAL, linux_x64_syscalls.OS_ERRNO_ENOSYS}, selector: "sys.timer_settime", eval_allowed: false, eval_link: false, reissue: false, fd_checked: false, runtime_need: true, leaves: [String]{"Time.Wait"}, tiers: "native, web: unsupported"},
@@ -312,7 +315,8 @@ LINUX_X64_FLAGS: [LinuxFlagRow]{
 // Linux x86-64 system calls that are infallible or never return on Linux >= 5.14.
 LINUX_X64_INFALLIBLE_LEAVES: [String]{
     "rt_sigreturn", "sched_yield", "getpid", "exit", "umask", "getuid", "getgid", "geteuid",
-    "getegid", "getppid", "getpgrp", "sync", "gettid", "set_tid_address", "exit_group",
+    "getegid", "getppid", "getpgrp", "sync", "gettid", "set_tid_address", "restart_syscall",
+    "exit_group",
 }
 
 // Process-integrity and raw-control system calls that stay `.Raw` permanently.
@@ -321,7 +325,7 @@ LINUX_X64_PROCESS_INTEGRITY: [String]{
     "exit_group", "fchdir", "fork", "ioprio_set", "kcmp", "kill", "landlock_add_rule", "landlock_create_ruleset",
     "landlock_restrict_self", "madvise", "membarrier", "memfd_create", "mlock", "mlockall", "mmap", "mount",
     "mount_setattr", "move_mount", "mprotect", "mremap", "msync", "munmap", "open_tree", "personality", "pidfd_open", "prctl", "prlimit64",
-    "process_vm_readv", "ptrace", "rseq", "rt_sigaction", "rt_sigreturn", "sched_setaffinity", "sched_setscheduler", "seccomp",
+    "process_vm_readv", "ptrace", "restart_syscall", "rseq", "rt_sigaction", "rt_sigreturn", "sched_setaffinity", "sched_setscheduler", "seccomp",
     "set_robust_list", "set_tid_address", "setgid", "setgroups", "setpgid", "setpriority", "setresgid", "setresuid",
     "setrlimit", "setsid", "setuid", "sigaltstack", "signalfd4", "socket", "socketpair", "tgkill",
     "timer_delete", "tkill", "umask", "unshare",
@@ -490,7 +494,7 @@ linux_x64_fd_checked: fn() -> [Int] {
 }
 
 #Test("every Linux x86-64 leaf row is unique, ascending, arity-consistent, and safely classified") {
-    assert_eq(LINUX_X64_LEAVES.len(), 180)
+    assert_eq(LINUX_X64_LEAVES.len(), 181)
     loop (index, row) in LINUX_X64_LEAVES {
         if index > 0 { assert(LINUX_X64_LEAVES[index - 1].number < row.number) }
         assert_eq(linux_x64_leaf_index(row.name), index)
@@ -528,10 +532,10 @@ linux_x64_fd_checked: fn() -> [Int] {
 }
 
 #Test("the comptime and eval-link lists derive from the leaf table unchanged") {
-    assert_eq(linux_x64_eval_allowed(), [Int]{9, 10, 11, 12, 14, 15, 16, 24, 25, 28, 39, 56, 60, 131, 149, 158, 186, 200, 202, 218, 231, 234, 273, 324, 334, 435})
+    assert_eq(linux_x64_eval_allowed(), [Int]{9, 10, 11, 12, 14, 15, 16, 24, 25, 28, 39, 56, 60, 131, 149, 158, 186, 200, 202, 218, 219, 231, 234, 273, 324, 334, 435})
     assert_eq(linux_x64_reissued(), [Int]{0, 1, 2, 3, 4, 5, 6, 8, 17, 18, 21, 26, 72, 73, 74, 75, 77, 79, 82, 83, 84, 86, 87, 88, 89, 90, 91, 192, 217, 257, 258, 262, 263, 264, 265, 266, 267, 268, 269, 280, 316, 332, 437, 439})
     assert_eq(linux_x64_fd_checked(), [Int]{0, 1, 3, 5, 8, 17, 18, 72, 73, 74, 75, 77, 91, 217})
-    assert_eq(linux_x64_eval_link(), [Int]{9, 10, 11, 15, 28, 202, 231})
+    assert_eq(linux_x64_eval_link(), [Int]{9, 10, 11, 15, 28, 202, 219, 231})
 }
 
 #Test("every fallible Linux x86-64 leaf documents its errnos and covers its unavailable set") {
@@ -545,7 +549,7 @@ linux_x64_fd_checked: fn() -> [Int] {
             fallible += 1
         }
     }
-    assert_eq(infallible, 15)
+    assert_eq(infallible, 16)
     assert_eq(fallible, 165)
     empty_fallible: LinuxLeafRow{name: "read", number: 0, arity: 3, args: [LinuxLeafArg]{.Fd, .Out, .Length}, use: .Raw, since: "2.6.16", missing: .Floor, fallback: "", unavailable: [Int]{}, errnos: [Int]{}, selector: "sys.read", eval_allowed: false, eval_link: false, reissue: true, fd_checked: true, runtime_need: true, leaves: [String]{"FS.Read"}, tiers: "native, web: emulated"}
     missing_unavail: LinuxLeafRow{name: "openat2", number: 437, arity: 4, args: [LinuxLeafArg]{.Fd, .Address, .Address, .Length}, use: .Raw, since: "5.6", missing: .Refuse, fallback: "", unavailable: [Int]{linux_x64_syscalls.OS_ERRNO_ENOSYS}, errnos: [Int]{linux_x64_syscalls.OS_ERRNO_EINVAL}, selector: "sys.openat2", eval_allowed: false, eval_link: false, reissue: false, fd_checked: false, runtime_need: false, leaves: [String]{"FS.Read"}, tiers: "native, web: emulated"}
