@@ -6173,11 +6173,6 @@ effect_node_from_source: fn(type_table: foundation.Interner, type_delta: ^[found
                 prohibited -> { ^_: shared3.effect_set_add(^node.prohibited, effect_name) }
                 else -> {
                     ^_: shared3.effect_set_add(^node.declared, effect_name)
-                    // An expert door uses its effect whoever runs it, so a
-                    // function value of it carries the effect as a call does.
-                    if names_mod.module_is_core(node.module_identity) && effect_expert_leaf(effect_name) {
-                        ^_: shared3.effect_set_add(^node.direct, effect_name)
-                    }
                     shared3.effect_node_rare_open(^node)
                     if node.rare.in_place() == .Val(rare) {
                         ^_: shared3.effect_set_add(^rare.written_declared, effect_name)
@@ -6279,10 +6274,7 @@ effect_record_callee: fn(type_table: foundation.Interner, nodes: ^[shared3.Effec
 // reaches only intrinsics. A migration or explicit schema route adds
 // `DB.Schema`. A callee with a body is charged through its edge.
 effect_record_declared_row: fn(nodes: ^[shared3.EffectNode], node_index: Int, fact: shared3.CallSiteFact, callee_key: String, known_callee: Bool, diagnostics: ^[foundation.Diagnostic]) {
-    if known_callee && !effect_core_db_callee(callee_key) {
-        effect_record_expert_door(^nodes, node_index, fact, callee_key)
-        return
-    }
+    if known_callee && !effect_core_db_callee(callee_key) { return }
     if fact.facts.effect_bound == .Val(effect_row) {
         loop entry in effect_row {
             raw: entry.name
@@ -6317,48 +6309,6 @@ effect_record_declared_row: fn(nodes: ^[shared3.EffectNode], node_index: Int, fa
             shared3.effect_node_add_direct(^nodes, node_index, effect_name, if known_callee || sema_effect_db_write(effect_name) { fact.span } else { entry.span })
         }
     }
-}
-
-// A Core function that declares an expert effect (`expert.reveal`) is a door:
-// its body reaches a private engine that names no effect, since Core's safe
-// code calls that too. The call itself is the use, charged where it is
-// written, so the package that writes it must hold the effect.
-effect_record_expert_door: fn(nodes: ^[shared3.EffectNode], node_index: Int, fact: shared3.CallSiteFact, callee_key: String) {
-    if fact.facts.effect_bound == .Val(effect_row) {
-        // The row is read first: most Core calls declare no expert leaf.
-        loop entry in effect_row {
-            if !effect_expert_leaf(entry.name) || !effect_core_callee(callee_key) { skip }
-            shared3.effect_node_add_direct(^nodes, node_index, entry.name, fact.span)
-        }
-    }
-}
-
-// An expert effect is always a leaf (`Secret.Expert`), and a denial is none.
-effect_expert_leaf: fn(name: String) -> Bool {
-    name.contains(".") && !name.starts_with("!") && !name.starts_with("..") && authority.expert2(name)
-}
-
-effect_core_callee: fn(callee_key: String) -> Bool { callee_key.contains(":<corelib>/") }
-
-// The expert effects node `node_index` itself uses: those its calls charge,
-// then those of each Core door it takes as a value (`f: expert.reveal`), since
-// whoever calls `f` can't tell.
-effect_expert_uses: fn(nodes: [shared3.EffectNode], node_by_key: shared3.EffectNodeKeys, node_index: Int) -> [declarations_mod.TEffectSpan] {
-    ^uses: [loop used in nodes[node_index].direct_spans {
-        if !effect_expert_leaf(used.name) { skip }
-        used.copy()
-    }]
-    if nodes[node_index].rare == .Val(rare) {
-        loop edge in rare.value_edges {
-            target: shared3.effect_node_index(node_by_key, edge) ?? skip
-            if !names_mod.module_is_core(nodes[target].module_identity) { skip }
-            loop effect_name in nodes[target].direct {
-                if !effect_expert_leaf(effect_name) || uses.any(fn(used) { used.name == effect_name }) { skip }
-                uses.push(declarations_mod.TEffectSpan{name: effect_name.copy(), span: nodes[node_index].name_span})
-            }
-        }
-    }
-    uses
 }
 
 // Whether `expression` calls a trait method through a trait value whose
@@ -19879,11 +19829,11 @@ effects_check_modules: fn(type_delta: ^[foundation.InternerDelta], modules: ^[Gr
     loop node_index in 0..<nodes.len() {
         graph_module: inputs[nodes[node_index].module_index].module_index
         if graph_module >= expert_modules.len() || expert_modules[graph_module] < 0 { skip }
-        uses: effect_expert_uses(nodes, calls.node_by_key, node_index)
-        if uses.len() == 0 { skip }
+        if nodes[node_index].direct_spans.len() == 0 { skip }
         policy: package_policies[expert_modules[graph_module]]
         main: policy.package_identity == main_package || co_root_packages.contains(policy.package_identity)
-        expert_diagnostics: [loop used in uses {
+        expert_diagnostics: [loop used in nodes[node_index].direct_spans {
+            if !authority.expert2(used.name) { skip }
             ^row_denied: false
             loop bound in nodes[node_index].prohibited {
                 if lib.sema_effect_denies(bound, used.name) { row_denied = true }
