@@ -1,0 +1,28 @@
+// A UI handler's slot is guarded from the call that made it on, by the glue
+// that gives the handler up: the call that takes the slot adds no second guard,
+// so a stop between two handlers gives the first one up once.
+use {
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+}
+
+#Test("a UI handler's slot keeps the one guard it was made with") {
+    span: foundation.Span{start: 0, end: 0}
+    p: shared3.program_new([foundation.FnBody]{}, types.DeclTable{}, types.symbol_table(), foundation.interner(), [foundation.TTypeDef]{}, [foundation.TImplDef]{}, shared3.SourceTexts{}, [foundation.TConstantDef]{}, threads.compiler_threads_single())
+    ^m: shared3.module_new()
+    m.stop_points = true
+    ^b: shared3.builder_new(shared3.function_new(^m, "slots", "test:slots", "", "slots.jet", 1))
+    row: shared3.value_type2(^m, p, foundation.TYPE_ID_INT) ?? panic("missing Int row")
+    slot: shared3.temp2(m, ^b, row)
+    plain: shared3.temp2(m, ^b, row)
+    b.fresh[slot] = true
+    b.fresh[plain] = true
+    shared3.hold_statement_guard(^b, slot, 0, true)
+    b.statement_guards[0].while_fresh = true
+    assert_eq(shared3.guard_operand(^m, p, ^b, slot, span), -1)
+    // A slot nothing guards yet is still guarded.
+    assert_eq(shared3.guard_operand(^m, p, ^b, plain, span), 1)
+    assert_eq(b.statement_guards.len(), 2)
+}
