@@ -673,7 +673,11 @@ comptime_callable_memoized: fn(graph: shared3.RegistrationGraph, row: shared3.Re
 // building, or None. A body that takes a raw address or makes a pointer from
 // one names storage only the running program has: a computed value would bake
 // an address that points at nothing (an expired sentry frame reads as no
-// allocation at all). A body that reads the task context (`context.<field>`)
+// allocation at all). So does a generic body that reads a fact of its type
+// parameter (`T.reflect()`, `Type{T}`, a `#run` or `#if` site over `T`): the
+// program publishes each instance's fact as a constant row
+// (fact_instance_constants) after the bodies are checked, so code run while
+// building has none to read. A body that reads the task context (`context.<field>`)
 // is refused too: its value is the running
 // task's, and a value computed while building would read the build's root
 // context instead. With `unsafe_runs` (a local value, which the running
@@ -711,6 +715,11 @@ comptime_body_unfoldable: fn(graph: shared3.RegistrationGraph, function: foundat
             // table answers it in a view of no entries.
             if body_mod.kind_at(function.tree, body_mod.node_index(function.tree, address)) == .IntLit(0, _) { skip }
             return Val("it calls {name}, which makes a pointer only the running program can follow")
+        }
+        if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .TraitConst(_, trait_name, _) {
+            if trait_name == body_mod.TYPE_REFLECTION_TRAIT || trait_name == body_mod.TYPE_ID_TRAIT || trait_name == body_mod.COMPTIME_SITE_TRAIT {
+                return Val("it calls {name}, which reads a fact of the type each of its instances is made for, and the program holds those once every instance is known")
+            }
         }
     }
     if !context_checked && comptime_body_context_read(function) == .Val(reason) { return Val(reason) }
