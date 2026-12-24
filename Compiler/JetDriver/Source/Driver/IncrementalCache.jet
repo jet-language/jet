@@ -82,6 +82,38 @@ jet_inc_read_file: fn(path: String) -[FS.Read]> [U8]? {
     None
 }
 
+// The fewest entries worth a thread of their own.
+JET_INC_READS_PER_THREAD: 8
+
+// The bytes of each entry of `paths`, in their order; None for an empty path
+// and a missing file. A compile reads over a thousand entries, and each may
+// wait for the disk, so the compiler's threads read them side by side.
+jet_inc_read_files: fn(paths: [String], compiler_threads: threads.CompilerThreads) -[FS.Read, State.Read]> [[U8]?] {
+    workers: threads.compiler_threads_admit(compiler_threads, paths.len(), paths.len(), JET_INC_READS_PER_THREAD, 0, 0)
+    if workers <= 1 { return jet_inc_read_files_range(paths, 0, paths.len()) }
+    weights: [loop path in paths { if path == "" { 0 } else { 1 } }]
+    jet_inc_read_files_parts(paths, threads.compiler_threads_partition(weights, workers), 0)
+}
+
+priv jet_inc_read_files_range: fn(paths: [String], start: Int, end: Int) -[FS.Read]> [[U8]?] {
+    ^out: [[U8]?]{}
+    loop at in start..<end { out.push(if paths[at] == "" { None } else { jet_inc_read_file(paths[at]) }) }
+    out
+}
+
+priv jet_inc_read_files_parts: fn(paths: [String], bounds: [Int], at: Int) -[FS.Read]> [[U8]?] {
+    if at > bounds.len() - 2 { return [[U8]?]{} }
+    if at == bounds.len() - 2 { return jet_inc_read_files_range(paths, bounds[at], bounds[at + 1]) }
+    ^done: [[U8]?]{}
+    jet_inc_read_threads: #Task(.Group) {
+        head: #Task jet_inc_read_files_range(paths, bounds[at], bounds[at + 1])
+        rest: jet_inc_read_files_parts(paths, bounds, at + 1)
+        done.extend(threads.compiler_threads_joined(head))
+        done.extend(^^rest)
+    }
+    done
+}
+
 // Atomically writes `bytes` to `path` via a unique sibling temporary file and
 // POSIX rename, lazily creating `dir` on first write. Any I/O error cleans up
 // the temporary file and returns silently so caching never fails a build.
@@ -890,6 +922,20 @@ priv jet_inc_closure_digests: fn(targets: [[Int]], mod_texts: [String], item_has
         digests[id] = sha256.hex_of_bytes(out.bytes)
     }
     [loop group in schedule.component { "{digests[group]}" }]
+}
+
+#Test("incremental entries read side by side keep their order, and a missing one is None") {
+    dir: inc_files.temp_dir("jet-inc-read")!
+    paths: [loop at in 0..<100 { if at % 7 == 3 { "" } else { "{dir.path}/{at}" } }]
+    loop (at, path) in paths {
+        if path != "" && at % 5 != 0 { inc_files.write_bytes(path, "entry {at}".bytes())! }
+    }
+    read: jet_inc_read_files(paths, threads.CompilerThreads{cap: Val(8), cores: 8, memory_available: None})
+    assert_eq(read.len(), 100)
+    loop (at, bytes) in read {
+        wanted: if at % 7 == 3 || at % 5 == 0 { [U8]?{None} } else { [U8]?{Val("entry {at}".bytes())} }
+        assert(bytes == wanted, "entry {at}")
+    }
 }
 
 #Test("incremental closure digests change for a module and all its importers only") {
@@ -1769,13 +1815,14 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     assert_eq(p_ct_fn.diagnostics.len(), 0)
     assert(jet_inc_program_cacheable(p_ct_fn.program), "module with #run fn must stay eligible for per-function caching")
 
-    script_src: "x: 1 + 2\n"
+    // `x: 1 + 2` alone would be a module binding.
+    script_src: "print(1 + 2)\n"
     p_script: parser.parse_source(script_src.bytes())
     assert(!jet_inc_program_cacheable(p_script.program), "script module must not be cacheable")
 }
 
 #Test("incremental Layer 1C comptime value blob roundtrips cleanly and rejects corrupt blobs") {
-    ^intern_a: type_i_ds.interner_empty()
+    ^intern_a: type_i_ds.interner_with_names(names_mod.name_table_compilation())
     list_int_ty: foundation.type_intern_syntax(^intern_a, foundation.Type.List{element: foundation.Type.Int})
     vals: [shared3_mod.ComptimeItemValue]{
         shared3_mod.ComptimeItemValue{
@@ -1807,7 +1854,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     }
     encoded: jet_inc_comptime_encode(intern_a, inputs, vals, pins, [String]{"pkg/mod.table"})
     assert(encoded.len() > 0, "clean comptime values must encode")
-    ^intern_b: type_i_ds.interner_empty()
+    ^intern_b: type_i_ds.interner_with_names(names_mod.name_table_compilation())
     assert(jet_inc_comptime_decode([U8]{U8{1}, U8{2}, U8{3}}, names_mod.ModuleID{id: U32{9}}, ^intern_b) == None, "corrupt blob must fail closed")
     assert(jet_inc_comptime_decode(encoded.slice(0, encoded.len() - 3), names_mod.ModuleID{id: U32{9}}, ^intern_b) == None, "truncated blob must fail closed")
     if jet_inc_comptime_decode(encoded, names_mod.ModuleID{id: U32{9}}, ^intern_b) == .Val(decoded) {
@@ -2040,7 +2087,7 @@ priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_s
     }
 }
 
-#Test("Layer-0 check cache hits with unbound Core, invalidates on edits/flags/compiler/assets, and never lets Core #Impure taint user checks") {
+#Test("incremental Layer-0 check cache hits with unbound Core, invalidates on edits/flags/compiler/assets, and never lets Core #Impure taint user checks") {
     core_v1: "DATA: #run {{ embed_bytes(\"table.bin\") }}\n"
     core_v2: "DATA: #run {{ embed_bytes(\"table.bin\") }}\nEXTRA: 1\n"
     if inc_files.temp_dir("jet-inc-l0-check-test") == .Ok(tmp) {
@@ -2127,7 +2174,7 @@ priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_s
     assert(user_taints, "user #Impure must taint Layer-0 user check cache")
 }
 
-#Test("Core ExpandItems cache roundtrips, reuses across 1-file user edits, and invalidates on Core edits") {
+#Test("incremental Core ExpandItems cache roundtrips, reuses across 1-file user edits, and invalidates on Core edits") {
     core_v1: "DATA: #run {{ embed_bytes(\"table.bin\") }}\n"
     core_v2: "DATA: #run {{ embed_bytes(\"table.bin\") }}\n// edited\n"
     if inc_files.temp_dir("jet-inc-expand-test") == .Ok(tmp) {
@@ -2391,7 +2438,7 @@ priv jet_inc_put_settings: fn(out: ^codec.BodyCodecOut, settings: [shared3_mod.B
 // transitive dependency keys in O(N log N + E log E), loads cached user-module
 // body packets into `core_cache.inc_bodies`, sets `graph.inc_held_modules` on
 // cache hits, and marks cacheable misses in `graph.inc_capture_modules`.
-jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.RegistrationGraph, core_cache: ^shared3_mod.CoreBodiesCache, comptime_values: [shared3_mod.ComptimeItemValue], unbound_core_digest_in: String{""}) -[FS, State.Replace, Time]> IncSemaPlan {
+jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.RegistrationGraph, core_cache: ^shared3_mod.CoreBodiesCache, comptime_values: [shared3_mod.ComptimeItemValue], unbound_core_digest_in: String{""}) -[FS, State.Read, State.Replace, Time]> IncSemaPlan {
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
     // The package's own markers stand on every function, and no key holds them.
@@ -2442,12 +2489,11 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     ^inc_bodies: [shared3_mod.CoreBodies?]{}
     ^hits: 0
     ^misses: 0
+    ^paths: [String]{}
     loop (idx, row) in graph.modules {
         if is_core[idx] || !jet_inc_module_cacheable(row) {
             module_keys.push("")
-            held.push(false)
-            capture.push(false)
-            inc_bodies.push(None)
+            paths.push("")
             skip
         }
         src_hash: sha256.hex2(row.source)
@@ -2470,16 +2516,27 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         codec.body_codec_put_string(^kbuf, sig_hashes[idx])
         codec.body_codec_put_string(^kbuf, closures[idx])
         key: sha256.hex_of_bytes(kbuf.bytes)
-        path: jet_inc_entry_path(request.incremental_dir, "sema", key)
+        paths.push(jet_inc_entry_path(request.incremental_dir, "sema", key))
+        module_keys.push(key)
+    }
+    ^files: jet_inc_read_files(paths, request.compiler_threads)
+    files.reverse()
+    loop idx in 0..<count {
+        file: files.pop() ?? break
+        if paths[idx] == "" {
+            held.push(false)
+            capture.push(false)
+            inc_bodies.push(None)
+            skip
+        }
         ^loaded_opt: shared3_mod.CoreBodies?{None}
-        if jet_inc_read_file(path) == .Val(raw) {
+        if file == .Val(raw) {
             if core_bodies.read3(raw) == .Val(bodies) {
                 if bodies.head.context == context {
                     loaded_opt = Val(bodies)
                 }
             }
         }
-        module_keys.push(key)
         if loaded_opt != None {
             hits += 1
             held.push(true)
@@ -2622,7 +2679,7 @@ jet_inc_save_core_bodies: fn(plan: IncCoreBodiesPlan, graph: shared3_mod.Registr
 // populates cached values into `values` and `IRPoolMark` pins into `pool_pins`,
 // and returns the remaining uncached `pending` sources plus the capture plan
 // for cache misses.
-jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mod.RegistrationGraph, sources_in: ^^[shared3_mod.ComptimeItemSource], values: ^[shared3_mod.ComptimeItemValue], pool_pins: ^[shared3.PoolMark], unbound_core_digest_in: String{""}) -[FS, State.Replace, Time]> {plan: IncComptimePlan, pending: [shared3_mod.ComptimeItemSource]} {
+jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mod.RegistrationGraph, sources_in: ^^[shared3_mod.ComptimeItemSource], values: ^[shared3_mod.ComptimeItemValue], pool_pins: ^[shared3.PoolMark], unbound_core_digest_in: String{""}) -[FS, State.Read, State.Replace, Time]> {plan: IncComptimePlan, pending: [shared3_mod.ComptimeItemSource]} {
     ^sources: sources_in.move()
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
@@ -2704,6 +2761,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     ^module_tainted: [Bool]{}
     ^hits: 0
     ^misses: 0
+    ^paths: [String]{}
     loop idx in 0..<count {
         module_inputs.push([ComptimeInputRecord]{})
         module_pool_pins.push([shared3.PoolMark]{})
@@ -2711,11 +2769,9 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         module_tainted.push(false)
         if eligible_counts[idx] == 0 {
             module_keys.push("")
-            capture.push(false)
-            hit_modules.push(false)
+            paths.push("")
             skip
         }
-        mod_id: graph.modules[idx].module_identity
         edition: if graph.modules[idx].package.edition == .Val(s) { "{s}" } else { "" }
         pkg_log: if graph.modules[idx].package.log == .Val(s) { "{s}" } else { "" }
         ^kbuf: body_codec_rows.body_codec_out()
@@ -2735,9 +2791,20 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         codec.body_codec_put_string(^kbuf, if is_core[idx] { "" } else { closures[idx] })
         key: sha256.hex_of_bytes(kbuf.bytes)
         module_keys.push("{key}")
-        path: jet_inc_entry_path(request.incremental_dir, "comptime", key)
+        paths.push(jet_inc_entry_path(request.incremental_dir, "comptime", key))
+    }
+    ^files: jet_inc_read_files(paths, request.compiler_threads)
+    files.reverse()
+    loop idx in 0..<count {
+        file: files.pop() ?? break
+        if paths[idx] == "" {
+            capture.push(false)
+            hit_modules.push(false)
+            skip
+        }
+        mod_id: graph.modules[idx].module_identity
         ^loaded_hit: false
-        if jet_inc_read_file(path) == .Val(raw) {
+        if file == .Val(raw) {
             if jet_inc_comptime_read_envelope(raw) == .Val(env) {
                 if jet_inc_comptime_inputs_match(request, env.inputs) {
                     if jet_inc_comptime_decode(raw, mod_id, ^graph.interner) == .Val(decoded) {
