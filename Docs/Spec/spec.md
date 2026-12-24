@@ -6257,6 +6257,10 @@ are not rolled back. Ordinary mutable captures, hidden callback capture facts,
 non-sendable values, and function-typed worker values are rejected with
 **E1101** or **E1102** before code generation; there is no implicit
 serialization or capture merge.
+A callback runs for the task that called the adapter, on whichever worker: it
+reads that task's `context`, and a `#Deadline` in force there, or a cancel of
+the task, stops callbacks that only compute too. A stopped call frees what its
+callbacks made.
 Workers may borrow sendable mutable module globals for reading with zero copies,
 while direct or transitive writes to changeable module globals report **E1101**.
 
