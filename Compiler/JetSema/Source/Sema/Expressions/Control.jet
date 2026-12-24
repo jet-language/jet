@@ -1245,9 +1245,7 @@ expression_or_fallback_route: fn(type_delta: ^[foundation.InternerDelta], tables
                         block_values.push(shared3.TStmt.ExprStmt{value: tail_value ?? shared3.node2(program.registration_graph.interner, ^check.context, fallback_payload, foundation.NodeKind.Unit, block_span), span: tail_span})
                     }
                     block_ty: if fallback_reaches_merge { fallback_payload } else { foundation.TYPE_ID_NEVER }
-                    // A tree node: the owning-position walk (copy_site_check_owned_walk)
-                    // reads the tail's place through it.
-                    fallback_expr: shared3.tree_node(program.registration_graph.interner, type_delta, block_ty, shared3.TExprKind.InlineBlock{body: block_values}, block_span)
+                    fallback_expr: shared3.expr_inline_node(program.registration_graph.interner, ^check.context, block_ty, block_values, block_span)
                     fallback_tree = Val(shared3.TOrFallback.Value{value: fallback_expr})
                 }
             }
@@ -2127,9 +2125,7 @@ expression_if_hoisted: fn(type_delta: ^[foundation.InternerDelta], tables: found
     binding_stmt: binding ?? return None
     table: checked ?? return None
     table_ty: table.ty
-    // A tree node: the owning-position walk (copy_site_check_owned_walk) reads
-    // each arm's place through it.
-    Val(shared3.tree_node(program.registration_graph.interner, type_delta, table_ty, shared3.TExprKind.InlineBlock{body: [shared3.TStmt]{binding_stmt, shared3.TStmt.ExprStmt{value: table.move(), span: span}}}, span))
+    Val(shared3.expr_inline_node(program.registration_graph.interner, ^check.context, table_ty, [shared3.TStmt]{binding_stmt, shared3.TStmt.ExprStmt{value: table.move(), span: span}}, span))
 }
 
 // A multi-arm table (`if x == { None -> a  Val(v) -> b }`) reads as an `if`
@@ -2662,7 +2658,7 @@ expression_type_table: fn(type_delta: ^[foundation.InternerDelta], tables: found
         level_test: tests.pop() ?? return None
         level_value: arm_values.pop() ?? return None
         level_body: arm_bodies.pop() ?? return None
-        chain_value = shared3.tree_node(program.registration_graph.interner, type_delta, result_ty, shared3.TExprKind.IfExpr{cond: shared3.TIfCond.Plain{value: level_test}, then_body: level_body, then_value: level_value, else_body: chain_body, else_value: chain_value}, span)
+        chain_value = shared3.expr_plain_if_node(program.registration_graph.interner, ^check.context, result_ty, level_test, level_body, level_value, chain_body, chain_value, span)
         chain_body = [shared3.TStmt]{}
     }
     shared3.expr_expected_owned(^type_delta, ^^chain_value, expected, environment, program, ^check.diagnostics)
@@ -3838,12 +3834,14 @@ expression_or_fallback_checked: fn(type_delta: ^[foundation.InternerDelta], tabl
     if !failure_only && foundation.types_view(program.registration_graph.interner, type_delta, subject.ty) == .Result(ok, _) && foundation.types_view(program.registration_graph.interner, type_delta, ok) == .Option(_) {
         failure_route: if route_value == {
             .Value(fallback_value) -> if fallback_value.ty == (foundation.TYPE_ID_NEVER) { route_value.copy() } else {
-                // Tree nodes: the owning-position walk reads places through them.
-                TOrFallback.Value{value: tree_node(program.registration_graph.interner, type_delta, ok, TExprKind.Present{value: fallback_value.copy()}, fallback_value.span)}
+                row: arena_adopt(program.registration_graph.interner, ^check.context, fallback_value)
+                TOrFallback.Value{value: node2(program.registration_graph.interner, ^check.context, ok, foundation.NodeKind.Present{value: row}, fallback_value.span)}
             }
             .Return(_) | .Panic(_, _) | .Break | .Continue | .BreakLabel(_) | .ContinueLabel(_) -> route_value.copy()
         }
-        subject = tree_node(program.registration_graph.interner, type_delta, ok, TExprKind.OrFallback{value: subject.copy(), fallback: failure_route, ambient_err: replace(^checked_route.ambient_err, None)}, span)
+        subject_row: arena_adopt(program.registration_graph.interner, ^check.context, subject)
+        flat_failure_route: body_flat_or_fallback(program.registration_graph.interner, type_delta, failure_route, ^check.context.arena)
+        subject = node2(program.registration_graph.interner, ^check.context, ok, foundation.NodeKind.OrFallback{value: subject_row, fallback: flat_failure_route, ambient_err: replace(^checked_route.ambient_err, None)}, span)
     }
     // The absent success is still there after a failure-only recovery: where
     // a plain `T` is wanted, say so instead of a bare type mismatch.
