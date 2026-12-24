@@ -17,7 +17,7 @@ s5_trickle_reset: fn(error: IOError) -> Bool {
     loop index in 0..<32 {
         client.write_bytes("x".bytes()) ?? panic("every trickle write must succeed")
         sent += 1
-        #Deadline(time.duration_ms(200)) {
+        (#Deadline(200ms) {
             if client.read_bytes(8192) == {
                 .Ok(part) -> {
                     response_bytes += part.len()
@@ -36,12 +36,12 @@ s5_trickle_reset: fn(error: IOError) -> Bool {
                     }
                 }
             }
-        }
+        }) !! {}
     }
     if !closed {
-        remaining: 12000000000 - time.elapsed(started).ns
-        assert(remaining > 0, "trickle exhausted original twelve-second read timeout")
-        #Deadline(time.duration_ns(remaining)) {
+        remaining: 12s - time.elapsed(started)
+        assert(remaining > 0s, "trickle exhausted original twelve-second read timeout")
+        (#Deadline(remaining) {
             if client.read_bytes(8192) == {
                 .Ok(part) -> {
                     response_bytes += part.len()
@@ -49,7 +49,7 @@ s5_trickle_reset: fn(error: IOError) -> Bool {
                 }
                 .Err(error) -> { closed = s5_trickle_reset(error) }
             }
-        }
+        }) !! panic("no close in twelve seconds")
     }
     elapsed: time.elapsed(started).ns
     net.tcp_close(client).drop("original client drop ignores close failure")

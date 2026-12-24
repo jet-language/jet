@@ -75,7 +75,7 @@ tcp_tally: fn(stream: ^net.TCPStream) -> String {
     ^intact: true
     loop {
         ^chunk: [U8]{}
-        #Deadline(30s) { chunk = stream.read_bytes(65536) !! panic("tcp peer read") }
+        chunk = #Deadline(30s) { stream.read_bytes(65536) !! panic("tcp peer read") } !! panic("tcp peer read late")
         if chunk.len() == 0 { break }
         if !matches(chunk, total) { intact = false }
         total += chunk.len()
@@ -87,7 +87,7 @@ tcp_rest: fn(stream: ^net.TCPStream) -> [U8] {
     ^all: [U8]{}
     loop {
         ^chunk: [U8]{}
-        #Deadline(30s) { chunk = stream.read_bytes(4096) !! panic("tcp read") }
+        chunk = #Deadline(30s) { stream.read_bytes(4096) !! panic("tcp read") } !! panic("tcp read late")
         if chunk.len() == 0 { break }
         all.extend(chunk)
     }
@@ -107,7 +107,7 @@ tcp_part: fn(bytes: [U8]) {
         _held: listener.accept() !! panic("tcp accept held")
         _done: done_rx.receive() !! panic("tcp done")
         ^quiet: listener.accept() !! panic("tcp accept quiet")
-        #Deadline(30s) { _: quiet.read_bytes(1) !! panic("tcp quiet wait") }
+        (#Deadline(30s) { _: quiet.read_bytes(1) !! panic("tcp quiet wait") }) !! panic("tcp quiet wait late")
         quiet.write("late") !! panic("tcp late")
     }
 
@@ -125,7 +125,7 @@ tcp_part: fn(bytes: [U8]) {
         ^held: net.tcp_connect(target) !! panic("tcp connect held")
         ready_tx.send(1) !! panic("tcp ready")
         ^outcome: ""
-        #Deadline(30s) { outcome = io_bytes(held.read_bytes(1)) }
+        outcome = #Deadline(30s) { io_bytes(held.read_bytes(1)) } !! panic("late")
         outcome
     }
     _ready: ready_rx.receive() !! panic("tcp reader ready")
@@ -135,7 +135,7 @@ tcp_part: fn(bytes: [U8]) {
     done_tx.send(1) !! panic("tcp done")
 
     ^quiet: net.tcp_connect(addr) !! panic("tcp connect quiet")
-    #Deadline(50ms) { print("tcp deadline: {io_bytes(quiet.read_bytes(1))}") }
+    (#Deadline(50ms) { print("tcp deadline: {io_bytes(quiet.read_bytes(1))}") }) !! panic("late")
     quiet.write_bytes("x".bytes()) !! panic("tcp wake")
     print("tcp after cancel and deadline: {text(tcp_rest(^quiet))}")
     quiet.shutdown(.Both) !! panic("tcp close")
@@ -150,7 +150,7 @@ unix_tally: fn(stream: ^net.UnixStream) -> String {
     ^intact: true
     loop {
         ^chunk: [U8]{}
-        #Deadline(30s) { chunk = stream.read_bytes(65536) !! panic("unix peer read") }
+        chunk = #Deadline(30s) { stream.read_bytes(65536) !! panic("unix peer read") } !! panic("unix peer read late")
         if chunk.len() == 0 { break }
         if !matches(chunk, total) { intact = false }
         total += chunk.len()
@@ -162,7 +162,7 @@ unix_rest: fn(stream: ^net.UnixStream) -> [U8] {
     ^all: [U8]{}
     loop {
         ^chunk: [U8]{}
-        #Deadline(30s) { chunk = stream.read_bytes(4096) !! panic("unix read") }
+        chunk = #Deadline(30s) { stream.read_bytes(4096) !! panic("unix read") } !! panic("unix read late")
         if chunk.len() == 0 { break }
         all.extend(chunk)
     }
@@ -176,26 +176,26 @@ unix_part: fn(bytes: [U8]) {
     peer: #Task {
         ^bulk: listener.accept(deadline: 30s) !! panic("unix accept")
         tally: unix_tally(^bulk)
-        #Deadline(30s) { bulk.write(tally) !! panic("unix tally reply") }
+        (#Deadline(30s) { bulk.write(tally) !! panic("unix tally reply") }) !! panic("unix tally reply late")
         bulk.shutdown(.Write) !! panic("unix peer shutdown")
         _held: listener.accept(deadline: 30s) !! panic("unix accept held")
         _done: done_rx.receive() !! panic("unix done")
         ^quiet: listener.accept(deadline: 30s) !! panic("unix accept quiet")
-        #Deadline(30s) { _: quiet.read_bytes(1) !! panic("unix quiet wait") }
-        #Deadline(30s) { quiet.write("late") !! panic("unix late") }
+        (#Deadline(30s) { _: quiet.read_bytes(1) !! panic("unix quiet wait") }) !! panic("unix quiet wait late")
+        (#Deadline(30s) { quiet.write("late") !! panic("unix late") }) !! panic("unix late write")
     }
 
     ^stream: net.unix_connect(path, deadline: 5s) !! panic("unix connect")
-    #Deadline(1s) { print("unix limit 0: {io_bytes(stream.read_bytes(0))}") }
-    #Deadline(30s) { stream.write_bytes(bytes) !! panic("unix write") }
+    (#Deadline(1s) { print("unix limit 0: {io_bytes(stream.read_bytes(0))}") }) !! panic("late")
+    (#Deadline(30s) { stream.write_bytes(bytes) !! panic("unix write") }) !! panic("unix write late")
     stream.shutdown(.Write) !! panic("unix shutdown write")
-    #Deadline(1s) {
+    (#Deadline(1s) {
         print("unix half-close: write {io_unit(stream.write_bytes("x".bytes()))}, empty write {io_unit(stream.write_bytes([U8]{}))}")
-    }
+    }) !! panic("late")
     print("unix peer read: {text(unix_rest(^stream))}")
-    #Deadline(1s) {
+    (#Deadline(1s) {
         print("unix end of stream: {io_bytes(stream.read_bytes(16))}, then {io_bytes(stream.read_bytes(16))}")
-    }
+    }) !! panic("late")
 
     { sender: ready_tx, receiver: ready_rx }: channel<Int>()
     target: path.copy()
@@ -203,7 +203,7 @@ unix_part: fn(bytes: [U8]) {
         ^held: net.unix_connect(target, deadline: 5s) !! panic("unix connect held")
         ready_tx.send(1) !! panic("unix ready")
         ^outcome: ""
-        #Deadline(30s) { outcome = io_bytes(held.read_bytes(1)) }
+        outcome = #Deadline(30s) { io_bytes(held.read_bytes(1)) } !! panic("late")
         outcome
     }
     _ready: ready_rx.receive() !! panic("unix reader ready")
@@ -213,13 +213,13 @@ unix_part: fn(bytes: [U8]) {
     done_tx.send(1) !! panic("unix done")
 
     ^quiet: net.unix_connect(path, deadline: 5s) !! panic("unix connect quiet")
-    #Deadline(50ms) { print("unix deadline: {io_bytes(quiet.read_bytes(1))}") }
-    #Deadline(5s) { quiet.write_bytes("x".bytes()) !! panic("unix wake") }
+    (#Deadline(50ms) { print("unix deadline: {io_bytes(quiet.read_bytes(1))}") }) !! panic("late")
+    (#Deadline(5s) { quiet.write_bytes("x".bytes()) !! panic("unix wake") }) !! panic("unix wake late")
     print("unix after cancel and deadline: {text(unix_rest(^quiet))}")
     quiet.shutdown(.Both) !! panic("unix close")
-    #Deadline(1s) {
+    (#Deadline(1s) {
         print("unix after close: read {io_bytes(quiet.read_bytes(1))}, write {io_unit(quiet.write_bytes("x".bytes()))}")
-    }
+    }) !! panic("late")
     peer.join() !! panic("unix peer")
 }
 
@@ -236,7 +236,7 @@ tls_rest: fn(stream: ^tls.TLSStream) -> [U8] {
     ^all: [U8]{}
     loop {
         ^chunk: [U8]{}
-        #Deadline(30s) { chunk = stream.read_bytes(4096) !! panic("tls read") }
+        chunk = #Deadline(30s) { stream.read_bytes(4096) !! panic("tls read") } !! panic("tls read late")
         if chunk.len() == 0 { break }
         all.extend(chunk)
     }
@@ -271,19 +271,19 @@ tls_part: fn(bytes: [U8]) {
     crlf: "\r\n"
 
     ^stream: tls_connect(addr, ca)
-    #Deadline(1s) { print("tls limit 0: {io_bytes(stream.read_bytes(0))}") }
-    #Deadline(10s) {
+    (#Deadline(1s) { print("tls limit 0: {io_bytes(stream.read_bytes(0))}") }) !! panic("late")
+    (#Deadline(10s) {
         stream.write_bytes("POST /tally HTTP/1.1{crlf}Host: localhost{crlf}Content-Length: {bytes.len()}{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("tls request")
-    }
-    #Deadline(30s) { stream.write_bytes(bytes) !! panic("tls write") }
-    #Deadline(10s) { stream.close_write() !! panic("tls close write") }
-    #Deadline(1s) {
+    }) !! panic("tls request late")
+    (#Deadline(30s) { stream.write_bytes(bytes) !! panic("tls write") }) !! panic("tls write late")
+    (#Deadline(10s) { stream.close_write() !! panic("tls close write") }) !! panic("tls close write late")
+    (#Deadline(1s) {
         print("tls half-close: write {io_unit(stream.write_bytes("x".bytes()))}, empty write {io_unit(stream.write_bytes([U8]{}))}")
-    }
+    }) !! panic("late")
     print("tls peer read: {tls_body(^stream)}")
-    #Deadline(1s) {
+    (#Deadline(1s) {
         print("tls end of stream: {io_bytes(stream.read_bytes(16))}, then {io_bytes(stream.read_bytes(16))}")
-    }
+    }) !! panic("late")
 
     { sender: ready_tx, receiver: ready_rx }: channel<Int>()
     target: addr.copy()
@@ -292,7 +292,7 @@ tls_part: fn(bytes: [U8]) {
         ^held: tls_connect(target, roots)
         ready_tx.send(1) !! panic("tls ready")
         ^outcome: ""
-        #Deadline(30s) { outcome = io_bytes(held.read_bytes(1)) }
+        outcome = #Deadline(30s) { io_bytes(held.read_bytes(1)) } !! panic("late")
         outcome
     }
     _ready: ready_rx.receive() !! panic("tls reader ready")
@@ -301,15 +301,15 @@ tls_part: fn(bytes: [U8]) {
     print("tls cancel: {reader.join() !! "join failed"}")
 
     ^quiet: tls_connect(addr, ca)
-    #Deadline(50ms) { print("tls deadline: {io_bytes(quiet.read_bytes(1))}") }
-    #Deadline(10s) {
+    (#Deadline(50ms) { print("tls deadline: {io_bytes(quiet.read_bytes(1))}") }) !! panic("late")
+    (#Deadline(10s) {
         quiet.write_bytes("GET /late HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("tls wake")
-    }
+    }) !! panic("tls wake late")
     print("tls after cancel and deadline: {tls_body(^quiet)}")
     quiet.finish() !! panic("tls close")
-    #Deadline(1s) {
+    (#Deadline(1s) {
         print("tls after close: read {io_bytes(quiet.read_bytes(1))}, write {io_unit(quiet.write_bytes("x".bytes()))}")
-    }
+    }) !! panic("late")
     _: listener.shutdown(100ms) !! panic("TLS server shutdown")
     _: serving.join() !! panic("TLS server join")
 }

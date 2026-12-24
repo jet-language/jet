@@ -45,9 +45,9 @@ run: fn() {
         // 250ms post-send/shutdown window. Partial bytes are retained.
         started: time.instant()
         loop time.instant() - started < 250ms {
-            remaining: 250 - time.duration_as_ms(time.instant() - started)
+            remaining: time.duration_ms(250 - time.duration_as_ms(time.instant() - started))
             ^failed: false
-            #Deadline(time.duration_ms(remaining)) {
+            (#Deadline(remaining) {
                 if stream.read_bytes(8192) == {
                     .Ok(part) -> {
                         if part.len() == 0 {
@@ -57,9 +57,9 @@ run: fn() {
                         }
                         loop byte in part { bytes.push(byte) }
                     }
-                    .Err(error) -> failed = true
+                    .Err(_) -> failed = true
                 }
-            }
+            }) !! { failed = true }
             // Per TestLead1: any first-window read error advances to the next
             // window; a real reset/abort then fails the following EOF read.
             if failed { break }
@@ -71,12 +71,12 @@ run: fn() {
         if reload != None {
             assert(time.instant() - changed < 10s, "reload response did not complete")
         }
-        remaining: 10000 - time.duration_as_ms(time.instant() - changed)
+        remaining: time.duration_ms(10000 - time.duration_as_ms(time.instant() - changed))
         ^part: [U8]{}
         if reload == None {
             part = stream.read_bytes(8192) !! panic("response read")
         } else {
-            #Deadline(time.duration_ms(remaining)) { part = stream.read_bytes(8192) !! panic("response read") }
+            part = #Deadline(remaining) { stream.read_bytes(8192) !! panic("response read") } !! panic("response read late")
         }
         if part.len() == 0 {
             complete = true
