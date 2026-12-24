@@ -1,0 +1,111 @@
+#Error
+Why: enum { Odd, Big }
+Trio: struct { a: Int, b: Float, c: Bool }
+
+make: fn(i: Int) -> Trio Why! {
+    if i % 1000 == 999 { return Err(.Big) }
+    if i % 2 == 1 { return Err(.Odd) }
+    Trio{a: i, b: 1.5, c: i % 4 == 0}
+}
+
+// `make` returns a Result box of either kind each round; the loop drops it.
+results: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        if make(i) == {
+            .Ok(t) -> { if t.c { sum += t.a } }
+            .Err(_) -> { sum += 1 }
+        }
+    }
+    sum
+}
+
+// Every round takes a slice, reads it and drops it.
+slices: fn(data: ^^[U8], n: Int) -> Int {
+    r: Reader.over(data)
+    ^sum: 0
+    loop _ in 0..<n {
+        name: r.take(3) !! return sum + 1000
+        loop b in name { sum += Int{b} }
+    }
+    sum
+}
+
+// binparse's loop: every field read makes a Result box, every name a slice.
+records: fn(data: ^^[U8]) -> Int Err! {
+    r: Reader.over(data)
+    n: Int{r.read_u32_le()!}
+    ^sum: 0
+    loop _ in 0..<n {
+        l: r.read_u16_le()!
+        name: r.take(l)!
+        loop b in name { sum += Int{b} }
+    }
+    sum
+}
+
+// Slices left early: by skip, by break and by return, read or not.
+exits: fn(data: ^^[U8], stop: Int) -> Int {
+    r: Reader.over(data)
+    ^sum: 0
+    loop i in 0..<4 {
+        name: r.take(2) !! return sum + 1000
+        if i == 1 { skip }
+        loop b in name {
+            if Int{b} == stop { return sum + 500 }
+            sum += Int{b}
+        }
+        if sum > 20 { break }
+    }
+    sum
+}
+
+// Slices that leave their function keep their own bytes.
+returned: fn(data: ^^[U8]) -> [U8] Err! {
+    r: Reader.over(data)
+    name: r.take(2)!
+    name
+}
+
+stored: fn(data: ^^[U8]) -> [[U8]] Err! {
+    r: Reader.over(data)
+    ^all: [[U8]]{}
+    loop _ in 0..<2 {
+        name: r.take(2)!
+        all.push(name)
+    }
+    all
+}
+
+captured: fn(data: ^^[U8]) -> fn() -> Int {
+    r: Reader.over(data)
+    name: r.take(2) !! panic("short")
+    size: fn() -> Int { Int{name[0]} * 10 + Int{name[1]} }
+    size
+}
+
+sent: fn(data: ^^[U8]) -> Int {
+    r: Reader.over(data)
+    name: r.take(2) !! return -1
+    job: #Task { Int{name[0]} * 10 + Int{name[1]} }
+    job.join() !! -2
+}
+
+total: fn(list: [U8]) -> Int {
+    ^sum: 0
+    loop b in list { sum += Int{b} }
+    sum
+}
+
+run: fn() Err! {
+    print("{results(2000)}")
+    print("{slices([U8]{1, 2, 3, 4, 5, 6}, 2)} {slices([U8]{1, 2, 3, 4, 5}, 2)}")
+    print("{records([U8]{2, 0, 0, 0, 3, 0, 1, 2, 3, 1, 0, 9})!}")
+    // The second name is longer than the data left.
+    if records([U8]{2, 0, 0, 0, 1, 0, 5, 9, 0, 1}) == .Err(_) { print("short") }
+    data: [U8]{1, 2, 3, 4, 5, 6, 7, 8}
+    print("{exits(data.copy(), 99)} {exits(data.copy(), 6)} {exits([U8]{9, 9, 1, 1, 9}, 99)} {exits([U8]{9, 9, 1, 1, 9, 9, 5, 5}, 99)}")
+    all: stored(data.copy())!
+    size: captured(data.copy())
+    print("{total(returned(data.copy())!)} {total(all[0])} {total(all[1])} {size()} {sent(data.copy())}")
+}

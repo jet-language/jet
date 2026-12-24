@@ -540,6 +540,20 @@ opt_local_take_drop_guard: fn(f: shared3.Function, if_at: Int, base_off: Int, is
     true
 }
 
+// Whether instruction `at` runs only when the take answered 0 in `sel`: it
+// stands in the Else of an If on `sel != 0`.
+opt_local_take_failed: fn(f: shared3.Function, facts: shared3.Facts, at: Int, sel: Int) -> Bool {
+    loop opener in 0..<at {
+        if f.op[opener] != .If || f.b[opener] < 0 || at < f.b[opener] || at > f.c[opener] { skip }
+        test: f.a[opener]
+        if test < f.param_count || facts.defs[test] != 1 { skip }
+        ne: facts.def_at[test]
+        if ne < 0 || f.op[ne] != .Ne || f.a[ne] != sel { skip }
+        if (shared3.const_at(f, facts, f.b[ne], ne) ?? -1) == 0 { return true }
+    }
+    false
+}
+
 opt_local_take_analyze: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, take_at: Int, from_i64: Int, release: Int, free: Int, handle_drop: Int, poll_fn: Int, safe_calls: [Int]) -> LocalTake? {
     slot_count: f.slot_type.len()
     sel: f.dst[take_at]
@@ -575,7 +589,7 @@ opt_local_take_analyze: fn(m: shared3.Module, f: shared3.Function, facts: shared
             } else if s == out {
                 op: f.op[k]
                 if k == ol_def || k == take_at { skip }
-                if k < take_at && op == .Store && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) && f.c[k] != out { skip }
+                if k < take_at && op == .Store && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8 || (f.b[k] == 16 && f.a[out_def] >= 24)) && f.c[k] != out { skip }
                 if k > take_at && op == .Load && f.a[k] == out && (f.b[k] == 0 || f.b[k] == 8) {
                     if f.b[k] == 8 {
                         if ok_len_at >= 0 { return None }
@@ -583,6 +597,8 @@ opt_local_take_analyze: fn(m: shared3.Module, f: shared3.Function, facts: shared
                     }
                     skip
                 }
+                // The error the runtime wrote: a borrowed slice never fails.
+                if op == .CopyBytes && f.b[k] == out && f.a[k] != out && f.c[k] >= 0 && f.c[k] <= f.a[out_def] && opt_local_take_failed(f, facts, k, sel) { skip }
                 return None
             }
         }
@@ -1169,11 +1185,12 @@ opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> shared3.Module
     sargs: shared3.args2(^run, [Int]{one})
     ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, stride, from_i64, sargs, 1, 2)
     out: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 2)
-    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, out, 16, 8, -1, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, out, 24, 8, -1, 2)
     zero: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 2)
     ^_: shared3.emit2(^run, shared3.Op2.Const, zero, 0, -1, -1, 2)
     ^_: shared3.emit2(^run, shared3.Op2.Store, -1, out, 0, zero, 2)
     ^_: shared3.emit2(^run, shared3.Op2.Store, -1, out, 8, zero, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, out, 16, zero, 2)
     out_len: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 2)
     ^_: shared3.emit2(^run, shared3.Op2.Offset, out_len, out, 8, -1, 2)
     sel: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 3)
@@ -1194,6 +1211,10 @@ opt_local_take_test_module: fn(escape: Bool, early_drop: Bool) -> shared3.Module
     ^_: shared3.emit2(^run, shared3.Op2.Store, -1, hdr, 16, data_in, 4)
     ^_: shared3.emit2(^run, shared3.Op2.Move, joined, hdr, -1, -1, 4)
     ^_: shared3.emit2(^run, shared3.Op2.Else, -1, -1, -1, -1, 4)
+    // The error leaves as the bytes the runtime wrote.
+    failed: shared3.slot2(^run, raw_ptr, shared3.SlotKind.Temp, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.StackAddress, failed, 24, 8, -1, 4)
+    ^_: shared3.emit2(^run, shared3.Op2.CopyBytes, -1, failed, out, 24, 4)
     ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, handle, -1, -1, 4)
     ^_: shared3.emit2(^run, shared3.Op2.Return, -1, zero, -1, -1, 4)
     ^_: shared3.emit2(^run, shared3.Op2.End, -1, -1, -1, -1, 4)
