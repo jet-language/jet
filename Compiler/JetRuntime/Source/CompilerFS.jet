@@ -125,21 +125,20 @@ compiler_fs_repl_has_symlink: fn(full: I64, full_len: I64, start_at: I64) -> Boo
     found
 }
 
-// The startup environment (host_envp) last seen to name no REPL root: every
-// file operation asks, and the lookup reads each row. jet_rt_host_restart
-// brings another environment, so the answer holds only for the one it names.
-// Racing first calls store the same answer.
-^compiler_fs_repl_free: I64{0}
-
 // The project root JET_REPL_FS_ROOT names, for the caller to drop, or 0.
+// Every file operation asks, and the lookup reads each row, so the startup
+// page keeps the environment (host_envp) last seen to name none.
+// jet_rt_host_restart brings another environment, so the answer holds only
+// for the one it names. Racing first calls store the same answer.
 compiler_fs_repl_root: fn() -> I64 {
-    if (host_envp != I64{0} && compiler_fs_repl_free == host_envp) { return I64{0} }
+    free: wrapping(alloc_root + STARTUP_REPL_FREE)
+    if (host_envp != I64{0} && sync_load(free) == host_envp) { return I64{0} }
     root: rt_env_get(env_name_jet_repl_fs_root())
     if (root != I64{0}) {
         if (rt_text_len(root) != I64{0}) { return root }
         jet_rt_string_drop(root)
     }
-    #Raw("a racing first call stores the same word, & a reader that misses it asks the environment again") { compiler_fs_repl_free = host_envp }
+    sync_store(free, host_envp)
     I64{0}
 }
 
