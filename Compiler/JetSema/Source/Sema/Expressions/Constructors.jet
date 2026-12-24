@@ -1911,35 +1911,9 @@ expression_dsl_landed: fn(type_delta: ^[foundation.InternerDelta], tables: found
     }
     // Step 4: Lower to `Type.build(CONST_SHAPE, holes)` (or `DistinctCtor` for `distinct String`).
     if target.build != None {
-        if !build_time && holes.len() == 0 && parsed_result.shape == .String(text) {
-            if dsl_built_value(^type_delta, tables, head, type_name_value, text, owner_key, span, expected, program, environment, ^check) == .Val(built) { return Val(ExpressionDSLLiteral{handled: true, value: Val(built.copy())}) }
-        }
         return Val(ExpressionDSLLiteral{handled: true, value: dsl_lower_prepared_build(^type_delta, tables, type_name_value, parsed_result.shape, hole_slots, types, holes, owner_key, span, expected, program, environment, ^check)})
     }
     Val(ExpressionDSLLiteral{handled: true, value: dsl_lower_prepared_distinct(^type_delta, tables, head, type_name_value, parsed_result.shape, raw_text, parsed_result.holes, holes, hole_slots, types[1], owner_key, span, expected, program, environment, ^check)})
-}
-
-// The value of a literal in run-time code whose checked shape is one text and
-// holds no hole (`Regex{^a+$}`): `Type.build(text, [])` is staged as the
-// literal's `parse` was, and the value it lands is the program's static data,
-// so a literal in a loop builds nothing when the program runs. None while the
-// value is on its way, where the run-time `build` stands in, and where the
-// literal must build at run time: under `#Runtime`, inside a
-// `#Context(allocator:)` block, or when the value would hold a runtime handle.
-dsl_built_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, head: foundation.TypeID, type_name_value: String, text: String, owner_key: String, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
-    if check.context.runtime_policy != None || check.scopes.context_allocation == 2 { return None }
-    if shared3.comptime_value_runtime_handle(^type_delta, head, environment, program) != None { return None }
-    landed: shared3.comptime_body_value_find_in(check.context, environment, environment.module_identity, owner_key, span, span) ?? {
-        receiver: foundation.ast_add_expr_ident(^check.tables_own, shared3.intern_name(program, ^check.context, type_name_value), span, foundation.AST_NODE_GENERATED)
-        shape: expression_dsl_arg(expression_dsl_piece(program.registration_graph.interner.names, ^check.context, ^check.tables_own, text.copy(), span), span)
-        holes: expression_dsl_arg(views.ast_add_expr_list_lit(^check.tables_own, [foundation.ExprNode]{}, span, foundation.AST_NODE_GENERATED), span)
-        build_call: foundation.ast_add_expr_method_call(^check.tables_own, receiver, names_mod.NAME_BUILD, span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{shape, holes}, foundation.AST_NODE_GENERATED)
-        built: expression_dsl_stops(program.registration_graph.interner.names, build_call, "{type_name_value}.build failed on this {type_name_value} literal", span, ^check)
-        _: shared3.comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "{type_name_value} literal", built, head, span, span)
-        return None
-    }
-    value: shared3.fact_prepared_expr(type_delta, landed.value, landed.ty, span, environment, program, ^check.context) ?? return None
-    shared3.expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
 
 // The functions a staged DSL run reaches: those called by the code checked

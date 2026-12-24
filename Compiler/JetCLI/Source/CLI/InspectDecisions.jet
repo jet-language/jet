@@ -27,7 +27,6 @@ use {
     source_documents: jet_driver.source_documents
     status
     threads_mod: jet_foundation.threads
-    types_mod: jet_foundation.types
     verbs: jet_driver.verbs
 }
 
@@ -40,8 +39,6 @@ Decisions: struct {
     loops: [String],
     // ir_masked_branch_rows of the built program.
     masked: [String],
-    // regex_rows of the checked program.
-    regexes: [String],
     // The program's main: "program-owned", or why it runs under the process
     // root (ir_entry_root_need).
     main: String,
@@ -91,29 +88,6 @@ large_values: fn(m: shared3.Module) -> [String] {
     rows
 }
 
-// One row per `Regex{…}` literal in the checked functions: hoisted when its
-// value was compiled while building (JetSema Constructors.jet
-// dsl_built_value), so the program reads static data; declined when the code
-// still calls `Regex.build` each time it is evaluated.
-regex_rows: fn(checked: shared4.LoweringInputs) -> [String] {
-    ^rows: [String]{}
-    loop function in checked.functions {
-        if function.module_name == "core.regex" { skip }
-        loop node in function.tree.nodes {
-            slot: if node.kind == .Wide(at) { at } else { skip }
-            if function.tree.wide_nodes[slot] == .CtLit(value) && value == .Struct(type_name, fields) && type_name.ends_with("core.regex.Regex") {
-                loop field in fields {
-                    if field.name == "pattern" && field.value == .String(pattern) { rows.push("regex literal {function.name} {function.source_file} `{pattern}`: hoisted (compiled while building, read as static data)") }
-                }
-            }
-            if function.tree.wide_nodes[slot] == .Call(callee, _, _) && types_mod.decl_table_key(checked.decls, checked.symbols, callee).ends_with("Regex.build") {
-                rows.push("regex literal {function.name} {function.source_file}: declined (compiled each time it is evaluated: `#Runtime` or a `#Context(allocator:)` block keeps it to run time)")
-            }
-        }
-    }
-    rows
-}
-
 // The largest input one core.compress.zstd frame takes.
 ZSTD_FRAME: 67108864
 
@@ -124,7 +98,6 @@ decisions_report: fn(decisions: Decisions, scope: String, file: String, profile:
         loop row in decisions.unbuilt { text = "{text}Unbuilt {row}\n" }
         loop row in decisions.loops { text = "{text}{row}\n" }
         loop row in decisions.masked { text = "{text}{row}\n" }
-        loop row in decisions.regexes { text = "{text}{row}\n" }
         text = "{text}Main: {decisions.main}\n"
         if decisions.timing_host != "" { text = "{text}Timing host: {decisions.timing_host}\n" }
         loop row in decisions.large { text = "{text}{row}\n" }
@@ -152,7 +125,6 @@ decisions_report: fn(decisions: Decisions, scope: String, file: String, profile:
         status.field4("unbuilt", status.texts2(decisions.unbuilt)),
         status.field4("loop_proofs", status.texts2(decisions.loops)),
         status.field4("masked_branches", status.texts2(decisions.masked)),
-        status.field4("regex_literals", status.texts2(decisions.regexes)),
         status.field4("main", status.text10(decisions.main)),
         status.field4("timing_host", status.text10(decisions.timing_host)),
     }
@@ -205,7 +177,6 @@ decisions2: fn(inputs: ^^shared4.LoweringInputs, build: build_options.BuildOptio
     declarations: shared4.checked_declarations(^checked)
     ^checks: build_mod.checks_stock()
     checks.quiet_routes = runtime_quiet_routes(runtime_exports2(runtime_dir2()))
-    regexes: regex_rows(checked)
     checks.pool_pins = checked.pool_pins.move()
     checks.release = profile == "release" || profile == "hardened"
     checks.harden = harden || profile == "hardened"
@@ -225,7 +196,7 @@ decisions2: fn(inputs: ^^shared4.LoweringInputs, build: build_options.BuildOptio
     report: opt.optimize_module_measured(^built.program, opt_options2(native_level(build), build), threads)
     ^large: [String]{}
     if estimate { large = large_values(built.program) }
-    Decisions{report: report, unbuilt: unbuilt.move(), loops: loops, masked: masked, regexes: regexes, main: main, timing_host: timing_host.move(), large: large.move(), layouts: built.program.pool_layouts.move()}
+    Decisions{report: report, unbuilt: unbuilt.move(), loops: loops, masked: masked, main: main, timing_host: timing_host.move(), large: large.move(), layouts: built.program.pool_layouts.move()}
 }
 
 // The checked Program compile of the authorized sources under the job's
