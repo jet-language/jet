@@ -1,6 +1,6 @@
 /* Current Jet-only runtime C ABI witness: no Rust build/oracle. Borrowed exact
  * Int inputs, an owned ns exact-Int word (CAbiRoutes `jet_int_from_i64(d.ns)`)
- * or owned RangeError8 output, and all six declared units. */
+ * or a RangeError as its reason's owned String value, and all six declared units. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdint.h>
@@ -13,11 +13,9 @@
 typedef int64_t H;
 typedef struct { uint64_t refs, retired_next, negative; uint32_t *limbs; uint64_t len, cap; } IntNode;
 _Static_assert(sizeof(IntNode) == 48, "canonical base-1e9 exact Int");
-extern H jet_duration_from_int(H, H, H *, H *);
+extern H jet_duration_from_int(H, H, H *, JetString *);
 extern H jet_int_owned_to_i64(H);
 extern void jet_rt_int_drop(H);
-JET_STRING_INTO(jet_rt_record_get_range_error_reason, H)
-extern void jet_rt_handle_drop_range_error(H);
 extern void jet_rt_string_drop(JetString *);
 static const int64_t scales[] = {1, 1000, 1000000, 1000000000, 60000000000LL, 3600000000000LL};
 
@@ -32,22 +30,24 @@ static H boxed(IntNode *node, uint32_t limbs[3], uint64_t magnitude, int negativ
     return (H)((uintptr_t)node | (UINT64_C(1) << 62));
 }
 static void accepted(H value, int unit, int64_t ns) {
-    H output = 71, error = 73;
-    assert(jet_duration_from_int(value, unit, &output, &error) == 1);
-    assert(error == 73); /* Only the selected out pointer is written. */
+    H output = 71;
+    JetString reason, untouched;
+    memset(&untouched, 73, sizeof untouched);
+    reason = untouched;
+    assert(jet_duration_from_int(value, unit, &output, &reason) == 1);
+    assert(memcmp(&reason, &untouched, sizeof reason) == 0); /* Only the selected out pointer is written. */
     assert(jet_int_owned_to_i64(output) == ns);
     jet_rt_int_drop(output);
 }
 static void rejected(H value, int unit) {
-    H output = 71, error = 73;
-    assert(jet_duration_from_int(value, unit, &output, &error) == 0);
+    H output = 71;
+    JetString reason;
+    assert(jet_duration_from_int(value, unit, &output, &reason) == 0);
     assert(output == 71);
-    JetString reason = jet_rt_record_get_range_error_reason(error);
     static const char expected[] = "duration is outside the supported range";
     assert(jet_string_len(&reason) == sizeof expected - 1);
     assert(memcmp(jet_string_data(&reason), expected, sizeof expected - 1) == 0);
     jet_rt_string_drop(&reason);
-    jet_rt_handle_drop_range_error(error);
 }
 static void invalid_unit(void) {
     int fds[2];
@@ -58,8 +58,9 @@ static void invalid_unit(void) {
         assert(close(fds[0]) == 0);
         assert(dup2(fds[1], STDERR_FILENO) == STDERR_FILENO);
         assert(close(fds[1]) == 0);
-        H output = 71, error = 73;
-        (void)jet_duration_from_int(0, 6, &output, &error);
+        H output = 71;
+        JetString reason;
+        (void)jet_duration_from_int(0, 6, &output, &reason);
         _exit(99);
     }
     assert(close(fds[1]) == 0);
