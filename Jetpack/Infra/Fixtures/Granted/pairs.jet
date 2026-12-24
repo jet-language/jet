@@ -251,8 +251,9 @@ priv label_of: fn(from: Int, to: Int) -> String { "v{from}_{to}" }
 
 priv seal: fn() -> crypto.Secret { crypto.Secret.from_text("lock key") }
 
-priv change_of: fn(wanted: ^^[infra.Described], prior: infra.State) -> infra.Plan {
-    infra.plan(wanted, prior) !! panic("{err.message()}")
+priv change_of: fn(wanted: ^^[infra.Described], prior: infra.State?{None}) -> infra.Plan {
+    if prior == .Val(state) { return infra.compare(wanted, state) !! panic("{err.message()}") }
+    infra.compare(wanted) !! panic("{err.message()}")
 }
 
 priv said: fn(done: infra.Applied) -> String {
@@ -273,16 +274,17 @@ loose_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Tim
     loop row in from..<to {
         asked: all[row].copy()
         folder: files.temp_dir("infra-pairs") !! panic("{err}")
-        wanted: fn(prior: infra.State) -> infra.Plan {
+        row_of: fn() -> [infra.Described] {
             ^every: [infra.Described]{}
             loop (index, got) in all {
                 every.push(pair(label_of(row, index), asked, Val(got.copy())))
             }
-            change_of(every, prior)
+            every
         }
+        wanted: fn(prior: infra.State) -> infra.Plan { change_of(row_of(), Val(prior)) }
         ^workers: [infra.Provider]{Pairs{loose: true}}
         ^blind: [infra.Provider]{Pairs{loose: true, blind: true}}
-        done: infra.apply(wanted(infra.nothing()), ^workers, folder.path, seal())
+        done: infra.apply(change_of(row_of()), ^workers, folder.path, seal())
         assert_eq(said(done), "")
         kept: infra.load(folder.path, seal()) !! panic("{err.message()}")
         ^cells: [String]{}
@@ -314,7 +316,7 @@ loose_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Tim
         assert_eq(second.text(), next.join(""))
         rest: if standing.len() == 0 { "" } else { ", still not as asked: {standing.join(", ")}" }
         // the provider sees no difference: that isn't said twice
-        quiet: infra.preview(second, ^blind) !! panic("{err.message()}")
+        quiet: infra.plan(row_of(), kept, ^blind) !! panic("{err.message()}")
         assert_eq(quiet.text(), "nothing to change{rest}\n")
         // it tries once more and gives back the same: nor is that
         again: infra.apply(second, ^workers, folder.path, seal())
@@ -338,8 +340,8 @@ strict_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Ti
             label: label_of(row, index)
             here: "{asked.name} -> {got.name}"
             dir: files.join(folder.path, label)
-            wanted: fn(prior: infra.State) -> infra.Plan { change_of([pair(label, asked, Val(got.copy()))], prior) }
-            done: infra.apply(wanted(infra.nothing()), ^workers, dir, seal())
+            wanted: fn(prior: infra.State) -> infra.Plan { change_of([pair(label, asked, Val(got.copy()))], Val(prior)) }
+            done: infra.apply(change_of([pair(label, asked, Val(got.copy()))]), ^workers, dir, seal())
             lock: files.read(files.join(dir, "current")) !! panic("{err}")
             saved: files.read(files.join(dir, "{lock.trim()}.lock")) !! panic("{err}")
             assert(saved.contains("id-of-{label}") && (open_to(asked) || !saved.contains(HUSH)), "{here}: {saved}")
@@ -368,15 +370,16 @@ ahead_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Tim
     loop row in from..<to {
         asked: all[row].copy()
         folder: files.temp_dir("infra-pairs") !! panic("{err}")
-        made: infra.apply(change_of([pair("one", asked, None)], infra.nothing()), ^workers, folder.path, seal())
+        made: infra.apply(change_of([pair("one", asked, None)]), ^workers, folder.path, seal())
         assert_eq(said(made), "")
+        empty: infra.load(files.join(folder.path, "none"), seal()) !! panic("{err.message()}")
         ^refused: [String]{}
         ^moved: [String]{}
         loop got in all {
             here: "{asked.name} -> {got.name}"
             names: expected(asked, got, false)
             ^why: ""
-            if infra.preview(change_of([pair("one", asked, Val(got.copy()))], infra.nothing()), ^early) == .Err(problem) {
+            if infra.plan([pair("one", asked, Val(got.copy()))], empty, ^early) == .Err(problem) {
                 why = problem.message()
             }
             if names.len() == 0 {
@@ -385,7 +388,7 @@ ahead_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Tim
                 assert("{why}".contains("the provider's plan can't be used: `{names[0]}` isn't what was asked for"), "{here}: {why}")
             }
             refused.push(if why == "" { "=" } else { "x" })
-            change: infra.preview(change_of([pair("one", got, None)], made.state), ^workers) !! panic("{err.message()}")
+            change: infra.plan([pair("one", got, None)], made.state, ^workers) !! panic("{err.message()}")
             same: asked.exact == got.exact
             assert_eq("{here}: {change.steps.len()}", "{here}: {if same { 0 } else { 1 }}")
             moved.push(if same { "=" } else { "x" })

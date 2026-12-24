@@ -1,8 +1,9 @@
 // Infrastructure as typed Jet. `bind` turns a Terraform or OpenTofu
-// provider's schema into Jet types, `plan` compares what a deployment wants
-// with what the last one left and gives the difference as a value, and `apply`
-// has the providers make it so. The state comes back from every apply, a
-// failed one included, and is kept as a content-addressed lock.
+// provider's schema into Jet types. `compare` holds what a deployment wants
+// against what the last one left and gives the difference as a value, `plan`
+// asks the providers about it as well, and `apply` has them make it so. The
+// state comes back from every apply, a failed one included, and is kept as a
+// content-addressed lock.
 use {
     base64: core.encoding.base64
     crypto: core.crypto
@@ -219,7 +220,7 @@ Resource: struct {
     }
 }
 
-// What `plan` takes: every generated resource type is one.
+// What `compare` and `plan` take: every generated resource type is one.
 Described: trait {
     resource: fn(^^self) -[]> Resource,
 }
@@ -249,7 +250,7 @@ priv Instance: struct {
     // secret: a planned value too, before anyone knew whether it would come.
     inputs: [schema.Held]{[schema.Held]{}},
     // They stand for something else now. Never set by hand and never saved:
-    // `State.compare` finds it out from the resources as they are.
+    // `State.recheck` finds it out from the resources as they are.
     stale: Bool{false},
     state: schema.Split,
     private: [U8],
@@ -323,7 +324,7 @@ State: struct {
     // Holds what every resource was made from against what is there now. All
     // states pass here, after a change, a refresh or a load, so a resource left
     // out of a plan is trusted only when what the plan expected came true.
-    priv compare: fn(^self) -[Secret]> {
+    priv recheck: fn(^self) -[Secret]> {
         ^all: [Instance]{}
         loop item in self.instances {
             ^next: item.copy()
@@ -371,7 +372,7 @@ State: struct {
     // Writes the state to a new lock in `directory` and makes that the current
     // one. The caller holds the directory.
     priv write: fn(^self, directory: String, sealed_by: Sealer) -[FS, Rand, Secret]> Problem! {
-        self.compare()
+        self.recheck()
         ^hidden: [Dyn]{}
         ^listed: [Dyn]{}
         loop item in self.instances {
@@ -502,9 +503,6 @@ priv condition: fn(item: Instance) -> String {
     }
 }
 
-// The state before the first apply.
-nothing: fn() -> State { State{} }
-
 Action: enum {
     Create,
     Update,
@@ -529,7 +527,7 @@ Step: struct {
 Plan: struct {
     steps: [Step],
     priv prior: State,
-    // After `preview`: where a provider has or plans another value than was
+    // After `plan`: where a provider has or plans another value than was
     // asked for. It may be the same one in the provider's own notation; that is
     // for you to judge.
     notes: [String]{[String]{}},
@@ -576,7 +574,7 @@ Problem: enum {
     // The plan deletes or replaces this, and `apply` wasn't told it may.
     WouldDestroy(String),
     // The provider can only make this change by replacing the resource, which
-    // the plan doesn't say; `preview` puts it there.
+    // the plan doesn't say; `plan` puts it there.
     ReplacementRequired(address: String, attributes: String),
     // No provider with this name and version was given.
     NoProvider(String),
@@ -590,8 +588,8 @@ Problem: enum {
     // The provider gave no usable answer to a question. Asking changes nothing.
     NoAnswer(address: String, reason: String),
     // The provider's answer to a change was lost or makes no sense: whether the
-    // change was made is unknown. It stops every plan until `refresh` has looked, or `State.forget` for a
-    // resource that was being made.
+    // change was made is unknown. It stops every plan until `refresh` has
+    // looked, or `State.forget` for a resource that was being made.
     Unknown(address: String, reason: String),
     BadLock,
     // The key is empty.
@@ -605,7 +603,7 @@ Problem: enum {
             .Missing(address, needs) -> "{address} refers to {needs}, which isn't part of the deployment"
             .Cycle(addresses) -> "these need each other: {addresses}"
             .WouldDestroy(address) -> "this would destroy {address}; pass `destroy: true` if that is meant"
-            .ReplacementRequired(address, attributes) -> "{address} can only be replaced, because of {attributes}; `preview` the plan first"
+            .ReplacementRequired(address, attributes) -> "{address} can only be replaced, because of {attributes}; `plan` shows it as a replacement"
             .NoProvider(name) -> "no provider {name} was given"
             .Refused(address, reason) -> "{address}: {reason}"
             .NoAnswer(address, reason) -> "{address}: {reason}. This was only a question, so nothing was changed by it"
@@ -935,9 +933,10 @@ priv launch: fn(source: Source, cache: String?) -[Env, Exec, FS, Net, Rand, Stat
 
 // Planning
 
-// The steps from `prior` to `wanted`. A resource that exists and isn't wanted
-// any more becomes a delete.
-plan: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
+// The steps from `prior` to `wanted`, from the record alone: no provider is
+// asked, so a `#Test` can check it. A resource that exists and isn't wanted any
+// more becomes a delete.
+compare: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
     loop item in prior.instances {
         doing: if item.doing == {
             .Nothing -> skip
@@ -1432,10 +1431,16 @@ priv no_change: fn(seen: Reach) -> Bool {
     schema.differing(seen.kind.block, seen.before, seen.planned.state).len() == 0
 }
 
-// The plan with the providers' word on every update: one a provider can only
-// make by replacing becomes a replace, one without effect is left out. What a
-// provider wouldn't accept is a problem already here. Nothing is changed.
-preview: fn(change: Plan, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
+// The steps from `prior` to `wanted` with the providers' word on every update:
+// one a provider can only make by replacing becomes a replace, one without
+// effect is left out. What a provider wouldn't accept is a problem already
+// here. Nothing is changed.
+plan: fn(wanted: ^^[Described], prior: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
+    with_answers(compare(wanted, prior)!, ^providers)!
+}
+
+// What the providers say to a comparison. `apply` asks once more.
+priv with_answers: fn(change: Plan, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
     ^steps: [Step]{}
     ^notes: [String]{}
     // The state as it will be, with unknown values in it: what a change leaves
@@ -1543,7 +1548,7 @@ apply: fn(change: Plan, providers: ^[Provider], directory: String, key: crypto.S
     if held == .Val(mine) {
         ^done: apply_held(change, ^providers, directory, key, destroy)
         done.state.passing = false
-        done.state.compare()
+        done.state.recheck()
         loop step in change.steps {
             if done.state.find(step.address) == .Val(item) {
                 if !item.again { note(item.address, item.departs, ^done.notes) }
@@ -1592,7 +1597,7 @@ priv obstacle: fn(change: Plan, providers: ^[Provider], destroy: Bool) -[Net, Se
         old: change.prior.find(step.address) ?? return Val(Problem.BadLock)
         if index_of(providers, old.provider) == .Err(problem) { return Val(problem) }
     }
-    asked: preview(change, ^providers) !! return Val(err)
+    asked: with_answers(change, ^providers) !! return Val(err)
     loop step in asked.steps {
         if step.action != .Replace { skip }
         loop meant in change.steps {
@@ -1775,7 +1780,7 @@ refresh: fn(state: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Sta
     }
     out.searched = 0
     out.seal_known(known)
-    out.compare()
+    out.recheck()
     Ok(out)
 }
 
@@ -1918,7 +1923,7 @@ priv unsealed: fn(name: String, tree: Dyn, sealed_by: Sealer) -[Secret]> State P
             inputs: parts[3].held.copy(),
         })
     }
-    state.compare()
+    state.recheck()
     Ok(state)
 }
 

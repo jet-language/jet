@@ -2,7 +2,7 @@
 
 Describe servers, databases and networks in Jet. The resource types come from
 the Terraform and OpenTofu providers, so every service they cover is there. The
-plan is a value a test can check, and nothing changes before `apply`.
+steps are a value a test can check, and nothing changes before `apply`.
 
 Write a file with the types you need. It pins the provider by version and hash:
 
@@ -18,14 +18,14 @@ use {
     infra
 }
 
-deployment: fn() -> infra.Plan infra.Problem! {
+deployment: fn() -> [infra.Described] {
     logs: aws.S3Bucket{label: "logs", bucket: Val("app-logs")}
     data: aws.DBInstance{label: "data", instance_class: "db.t4g.micro", tags: Val([String:String]{"logs": logs.id()})}
-    infra.plan([data, logs])!
+    [data, logs]
 }
 
 #Test("the bucket comes first") {
-    change: deployment() !! panic("{err.message()}")
+    change: infra.compare(deployment()) !! panic("{err.message()}")
     assert_eq(change.steps[0].address, "aws_s3_bucket.logs")
 }
 ```
@@ -39,7 +39,7 @@ To make it so, open the provider and apply:
 key: crypto.Secret.from_text(password)
 before: infra.load("infra-state", key)!
 ^providers: [infra.Provider]{infra.open(aws.SOURCE, aws.Provider{region: Val("eu-west-1")})!}
-change: infra.preview(infra.plan([data, logs], before)!, ^providers)!
+change: infra.plan(deployment(), before, ^providers)!
 print(change.text())
 done: infra.apply(change, ^providers, "infra-state", key)
 loop note in done.notes { print(note) }
@@ -50,8 +50,10 @@ if done.problem == .Val(problem) { panic(problem.message()) }
   the first time.
 - `infra.refresh` asks the providers what is really there, so that a change
   made by hand shows in the next plan.
-- `infra.preview` asks the providers about the plan without changing anything.
-  An update that needs a new resource becomes a replacement and says why.
+- `infra.plan` asks the providers about every update without changing anything.
+  One that needs a new resource becomes a replacement and says why.
+  `infra.compare` gives the steps without asking anyone, for a test or a first
+  look: `infra.compare(deployment(), before)`.
 - `infra.apply` deletes and replaces only with `destroy: true`. It first has
   every step accepted by its provider.
 
@@ -74,12 +76,12 @@ holds when the program is killed or the provider's answer is lost. What was
 under way then is marked, and every plan stops with `Problem.Unknown`:
 
 - After a change or a delete, `infra.refresh` looks and settles it. One case is
-  left to you: no usable answer came to a change, and the resource can't be found by its
-  old id. It may have a new one, so look for it, then call `state.forget(address)`.
+  left to you: no usable answer came to a change, and the resource can't be
+  found by its old id. It may have a new one, so look for it, then call `state.forget(address)`.
 - What you asked for last counts as done only after a change that ended well.
   After any other end the next plan asks the provider again, also when you go
-  back to the old deployment: `~ update … because of an earlier change or a change
-  from outside`. `infra.preview` leaves that out where nothing is different.
+  back to the old deployment: `~ update … because of an earlier change or a
+  change from outside`. `infra.plan` leaves that out where nothing is different.
 - A resource that refers to another one is held against what that one really is,
   not what the plan expected of it. When the two differ, `done.notes` says so and
   the next plan has `because of another value of what it refers to`.
@@ -118,7 +120,7 @@ the next plan      ~ update aws_db_instance.data because of another value than
 ```
 
 Only the attribute is named, never the value. The next `apply` tries once more.
-If the provider ends at the same value again, or `infra.preview` finds that it
+If the provider ends at the same value again, or `infra.plan` finds that it
 sees no difference, you aren't told again: there is no update and no note. The
 plan and the state still say so in a few words:
 
@@ -172,14 +174,15 @@ is copied or synced between machines needs a lock of its own.
 
 ## Authority
 
-Planning has no effects. Applying needs `Net` and `Secret`, and `FS`, `Env` and
-`Rand` for the state. Starting a provider
-also needs `Exec`, `Env`, `FS`, `Rand`, `State` and `Time`: it is a program of
+`compare` has no effects. `plan` needs `Net`, `Secret` and `Time.Wait` to talk
+to the providers; `apply` also `FS`, `Env` and `Rand` for the state. Starting a
+provider also needs `Exec`, `Env`, `FS`, `Rand`, `State` and `Time`: it is a program of
 its own, downloaded from the OpenTofu registry, checked against the hash in the
 generated file and kept in `~/.cache/jet-infra`. It ends with your program.
 
-A `#Test` can check a plan. It can't call `apply`, because a test can't be
-given `Secret`; run a program for that, as `tests.jet` does.
+A `#Test` can check what `compare` gives. It can't call `plan` or `apply`,
+because a test can't be given `Secret`; run a program for that, as `tests.jet`
+does.
 
 ## Limits
 

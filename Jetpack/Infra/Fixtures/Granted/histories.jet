@@ -329,7 +329,7 @@ go_wrong: fn(folder: String, number: Int) -[Env, FS, IO, Net, Rand, Secret, Stat
     dir: files.join(folder, "state")
     prior: infra.load(dir, seal()) !! panic("{err.message()}")
     ^workers: honest(folder, trial)
-    change: infra.preview(infra.plan(described(wanted(trial, wish_of(trial))), prior) !! panic("{err.message()}"), ^workers) !! panic("{err.message()}")
+    change: infra.plan(described(wanted(trial, wish_of(trial))), prior, ^workers) !! panic("{err.message()}")
     ^wrong: [infra.Provider]{Truth{path: files.join(folder, "real"), loose: trial.loose, trial: Val(trial.copy())}}
     infra.apply(change, ^wrong, dir, seal(), destroy: true).problem.drop("what it says is on record too")
 }
@@ -338,10 +338,10 @@ go_wrong: fn(folder: String, number: Int) -[Env, FS, IO, Net, Rand, Secret, Stat
 // nobody knows of is deleted by hand, as the README says.
 priv settled: fn(want: [Thing], prior: infra.State, always: Bool, workers: ^[infra.Provider], path: String) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> infra.State infra.Problem! {
     ^state: prior.copy()
-    if always || infra.plan(described(want), state) == .Err(.Unknown(_, _)) {
+    if always || infra.compare(described(want), state) == .Err(.Unknown(_, _)) {
         state = infra.refresh(state, ^workers)!
     }
-    if infra.plan(described(want), state) == .Err(.Unknown(address, _)) {
+    if infra.compare(described(want), state) == .Err(.Unknown(address, _)) {
         known: [loop item in state.addresses() { "{state.value(item, "id") ?? Dyn.Null:Debug}" }]
         kept: [loop item in real_in(path) if known.contains("{hostile.part(item, "id"):Debug}") { item.copy() }]
         files.write(path, json.dumps(Dyn.Array(kept)) !! panic("{err}")) !! panic("{err}")
@@ -361,12 +361,10 @@ priv ask_next: fn(want: [Thing], prior: infra.State, folder: String, always: Boo
     ^rounds: 0
     loop {
         before: untrue(want, real_in(path))
-        change: infra.plan(described(want), state) !! return "plan: {err.message()}"
+        change: infra.compare(described(want), state) !! return "compare: {err.message()}"
         if change.steps.len() == 0 && before != "" { return "`nothing to change`, but {before}" }
-        exact: infra.preview(change, ^workers) !! return "preview: {err.message()}"
-        if exact.steps.len() == 0 && before != "" {
-            return "a preview without a step, but {before}"
-        }
+        exact: infra.plan(described(want), state, ^workers) !! return "plan: {err.message()}"
+        if exact.steps.len() == 0 && before != "" { return "a plan without a step, but {before}" }
         if before == "" && exact.steps.any(fn(step: infra.Step) -> Bool { step.action != infra.Action.Replace }) {
             return "it is as asked for, but there is a step"
         }
@@ -379,7 +377,7 @@ priv ask_next: fn(want: [Thing], prior: infra.State, folder: String, always: Boo
         rounds += 1
         if rounds > 3 { return "after {rounds} applies {after}" }
     }
-    again: infra.plan(described(want), state) !! return "the plan after it: {err.message()}"
+    again: infra.compare(described(want), state) !! return "the plan after it: {err.message()}"
     if again.steps.len() > 0 { return "the plan after it still has a step" }
     ""
 }
@@ -393,7 +391,7 @@ run_histories: fn(from: Int, to: Int) -[Env, Exec, FS, IO, Net, Rand, Secret, St
     first: all[from].copy()
     ^workers: honest(base.path, first)
     state_dir: files.join(base.path, "state")
-    ready: infra.apply(infra.plan(described(wanted(first, 0))) !! panic("{err.message()}"), ^workers, state_dir, seal())
+    ready: infra.apply(infra.compare(described(wanted(first, 0))) !! panic("{err.message()}"), ^workers, state_dir, seal())
     assert_eq(said(ready), "")
     ^wrong: [String]{}
     ^count: 0
@@ -436,7 +434,7 @@ run_histories: fn(from: Int, to: Int) -[Env, Exec, FS, IO, Net, Rand, Secret, St
 
 // Where the references themselves change. `b` is made from `a`, and `c` from
 // `b`. What `b.first` says goes from one form to another while `a` changes, and
-// the texts are what the references will stand for, so that a preview finds
+// the texts are what the references will stand for, so that a plan finds
 // nothing to do for `b`.
 priv Switch: struct {
     before: String,
@@ -565,7 +563,7 @@ run_switches: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Ti
         files.create_dir_all(dir) !! panic("{err}")
         honest_one: Truth{path: files.join(start, "real"), loose: trial.renames, renames: trial.renames}
         ^workers: [infra.Provider]{honest_one.copy()}
-        ready: infra.apply(infra.plan(described(switched(trial, 0))) !! panic("{err.message()}"), ^workers, dir, seal())
+        ready: infra.apply(infra.compare(described(switched(trial, 0))) !! panic("{err.message()}"), ^workers, dir, seal())
         assert_eq(said(ready), "")
         faults: if trial.faults.len() == 0 { [String]{""} } else { trial.faults.copy() }
         loop (index, fault) in faults {
@@ -573,7 +571,7 @@ run_switches: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Ti
             ^bad: honest_one.copy()
             if fault != "" { bad.trial = Val(fault_of(trial, fault)) }
             prior: settled(want, infra.load(dir, seal()) !! panic("{err.message()}"), false, ^workers, honest_one.path) !! panic("{trial.title()}: {err.message()}")
-            change: infra.preview(infra.plan(described(want), prior) !! panic("{err.message()}"), ^workers) !! panic("{err.message()}")
+            change: infra.plan(described(want), prior, ^workers) !! panic("{err.message()}")
             ^failing: [infra.Provider]{bad}
             infra.apply(change, ^failing, dir, seal(), destroy: true).problem.drop("what it says is on record too")
         }
