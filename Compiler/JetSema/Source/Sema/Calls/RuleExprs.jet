@@ -1796,6 +1796,69 @@ rule_template_types: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.
     }
 }
 
+// Gives a template's own name that the caller has a local of too a name of
+// its own (`w2` for `w`), everywhere the template's code reads it, so neither
+// stands for the other in the checked code, where a body finds its locals by
+// name. A lambda's parameter keeps its name unless an argument pasted into
+// the template reads the caller's: a rule may read parameter names
+// (`compute.gradient` names its result's fields by them).
+rule_template_own_names: fn(program: shared3.ProgramTables, tables: foundation.ASTTables, check: ^shared3.BodyCheck, template: ^foundation.ASTTables, receiver: foundation.ExprNode?, args: [foundation.CallArg]) {
+    ast_names: program.registration_graph.interner.names
+    ^seen: [names_mod.Name]{}
+    bindings: template.bindings.len()
+    ^owned: [loop binding in template.bindings { binding.name }]
+    loop lambda in template.lambdas {
+        loop parameter in lambda.params { owned.push(parameter.name) }
+    }
+    loop (at, name) in owned {
+        if name == names_mod.name_empty() || seen.contains(name) { skip }
+        text: shared3.name_text2(program, check.context, name)
+        index: shared3.scope_resolve_index(check.scopes, text) ?? skip
+        kind: check.scopes.bindings[index].symbol.kind
+        if kind != types_mod.SymbolKind.Local && kind != types_mod.SymbolKind.Parameter { skip }
+        if at >= bindings {
+            ^pasted: if receiver == .Val(expr) { shared3.expression_lambda_bound_expr_use(ast_names, tables, check.tables_own, expr, text) } else { false }
+            loop argument in args {
+                if pasted { break }
+                pasted = shared3.expression_lambda_bound_expr_use(ast_names, tables, check.tables_own, argument.expr, text)
+            }
+            if !pasted { skip }
+        }
+        seen.push(name)
+        ^number: 2
+        ^fresh: "{text}{number}"
+        loop shared3.scope_resolve_index(check.scopes, fresh) != None || rule_template_has_name(program, check.context, owned, fresh) {
+            number += 1
+            fresh = "{text}{number}"
+        }
+        renamed: shared3.intern_name(program, ^check.context, fresh)
+        loop row in 0..<template.expr_tag.len() {
+            if template.expr_tag[row] == .Ident && template.expr_a[row] == name.id { template.expr_a[row] = renamed.id }
+        }
+        loop row in 0..<template.bindings.len() {
+            if template.bindings[row].name == name { template.bindings[row].name = renamed }
+        }
+        loop row in 0..<template.lambdas.len() {
+            loop parameter in 0..<template.lambdas[row].params.len() {
+                if template.lambdas[row].params[parameter].name == name { template.lambdas[row].params[parameter].name = renamed }
+            }
+            loop taken in 0..<template.lambdas[row].take_names.len() {
+                if template.lambdas[row].take_names[taken].name == name { template.lambdas[row].take_names[taken].name = renamed }
+            }
+            loop written in 0..<template.lambdas[row].write_names.len() {
+                if template.lambdas[row].write_names[written].name == name { template.lambdas[row].write_names[written].name = renamed }
+            }
+        }
+    }
+}
+
+priv rule_template_has_name: fn(program: shared3.ProgramTables, context: shared3.CheckContext, owned: [names_mod.Name], text: String) -> Bool {
+    loop name in owned {
+        if shared3.name_text2(program, context, name) == text { return true }
+    }
+    false
+}
+
 // Expands and typechecks a `#code { … }` template returned by a marker's
 // `lower` rule in the heard call's place against `expected`. Ordinary local
 // bindings inside the template evaluate spliced caller expressions once, and
@@ -1860,6 +1923,7 @@ rule_lowered_code: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         remap.push(shared3.intern_name(program, ^check.context, text))
     }
     remap_mod.ast_tables_remap_names(^parsed.program.tables, 0, remap)
+    rule_template_own_names(program, tables, ^check, ^parsed.program.tables, receiver, args)
     rule_template_types(^type_delta, graph, ^parsed.program.tables, module_index, environment.generic_params)
     shared3.sync_own_names(^check)
     splice_name: shared3.intern_name(program, ^check.context, "__expr")

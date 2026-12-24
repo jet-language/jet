@@ -317,7 +317,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     }
     before: check.diagnostics.len()
     init: shared3.check_expression(^type_delta, tables, binding.init, foundation.type_none(), program, environment, ^check) ?? {
-        shared3.stmt_destructure_recover(^type_delta, pattern, binding.mutable, program, environment, ^check)
+        shared3.stmt_destructure_recover(pattern, binding.mutable, program, environment, ^check)
         return None
     }
     ty: foundation.type_or(stmt_destructure_alias(^type_delta, init.ty, program, environment, check), init.ty)
@@ -338,7 +338,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             }
             if !actual_is_struct {
                 check.diagnostics.push(shared3.error2("E0313", type_span, "`{shared3.name_text2(program, check.context, written_type)} {{ … }}` can only destructure a `{shared3.name_text2(program, check.context, written_type)}` value, but this is {shared3.type_show(program.registration_graph.interner, type_delta, ty)}", "destructuring with `{{ }}` pulls fields out of a struct value", "destructure a `{shared3.name_text2(program, check.context, written_type)}`, or bind the whole value with a name"))
-                shared3.stmt_destructure_recover(^type_delta, pattern, binding.mutable, program, environment, ^check)
+                shared3.stmt_destructure_recover(pattern, binding.mutable, program, environment, ^check)
                 return None
             }
             nominal_row: actual ?? return None
@@ -352,7 +352,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             }
             if !named_matches {
                 check.diagnostics.push(shared3.error2("E0313", type_span, "this value is a `{nominal.symbol.name}`, not a `{shared3.name_text2(program, check.context, written_type)}`", "the type named before `{{ }}` must match the value you destructure", "write `{nominal.symbol.name} {{ … }}` to match the value"))
-                shared3.stmt_destructure_recover(^type_delta, pattern, binding.mutable, program, environment, ^check)
+                shared3.stmt_destructure_recover(pattern, binding.mutable, program, environment, ^check)
                 return None
             }
             generic_names: ([loop parameter in nominal.generic_params { parameter.name.copy() }])
@@ -414,7 +414,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
                 }
                 .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {
                     check.diagnostics.push(shared3.error2("E0313", pattern_span, "`[ … ]` can only destructure a list, but this is {shared3.type_show(program.registration_graph.interner, type_delta, ty)}", "destructuring with `[ ]` pulls elements out of a list value", "destructure a list, or bind the whole value with a name"))
-                    shared3.stmt_destructure_recover(^type_delta, pattern, binding.mutable, program, environment, ^check)
+                    shared3.stmt_destructure_recover(pattern, binding.mutable, program, environment, ^check)
                     return None
                 }
             }
@@ -444,7 +444,7 @@ stmt_check_destructure: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             }
             if fields.len() == 0 && foundation.types_kind(program.registration_graph.interner, type_delta, ty) != .Tuple {
                 check.diagnostics.push(shared3.error2("E0313", pattern_span, "`( … )` can only destructure a tuple, but this is {shared3.type_show(program.registration_graph.interner, type_delta, ty)}", "destructuring with `( )` pulls named members out of a tuple value", "destructure a tuple, or bind the whole value with a name"))
-                shared3.stmt_destructure_recover(^type_delta, pattern, binding.mutable, program, environment, ^check)
+                shared3.stmt_destructure_recover(pattern, binding.mutable, program, environment, ^check)
                 return None
             }
             if {
@@ -644,12 +644,18 @@ stmt_install_binding_loop_label: fn(ast_names: names_mod.NameTable, tables: foun
 // derived from it inherit the poison instead of cascading into unknown-name
 // or type-mismatch reports.
 stmt_declare_unchecked_binding: fn(type_delta: ^[foundation.InternerDelta], binding: foundation.Binding, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+    ty: if binding.ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.type_none() }
+    stmt_declare_unchecked_name(foundation.NamedSpan{name: binding.name, span: binding.name_span}, ty, binding.mutable, binding.string_view, program, environment, ^check)
+}
+
+stmt_declare_unchecked_name: fn(written: foundation.NamedSpan, ty: foundation.TypeID, mutable: Bool, string_view: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
     owner: shared3.scope_local_owner_key(check.scopes)
     local_module: shared3.scope_environment_module_text(environment, program)
-    key: types.symbol_key_text(types.SymbolKind.Local, local_module, owner, shared3.name_text2(program, check.context, binding.name))
+    name: shared3.name_text2(program, check.context, written.name)
+    key: types.symbol_key_text(types.SymbolKind.Local, local_module, owner, name)
     id: shared3.symbol_id_of(program, ^check.context, key)
-    symbol: types.Symbol{id: id, kind: types.SymbolKind.Local, name: shared3.name_text2(program, check.context, binding.name), module_identity: environment.module_identity, owner: Val(owner), span: binding.name_span, ty: if binding.ty == .Val(written) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, written) } else { foundation.type_none() }, visibility: 0}
-    ^_: shared3.scope_declare_local(^check.scopes, symbol, key, binding.mutable, foundation.AccessConvention.Read, None, binding.string_view)
+    symbol: types.Symbol{id: id, kind: types.SymbolKind.Local, name: name, module_identity: environment.module_identity, owner: Val(owner), span: written.span, ty: ty, visibility: 0}
+    ^_: shared3.scope_declare_local(^check.scopes, symbol, key, mutable, foundation.AccessConvention.Read, None, string_view)
 }
 
 // The source `jet fix` deletes for an unread `name: literal` binding (L0101):
@@ -1213,9 +1219,14 @@ stmt_destructure_local: fn(type_delta: ^[foundation.InternerDelta], name: founda
     Val(local)
 }
 
-stmt_destructure_recover: fn(type_delta: ^[foundation.InternerDelta], pattern: foundation.BindPattern, mutable: Bool, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
+// A pattern whose initializer produced no checked value leaves its names in
+// scope untyped, as `stmt_declare_unchecked_binding` leaves a plain one: the
+// value's own report, or a call still waiting for its rule's answer, is all
+// that is said about them.
+stmt_destructure_recover: fn(pattern: foundation.BindPattern, mutable: Bool, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
     loop name in stmt_destructure_names(pattern) {
-        ^_: stmt_destructure_local(^type_delta, name, foundation.TYPE_ID_INT, mutable, program, environment, ^check)
+        written: if name.rename == .Val(rename) { foundation.NamedSpan{name: rename.name, span: rename.span} } else { foundation.NamedSpan{name: name.name, span: name.span} }
+        stmt_declare_unchecked_name(written, foundation.type_none(), mutable || name.mutable, false, program, environment, ^check)
     }
 }
 

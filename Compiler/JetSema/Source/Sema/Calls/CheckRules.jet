@@ -35,6 +35,7 @@ use {
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
     views: jet_foundation.views
+    walk_mod: jet_foundation.walk
 }
 
 // The columns a batch declares (SemaCallRuleColumns).
@@ -1532,6 +1533,11 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
 ) -> CallRuleHearing {
     ^hearing: CallRuleHearing{from: check.context.comptime_body_sources.len()}
     sync_own_names(^check)
+    // Its answer would be about a type nobody knows yet, and it would stand.
+    if call_rules_reads_unchecked(program.registration_graph.interner.names, tables, check.tables_own, args, check.scopes) {
+        hearing.rejected = true
+        return hearing
+    }
     owner: scope_function_owner_key(check.scopes)
     ^effective_site: "{site}"
     ^effective_name_span: name_span
@@ -1711,6 +1717,26 @@ rule_table_assigned: fn(symbols: types_mod.SymbolTable, root: String, at: founda
         }
     }
 }
+
+// Whether an argument of a heard call reads a local whose own value has no
+// checked type: its error is reported, or it waits for another rule's answer.
+// Nothing can be said of the call until that value checks.
+call_rules_reads_unchecked: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, args: [foundation.CallArg], scopes: ScopeTable) -> Bool {
+    ^read: [String]{}
+    loop argument in args {
+        walk_mod.ast_visit_expr(tables, own, argument.expr, fn(^read, expression: foundation.ExprNode) { call_note_ident(ast_names, tables, own, ^read, expression) })
+    }
+    loop name in read {
+        index: scope_resolve_index(scopes, name) ?? skip
+        symbol: scopes.bindings[index].symbol
+        if symbol.kind == types_mod.SymbolKind.Local && foundation.type_is_none(symbol.ty) { return true }
+    }
+    false
+}
+
+// Whether a call of this body waits for its rule's answer with its errors
+// held back, so what is still unknown here is checked again after the run.
+call_rules_waiting: fn(check: BodyCheck) -> Bool { call_rules_held(check.context.comptime_body_sources) }
 
 // After a staged call's ordinary checks wrote `held`: true when they failed,
 // so the call waits on its rules with the errors held back (a rejection

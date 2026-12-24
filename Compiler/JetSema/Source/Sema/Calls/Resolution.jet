@@ -595,8 +595,9 @@ call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, t
         symbol: check.scopes.bindings[nearest].symbol
         if foundation.type_is_none(symbol.ty) {
             // A binding whose type was already lost to a reported error is
-            // poisoned: calling it adds no second report.
-            if check.diagnostics.len() == 0 {
+            // poisoned: calling it adds no second report. Nor does calling one
+            // whose value waits for a rule's answer.
+            if check.diagnostics.len() == 0 && !call_rules_waiting(check) {
                 check.diagnostics.push(call_not_callable(program.registration_graph.interner, type_delta, name, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Unknown"}), span))
             }
             return None
@@ -610,7 +611,10 @@ call_resolve_direct: fn(type_delta: ^[foundation.InternerDelta], name: String, t
         check.diagnostics.push(call_not_callable_value(type_delta, name, symbol.ty, program, span))
         return None
     }
-    signature_id: scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, nearest)
+    written_signature: scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, nearest)
+    // A function of a marker's module that its template calls
+    // (rule_bind_module_helpers) names its types as that module reads them.
+    signature_id: if check.scopes.bindings[nearest].frame < 0 && !foundation.type_is_none(written_signature) { type_resolve_declared_with_generics(^type_delta, program.registration_graph, written_signature, check.scopes.bindings[nearest].symbol.module_identity, [foundation.TGenericParam]{}) } else { written_signature }
     if foundation.type_is_none(signature_id) {
         check.diagnostics.push(call_not_callable(program.registration_graph.interner, type_delta, name, foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Unknown"}), span))
         return None
