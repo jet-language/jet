@@ -41,10 +41,12 @@ process_signal_install: fn(signal: I64, handler: I64) -> I64 {
     if (status < I64{0}) { I64{-1} } else { I64{0} }
 }
 
-// State48: pendingInterrupts0 installed8 (1 once the SIGINT mark is in)
+// State64: pendingInterrupts0 installed8 (1 once the SIGINT mark is in)
 // installMutex16 handlersMutex24 dispatcher32 (0 unstarted, 1 running, else
 // an owned start-failure text) interruptHandlers40 (0, or the words list of
-// the on_interrupt closure boxes, under handlersMutex). Allocated once under
+// the on_interrupt closure boxes, under handlersMutex), and what the
+// dispatcher owns until the process ends: its control48 and its sleep
+// interval56. Allocated once under
 // the scheduler root mutex before any handler can observe it, and never freed.
 ^process_signal_state: I64{0}
 
@@ -56,8 +58,8 @@ process_signal_state_ensure: fn() -> I64 {
     if (process_signal_state != I64{0}) { return process_signal_state }
     sync_thread_lock(scheduler_root)
     if (process_signal_state == I64{0}) {
-        state: jet_rt_alloc(I64{48}, I64{8})
-        thread_zero(state, I64{48})
+        state: jet_rt_alloc(I64{64}, I64{8})
+        thread_zero(state, I64{64})
         #Raw("written under the scheduler root mutex") { process_signal_state = state }
     }
     sync_thread_unlock(scheduler_root)
@@ -136,8 +138,12 @@ process_signal_cancel_process: fn() {
 // forever. Its own control is the parent of every interrupt handler's root,
 // so a handler root never replaces the process root task control.
 #Export(c) jet_rt_process_signal_dispatcher: fn(state: I64) -> I64 {
-    sync_store(wrapping(thread_base() + I64{16}), scheduler_control_new())
+    control: scheduler_control_new()
+    sync_store(wrapping(thread_base() + I64{16}), control)
     interval_value: jet_rt_alloc(I64{16}, I64{8})
+    // This thread runs until the process ends, so the state owns both.
+    sync_store(wrapping(state + I64{48}), control)
+    sync_store(wrapping(state + I64{56}), interval_value)
     loop {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})
@@ -261,21 +267,22 @@ rt_signal_dispatcher_address: fn() -> I64 {
     loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-// Hub64: pending0 mutex8 dispatcher16 (0 unstarted, 1 running, else the
+// Hub80: pending0 mutex8 dispatcher16 (0 unstarted, 1 running, else the
 // negative errno of its failed start) subscriptions24 (words list of Sub40)
 // lastId32 holders40 (64 words: subscriptions per signal) saved48 (64
 // four-word kernel actions: each held signal's action before its first
 // subscription) meta56 (the ProcessSignal element descriptor, DataSequences.jet coll_*
-// meta72: stride 8, no drop, kind 0). Allocated once under the scheduler root
-// mutex before any handler can observe it, and never freed.
+// meta72: stride 8, no drop, kind 0), and what the dispatcher owns until the
+// process ends: its control64 and its sleep interval72. Allocated once under
+// the scheduler root mutex before any handler can observe it, and never freed.
 ^signal_hub: I64{0}
 
 signal_hub_ensure: fn() -> I64 {
     if (signal_hub != I64{0}) { return signal_hub }
     sync_thread_lock(scheduler_root)
     if (signal_hub == I64{0}) {
-        hub: jet_rt_alloc(I64{64}, I64{8})
-        thread_zero(hub, I64{64})
+        hub: jet_rt_alloc(I64{80}, I64{8})
+        thread_zero(hub, I64{80})
         subscriptions: jet_rt_alloc(I64{24}, I64{8})
         thread_zero(subscriptions, I64{24})
         sync_store(wrapping(hub + I64{24}), subscriptions)
@@ -428,8 +435,12 @@ signal_hub_dispatch: fn(hub: I64) {
 
 // The "jet-signal" thread: sleep 10 ms, dispatch, forever.
 #Export(c) jet_rt_signal_dispatcher: fn(hub: I64) -> I64 {
-    sync_store(wrapping(thread_base() + I64{16}), scheduler_control_new())
+    control: scheduler_control_new()
+    sync_store(wrapping(thread_base() + I64{16}), control)
     interval_value: jet_rt_alloc(I64{16}, I64{8})
+    // This thread runs until the process ends, so the hub owns both.
+    sync_store(wrapping(hub + I64{64}), control)
+    sync_store(wrapping(hub + I64{72}), interval_value)
     loop {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})

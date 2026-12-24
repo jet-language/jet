@@ -1,6 +1,7 @@
 // One shared epoll worker, with scheduler ParkSlots (never per-wait threads).
 // Root80: worker-start mutex0, epollfd8, shards16, state buckets24, ID
-// buckets32, started40, startup errno48, reserved56..79.
+// buckets32, started40, startup errno48, and what the worker owns until the
+// process ends: its events56, its woken words64, its thread handle72.
 // The 1024 state and 1024 ID buckets are split over 16 Shard64 locks by the
 // low four bits of the bucket index: a state's bucket and its node's ID
 // bucket share those bits (an ID is counter<<4 | shard), so one shard lock
@@ -135,6 +136,9 @@ net_node_rearm: fn(root: I64, shard: I64, node: I64) {
     events: jet_rt_alloc(I64{768}, I64{8})
     woken: jet_rt_alloc(I64{24}, I64{8})
     thread_zero(woken, I64{24})
+    // The worker runs until the process ends, so the root owns its buffers.
+    sync_store(wrapping(root + I64{56}), events)
+    sync_store(wrapping(root + I64{64}), woken)
     loop {
         // events owns 64 packed epoll_event entries; epoll_wait retains no
         // buffer pointer.
@@ -156,6 +160,8 @@ net_node_rearm: fn(root: I64, shard: I64, node: I64) {
                 sync_mutex_unlock(shard)
                 bucket += I64{1}
             }
+            sync_store(wrapping(root + I64{56}), I64{0})
+            sync_store(wrapping(root + I64{64}), I64{0})
             scheduler_words_drop(woken)
             jet_rt_free(events, I64{768}, I64{8})
             return I64{0}
@@ -311,6 +317,7 @@ net_poller_start: fn(root: I64) {
         worker: thread_spawn(rt_net_poller_worker_address(), root)
         if (worker < I64{0}) { sync_store(wrapping(root + I64{48}), worker) } else {
             sync_store(wrapping(root + I64{40}), I64{1})
+            sync_store(wrapping(root + I64{72}), worker)
             ^_: thread_detach(worker)
         }
     }
