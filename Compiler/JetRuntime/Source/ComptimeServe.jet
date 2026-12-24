@@ -116,6 +116,11 @@ comptime_serve_filter: fn(frame: I64, handler: I64, length: I64, cookie: I64, tr
     sync_store(wrapping(comptime_serve_root_load() + COMPTIME_SERVE_COOKIE), cookie)
     program: jet_rt_alloc(if (length < I64{8}) { I64{8} } else { length }, I64{8})
     comptime_serve_receive(program, length)
+    // SA_SIGINFO | SA_RESTORER | SA_ONSTACK; a handler that answered an
+    // admitted call returns through the runtime's rt_sigreturn rail, and runs
+    // on the thread's alternate stack.
+    installed: host_sys_rt_sigaction(I64{31}, HostSysHandler{entry: handler}, I64{201326596}, rt_process_signal_restore_address(), I64{0}, I64{0}, HOST_SYS_PROGRAM)
+    private: host_sys_call_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0}, HOST_SYS_PROGRAM)
     // PR_SET_PTRACER, before the filter that would refuse it: a nonzero
     // `tracer` names the compiler under `jet debug --build`, while 0 allows
     // same-UID tracers (PR_SET_PTRACER_ANY = -1) so `jet perf attach` on a
@@ -129,10 +134,11 @@ comptime_serve_filter: fn(frame: I64, handler: I64, length: I64, cookie: I64, tr
     fprog: jet_rt_alloc(I64{16}, I64{8})
     trap_store(fprog, length /% I64{8})
     trap_store(wrapping(fprog + I64{8}), program)
-    sealed: filter_install(handler, fprog, HOST_SYS_PROGRAM)
+    // SECCOMP_FILTER_FLAG_TSYNC: the runtime's own threads are refused too.
+    filtered: host_sys_call_seccomp(I64{1}, I64{1}, HostSysInput{address: fprog})
     jet_rt_free(fprog, I64{16}, I64{8})
     jet_rt_free(program, if (length < I64{8}) { I64{8} } else { length }, I64{8})
-    comptime_serve_reply(frame, I64{1}, sealed.installed, sealed.private, sealed.filtered, traced)
+    comptime_serve_reply(frame, I64{1}, installed, private, filtered, traced)
 }
 
 // Serves commands on `frame` until a RETURN, whose word it returns.

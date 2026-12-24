@@ -4805,11 +4805,6 @@ Checks: struct {
     // jet_rt_timing_admit, which ends the program on an unconfirmed host
     // (ir_timing_admitted).
     harden: Bool{false},
-    // The system calls a Linux program that starts no programs and calls no
-    // foreign code may make (JetBackend Image/ProgramFilter.jet): the entry
-    // passes the text to the runtime last, which locks the process to them.
-    // Empty leaves the program without a filter.
-    syscalls: String{""},
     // Whether stop edges may hold DropLists (IRModule.drop_lists): JetCLI
     // Host.jet sets it for a native build, whose optimizer expands them. Any
     // other reader of the built bodies gets single Drops.
@@ -5817,8 +5812,8 @@ held_holds: fn(checks: Checks, key: String) -> Bool {
 // The function the executable starts: `entry` itself when it takes nothing,
 // returns nothing, the `backtrace` build option is the stock `full`, the
 // program allocator the system heap, no job is selectable, the build is
-// neither checked nor observed, sets no log filter, links no device store,
-// has no system-call filter and keeps the sentry unhardened, otherwise a generated `entry` function.
+// neither checked nor observed, sets no log filter, links no device store
+// and keeps the sentry unhardened, otherwise a generated `entry` function.
 // It first turns the runtime's sentry off in a build without it, or its
 // watch of raw storage on in a hardened one (ir_sentry_link), links a
 // checked build's checked heap
@@ -5829,8 +5824,7 @@ held_holds: fn(checks: Checks, key: String) -> Bool {
 // program allocator's cap (jet_rt_program_allocator_configure,
 // IRChecks.counting), takes the `#Persist` cells a `jet dev` run carries
 // (ir_dev_state_cells) and starts the thread that hands them back on a stop
-// request (jet_rt_dev_state_watch), locks the process to the system calls
-// its effects need (jet_rt_program_filter, IRChecks.syscalls), then runs the job the program's first
+// request (jet_rt_dev_state_watch), then runs the job the program's first
 // word names (jet_rt_entry_job_selected over IRChecks.jobs), reports any
 // other job word as unknown (E1294, ir_entry_unknown_job) or else runs
 // `entry`, through ir_entry_call, and hands the carried cells back.
@@ -5843,7 +5837,7 @@ entry_function: fn(m: ^Module, p: Program, entry: Int, failures: ^[Failure]) -> 
     row: m.functions[entry].result
     carried: dev_state_cells(p)
     shared_holders: dev_state_shared_holders(p)
-    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && p.checks.syscalls == "" && !timing_admitted(p) && p.sentries && !p.checks.harden && carried.len() == 0 && shared_holders.len() == 0) {
+    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !timing_admitted(p) && p.sentries && !p.checks.harden && carried.len() == 0 && shared_holders.len() == 0) {
         return entry
     }
     ty: if row >= 0 { row_ty2(m, p, row) } else { foundation.TYPE_ID_UNIT }
@@ -5876,10 +5870,6 @@ entry_function: fn(m: ^Module, p: Program, entry: Int, failures: ^[Failure]) -> 
     dev_state_call(^m, p, ^b, carried, "jet_rt_dev_state_restore", span)
     shared_entries: dev_state_shared_restore(^m, p, ^b, shared_holders, span)
     if carried.len() > 0 || shared_entries.len() > 0 { _: runtime3(^m, ^b, "jet_rt_dev_state_watch", [Int]{}, -1) }
-    if p.checks.syscalls != "" {
-        list: static_text(p, ^m, ^b, p.checks.syscalls)
-        _: runtime3(^m, ^b, "jet_rt_program_filter", list, -1)
-    }
     loop job in p.checks.jobs { entry_job(^m, p, ^b, job, p.checks.declared_jobs, span) }
     ^selectable: false
     loop job in p.checks.jobs {
