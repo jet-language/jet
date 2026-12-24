@@ -18,6 +18,7 @@ use {
     environment_names: jet_environment_names
     kit: jet_testkit.kit
     exit_codes: jet_testkit.exit_codes
+    reuse: jet_testkit.reuse
 }
 use {
     golden_mod: jet_testkit.golden
@@ -302,9 +303,12 @@ package_tree_rows: fn(rows: TestRows, only: String, census: Bool{false}) {
     engine: only == "" && engine_selected(rows, sources)
     prep: if engine { jetpack_prepare(rows, setup) } else { JetpackPrep{assembled: "", map: JetpackMap{claims: [JetpackClaim]{}, files: [String]{}}, engine: "", build: None, error: ""} }
     ^specs: [ProcessSpec]{}
+    // Each run's `jet` arguments; the hosted engine's build is never reused.
+    ^commands: [[String]]{}
     ^paths: [String]{}
     ^first: 0
     if prep.build == .Val(build) {
+        commands.push([String]{})
         specs.push(build.copy())
         paths.push(ENGINE_BUILD_RUN)
         first = 1
@@ -323,16 +327,17 @@ package_tree_rows: fn(rows: TestRows, only: String, census: Bool{false}) {
             args.push(filter)
         }
         specs.push(jet_command(setup, setup.jet, args).env(environment_names.ENV_JET_BIN, setup.jet))
+        commands.push(args)
         paths.push(run)
     }
-    results: pool_runs(setup, "compiler-packages", paths, specs) !! {
+    results: pool_runs(setup, "compiler-packages", paths, specs, commands) !! {
         rows.fail("Compiler", "couldn't run the package pool: {err.message}")
         return
     }
     ^ran: [String:[String]]{}
     ^broke: [String]{}
     loop (index, run) in runs {
-        if results[index + first].receipt == {
+        if package_run(results[index + first]) == {
             .Val(receipt) -> {
                 if package_rows(rows, run, receipt, census, goldens.get(run)) == {
                     .Val(names) -> { ran[run] = names }
@@ -437,8 +442,16 @@ ENGINE_BUILD_RUN: "Jetpack hosted engine build"
 // the kit's state history keeps (kit_schedule_claims, kit_pool_save); a run
 // never measured claims PACKAGE_MEMORY. Without a state directory every run is
 // unmeasured.
-pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [ProcessSpec]) -> [kit.PoolRun] Err! {
+//
+// `commands` holds each run's `jet` arguments. With the profile's `reuse` on,
+// a run whose kept result stands doesn't start, and every other one starts
+// under the recorder.
+pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [ProcessSpec], commands: [[String]]{[[String]]{}}) -> [kit.PoolRun] Err! {
     state: kit.state_dir(setup.checkout) !! ""
+    recorder: sys.get(environment_names.ENV_JET_TEST_SUITE_REUSE) ?? ""
+    if recorder != "" && state != "" && commands.len() == specs.len() {
+        return pool_reuse(setup, suite, paths, specs, commands, state, recorder)!
+    }
     dir: if state == "" { "" } else { files.join(state, "history") }
     history: if dir == "" { [String:kit.History]{} } else { kit.history_load(dir, [suite]) }
     ^keys: [String]{}
@@ -447,9 +460,102 @@ pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [Process
     requested: suite_memory_request()
     jobs: kit.claim_jobs(0, PACKAGE_MEMORY, sys.cpu_count(), PACKAGE_JOBS, PACKAGE_JOBS_MAX, specs.len())
     schedule: kit.schedule_claims(keys, history, PACKAGE_MEMORY, jobs, kit.execute_budget(requested, available), available)
-    runs: kit.pool_run(specs, schedule)!
+    runs: kit.pool_run(specs, schedule)
     if dir != "" { kit.pool_save(dir, suite, paths, history, runs) }
     runs
+}
+
+// pool_runs with kept results. The jet `recorder` records what each run
+// reads, into a folder of its own.
+pool_reuse: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [ProcessSpec], commands: [[String]], state: String, recorder: String) -> [kit.PoolRun] Err! {
+    scratch: files.temp_dir("jet-reuse")!
+    ^store: reuse.store_open(state, suite)
+    ^settings: [String]{}
+    ^results: [kit.PoolRun]{}
+    // The runs that start, and each one's place in `paths`.
+    ^starting: [ProcessSpec]{}
+    ^names: [String]{}
+    ^places: [Int]{}
+    loop (index, path) in paths {
+        // JetBackend's own tests start the recorder, and a program gets only one.
+        words: if path == "Compiler/JetBackend" { [String]{} } else { commands[index] }
+        settings.push("{setup.jet}\n{setup.checkout}\n{words.join("\n")}")
+        found: if words.len() == 0 {
+            reuse.Found{output: None, note: ""}
+        } else {
+            reuse.store_find(^store, path, settings[index])
+        }
+        results.push(kit.PoolRun{index: index, receipt: None, error: "", wall_ms: 0, kept: found.output.copy(), note: found.note.copy()})
+        if found.output != None { skip }
+        places.push(index)
+        names.push(path.copy())
+        if words.len() == 0 {
+            starting.push(specs[index].copy())
+            skip
+        }
+        folder: files.join(scratch.path, "{index}")
+        files.create_dir_all(folder)!
+        ^argv: [String]{setup.jet.copy()}
+        loop word in words { argv.push(word.copy()) }
+        ^recorded: [String]{}
+        loop (at, word) in reuse.recorded_argv(recorder, argv, files.join(scratch.path, "{index}.inputs"), setup.checkout, [String]{folder.copy()}) {
+            if at > 0 { recorded.push(word.copy()) }
+        }
+        starting.push(jet_command(setup, recorder, recorded).env(environment_names.ENV_JET_BIN, setup.jet))
+    }
+    loop (at, run) in pool_runs(setup, suite, names, starting)! {
+        index: places[at]
+        results[index].receipt = run.receipt.copy()
+        results[index].error = run.error.copy()
+        results[index].wall_ms = run.wall_ms
+        if commands[index].len() == 0 { skip }
+        if run.receipt == .Val(receipt) {
+            if all_passed(receipt) {
+                ^_: reuse.store_keep(^store, paths[index], settings[index], files.join(scratch.path, "{index}.inputs"), receipt.output)
+                skip
+            }
+        }
+        reuse.store_forget(^store, paths[index])
+    }
+    reuse.store_save(^store)
+    loop (index, run) in results {
+        if run.note != "" {
+            print("{if run.kept == None { "RAN" } else { "PASS" }}\t{paths[index]}\t-\t{run.note}")
+        }
+    }
+    print(reuse.store_summary(store))
+    results
+}
+
+// Whether a `jet test` ran to its end and every test of it passed: no failed
+// one, and no skipped one, which runs again.
+all_passed: fn(receipt: ProcessReceipt) -> Bool {
+    ^summaries: 0
+    loop line in receipt.output.split("\n") {
+        if !line.contains(" passed, ") || !line.contains(" failed, ") { skip }
+        if !line.contains(" passed, 0 failed, 0 skipped") { return false }
+        summaries += 1
+    }
+    receipt.success && summaries > 0
+}
+
+// A package run as its rows are read: from its receipt, or from the kept
+// result that stands for it. None when it couldn't run.
+PackageRun: struct {
+    output: String,
+    errors: String,
+    code: Int,
+    success: Bool,
+    ended: Bool,
+    note: String,
+}
+
+package_run: fn(run: kit.PoolRun) -> PackageRun? {
+    if run.kept == .Val(output) {
+        return Val(PackageRun{output: output.copy(), errors: "", code: 0, success: true, ended: true, note: run.note.copy()})
+    }
+    receipt: run.receipt ?? return None
+    Val(PackageRun{output: receipt.output.copy(), errors: receipt.errors.copy(), code: receipt.code, success: receipt.success, ended: process.exited(receipt), note: ""})
 }
 
 // The engine unit made ready before the package runs: its assembled `aot`
@@ -683,14 +789,14 @@ native_output_matches: fn(expected: String, output: String, code: Int) -> Bool {
 // is the row `<run>`; a run with no #Test blocks is that row, skipped.
 // Returns the names of the tests it reported, none when the row `<run>`
 // failed: that row stands for every #Test the run holds.
-package_rows: fn(rows: TestRows, package: String, receipt: ProcessReceipt, census: Bool{false}, golden: String?{None}) -> [String]? {
+package_rows: fn(rows: TestRows, package: String, receipt: PackageRun, census: Bool{false}, golden: String?{None}) -> [String]? {
     ^names: [String]{}
     if golden == .Val(path) {
         expected: files.read(path) !! {
             rows.fail(package, "couldn't read `{path}`: {err:Debug}")
             return None
         }
-        if !process.exited(receipt) || !native_output_matches(expected, receipt.output, receipt.code) {
+        if !receipt.ended || !native_output_matches(expected, receipt.output, receipt.code) {
             rows.fail(package, "`jet test {package}` stdout or exit ({receipt.code}) differs from `{path}`")
             return None
         }
@@ -720,6 +826,7 @@ package_rows: fn(rows: TestRows, package: String, receipt: ProcessReceipt, censu
             else -> skip
         }
         names.push(name.copy())
+        if receipt.note != "" { print("PASS\t{id}\t-\t{receipt.note}") }
     }
     if !summary || (!receipt.success && !exit_explained) {
         detail: failure_line(receipt.errors)
@@ -957,6 +1064,7 @@ core_rows: fn(rows: TestRows) {
     }
     runs: exec.kit_exec_select_runs(ids, held, rows.filter)
     ^specs: [ProcessSpec]{}
+    ^commands: [[String]]{}
     ^run_ids: [String]{}
     loop run in runs {
         ^args: native_test_args(tested[at[run].file])
@@ -966,17 +1074,18 @@ core_rows: fn(rows: TestRows) {
             args.push(filter)
         }
         specs.push(jet_command(setup, setup.jet, args))
+        commands.push(args)
         run_ids.push(ids[run].copy())
     }
     if specs.len() == 0 {
         return
     }
-    results: pool_runs(setup, "compiler-core", run_ids, specs) !! {
+    results: pool_runs(setup, "compiler-core", run_ids, specs, commands) !! {
         rows.fail("Core", "couldn't run the core pool: {err.message}")
         return
     }
     loop (index, run) in runs {
-        if results[index].receipt == {
+        if package_run(results[index]) == {
             .Val(receipt) -> { ^_: package_rows(rows, ids[run], receipt) }
             .None -> {
                 rows.fail(ids[run], "couldn't run `jet test {tested[at[run].file]} -{CORE_LEVELS[at[run].level]}`: {results[index].error}")

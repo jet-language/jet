@@ -32,9 +32,11 @@ use {
     effect_vocabulary: jet_foundation.effect_vocabulary
     incremental_x64: jet_ir.incremental_x64
     items_mod: jet_foundation.items
+    module_schedule: jet_sema.module_schedule
     names_mod: jet_foundation.names
     outputs: jet_sema.outputs
     render: jet_foundation.render
+    sema_items: jet_sema.items
     sha256: jet_foundation.sha256
     source_file_mod: jet_foundation.source_file
     sources_mod: jet_foundation.sources
@@ -836,13 +838,9 @@ priv jet_inc_comptime_kind_from_tag: fn(tag: Int) -> shared3_mod.ComptimeItemKin
     }
 }
 
-priv JetIncDepGraph: struct {
-    adj: [[Int]],
-}
-
 // Import edges and the physical owners of shared module members determine
 // the transitive input set. Mere package membership is not an import.
-priv jet_inc_build_dep_graph: fn(graph: shared3_mod.RegistrationGraph, is_core: [Bool]) -> JetIncDepGraph {
+priv jet_inc_build_dep_graph: fn(graph: shared3_mod.RegistrationGraph, is_core: [Bool]) -> [[Int]] {
     count: graph.modules.len()
     ^adj: [[Int]]{}
     loop _ in 0..<count { adj.push([Int]{}) }
@@ -862,32 +860,64 @@ priv jet_inc_build_dep_graph: fn(graph: shared3_mod.RegistrationGraph, is_core: 
             if peer.module_index != index { adj[index].push(peer.module_index) }
         }
     }
-    JetIncDepGraph{adj: adj.move()}
+    adj
 }
 
-priv jet_inc_transitive_dep_entries: fn(dep_graph: JetIncDepGraph, mod_texts: [String], item_hashes: [String], start: Int) -> [String] {
-    count: dep_graph.adj.len()
-    ^seen: [Bool]{}
-    loop _ in 0..<count { seen.push(false) }
-    seen[start] = true
-    ^queue: [Int]{start}
-    ^head: 0
-    ^dep_entries: [String]{}
-    loop head < queue.len() {
-        cur: queue[head]
-        head += 1
-        if cur != start {
-            dep_entries.push("{mod_texts[cur]}={item_hashes[cur]}")
-        }
-        loop next in dep_graph.adj[cur] {
-            if next >= 0 && next < count && !seen[next] {
-                seen[next] = true
-                queue.push(next)
+// One digest per module over its own row and the rows of everything it imports,
+// directly or not. Modules that import each other share one digest. A digest
+// holds the digests of the components it imports, so each row and each edge is
+// hashed once, however many modules reach it.
+priv jet_inc_closure_digests: fn(targets: [[Int]], mod_texts: [String], item_hashes: [String]) -> [String] {
+    schedule: module_schedule.sema_module_components(targets)
+    ^members: [loop _ in schedule.importers { [Int]{} }]
+    loop (row, group) in schedule.component { members[group].push(row) }
+    ^digests: [loop _ in schedule.importers { "" }]
+    // Importers have smaller numbers: what a component imports comes first.
+    ^id: digests.len()
+    loop id > 0 {
+        id -= 1
+        ^entries: [String]{}
+        loop row in members[id] {
+            entries.push("{mod_texts[row]}={item_hashes[row]}")
+            loop target in targets[row] {
+                owner: schedule.component[target]
+                if owner != id { entries.push("{digests[owner]}") }
             }
         }
+        entries.sort()
+        ^out: body_codec_rows.body_codec_out()
+        codec.put_list_string(^out, entries)
+        digests[id] = sha256.hex_of_bytes(out.bytes)
     }
-    dep_entries.sort()
-    dep_entries
+    [loop group in schedule.component { "{digests[group]}" }]
+}
+
+#Test("incremental closure digests change for a module and all its importers only") {
+    // 0 -> 1, 2 -> 3 <-> 4; 5 stands alone.
+    targets: [[Int]]{[Int]{1, 2}, [Int]{3, 3}, [Int]{3}, [Int]{4}, [Int]{3}, [Int]{}}
+    texts: [String]{"a", "b", "c", "d", "e", "f"}
+    base: jet_inc_closure_digests(targets, texts, [String]{"0", "0", "0", "0", "0", "0"})
+    assert_eq(jet_inc_closure_digests(targets, texts, [String]{"0", "0", "0", "0", "0", "0"}), base)
+    importers: [[Int]]{[Int]{0}, [Int]{0, 1}, [Int]{0, 2}, [Int]{0, 1, 2, 3, 4}, [Int]{0, 1, 2, 3, 4}, [Int]{5}}
+    loop (at, expected) in importers {
+        hashes: [loop row in 0..<6 { if row == at { "1" } else { "0" } }]
+        now: jet_inc_closure_digests(targets, texts, hashes)
+        ^changed: [Int]{}
+        loop row in 0..<6 { if now[row] != base[row] { changed.push(row) } }
+        assert_eq(changed, expected)
+    }
+}
+
+// One value's row, in a saved blob and in a module's hash. The value is lent:
+// a constant table can hold tens of thousands of rows, so a copy of it costs
+// more than checking the module again.
+priv jet_inc_put_comptime_value: fn(out: ^codec.BodyCodecOut, value: shared3_mod.ComptimeItemValue) {
+    codec.body_codec_put_string(^out, value.key)
+    codec.body_codec_put_string(^out, value.destination_key)
+    codec.body_codec_put_int(^out, jet_inc_comptime_kind_tag(value.kind))
+    codec.body_codec_put_bool(^out, value.shared_holder)
+    codec.body_codec_put_typeid(^out, value.ty)
+    codec.body_codec_put_tcomptimevalue(^out, value.value)
 }
 
 // Folds each non-Core module's landed `comptime_values` deterministically into
@@ -920,15 +950,7 @@ priv jet_inc_fold_comptime_sig_hashes: fn(graph: shared3_mod.RegistrationGraph, 
         codec.body_codec_put_string(^ct_out, "jet-sig-ct-v{JET_INC_SEMA_VERSION}")
         codec.body_codec_put_string(^ct_out, sig_hashes[mr])
         codec.body_codec_put_count(^ct_out, indices.len())
-        loop vi in indices {
-            val_row: comptime_values[vi]
-            codec.body_codec_put_string(^ct_out, val_row.key)
-            codec.body_codec_put_string(^ct_out, val_row.destination_key)
-            codec.body_codec_put_int(^ct_out, jet_inc_comptime_kind_tag(val_row.kind))
-            codec.body_codec_put_bool(^ct_out, val_row.shared_holder)
-            codec.body_codec_put_typeid(^ct_out, val_row.ty)
-            codec.body_codec_put_tcomptimevalue(^ct_out, val_row.value)
-        }
+        loop vi in indices { jet_inc_put_comptime_value(^ct_out, comptime_values[vi]) }
         // Encode the canonical written form of every referenced TypeID so the
         // digest is independent of thread interning order.
         types_list: [loop tid in ct_out.types { foundation.type_syntax(graph.interner, tid) }]
@@ -947,6 +969,7 @@ jet_inc_core_bodies_key: fn(request: shared4.CompileRequest, graph: shared3_mod.
     codec.body_codec_put_string(^kbuf, compiler_id)
     codec.body_codec_put_string(^kbuf, unbound_core_digest)
     codec.body_codec_put_string(^kbuf, shared3_mod.context2(graph))
+    codec.body_codec_put_string(^kbuf, shared4.jet_inc_build_facts_key(graph.build_facts))
     codec.body_codec_put_bool(^kbuf, request.host_hooks.unit_conversion == shared3_mod.UnitConversion.Exact)
     codec.body_codec_put_bool(^kbuf, graph.keep_going)
     codec.body_codec_put_bool(^kbuf, graph.check_tests)
@@ -973,12 +996,7 @@ jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.Comp
     codec.body_codec_put_count(^inner, values.len())
     loop val_row in values {
         if val_row.place != None { return [U8]{} }
-        codec.body_codec_put_string(^inner, val_row.key)
-        codec.body_codec_put_string(^inner, val_row.destination_key)
-        codec.body_codec_put_int(^inner, jet_inc_comptime_kind_tag(val_row.kind))
-        codec.body_codec_put_bool(^inner, val_row.shared_holder)
-        codec.body_codec_put_typeid(^inner, val_row.ty)
-        codec.body_codec_put_tcomptimevalue(^inner, val_row.value)
+        jet_inc_put_comptime_value(^inner, val_row)
     }
     type_list: [loop tid in inner.types { foundation.type_syntax(interner, tid) }]
     ^outer: body_codec_rows.body_codec_out()
@@ -1048,7 +1066,11 @@ priv jet_inc_comptime_inputs_match: fn(request: shared4.CompileRequest, inputs: 
                 return false
             }
         } else {
-            raw: jet_inc_read_file(rec.file) ?? return false
+            // An empty digest records a file that was not there.
+            raw: jet_inc_read_file(rec.file) ?? {
+                if rec.sha256 != "" { return false }
+                skip
+            }
             if sha256.hex_of_bytes(raw) != rec.sha256 { return false }
         }
     }
@@ -1682,6 +1704,49 @@ jet_inc_check_decode: fn(bytes: [U8]) -> {result: shared4.CompileResult, inputs:
     assert(jet_inc_module_sig_hash(p_vis.names.move(), p_vis.program, s_vis) != h_base, "visibility edit must invalidate SigHash")
 }
 
+priv jet_inc_test_facts: fn() -> shared3_mod.BuildFacts {
+    shared3_mod.BuildFacts{package_name: "app", package_version: "1", os: "linux", profile: "debug", stamp_git: None, stamp_dirty: false, stamp_toolchain: "", stamp_at: ""}
+}
+
+priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
+    [shared3_mod.BuildSetting]{shared3_mod.BuildSetting{name: "limit", ty: "Int", value: "{value}", default: "1", contributions: []}}
+}
+
+#Test("incremental module keys change with every build fact a body can read") {
+    key: shared4.jet_inc_build_facts_key(jet_inc_test_facts())
+    assert_eq(shared4.jet_inc_build_facts_key(jet_inc_test_facts()), key)
+    // One change per field the key holds: a field left out of the key
+    // leaves its row equal to the base.
+    ^rows: [loop _ in 0..<20 { jet_inc_test_facts() }]
+    rows[0].package_name = "other"
+    rows[1].package_version = "2"
+    rows[2].os = "macos"
+    rows[3].profile = "release"
+    rows[4].stamp_git = Val("abc")
+    rows[5].stamp_dirty = true
+    rows[6].stamp_toolchain = "jet 2"
+    rows[7].stamp_at = "2026-12-21"
+    rows[8].host_os = "macos"
+    rows[9].host_arch = "arm64"
+    rows[10].artifact_build = true
+    rows[11].type_info = "all"
+    rows[12].polymorph_depth = 8
+    rows[13].cpu_features = [String]{"avx2"}
+    rows[14].purposes = [String]{"test"}
+    rows[15].requested_lints = [String]{"copy_at_last_use"}
+    rows[16].meta_denials = [shared3_mod.MetaDenial]{shared3_mod.MetaDenial{package_identity: "dep", deny: [String]{"fs"}}}
+    rows[17].settings = jet_inc_test_setting("2")
+    rows[18].package_settings = [sema_items.PackageSettings]{sema_items.PackageSettings{package_identity: "dep", settings: jet_inc_test_setting("1")}}
+    // Row 17's setting with only its package.jet default changed.
+    rows[19].settings = [shared3_mod.BuildSetting]{shared3_mod.BuildSetting{name: "limit", ty: "Int", value: "2", default: "2", contributions: []}}
+    ^seen: [String]{key}
+    loop (at, row) in rows {
+        changed: shared4.jet_inc_build_facts_key(row)
+        assert(!seen.contains(changed), "build fact {at} must change the key")
+        seen.push(changed)
+    }
+}
+
 #Test("incremental cacheability allows #run const modules and rejects marker/derive/script modules") {
     plain: "add: fn(a: Int, b: Int) -> Int {{ a + b }}\n"
     p_plain: parser.parse_source(plain.bytes())
@@ -1992,6 +2057,13 @@ priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_s
         req_flag.profile = "release"
         assert(shared4.jet_inc_check_key(req_flag) != key_base, "profile flag change must invalidate Layer-0 check key")
 
+        // A setting's default lives in `package.jet`, one of the root's files.
+        ^req_v1: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "run: fn() {{}}\n", "settings: {{ limit: Int = 1 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
+        req_v1.authorized_sources.roots[0].files[1].relative_path = "package.jet"
+        ^req_v2: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "run: fn() {{}}\n", "settings: {{ limit: Int = 2 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
+        req_v2.authorized_sources.roots[0].files[1].relative_path = "package.jet"
+        assert(shared4.jet_inc_check_key(req_v1) != shared4.jet_inc_check_key(req_v2), "a changed setting default must invalidate Layer-0 check key")
+
         // Compiler identity change invalidates key.
         req_cid: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#bbb", "use h: Helper\nrun: fn() {{ h.f() }}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{1}, U8{2}})
         assert(shared4.jet_inc_check_key(req_cid) != key_base, "compiler identity change must invalidate Layer-0 check key")
@@ -2065,12 +2137,17 @@ priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_s
         assert(d1 != d_core, "Core source edit must change Core digest")
         assert(d1 != d_asset, "Core embedded asset edit must change Core digest")
 
-        k1: shared4.jet_inc_expand_key(req_u1, d1, "<corelib>/core.grammar")
-        k2: shared4.jet_inc_expand_key(req_u2, d2, "<corelib>/core.grammar")
-        k_core: shared4.jet_inc_expand_key(req_core_edit, d_core, "<corelib>/core.grammar")
+        facts_key: shared4.jet_inc_build_facts_key(jet_inc_test_facts())
+        k1: shared4.jet_inc_expand_key(req_u1, facts_key, d1, "<corelib>/core.grammar")
+        k2: shared4.jet_inc_expand_key(req_u2, facts_key, d2, "<corelib>/core.grammar")
+        k_core: shared4.jet_inc_expand_key(req_core_edit, facts_key, d_core, "<corelib>/core.grammar")
         assert(k1 != "", "Core ExpandItems key must be non-empty")
         assert_eq(k1, k2)
         assert(k1 != k_core, "Core edit must invalidate Core ExpandItems key")
+        ^cpu: jet_inc_test_facts()
+        cpu.cpu_features = [String]{"avx2"}
+        assert(k1 != shared4.jet_inc_expand_key(req_u1, shared4.jet_inc_build_facts_key(cpu), d1, "<corelib>/core.grammar"), "a CPU feature must invalidate Core ExpandItems key")
+        assert_eq(shared4.jet_inc_expand_key(req_u1, "", d1, "<corelib>/core.grammar"), "")
 
         items: [foundation.NamedCtValue]{
             foundation.NamedCtValue{
@@ -2240,6 +2317,63 @@ jet_inc_parse_try_save: fn(cache_dir: String, compiler_identity: String, text: S
 
 // --- Layer 1B: Span-Independent Module SigHash + Fail-Closed Cacheability ---
 
+// What a module's checked results read of its own row besides its text and
+// imports: its memory policy, the native registry's answer for its package,
+// and the name and version `#package.*` gives it, which is its own package's
+// when that package is a workspace root (FactReads.jet). Folded into the
+// module's hash, so a module importing it misses too.
+jet_inc_module_facts: fn(graph: shared3_mod.RegistrationGraph, row: shared3_mod.RegistrationModule) -> String {
+    native: if row.native_admission == .Val(admission) { "{admission.admitted}:{admission.content_hash}:{admission.revoked}" } else { "-" }
+    "{row.memory_kernel}|{native}|{shared3_mod.root_package2(graph, row.package_identity)}|{row.package.name}|{row.package.version}"
+}
+
+// The build facts a checked body or a compile-time value reads that no module's
+// source holds: the package, its stamp, host, target features and settings
+// (FactReads.jet `fact_build_value`, `fact_build_setting_value`), and the
+// options and denials a check applies. One that is missing here lets an entry
+// saved under other facts answer.
+jet_inc_build_facts_key: fn(bf: shared3_mod.BuildFacts) -> String {
+    ^out: body_codec_rows.body_codec_out()
+    codec.body_codec_put_string(^out, bf.package_name)
+    codec.body_codec_put_string(^out, bf.package_version)
+    codec.body_codec_put_string(^out, bf.os)
+    codec.body_codec_put_string(^out, bf.profile)
+    jet_inc_put_opt_string(^out, bf.stamp_git)
+    codec.body_codec_put_bool(^out, bf.stamp_dirty)
+    codec.body_codec_put_string(^out, bf.stamp_toolchain)
+    codec.body_codec_put_string(^out, bf.stamp_at)
+    codec.body_codec_put_string(^out, bf.host_os)
+    codec.body_codec_put_string(^out, bf.host_arch)
+    codec.body_codec_put_bool(^out, bf.artifact_build)
+    codec.body_codec_put_string(^out, bf.type_info)
+    codec.body_codec_put_int(^out, bf.polymorph_depth)
+    codec.put_list_string(^out, bf.cpu_features)
+    codec.put_list_string(^out, bf.purposes)
+    codec.put_list_string(^out, bf.requested_lints)
+    codec.body_codec_put_count(^out, bf.meta_denials.len())
+    loop denial in bf.meta_denials {
+        codec.body_codec_put_string(^out, denial.package_identity)
+        codec.put_list_string(^out, denial.deny)
+    }
+    jet_inc_put_settings(^out, bf.settings)
+    codec.body_codec_put_count(^out, bf.package_settings.len())
+    loop package in bf.package_settings {
+        codec.body_codec_put_string(^out, package.package_identity)
+        jet_inc_put_settings(^out, package.settings)
+    }
+    sha256.hex_of_bytes(out.bytes)
+}
+
+priv jet_inc_put_settings: fn(out: ^codec.BodyCodecOut, settings: [shared3_mod.BuildSetting]) {
+    codec.body_codec_put_count(^out, settings.len())
+    loop setting in settings {
+        codec.body_codec_put_string(^out, setting.name)
+        codec.body_codec_put_string(^out, setting.ty)
+        codec.body_codec_put_string(^out, setting.value)
+        codec.body_codec_put_string(^out, setting.default)
+    }
+}
+
 // Prepares Layer 1B for `graph` before `jet_driver_finalize_program`:
 // computes per-module `SigHash` (including landed comptime values) and
 // transitive dependency keys in O(N log N + E log E), loads cached user-module
@@ -2248,7 +2382,8 @@ jet_inc_parse_try_save: fn(cache_dir: String, compiler_identity: String, text: S
 jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.RegistrationGraph, core_cache: ^shared3_mod.CoreBodiesCache, comptime_values: [shared3_mod.ComptimeItemValue], unbound_core_digest_in: String{""}) -[FS, State.Replace, Time]> IncSemaPlan {
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
-    if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || graph.retain_programs {
+    // The package's own markers stand on every function, and no key holds them.
+    if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || graph.retain_programs || graph.build_facts.package_markers.len() > 0 {
         return IncSemaPlan{cache_dir: "", module_keys: [String]{}, capture: [Bool]{}}
     }
     unbound_core_digest: if request.host_hooks.core_bodies == None {
@@ -2266,8 +2401,7 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     ^is_core: [Bool]{}
     ^sig_hashes: [String]{}
     ^mod_texts: [String]{}
-    loop idx in 0..<count {
-        row: graph.modules[idx]
+    loop (idx, row) in graph.modules {
         if shared3_mod.core_body_module(row) {
             is_core.push(true)
             sig_hashes.push("")
@@ -2281,19 +2415,22 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     graph.interner.names = sig_out.names.move()
     // Fold each non-Core module's landed comptime values into its SigHash.
     jet_inc_fold_comptime_sig_hashes(graph, is_core, comptime_values, ^sig_hashes)
-    dep_graph: jet_inc_build_dep_graph(graph, is_core)
+    loop idx in 0..<count {
+        if !is_core[idx] { sig_hashes[idx] = "{sig_hashes[idx]}|{jet_inc_module_facts(graph, graph.modules[idx])}" }
+    }
+    closures: jet_inc_closure_digests(jet_inc_build_dep_graph(graph, is_core), mod_texts, sig_hashes)
     context: shared3_mod.context2(graph)
     bf: graph.build_facts
-    git_stamp: if bf.stamp_git == .Val(s) { "{s}" } else { "" }
-    build_key: "{context}|{graph.keep_going}|{graph.check_tests}|{graph.check_root_tests}|{graph.core_own_check}|{bf.package_name}|{bf.package_version}|{git_stamp}|{bf.stamp_dirty}|{bf.stamp_toolchain}"
+    // A plugin's interface types the calls through its handle; it is read
+    // from the artifact on every compile (PluginFacts.jet).
+    build_key: "{context}|{graph.keep_going}|{graph.check_tests}|{graph.check_root_tests}|{graph.core_own_check}|{jet_inc_build_facts_key(bf)}|{graph.plugin_facts.digest}"
     ^module_keys: [String]{}
     ^held: [Bool]{}
     ^capture: [Bool]{}
     ^inc_bodies: [shared3_mod.CoreBodies?]{}
     ^hits: 0
     ^misses: 0
-    loop idx in 0..<count {
-        row: graph.modules[idx]
+    loop (idx, row) in graph.modules {
         if is_core[idx] || !jet_inc_module_cacheable(row) {
             module_keys.push("")
             held.push(false)
@@ -2319,8 +2456,7 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         codec.body_codec_put_string(^kbuf, row.package_identity)
         codec.body_codec_put_string(^kbuf, src_hash)
         codec.body_codec_put_string(^kbuf, sig_hashes[idx])
-        dep_entries: jet_inc_transitive_dep_entries(dep_graph, mod_texts, sig_hashes, idx)
-        codec.put_list_string(^kbuf, dep_entries)
+        codec.body_codec_put_string(^kbuf, closures[idx])
         key: sha256.hex_of_bytes(kbuf.bytes)
         path: jet_inc_entry_path(request.incremental_dir, "sema", key)
         ^loaded_opt: shared3_mod.CoreBodies?{None}
@@ -2478,7 +2614,8 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     ^sources: sources_in.move()
     count: graph.modules.len()
     compiler_id: jet_inc_compiler_identity(request)
-    if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || request.eval_ask != None || sources.len() == 0 {
+    // The package's own markers stand on every function, and no key holds them.
+    if request.incremental_dir == "" || compiler_id == "" || graph.core_seal || request.recheck_verify || request.eval_ask != None || sources.len() == 0 || graph.build_facts.package_markers.len() > 0 {
         return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
     }
     unbound_core_digest: if request.host_hooks.core_bodies == None {
@@ -2492,8 +2629,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     allow_core_ct: request.host_hooks.core_bodies == None && unbound_core_digest != ""
     ^mod_ok: [Bool]{}
     ^eligible_counts: [Int]{}
-    loop idx in 0..<count {
-        row: graph.modules[idx]
+    loop (idx, row) in graph.modules {
         ok: (!shared3_mod.core_body_module(row) || allow_core_ct) && row.source_origin != shared3_mod.SourceOrigin.CompilerGenerated && row.source != ""
         mod_ok.push(ok)
         eligible_counts.push(0)
@@ -2525,8 +2661,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     ^is_core: [Bool]{}
     ^src_hashes: [String]{}
     ^mod_texts: [String]{}
-    loop idx in 0..<count {
-        row: graph.modules[idx]
+    loop (idx, row) in graph.modules {
         if shared3_mod.core_body_module(row) {
             is_core.push(true)
             if allow_core_ct && eligible_counts[idx] > 0 {
@@ -2539,14 +2674,15 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
             skip
         }
         is_core.push(false)
-        src_hashes.push(sha256.hex2(row.source))
+        src_hashes.push("{sha256.hex2(row.source)}|{jet_inc_module_facts(graph, row)}")
         mod_texts.push("{names_mod.module_text(graph.module_table, row.module_identity)}")
     }
-    dep_graph: jet_inc_build_dep_graph(graph, is_core)
+    closures: jet_inc_closure_digests(jet_inc_build_dep_graph(graph, is_core), mod_texts, src_hashes)
     context: shared3_mod.context2(graph)
     bf: graph.build_facts
-    git_stamp: if bf.stamp_git == .Val(s) { "{s}" } else { "" }
-    build_key: "{context}|{bf.package_name}|{bf.package_version}|{git_stamp}|{bf.stamp_dirty}|{bf.stamp_toolchain}|{bf.host_os}|{bf.host_arch}"
+    // The evaluator's limits decide whether a value folds or fails.
+    limits: request.eval_config
+    build_key: "{context}|{jet_inc_build_facts_key(bf)}|{graph.plugin_facts.digest}|{limits.fuel}|{limits.max_call_depth}|{limits.max_collection_len}"
     ^module_keys: [String]{}
     ^capture: [Bool]{}
     ^hit_modules: [Bool]{}
@@ -2582,12 +2718,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         codec.body_codec_put_bool(^kbuf, graph.modules[idx].toolchain)
         codec.body_codec_put_string(^kbuf, graph.modules[idx].package_identity)
         codec.body_codec_put_string(^kbuf, src_hashes[idx])
-        if is_core[idx] {
-            codec.put_list_string(^kbuf, [String]{})
-        } else {
-            dep_entries: jet_inc_transitive_dep_entries(dep_graph, mod_texts, src_hashes, idx)
-            codec.put_list_string(^kbuf, dep_entries)
-        }
+        codec.body_codec_put_string(^kbuf, if is_core[idx] { "" } else { closures[idx] })
         key: sha256.hex_of_bytes(kbuf.bytes)
         module_keys.push("{key}")
         path: jet_inc_entry_path(request.incremental_dir, "comptime", key)
@@ -2827,13 +2958,7 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
         ^inner: body_codec_rows.body_codec_out()
         codec.body_codec_put_count(^inner, mod_val_indices[mr].len())
         loop vi in mod_val_indices[mr] {
-            val_row: values[vi]
-            codec.body_codec_put_string(^inner, val_row.key)
-            codec.body_codec_put_string(^inner, val_row.destination_key)
-            codec.body_codec_put_int(^inner, jet_inc_comptime_kind_tag(val_row.kind))
-            codec.body_codec_put_bool(^inner, val_row.shared_holder)
-            codec.body_codec_put_typeid(^inner, val_row.ty)
-            codec.body_codec_put_tcomptimevalue(^inner, val_row.value)
+            jet_inc_put_comptime_value(^inner, values[vi])
         }
         type_list: [loop tid in inner.types { foundation.type_syntax(graph.interner, tid) }]
         ^outer: body_codec_rows.body_codec_out()
@@ -2918,8 +3043,8 @@ jet_inc_core_sources_digest: fn(request: CompileRequest) -[FS.Read]> String {
 
 // Computes the fail-closed cache key for a single Core module's `ExpandItems`
 // results when `core.bodies == None`.
-jet_inc_expand_key: fn(request: CompileRequest, core_digest: String, module_identity: String) -> String {
-    if request.incremental_dir == "" || core_digest == "" || module_identity == "" || request.core_seal || request.recheck_verify {
+jet_inc_expand_key: fn(request: CompileRequest, facts_key: String, core_digest: String, module_identity: String) -> String {
+    if request.incremental_dir == "" || facts_key == "" || core_digest == "" || module_identity == "" || request.core_seal || request.recheck_verify {
         return ""
     }
     compiler_id: jet_inc_compiler_identity(request)
@@ -2927,6 +3052,7 @@ jet_inc_expand_key: fn(request: CompileRequest, core_digest: String, module_iden
     ^kbuf: body_codec_rows.body_codec_out()
     codec.body_codec_put_string(^kbuf, "jet-inc-expand-v{JET_INC_EXPAND_VERSION}")
     codec.body_codec_put_string(^kbuf, compiler_id)
+    codec.body_codec_put_string(^kbuf, facts_key)
     codec.body_codec_put_string(^kbuf, core_digest)
     codec.body_codec_put_string(^kbuf, module_identity)
     codec.body_codec_put_string(^kbuf, request.profile)

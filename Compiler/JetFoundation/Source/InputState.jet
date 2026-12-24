@@ -1,0 +1,359 @@
+// Whether a recorded input is still what it was: the one check behind reused
+// test results and the incremental caches. An input is a path and what was
+// read of it (InputForm). `input_record` keeps its stamp and digest;
+// `input_unchanged` compares them with the path as it is now. An equal stamp
+// stands without a read; otherwise the digest decides, so a fresh checkout
+// whose files only carry new times changes nothing.
+use {
+    environment_names: jet_environment_names
+    input_crypto: core.crypto
+    input_files: core.files
+    input_sys: core.sys
+    input_testing: core.testing
+    input_time: core.time
+}
+
+// What was read of a path: a file's bytes, a folder's list of names, the
+// names a folder that others share holds beside its plain subfolders
+// (`Files`, input_shared_names), a link's target, or only that the path is
+// there and what it is.
+InputForm: enum {
+    Contents,
+    Listing,
+    Files,
+    Target,
+    Presence,
+}
+
+// A path's identity as stat reports it, links followed except for a Target;
+// `kind` is "absent" for a path that isn't there.
+InputStamp: struct {
+    kind: String,
+    mode: Int{0},
+    size: Int{0},
+    device: Int{0},
+    inode: Int{0},
+    modified_ns: Int{0},
+    changed_ns: Int{0},
+}
+
+// An input as it was at `taken_ns` (Unix time). `digest` is "" for an absent
+// path and for a Presence.
+InputRecord: struct {
+    path: String,
+    form: InputForm,
+    stamp: InputStamp,
+    digest: String,
+    taken_ns: Int,
+}
+
+// What one run already knows of the paths it checked, so many records that
+// name one path cost one stat and at most one read.
+InputMemo: struct {
+    stamps: [String:InputStamp]{[String:InputStamp]{}},
+    digests: [String:String]{[String:String]{}},
+}
+
+INPUT_ABSENT: "absent"
+
+// How much older than its record a stamp's change time must be to stand
+// alone: a file written twice within one clock tick keeps its stamp.
+INPUT_SETTLED_NS: 2000000000
+
+input_form_name: fn(form: InputForm) -> String {
+    if form == {
+        .Contents -> "contents"
+        .Listing -> "listing"
+        .Files -> "files"
+        .Target -> "target"
+        .Presence -> "presence"
+    }
+}
+
+input_form_of: fn(name: String) -> InputForm? {
+    if name == {
+        "contents" -> Val(InputForm.Contents)
+        "listing" -> Val(InputForm.Listing)
+        "files" -> Val(InputForm.Files)
+        "target" -> Val(InputForm.Target)
+        "presence" -> Val(InputForm.Presence)
+        else -> None
+    }
+}
+
+input_stamp: fn(path: String, form: InputForm) -[FS.Read]> InputStamp {
+    info: if form == InputForm.Target {
+        input_files.lstat(path) !! return input_unread(err)
+    } else {
+        input_files.stat(path, links: input_files.LinkPolicy.Follow) !! return input_unread(err)
+    }
+    if form == InputForm.Files && info.is_dir {
+        // Its times change with every subfolder, so the names stand for them.
+        names: input_shared_names(path) ?? return InputStamp{kind: "unread"}
+        digest: input_crypto.sha256(names.bytes()).as_bytes()
+        ^number: 0
+        loop at in 0..<7 { number = number << 8 | Int{digest[at]} }
+        return InputStamp{kind: "folder", mode: info.mode, size: number, device: info.id.device, inode: info.id.inode}
+    }
+    InputStamp{
+        kind: if info.is_file {
+            "file"
+        } else if info.is_dir {
+            "folder"
+        } else if info.is_symlink {
+            "link"
+        } else {
+            info.kind.copy()
+        },
+        mode: info.mode,
+        size: info.size,
+        device: info.id.device,
+        inode: info.id.inode,
+        modified_ns: info.modified.to_unix_ns() !! 0,
+        changed_ns: info.changed.to_unix_ns() !! 0,
+    }
+}
+
+// The stamp of a path stat refused: absent, or `unread`, which equals no
+// recorded stamp because input_record keeps none.
+input_unread: fn(error: IOError) -> InputStamp {
+    if error == {
+        .NotFound(_) -> InputStamp{kind: INPUT_ABSENT.copy()}
+        .InvalidInput(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> InputStamp{kind: "unread"}
+    }
+}
+
+// The digest of bytes already in memory: the one input_digest gives a file
+// that holds them.
+input_digest_of: fn(bytes: [U8]) -> String { input_crypto.sha256(bytes).hex() }
+
+// The digest of what `form` reads of `path`; None when it can't be read.
+input_digest: fn(path: String, form: InputForm) -[FS.Read]> String? {
+    if form == {
+        .Contents -> {
+            bytes: input_files.read_bytes(path) !! return None
+            Val(input_digest_of(bytes))
+        }
+        .Listing -> {
+            entries: input_files.list_dir(path) !! return None
+            ^names: [loop entry in entries { "{entry.name.count_bytes()}:{entry.name}:{if entry.is_dir { "folder" } else { "file" }}\n" }]
+            names.sort()
+            Val(input_digest_of(names.join("").bytes()))
+        }
+        .Files -> Val(input_digest_of((input_shared_names(path) ?? return None).bytes()))
+        .Target -> {
+            target: input_files.read_link(path) !! return None
+            Val(input_digest_of(target.bytes()))
+        }
+        .Presence -> Val("")
+    }
+}
+
+// What a folder above a project holds, as far as a search for the project's
+// own files can see it: every name but those of plain subfolders, which come
+// and go with other projects. A subfolder whose name has a dot stays, since a
+// search by extension meets it.
+input_shared_names: fn(path: String) -[FS.Read]> String? {
+    entries: input_files.list_dir(path) !! return None
+    ^names: [loop entry in entries if !entry.is_dir || entry.name.contains(".") { "{entry.name.count_bytes()}:{entry.name}:{if entry.is_dir { "folder" } else { "file" }}\n" }]
+    names.sort()
+    Val(names.join(""))
+}
+
+input_same_stamp: fn(a: InputStamp, b: InputStamp) -> Bool {
+    a.kind == b.kind && a.mode == b.mode && a.size == b.size && a.device == b.device && a.inode == b.inode && a.modified_ns == b.modified_ns && a.changed_ns == b.changed_ns
+}
+
+// Whether two stamps taken around a read say that it saw one state. A
+// Presence reads no more than kind and mode, and a kernel file's times say
+// nothing.
+input_still: fn(path: String, form: InputForm, a: InputStamp, b: InputStamp) -> Bool {
+    if form == InputForm.Presence || input_virtual(path) {
+        return a.kind == b.kind && a.mode == b.mode
+    }
+    input_same_stamp(a, b)
+}
+
+// `path` as it is now, read between two equal stamps; None when it changed
+// meanwhile or can't be read, and then nothing may be kept. `before` is an
+// earlier stamp the path must still have, such as the one taken before a
+// child read it.
+input_record: fn(path: String, form: InputForm, before: InputStamp?{None}) -[FS.Read, Time]> InputRecord? {
+    first: input_stamp(path, form)
+    if before == .Val(earlier) {
+        if !input_still(path, form, earlier, first) { return None }
+    }
+    if first.kind == "unread" { return None }
+    if first.kind == INPUT_ABSENT {
+        return Val(InputRecord{path: path.copy(), form: form.copy(), stamp: first, digest: "", taken_ns: input_now()})
+    }
+    digest: input_digest(path, form) ?? return None
+    last: input_stamp(path, form)
+    if !input_still(path, form, first, last) { return None }
+    Val(InputRecord{path: path.copy(), form: form.copy(), stamp: last, digest: digest, taken_ns: input_now()})
+}
+
+// A file the kernel writes as it is read: its times and size say nothing, so
+// its digest alone decides.
+input_virtual: fn(path: String) -> Bool { path.starts_with("/proc/") || path.starts_with("/sys/") }
+
+input_now: fn() -[Time]> Int { input_time.now_utc().to_unix_ns() !! 0 }
+
+input_unchanged: fn(record: InputRecord, memo: ^InputMemo) -[FS.Read]> Bool {
+    key: "{input_form_name(record.form)} {record.path}"
+    now: if memo.stamps.get(key) == {
+        .Val(known) -> known.copy()
+        .None -> {
+            seen: input_stamp(record.path, record.form)
+            memo.stamps[key.copy()] = seen.copy()
+            seen
+        }
+    }
+    if now.kind != record.stamp.kind || now.mode != record.stamp.mode { return false }
+    if now.kind == INPUT_ABSENT || record.form == InputForm.Presence { return true }
+    if !input_virtual(record.path) && input_same_stamp(now, record.stamp) && record.stamp.changed_ns + INPUT_SETTLED_NS < record.taken_ns {
+        return true
+    }
+    if record.form == InputForm.Contents && !input_virtual(record.path) && now.size != record.stamp.size {
+        return false
+    }
+    digest: if memo.digests.get(key) == {
+        .Val(known) -> known.copy()
+        .None -> {
+            read: input_digest(record.path, record.form) ?? return false
+            memo.digests[key.copy()] = read.copy()
+            read
+        }
+    }
+    digest == record.digest
+}
+
+// Whether a variable of the environment says only who started a command and
+// from where. A recorded command runs without these, or with its own.
+input_ambient: fn(name: String) -> Bool {
+    AMBIENT.contains(name) || AMBIENT_STARTS.any(fn(start) { name.starts_with(start) })
+}
+
+AMBIENT: ["_", "PWD", "OLDPWD", "SHLVL", "COLUMNS", "LINES", "WINDOWID", "TMPDIR", "TMP", "TEMP", "XDG_RUNTIME_DIR", "XDG_SESSION_ID", "INVOCATION_ID", "JOURNAL_STREAM", "MANAGERPID", "MANAGERPIDFDID", "SYSTEMD_EXEC_PID", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", environment_names.ENV_JET_TEST_STATE_DIR, environment_names.ENV_JET_TEST_SCRATCH_DIR]
+
+AMBIENT_STARTS: ["SSH_", "TMUX", "ZELLIJ", "KITTY_", "ALACRITTY_", "STARSHIP_", "CLAUDE", "CODEX", "T3", "LANE_", "SLOT_"]
+
+// This process's environment as a recorded command gets it, one `NAME=value`
+// a row, in order of name.
+input_environment: fn() -[Env.Read]> [String] {
+    ^rows: [String]{}
+    loop (name, value) in input_sys.environment() {
+        if !input_ambient(name) { rows.push("{name}={value}") }
+    }
+    rows.sort()
+    rows
+}
+
+// What a command can ask of the machine and of its place on it: the kernel,
+// the processors and which of them it may use, the user, the limits.
+input_machine: fn() -[FS.Read]> String {
+    ^facts: [String]{input_files.read("/proc/version") !! "", input_files.read("/proc/self/limits") !! ""}
+    loop line in (input_files.read("/proc/cpuinfo") !! "").split("\n") {
+        // One processor speaks for all; its clock moves.
+        if line == "" { break }
+        if !line.starts_with("cpu MHz") && !line.starts_with("processor") { facts.push("{line}") }
+    }
+    loop line in (input_files.read("/proc/self/status") !! "").split("\n") {
+        if ["Uid:", "Gid:", "Groups:", "Cpus_allowed:"].any(fn(start) { line.starts_with(start) }) {
+            facts.push("{line}")
+        }
+    }
+    loop line in (input_files.read("/proc/meminfo") !! "").split("\n") {
+        if line.starts_with("MemTotal:") { facts.push("{line}") }
+    }
+    // The limits of every group this process is in, outermost last.
+    ^group: (input_files.read("/proc/self/cgroup") !! "").trim().partition("::").tail.copy()
+    loop group.starts_with("/") && group != "/" {
+        loop limit in
+            ["cpu.max", "cpuset.cpus.effective", "memory.high", "memory.max", "memory.swap.max", "pids.max"] {
+            text: (input_files.read("/sys/fs/cgroup{group}/{limit}") !! "").trim()
+            if text != "" && !text.starts_with("max") { facts.push("{limit} {text}") }
+        }
+        group = group.rpartition("/").head.copy()
+    }
+    facts.join("\n")
+}
+
+// One tab-separated line, and back; a path with a tab or line break has none.
+input_line: fn(record: InputRecord) -> String? {
+    if record.path.contains("\t") || record.path.contains("\n") { return None }
+    stamp: record.stamp
+    Val("{input_form_name(record.form)}\t{stamp.kind}\t{stamp.mode}\t{stamp.size}\t{stamp.device}\t{stamp.inode}\t{stamp.modified_ns}\t{stamp.changed_ns}\t{record.taken_ns}\t{record.digest}\t{record.path}")
+}
+
+input_line_read: fn(line: String) -> InputRecord? {
+    fields: line.split("\t").to_list()
+    if fields.len() != 11 { return None }
+    form: input_form_of(fields[0]) ?? return None
+    ^numbers: [Int]{}
+    loop at in 2..<9 { numbers.push(Int.parse(fields[at]) !! return None) }
+    Val(InputRecord{
+        path: fields[10].copy(),
+        form: form,
+        stamp: InputStamp{kind: fields[1].copy(), mode: numbers[0], size: numbers[1], device: numbers[2], inode: numbers[3], modified_ns: numbers[4], changed_ns: numbers[5]},
+        digest: fields[9].copy(),
+        taken_ns: numbers[6],
+    })
+}
+
+#Test("the machine's facts stand still, and a recorded command's environment names no session") {
+    assert_eq(input_machine(), input_machine())
+    assert(input_machine().contains("Cpus_allowed:"))
+    assert(input_ambient("SSH_TTY") && input_ambient("TMPDIR") && !input_ambient("PATH") && !input_ambient(environment_names.ENV_JET_TEST_PROFILE))
+    assert(!input_environment().any(fn(row) { row.starts_with("PWD=") }))
+}
+
+#Test("a recorded input changes with its bytes, mode, listing, target or presence, never with its times alone") {
+    root: input_testing.temp_dir("input-state")
+    file: "{root}/a.txt"
+    write_text: fn(path: String, text: String) { input_files.write(path, text) !! panic("{err}") }
+    unchanged: fn(record: InputRecord) -> Bool {
+        ^memo: InputMemo{}
+        line: input_line(record) ?? panic("no line")
+        input_unchanged(input_line_read(line) ?? panic("unread line"), ^memo)
+    }
+    write_text(file, "one")
+    kept: input_record(file, InputForm.Contents) ?? panic("not recorded")
+    assert_eq(kept.digest, input_digest_of("one".bytes()))
+    assert(unchanged(kept))
+    // Same size, written within the clock tick of its record.
+    write_text(file, "two")
+    assert(!unchanged(kept))
+    write_text(file, "one")
+    assert(unchanged(kept))
+    input_files.set_mode(file, 0o600) !! panic("{err}")
+    assert(!unchanged(kept))
+    missing: input_record("{root}/b.txt", InputForm.Contents) ?? panic("not recorded")
+    listing: input_record(root, InputForm.Listing) ?? panic("not recorded")
+    there: input_record(root, InputForm.Presence) ?? panic("not recorded")
+    assert(unchanged(missing) && unchanged(listing))
+    write_text("{root}/b.txt", "")
+    assert(!unchanged(missing) && !unchanged(listing) && unchanged(there))
+    input_files.symlink("a.txt", "{root}/link") !! panic("{err}")
+    link: input_record("{root}/link", InputForm.Target) ?? panic("not recorded")
+    assert(unchanged(link))
+    input_files.remove("{root}/link") !! panic("{err}")
+    input_files.symlink("b.txt", "{root}/link") !! panic("{err}")
+    assert(!unchanged(link))
+    // A shared folder's plain subfolders come and go; every other name counts.
+    shared: input_record(root, InputForm.Files) ?? panic("not recorded")
+    input_files.create_dir_all("{root}/other") !! panic("{err}")
+    assert(unchanged(shared) && !unchanged(listing))
+    input_files.create_dir_all("{root}/x.jet") !! panic("{err}")
+    assert(!unchanged(shared))
+    beside: input_record(root, InputForm.Files) ?? panic("not recorded")
+    write_text("{root}/y", "")
+    assert(!unchanged(beside))
+    // The kernel's files carry new times at every read.
+    kernel: input_record("/proc/sys/kernel/ostype", InputForm.Contents) ?? panic("not recorded")
+    assert(unchanged(kernel) && kernel.digest == input_digest_of("Linux\n".bytes()))
+    // A stamp from before an edit refuses the record.
+    before: input_stamp(file, InputForm.Contents)
+    write_text(file, "longer")
+    assert(input_record(file, InputForm.Contents, before: Val(before)) == None)
+}

@@ -1,0 +1,549 @@
+// Runs a command and learns, before the kernel acts, each system call by
+// which it or anything it starts reaches a file, a folder, a program, a
+// socket or a shared kernel object: what a reused test result rests on
+// (JetCLI InputTrace.jet reads the calls).
+//
+// The command runs under a seccomp filter whose listener this process holds
+// (SECCOMP_RET_USER_NOTIF). A filtered call waits until recorder_continue
+// lets the kernel run it as made; every other call is untouched. Unlike a
+// ptrace, the filter leaves the command free to trace programs of its own,
+// and it costs only the filtered calls. The filter binds every descendant
+// for life. A 32-bit or x32 call is always reported, for its number means
+// another call.
+use {
+    comptime_wire
+    linux
+    linux_x64_syscalls
+    loader
+}
+
+// One filtered call: the notice to answer, the calling thread, the call's
+// number (-1 for one not of the x86-64 table) and its six arguments.
+RecorderCall: struct {
+    id: Int,
+    thread: Int,
+    number: Int,
+    args: [Int],
+}
+
+// A command under the recorder: its pid (-1 before it runs), its listener
+// and process descriptor, and this process's pages. `failure` says why it
+// didn't start. Once it ends, `status` is its wait status.
+Recorder: struct {
+    pid: Int{-1},
+    listener: Int{-1},
+    process: Int{-1},
+    page: Int{0},
+    status: Int{-1},
+    ended: Bool{false},
+    failure: String{""},
+}
+
+// What recorder_next found: a call to answer, the end of the command and all
+// it started, programs that outlive it, or a listener that failed.
+RecorderStep: enum {
+    Call(RecorderCall),
+    Done,
+    LeftRunning,
+    Failed(String),
+}
+
+// The calls the filter reports.
+RECORDER_CALLS: [Int]{
+    linux_x64_syscalls.OS_SYS_OPEN,
+    linux_x64_syscalls.OS_SYS_OPENAT,
+    linux_x64_syscalls.OS_SYS_OPENAT2,
+    linux_x64_syscalls.OS_SYS_CREAT,
+    linux_x64_syscalls.OS_SYS_STAT,
+    linux_x64_syscalls.OS_SYS_LSTAT,
+    linux_x64_syscalls.OS_SYS_NEWFSTATAT,
+    linux_x64_syscalls.OS_SYS_STATX,
+    linux_x64_syscalls.OS_SYS_ACCESS,
+    linux_x64_syscalls.OS_SYS_FACCESSAT,
+    linux_x64_syscalls.OS_SYS_FACCESSAT2,
+    linux_x64_syscalls.OS_SYS_READLINK,
+    linux_x64_syscalls.OS_SYS_READLINKAT,
+    linux_x64_syscalls.OS_SYS_GETDENTS64,
+    RECORDER_GETDENTS,
+    RECORDER_CHDIR,
+    linux_x64_syscalls.OS_SYS_EXECVE,
+    linux_x64_syscalls.OS_SYS_EXECVEAT,
+    linux_x64_syscalls.OS_SYS_RENAME,
+    RECORDER_RENAMEAT,
+    linux_x64_syscalls.OS_SYS_RENAMEAT2,
+    linux_x64_syscalls.OS_SYS_UNLINK,
+    linux_x64_syscalls.OS_SYS_UNLINKAT,
+    RECORDER_RMDIR,
+    linux_x64_syscalls.OS_SYS_MKDIR,
+    linux_x64_syscalls.OS_SYS_MKDIRAT,
+    RECORDER_MKNOD,
+    RECORDER_MKNODAT,
+    linux_x64_syscalls.OS_SYS_LINK,
+    linux_x64_syscalls.OS_SYS_LINKAT,
+    linux_x64_syscalls.OS_SYS_SYMLINK,
+    linux_x64_syscalls.OS_SYS_SYMLINKAT,
+    linux_x64_syscalls.OS_SYS_CHMOD,
+    RECORDER_FCHMOD,
+    linux_x64_syscalls.OS_SYS_FCHMODAT,
+    RECORDER_FCHMODAT2,
+    RECORDER_FCHOWN,
+    RECORDER_CHOWN,
+    RECORDER_LCHOWN,
+    RECORDER_FCHOWNAT,
+    linux_x64_syscalls.OS_SYS_TRUNCATE,
+    linux_x64_syscalls.OS_SYS_UTIMENSAT,
+    RECORDER_UTIME,
+    RECORDER_UTIMES,
+    RECORDER_FUTIMESAT,
+    RECORDER_SETXATTR,
+    RECORDER_LSETXATTR,
+    RECORDER_GETXATTR,
+    RECORDER_LGETXATTR,
+    RECORDER_LISTXATTR,
+    RECORDER_LLISTXATTR,
+    RECORDER_REMOVEXATTR,
+    RECORDER_LREMOVEXATTR,
+    linux_x64_syscalls.OS_SYS_UNSHARE,
+    linux_x64_syscalls.OS_SYS_SETNS,
+    linux_x64_syscalls.OS_SYS_CHROOT,
+    linux_x64_syscalls.OS_SYS_PIVOT_ROOT,
+    linux_x64_syscalls.OS_SYS_SOCKET,
+    linux_x64_syscalls.OS_SYS_CONNECT,
+    linux_x64_syscalls.OS_SYS_SENDTO,
+    linux_x64_syscalls.OS_SYS_IO_URING_SETUP,
+    linux_x64_syscalls.OS_SYS_PERF_EVENT_OPEN,
+    linux_x64_syscalls.OS_SYS_NAME_TO_HANDLE_AT,
+    RECORDER_OPEN_BY_HANDLE_AT,
+    RECORDER_SHMGET,
+    RECORDER_MSGGET,
+    RECORDER_SEMGET,
+    RECORDER_MQ_OPEN,
+    RECORDER_ADD_KEY,
+    RECORDER_REQUEST_KEY,
+    RECORDER_KEYCTL,
+    RECORDER_BPF,
+}
+
+// Calls the table of system calls (OS/LinuxX64Syscalls.jet) may not name.
+RECORDER_SHMGET: 29
+
+RECORDER_SEMGET: 64
+
+RECORDER_MSGGET: 68
+
+RECORDER_GETDENTS: 78
+
+RECORDER_CHDIR: 80
+
+RECORDER_RMDIR: 84
+
+RECORDER_FCHMOD: 91
+
+RECORDER_CHOWN: 92
+
+RECORDER_FCHOWN: 93
+
+RECORDER_LCHOWN: 94
+
+RECORDER_UTIME: 132
+
+RECORDER_MKNOD: 133
+
+RECORDER_SETXATTR: 188
+
+RECORDER_LSETXATTR: 189
+
+RECORDER_GETXATTR: 191
+
+RECORDER_LGETXATTR: 192
+
+RECORDER_LISTXATTR: 194
+
+RECORDER_LLISTXATTR: 195
+
+RECORDER_REMOVEXATTR: 197
+
+RECORDER_LREMOVEXATTR: 198
+
+RECORDER_UTIMES: 235
+
+RECORDER_MQ_OPEN: 240
+
+RECORDER_ADD_KEY: 248
+
+RECORDER_REQUEST_KEY: 249
+
+RECORDER_KEYCTL: 250
+
+RECORDER_MKNODAT: 259
+
+RECORDER_FCHOWNAT: 260
+
+RECORDER_FUTIMESAT: 261
+
+RECORDER_RENAMEAT: 264
+
+RECORDER_OPEN_BY_HANDLE_AT: 304
+
+RECORDER_BPF: 321
+
+RECORDER_FCHMODAT2: 452
+
+RET_USER_NOTIF: 2143289344
+
+// seccomp's SECCOMP_SET_MODE_FILTER, with a new listener, and with calls
+// that only a fatal signal interrupts once the listener has read them
+// (Linux 5.19), so a program's timer signals don't restart its opens.
+SET_MODE_FILTER: 1
+
+NEW_LISTENER: 8
+
+WAIT_KILLABLE: 32
+
+// The listener's ioctls and seccomp_notif_resp's "let the kernel run it".
+NOTIF_RECV: 0xC0502100
+
+NOTIF_SEND: 0xC0182101
+
+NOTIF_CONTINUE: 1
+
+// SECCOMP_USER_NOTIF_FD_SYNC_WAKE_UP (Linux 6.6): caller and recorder take
+// turns on one processor instead of waking each other across two.
+NOTIF_SET_FLAGS: 0x40082104
+
+NOTIF_BYTES: 80
+
+PR_SET_PDEATHSIG: 1
+
+// A program whose parent ended becomes the recorder's child, so the kernel
+// still lets the recorder read its paths.
+PR_SET_CHILD_SUBREAPER: 36
+
+PR_SET_NO_NEW_PRIVS: 38
+
+// The recorder's two pages, shared with the forked child until its execve.
+// The first holds the notice at 0, the answer, the poll list, the wait
+// status, and what loader.x64_trace_read keeps from TRACE_IOV on; the
+// second the filter, its sock_fprog and the message that carries the
+// listener.
+ANSWER: 128
+
+POLLS: 192
+
+STATUS: 224
+
+FILTER: 4096
+
+PROGRAM: 6144
+
+MESSAGE: 6208
+
+MESSAGE_IOV: 6272
+
+MESSAGE_CONTROL: 6304
+
+MESSAGE_BYTE: 6336
+
+MESSAGE_FAILURE: 6344
+
+PAGES: 8192
+
+MSG_CMSG_CLOEXEC: 0x40000000
+
+// The filter's program: a call of another architecture or of the x32 table
+// is reported, then each of RECORDER_CALLS, and the rest run.
+recorder_filter: fn() -> [U8] {
+    calls: RECORDER_CALLS
+    allow: 4 + calls.len()
+    report: allow + 1
+    ^program: [comptime_wire.X64ComptimeBpf]{
+        {code: comptime_wire.X64_BPF_LD_W_ABS, k: 4, jt: -1, jf: -1},
+        {code: comptime_wire.X64_BPF_JEQ_K, k: comptime_wire.X64_AUDIT_ARCH_X86_64, jt: 2, jf: report},
+        {code: comptime_wire.X64_BPF_LD_W_ABS, k: 0, jt: -1, jf: -1},
+        {code: comptime_wire.X64_BPF_JGE_K, k: 0x40000000, jt: report, jf: -1},
+    }
+    loop number in calls {
+        program.push({code: comptime_wire.X64_BPF_JEQ_K, k: number, jt: report, jf: -1})
+    }
+    program.push({code: comptime_wire.X64_BPF_RET_K, k: comptime_wire.X64_SECCOMP_RET_ALLOW, jt: -1, jf: -1})
+    program.push({code: comptime_wire.X64_BPF_RET_K, k: RET_USER_NOTIF, jt: -1, jf: -1})
+    comptime_wire.x64_comptime_bpf_bytes(program)
+}
+
+// Start `argv` (its program at `path`) with the environment `env` (rows of
+// `NAME=value`) and this process's standard files under the recorder. The command dies with the thread that
+// starts it.
+recorder_start: fn(path: String, argv: [String], env: [String]) -> Recorder {
+    ^recorder: Recorder{}
+    page: linux.os_map_with(0, PAGES, linux.OS_PROT_READ + linux.OS_PROT_WRITE, loader.MAP_SHARED_ANONYMOUS, -1, 0)
+    if linux.os_failed(page) {
+        recorder.failure = "mapping the recorder's pages failed (errno {-page})"
+        return recorder
+    }
+    recorder.page = page
+    exec: loader.exec_block(path, argv, Val(env.copy()))
+    if exec.failure != "" {
+        recorder.failure = exec.failure.copy()
+        return recorder
+    }
+    filter: recorder_filter()
+    ^pair: 0
+    #Raw("the filter, its sock_fprog, the message's msghdr, iovec and control block lie at fixed places of the fresh pages, each in its own range; socketpair writes two descriptors to the status word") {
+        linux.os_copy_in(page + FILTER, filter)
+        linux.os_store_word(page + PROGRAM, filter.len() /% 8)
+        linux.os_store_word(page + PROGRAM + 8, page + FILTER)
+        linux.os_store_word(page + MESSAGE_IOV, page + MESSAGE_BYTE)
+        linux.os_store_word(page + MESSAGE_IOV + 8, 1)
+        linux.os_store_word(page + MESSAGE + 16, page + MESSAGE_IOV)
+        linux.os_store_word(page + MESSAGE + 24, 1)
+        linux.os_store_word(page + MESSAGE + 32, page + MESSAGE_CONTROL)
+        linux.os_store_word(page + MESSAGE + 40, 24)
+        // cmsghdr: CMSG_LEN(4), SOL_SOCKET and SCM_RIGHTS.
+        linux.os_store_word(page + MESSAGE_CONTROL, 20)
+        linux.os_store_word(page + MESSAGE_CONTROL + 8, 1 | 1 << 32)
+        made: Int{linux.os_socketpair_i64(I64{loader.SOCKET_UNIX}, I64{loader.SOCKET_STREAM_CLOEXEC}, I64{0}, I64{page + STATUS})}
+        pair = if linux.os_failed(made) { made } else { linux.os_load_word(page + STATUS) }
+    }
+    if linux.os_failed(pair) {
+        recorder.failure = "making the recorder's channel failed (errno {-pair})"
+        return recorder
+    }
+    ours: pair & 0xffffffff
+    theirs: I64{(pair >> 32) & 0xffffffff}
+    ^_: linux.os_prctl_i64(I64{PR_SET_CHILD_SUBREAPER}, I64{1}, I64{0}, I64{0}, I64{0})
+    words: I64{page}
+    program_path: I64{exec.path}
+    program_argv: I64{exec.argv}
+    program_envp: I64{exec.envp}
+    ^child: -1
+    #Raw("fork copies this thread alone; the child makes only system calls on words computed before the fork and on the shared pages, allocating nothing, so no lock another thread held at the fork can stop it") {
+        child = Int{linux.os_fork_i64()}
+        if child == 0 { recorder_child(words, theirs, program_path, program_argv, program_envp) }
+    }
+    ^_: linux.os_unmap(exec.block, exec.size)
+    loader.close2(Int{theirs})
+    if linux.os_failed(child) {
+        loader.close2(ours)
+        recorder.failure = "fork failed (errno {-child})"
+        return recorder
+    }
+    recorder.pid = child
+    recorder.listener = recorder_receive(page, ours)
+    loader.close2(ours)
+    if recorder.listener < 0 {
+        ^refusal: 0
+        #Raw("the child stored the refused call's result before it exited; the wait writes only the status word") {
+            ^_: linux.os_wait4_i64(I64{child}, I64{page + STATUS}, I64{0}, I64{0})
+            refusal = linux.os_load_word(page + MESSAGE_FAILURE)
+        }
+        recorder.pid = -1
+        recorder.failure = "the kernel refused the recorder's filter (errno {-refusal})"
+        return recorder
+    }
+    #Raw("the ioctl takes its flags by value and no pointer; an older kernel refuses it, which costs only speed") {
+        ^_: linux.os_ioctl_i64(I64{recorder.listener}, I64{NOTIF_SET_FLAGS}, I64{1})
+    }
+    recorder.process = Int{linux.os_pidfd_open_i64(I64{child}, I64{0})}
+    recorder
+}
+
+// The forked child: it installs the filter, sends its listener and becomes
+// the command. Its execve is the first call the recorder reports.
+#Unsafe("runs in a fork on the shared pages and the argument block, both live; it makes only system calls and never returns")
+recorder_child: fn(page: I64, channel_fd: I64, path: I64, argv: I64, envp: I64) {
+    ^_: linux.os_prctl_i64(I64{PR_SET_PDEATHSIG}, I64{9}, I64{0}, I64{0}, I64{0})
+    // A session of its own: no terminal to read, so /dev/tty always refuses.
+    ^_: linux.os_setsid_i64()
+    ^_: linux.os_rt_sigaction_i64(I64{13}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    ^_: linux.os_rt_sigprocmask_i64(I64{2}, I64{0})
+    ^made: linux.os_prctl_i64(I64{PR_SET_NO_NEW_PRIVS}, I64{1}, I64{0}, I64{0}, I64{0})
+    if made == (I64{0}) {
+        made = linux.os_seccomp_i64(I64{SET_MODE_FILTER}, I64{NEW_LISTENER | WAIT_KILLABLE}, page + I64{PROGRAM})
+        if made < (I64{0}) {
+            made = linux.os_seccomp_i64(I64{SET_MODE_FILTER}, I64{NEW_LISTENER}, page + I64{PROGRAM})
+        }
+    }
+    if made >= (I64{0}) {
+        linux.os_store_i64(page + I64{MESSAGE_CONTROL + 16}, made)
+        sent: linux.os_sendmsg_i64(channel_fd, page + I64{MESSAGE}, I64{0})
+        if sent == (I64{1}) {
+            ^_: linux.os_execve_i64(path, argv, envp)
+            ^_: linux.os_exit_group_i64(I64{127})
+        }
+        made = sent
+    }
+    linux.os_store_i64(page + I64{MESSAGE_FAILURE}, made)
+    ^_: linux.os_exit_group_i64(I64{127})
+}
+
+// The listener the child sent over `channel_fd`, or -1 when it ended first.
+recorder_receive: fn(page: Int, channel_fd: Int) -> Int {
+    // A message of this process's own, clear of the one the child fills.
+    message: loader.TRACE_BYTES
+    ^got: -linux.OS_EINTR
+    ^listener: -1
+    #Raw("recvmsg writes one byte, the control block and the lengths of the msghdr built here in the recorder's first page") {
+        loop k in 0..<16 { linux.os_store_word(page + message + 8 * k, 0) }
+        linux.os_store_word(page + message + 64, page + message + 120)
+        linux.os_store_word(page + message + 72, 1)
+        linux.os_store_word(page + message + 16, page + message + 64)
+        linux.os_store_word(page + message + 24, 1)
+        linux.os_store_word(page + message + 32, page + message + 80)
+        linux.os_store_word(page + message + 40, 24)
+        loop got == -linux.OS_EINTR {
+            got = Int{linux.os_recvmsg_i64(I64{channel_fd}, I64{page + message}, I64{MSG_CMSG_CLOEXEC})}
+        }
+        if got == 1 && linux.os_load_word(page + message + 80) == 20 {
+            listener = linux.os_load_word(page + message + 96) & 0xffffffff
+        }
+    }
+    listener
+}
+
+// Wait for the command's next filtered call, or its end and that of all it
+// started. After the command ends, programs it left get `grace` ms.
+recorder_next: fn(recorder: ^Recorder, grace: Int{500}) -> RecorderStep {
+    page: recorder.page
+    loop {
+        ^ready: 0
+        ^calls: 0
+        ^over: 0
+        #Raw("poll reads and writes the two pollfds in the recorder's page") {
+            linux.os_store_word(page + POLLS, recorder.listener | loader.POLLIN << 32)
+            linux.os_store_word(page + POLLS + 8, recorder.process | loader.POLLIN << 32)
+            ready = Int{
+                linux.os_poll_i64(
+                    I64{page + POLLS},
+                    I64{if recorder.ended { 1 } else { 2 }},
+                    I64{if recorder.ended { grace } else { -1 }},
+                )
+            }
+            calls = (linux.os_load_word(page + POLLS) >> 48) & 0xffff
+            over = (linux.os_load_word(page + POLLS + 8) >> 48) & 0xffff
+        }
+        if ready == -linux.OS_EINTR { skip }
+        if ready < 0 {
+            return RecorderStep.Failed("waiting for the command failed (errno {-ready})")
+        }
+        if ready == 0 { return RecorderStep.LeftRunning }
+        if calls & loader.POLLIN != 0 {
+            if recorder_receive_call(recorder) == .Val(call) { return RecorderStep.Call(call) }
+            skip
+        }
+        // The listener hangs up once no thread is left under the filter, which
+        // comes just before the command itself can be waited for.
+        gone: calls != 0
+        if !recorder.ended && (over != 0 || gone) {
+            #Raw("wait4 writes the command's status to the recorder's page") {
+                ^waited: -linux.OS_EINTR
+                loop waited == -linux.OS_EINTR {
+                    waited = Int{linux.os_wait4_i64(I64{recorder.pid}, I64{page + STATUS}, I64{0}, I64{0})}
+                }
+                recorder.status = linux.os_load_word(page + STATUS) & 0xffffffff
+            }
+            recorder.ended = true
+        }
+        if gone { return RecorderStep.Done }
+    }
+}
+
+// The waiting call's notice; None when its thread died before the read.
+recorder_receive_call: fn(recorder: Recorder) -> RecorderCall? {
+    page: recorder.page
+    ^call: RecorderCall{id: 0, thread: 0, number: -1, args: [Int]{}}
+    ^got: 0
+    #Raw("the listener's ioctl writes one 80-byte seccomp_notif, zeroed first as it demands, at the start of the recorder's page") {
+        loop k in 0..<(NOTIF_BYTES /% 8) { linux.os_store_word(page + 8 * k, 0) }
+        got = Int{linux.os_ioctl_i64(I64{recorder.listener}, I64{NOTIF_RECV}, I64{page})}
+        if got == 0 {
+            call.id = linux.os_load_word(page)
+            call.thread = linux.os_load_word(page + 8) & 0xffffffff
+            word: linux.os_load_word(page + 16)
+            if (word >> 32) & 0xffffffff == comptime_wire.X64_AUDIT_ARCH_X86_64 && word & 0x40000000 == 0 {
+                call.number = word & 0xffffffff
+            }
+            loop k in 0..<6 { call.args.push(linux.os_load_word(page + 32 + 8 * k)) }
+        }
+    }
+    if got != 0 { return None }
+    Val(call)
+}
+
+// Let the kernel run the waiting call as its thread made it. A thread that
+// died meanwhile needs no answer.
+recorder_continue: fn(recorder: Recorder, call: RecorderCall) {
+    page: recorder.page + ANSWER
+    #Raw("the listener's ioctl reads one 24-byte seccomp_notif_resp from the recorder's page") {
+        linux.os_store_word(page, call.id)
+        linux.os_store_word(page + 8, 0)
+        linux.os_store_word(page + 16, NOTIF_CONTINUE << 32)
+        ^_: linux.os_ioctl_i64(I64{recorder.listener}, I64{NOTIF_SEND}, I64{page})
+    }
+}
+
+// Up to `count` bytes of the calling thread's memory at `address`.
+recorder_read: fn(recorder: Recorder, thread: Int, address: Int, count: Int) -> [U8]? {
+    loader.x64_trace_read(loader.X64Trace{pid: thread, thread: thread, scratch: recorder.page, failure: ""}, address, count)
+}
+
+// The NUL-terminated text at `address` of the calling thread; None when it
+// isn't mapped or passes PATH_MAX. Reads stop at page ends, so a text near
+// the end of its mapping is read whole.
+recorder_text: fn(recorder: Recorder, thread: Int, address: Int) -> [U8]? {
+    ^held: [U8]{}
+    loop held.len() < linux.OS_PAGE_SIZE {
+        at: address + held.len()
+        rest: linux.OS_PAGE_SIZE - at % linux.OS_PAGE_SIZE
+        chunk: recorder_read(recorder, thread, at, if rest < 256 { rest } else { 256 }) ?? return None
+        loop byte in chunk {
+            if byte == (U8{0}) { return Val(held) }
+            held.push(byte)
+        }
+    }
+    None
+}
+
+recorder_close: fn(recorder: ^Recorder) {
+    if recorder.listener >= 0 { loader.close2(recorder.listener) }
+    if recorder.process >= 0 { loader.close2(recorder.process) }
+    if recorder.page > 0 { ^_: linux.os_unmap(recorder.page, PAGES) }
+    recorder.listener = -1
+    recorder.process = -1
+    recorder.page = 0
+}
+
+#Test("a recorded command runs as it would alone, and its reads come before the kernel makes them") {
+    ^recorder: recorder_start("/bin/sh", [String]{"sh", "-c", "read line < /proc/self/stat; [ -e /nonexistent/recorded ]; exit 3"}, [String]{"PATH=/bin"})
+    if recorder.failure.contains("refused") {
+        return
+    }
+    assert_eq(recorder.failure, "")
+    ^paths: [String]{}
+    ^left: false
+    loop {
+        step: recorder_next(^recorder)
+        if step == {
+            .Call(call) -> {
+                at: if call.number == linux_x64_syscalls.OS_SYS_OPENAT || call.number == linux_x64_syscalls.OS_SYS_NEWFSTATAT || call.number == linux_x64_syscalls.OS_SYS_FACCESSAT || call.number == linux_x64_syscalls.OS_SYS_FACCESSAT2 {
+                    1
+                } else {
+                    0
+                }
+                if recorder_text(recorder, call.thread, call.args[at]) == .Val(text) {
+                    paths.push(String.from_bytes_lossy(text))
+                }
+                recorder_continue(recorder, call)
+            }
+            .Done -> break
+            .LeftRunning -> {
+                left = true
+                break
+            }
+            .Failed(why) -> panic(why)
+        }
+    }
+    recorder_close(^recorder)
+    assert(!left)
+    assert_eq((recorder.status >> 8) & 0xff, 3)
+    assert(paths.contains("/bin/sh") && paths.contains("/proc/self/stat") && paths.contains("/nonexistent/recorded"), "{paths:Debug}")
+}

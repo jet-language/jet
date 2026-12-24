@@ -11,6 +11,7 @@ use {
     names: jet_foundation.names
     interface: jet_plugin.interface
     plugin_interfaces: jet_sema.plugin_interfaces
+    sha256: jet_foundation.sha256
 }
 use {
     foundation: jet_foundation.common
@@ -88,10 +89,16 @@ plugin_facts2: fn(ast_names: names.NameTable, request: CompileRequest, inputs: [
     ^components: [plugin_interfaces.PluginComponent]{}
     ^read: [String:[U8]]{}
     loop artifact in artifacts {
-        bytes: if root == "" || artifact.starts_with("/") {
-            plugin_facts_files.read_bytes(artifact) !! skip
-        } else {
-            plugin_facts_files.read_bytes(plugin_facts_files.join(root, artifact)) !! skip
+        path: if root == "" || artifact.starts_with("/") { artifact.copy() } else { plugin_facts_files.join(root, artifact) }
+        // A missing artifact is an input too: it must miss the receipt once it appears.
+        bytes: plugin_facts_files.read_bytes(path) !! {
+            if request.comptime_input_log == .Val(log) {
+                log.send(ComptimeInputRecord{path: "{artifact}", file: "{path}", sha256: ""}) !! ()
+            }
+            skip
+        }
+        if request.comptime_input_log == .Val(log) {
+            log.send(ComptimeInputRecord{path: "{artifact}", file: "{path}", sha256: sha256.hex_of_bytes(bytes)}) !! ()
         }
         if interface.component_exports(bytes.copy()) == {
             .Ok(exports) -> {

@@ -1,0 +1,77 @@
+// The two private commands of reused test results (`reuse: true`,
+// JetTestKit Reuse.jet), each named by the handoff and never by a flag:
+// `test.record` runs the rest of the command line under the recorder and
+// writes what it read, `test.unit` runs one corpus entry.
+use {
+    cli_files: core.files
+    environment_names: jet_environment_names
+    evidence_io: jet_foundation.evidence_io
+    input_state: jet_foundation.input_state
+    input_trace: jet_backend.input_trace
+    kit: jet_testkit.kit
+    reuse: jet_testkit.reuse
+    verbs: jet_driver.verbs
+}
+
+shared5: module {
+// The exit status of a private command, None when this process runs none.
+test_reuse_command: fn(argv: [String]) -> Int? {
+    if evidence_io.handoff_get(reuse.UNIT_KEY) == .Val(unit) { return Val(kit.unit_command(unit)) }
+    trace: evidence_io.handoff_get(reuse.RECORD_KEY) ?? return None
+    folders: (evidence_io.handoff_get(reuse.OWN_KEY) ?? "").split("\n").to_list()
+    if folders.len() < 2 { return Val(verbs.EXIT_USAGE2) }
+    Val(test_record(argv, trace, folders))
+}
+
+// The tree `root` belongs to: the outermost folder above it with a Jet file
+// that may declare a workspace, whose folders are all inputs, else `root`.
+test_tree: fn(root: String) -> String {
+    ^tree: root.copy()
+    ^folder: root.copy()
+    loop folder.contains("/") && folder != "/" {
+        folder = cli_files.dirname(folder)
+        loop entry in cli_files.list_dir(folder) !! [cli_files.DirEntry]{} {
+            if !entry.is_dir && entry.name.ends_with(".jet") && (cli_files.read(entry.path) !! "workspace").contains("workspace") {
+                tree = folder.copy()
+            }
+        }
+    }
+    tree
+}
+
+// Run `argv` recorded, its inputs to the file `trace`. `named` holds the tree
+// it works on, then its own folders. It gets the first of those for its temporary and runtime files, and no variable
+// that only says who started it.
+test_record: fn(argv: [String], trace: String, named: [String]) -> Int {
+    ^folders: [String]{}
+    loop at in 1..<named.len() {
+        folder: named[at].copy()
+        cli_files.create_dir_all(folder) !! return verbs.EXIT_USER_ERROR2
+        folders.push(cli_files.canonicalize(folder) !! return verbs.EXIT_USER_ERROR2)
+    }
+    if argv.len() == 0 { return verbs.EXIT_USAGE2 }
+    ^env: input_state.input_environment()
+    env.push("TMPDIR={folders[0]}/t")
+    env.push("XDG_RUNTIME_DIR={folders[0]}/r")
+    loop name in ["t", "r"] {
+        cli_files.create_dir_all("{folders[0]}/{name}") !! return verbs.EXIT_USER_ERROR2
+        cli_files.set_mode("{folders[0]}/{name}", 0o700) !! return verbs.EXIT_USER_ERROR2
+    }
+    program: cli_files.canonicalize(argv[0]) !! return verbs.EXIT_USER_ERROR2
+    traced: input_trace.trace_command(program, argv, env, test_tree(cli_files.canonicalize(named[0]) !! named[0].copy()), folders)
+    ^refusal: traced.refusal.copy()
+    ^lines: [String]{}
+    loop input in traced.inputs {
+        record: input_state.InputRecord{path: input.path.copy(), form: input.form.copy(), stamp: input.stamp.copy(), digest: "", taken_ns: 0}
+        lines.push(input_state.input_line(record) ?? {
+            refusal = "a path it read has a line break"
+            skip
+        })
+    }
+    text: "{reuse.TRACE_HEAD}\t{reuse.text_line(refusal)}\n{if lines.len() == 0 { "" } else { "{lines.join("\n")}\n" }}end"
+    cli_files.write(trace, text).drop("without its inputs the run is only not kept")
+    if traced.status < 0 { return verbs.EXIT_USER_ERROR2 }
+    signal: traced.status & 0x7f
+    if signal != 0 { 128 + signal } else { (traced.status >> 8) & 0xff }
+}
+}

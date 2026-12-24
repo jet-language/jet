@@ -11,6 +11,7 @@ use {
     golden
     kit
     report_mod: report
+    reuse
 }
 
 kit_test_unblessed: fn() -> common.Bless {
@@ -535,10 +536,17 @@ kit_test_pool_send: fn(done: Sender<Int>, code: Int) Err! { done.send(code)! }
     assert_eq((runs[1].receipt ?? panic("the second run has no receipt: {runs[1].error}")).code, 3)
     assert(runs[2].receipt == None && runs[2].error != "", "a spec that can't start keeps why")
     root: shared3.cases_test_root("pool-history")
-    kit.pool_save(root, "pool", paths, [String:kit.History]{}, runs)
+    ^before: [String:kit.History]{}
+    before[keys[0]] = kit.History{wall_ms: 7000000, peak_kib: 3}
+    kit.pool_save(root, "pool", paths, before, runs)
     loaded: kit.history_load(root, ["pool"])
     first: loaded.get(kit.history_key("pool", "ok")) ?? panic("the first run's measurement wasn't kept")
-    assert(first.wall_ms > 0 && first.peak_kib > 0, "a run keeps its wall time and peak")
+    // A child smaller than this process has no peak of its own, and then its
+    // last measurement stands.
+    if (runs[0].receipt ?? panic("no receipt")).peak_memory_bytes == {
+        .Val(peak) -> assert(first.wall_ms == runs[0].wall_ms && first.peak_kib == peak /% 1024, "a run keeps its wall time and peak")
+        .None -> assert(first.wall_ms == 7000000 && first.peak_kib == 3, "a run without a peak keeps its last measurement")
+    }
     assert(loaded.get(kit.history_key("pool", "missing")) == None, "a run that never started measures nothing")
     files.remove_all(root) !! panic("remove {root}: {err:Debug}")
 }
@@ -612,7 +620,8 @@ kit_test_selected: fn(suite: String, path: String) -> kit.Selected {
         files.create_dir_all(run_scratch) !! panic("pool run scratch: {err:Debug}")
         schedule: kit.execute_schedule(corpus, [String:kit.History]{}, jobs, 0, 0)
         ^rows: [String]{}
-        loop run in kit.execute_entries(corpus, schedule, context.options, context.env, context.known, root, run_scratch)! {
+        ^store: reuse.store_off()
+        loop run in kit.execute_entries(corpus, schedule, context.options, context.env, context.known, root, run_scratch, ^store)! {
             loop result in run.results { rows.push("{result.case} {result.status}") }
         }
         assert_eq(rows, corpus.map(fn(item) { "{item.entry.path} PASS" }))

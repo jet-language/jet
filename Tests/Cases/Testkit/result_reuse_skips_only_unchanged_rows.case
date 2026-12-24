@@ -1,0 +1,104 @@
+# Reuse of test results is off by default. With `--reuse` a row that passed is skipped
+# only while the compiler, its settings, the environment, the machine and every file,
+# folder, link and program it read are what they were; each skipped row prints as reused,
+# and each row that runs says why. One input changes at a time. The rows are copied in so
+# the outer corpus does not collect them.
+fixture: ResultReuseSkipsOnlyUnchangedRows.fixture
+env: NO_COLOR=1
+env: JET_TEST_STATE_DIR={work}/state
+step: sh -c 'mkdir inner/cases; for row in inner/rows/*.txt; do cp $row inner/cases/$(basename $row .txt).case; done; chmod +x inner/data/tool; ln -s b.txt inner/data/link'
+exit: 0
+step: jet test inner --profile rows
+exit: 0
+stdout: !~ "reused" # reuse is off by default
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "reuse: 0 of 7 runs reused, 7 ran" # nothing is kept yet
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "reuse: 6 of 7 runs reused, 1 ran" # nothing changed
+stdout: ~ "PASS\tcases/contents.case\t-\treused (" # contents is kept & says so
+stdout: ~ "PASS\tcases/quiet.case\t-\treused (" # quiet is kept & says so
+stdout: ~ "PASS\tcases/outside.case\t-\tran: never reused, it wrote {work}/inner/data/out, outside its own folders" # what can't be recorded is never kept
+step: sh -c 'echo ONE > inner/data/a.txt'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "PASS\tcases/contents.case\t-\tran: {work}/inner/data/a.txt changed" # contents runs again
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # only that row & the one never kept ran
+step: sh -c 'echo x > inner/data/folder/second'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "PASS\tcases/listing.case\t-\tran: {work}/inner/data/folder changed" # listing runs again
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # only that row & the one never kept ran
+step: sh -c 'ln -sfn c.txt inner/data/link'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "PASS\tcases/link.case\t-\tran: {work}/inner/data/link changed" # link runs again
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # only that row & the one never kept ran
+step: sh -c 'echo three > inner/data/c.txt'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "PASS\tcases/link.case\t-\tran: {work}/inner/data/c.txt changed" # link runs again
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # only that row & the one never kept ran
+step: sh -c 'echo exit 0 >> inner/data/tool'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "PASS\tcases/program.case\t-\tran: {work}/inner/data/tool changed" # program runs again
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # only that row & the one never kept ran
+step: sh -c 'echo exit: 0 >> inner/cases/listing.case'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "PASS\tcases/listing.case\t-\tran: {work}/inner/cases/listing.case changed" # listing runs again
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # only that row & the one never kept ran
+step: sh -c 'echo x > inner/data/none'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 1
+stdout: ~ "FAIL\tcases/missing.case" # a row that would be red now is never reported green
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # only that row & the one never kept ran
+step: sh -c 'rm inner/data/none'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "PASS\tcases/missing.case\t-\tran: no kept result" # missing runs again
+stdout: ~ "reuse: 5 of 7 runs reused, 2 ran" # a red result isn't kept
+step: sh -c 'touch inner/data/a.txt'
+exit: 0
+step: jet test inner --profile rows --reuse
+exit: 0
+stdout: ~ "reuse: 6 of 7 runs reused, 1 ran" # new times alone change nothing
+# The other compiler lies where `jet build` puts a program.
+step: sh -c 'mkdir -p inner/.jet/build; cd inner/.jet/build; echo "#!/bin/sh" > compiler; echo "exec {jet} \"\$@\"" >> compiler; chmod +x compiler'
+exit: 0
+step: jet test inner --profile rows --reuse --jetpack {jetpack} --compiler {work}/inner/.jet/build/compiler
+exit: 0
+stdout: ~ "PASS\tcases/quiet.case\t-\tran: its settings changed" # another compiler's path
+stdout: ~ "reuse: 0 of 7" # keeps no row
+step: sh -c 'echo "# another compiler" >> inner/.jet/build/compiler'
+exit: 0
+step: jet test inner --profile rows --reuse --jetpack {jetpack} --compiler {work}/inner/.jet/build/compiler
+exit: 0
+stdout: ~ "PASS\tcases/quiet.case\t-\tran: {work}/inner/.jet/build/compiler changed" # nor do another compiler's bytes at the same path
+stdout: ~ "reuse: 0 of 7" # for any row
+step: jet test inner --profile rows --reuse --jetpack {jetpack} --compiler {work}/inner/.jet/build/compiler
+exit: 0
+stdout: ~ "reuse: 6 of 7 runs reused, 1 ran" # until it ran them
+step: jet test inner --profile rows --reuse --time-limit 50000
+exit: 0
+stdout: ~ "PASS\tcases/quiet.case\t-\tran: its settings changed" # quiet runs again
+stdout: ~ "reuse: 0 of 7" # a setting counts for every row
+step: jet test inner --profile rows --reuse
+env: REUSE_CASE=1
+exit: 0
+stdout: ~ "PASS\tcases/quiet.case\t-\tran: the environment changed" # quiet runs again
+stdout: ~ "reuse: 0 of 7" # so does the environment
+step: sh -c 'ulimit -n 500; REUSE_CASE=1 exec {jet} test inner --profile rows --reuse'
+exit: 0
+stdout: ~ "PASS\tcases/quiet.case\t-\tran: the machine or its limits changed" # quiet runs again
+stdout: ~ "reuse: 0 of 7" # so do the limits
