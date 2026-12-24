@@ -1038,9 +1038,12 @@ SupervisedGroup: struct {
     /// group.wait() == .Err(.Canceled) // => true
     /// ```
     cancel: fn(self) -[Time.Wait, State.Replace]> {
-        ^guard: self.state.guard_edit()
-        guard.value.canceled = true
-        loop entry in guard.value.runners { entry.task_handle.cancel() }
+        // A worker that cancels its own group reaches every sibling first.
+        #Shield {
+            ^guard: self.state.guard_edit()
+            guard.value.canceled = true
+            loop entry in guard.value.runners { entry.task_handle.cancel() }
+        }
     }
 
     /// Waits for every worker in the group to finish and joins them all.
@@ -1124,11 +1127,15 @@ priv supervised_runner_count: fn(state: Shared<SupervisedState>) -> Int {
     guard.value.runners.len()
 }
 
+// The failing worker is one of the runners it cancels: the shield holds its own
+// cancel until every sibling has one.
 priv supervised_fail: fn(state: Shared<SupervisedState>, failure: GroupFailure) {
-    ^guard: state.guard_edit()
-    if guard.value.failure == None { guard.value.failure = Val(failure) }
-    guard.value.canceled = true
-    loop entry in guard.value.runners { entry.task_handle.cancel() }
+    #Shield {
+        ^guard: state.guard_edit()
+        if guard.value.failure == None { guard.value.failure = Val(failure) }
+        guard.value.canceled = true
+        loop entry in guard.value.runners { entry.task_handle.cancel() }
+    }
 }
 
 priv supervised_take_by_id: fn(state: Shared<SupervisedState>, target: Int) -> [Task<Int>] {
@@ -1210,10 +1217,13 @@ priv supervised_worker_loop: fn(
     done: Sender<Int>,
     work: fn() Err!,
 ) -[Time.Wait, State.Replace]> {
+    // `wait` counts on this notice, also from a worker canceled on its way out.
     #Defer {
-        if done.send(id) == {
-            .Ok(_) -> {}
-            .Err(_) -> {}
+        #Shield {
+            if done.send(id) == {
+                .Ok(_) -> {}
+                .Err(_) -> {}
+            }
         }
     }
     ^restarts: [Int]{}
