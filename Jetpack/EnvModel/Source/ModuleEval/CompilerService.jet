@@ -417,12 +417,15 @@ priv envmodel_spawn_listen_child: fn(jet: String) -> CompilerSessionChild Error!
 // session when available (0 spawned children) or reusing the single process-wide
 // `jet check --listen -` child (1 spawned child per Jetpack command).
 priv envmodel_session_request: fn(hint_dir: String, op: EnvModelSessionOp) -> EnvModelSessionReply Error! {
-    ^held: ENVMODEL_COMPILER_SESSION.guard_edit()
     jet: envmodel_find_jet_binary()
+    // Asked before the lock: the serving session has its own connection for
+    // each request, and only the shared child below takes one at a time.
     if envmodel_try_serve_request(hint_dir, jet, op.copy()) == .Val(reply) {
-        held.value.attach_count += 1
+        ^counted: ENVMODEL_COMPILER_SESSION.guard_edit()
+        counted.value.attach_count += 1
         return Ok(reply)
     }
+    ^held: ENVMODEL_COMPILER_SESSION.guard_edit()
     ^session_opt: CompilerSessionChild?{None}
     if mem.replace(^held.value.active, None) == .Val(existing) {
         if {
