@@ -1913,7 +1913,9 @@ parse_assignment_or_expression: fn(state: ^shared.State) -> foundation.StmtNode 
         shared.add_error(^state, foundation.ast_expr_span(state.ast[0], left.expr), "this line computes a value but doesn't do anything with it", "only calls, bindings, assignments, and `return` are allowed here", "use the value, e.g. `x: ...` or `print(...)`")
         return views.ast_add_stmt_expr(^state.ast[0], left.expr.move())
     }
-    if !named && !at_callable_tail(^state) && !arm_before_joining_semicolon(^state) {
+    // `(self.handler)(event)` calls what its parentheses hold.
+    held_call: start.kind == lexer.TOKEN_LPAREN && named_line_does_work(^state, left.expr)
+    if !named && !held_call && !at_callable_tail(^state) && !arm_before_joining_semicolon(^state) {
         report_not_a_statement(^state, start)
         return views.ast_add_stmt_expr(^state.ast[0], left.expr.move())
     }
@@ -1935,16 +1937,11 @@ word_follows: fn(state: ^shared.State) -> Bool {
 
 // A line that starts with a name or `self` works when it calls, names a
 // field place, propagates or falls back (`?`, `??`) or names a compile-time
-// value. `x?.m()` is a `CallValue` on an `OptField`. Inside a template
-// or `#code` block, a `#{f.body}` line pastes a function's body.
+// value. `x?.m()` and `hooks[0](event)` are each a `CallValue`. Inside a
+// template or `#code` block, a `#{f.body}` line pastes a function's body.
 named_line_does_work: fn(state: ^shared.State, expr: foundation.ExprNode) -> Bool {
     works: if foundation.ast_expr_kind(state.ast[0], expr) == {
-        .Call | .Field | .MethodCall | .OptMethodCall | .ComptimeName | .Try | .OrFallback -> true
-        .CallValue -> {
-            call_value_view: foundation.ast_expr_call_value(state.ast[0], expr)
-            callee: call_value_view.callee
-            foundation.ast_expr_kind(state.ast[0], callee) == .OptField
-        }
+        .Call | .CallValue | .Field | .MethodCall | .OptMethodCall | .ComptimeName | .Try | .OrFallback -> true
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .If | .TupleLit | .Lambda | .PtrFromAddr | .Paren | .Pipe | .TypeValue -> false
     }
     works || at_callable_tail(^state) || body_paste_line(state, expr)
