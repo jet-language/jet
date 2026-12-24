@@ -695,6 +695,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, and `progress(label)` dispatched via `context.interaction` / `#Context(interaction:)`; `guided_mode` and `guided_page` for guided typed pages, which `#CLI` parses use through `core.args.cli_guided`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet)). `progress(items, description, template)` wraps a List or an Iter in a lazy Iter that reports each item as the consumer pulls it, with no bookkeeping by the caller: the count is the items actually pulled, never clamped or filled in; the total, percent and remaining time come from a source that knows its length and show `?` otherwise; the template's `{{description}}`, `{{unit}}`, `{{percent}}`, `{{count}}`, `{{total}}`, `{{elapsed}}`, `{{remaining}}` and `{{rate}}` are filled by the shared renderer, and an absent or empty template is its default line (including `{{unit}}` when non-empty). Explicit task progress uses `ProgressTask` and `ProgressStatus` (`Running`, `Finished`, `Failed`, `Canceled`) with `increment`, `set_total`, `set_unknown_total`, `set_label`, `set_column`, `set_transient`, `child`, `finish`, `fail`, and `cancel`, plus the scoped helpers `progress_task`, `progress_each`, and `progress_bytes` (unit `"B"`, counting each buffer's byte length only after its callback succeeds, settling `.Finished` on `Ok`, `.Failed` on `Err`, and `.Canceled` via `#Defer` if unwound while still running). On a terminal stderr the line is redrawn in place and closed with a newline (or cleared in place with `\u{1b}[2K` when transient) when finished; off a terminal each update is its own line; NO_COLOR strips the template's ANSI sequences, FORCE_COLOR keeps them, and `JET_MACHINE_OUTPUT=1` writes none (see [`Examples/IO/Progress.jet`](../../../Examples/IO/Progress.jet))
 - `core.testing` — deterministic tests, goldens, snapshots, and fake clocks; ambient `assert` renders aligned subexpression values on failure across `O0`/`O1`/`O2` with zero passing-path formatting, and `assert_eq` prints path-level structural diffs for structs, lists, maps, and text
 - `core.text`
+- `core.text.diff` — the one text diff: `lines` (the smallest line edits, or a flagged coarser result past `max_cost`), `unified` (the format of GNU `diff -u`), `apply` (strict: a line that doesn't fit is a `PatchError`) and `distance_at_most` for names
 - `core.text.fmt`
 - `core.text.html`
 - `core.text.wrap`
@@ -3857,6 +3858,20 @@ split_ws: fn(text: String) -> [String]
 unescape_c: fn(text: String) -> String
 escape_c: fn(text: String) -> String
 ```
+
+### `core.text.diff`
+
+```text
+lines: fn(old: String, new: String, max_cost: Int?{None}) -> LineDiff
+unified: fn(diff: LineDiff, old_name: String{"old"}, new_name: String{"new"}, context: Int{3}) -> String
+apply: fn(old: String, patch: String) -> String PatchError!
+distance_at_most: fn(a: String, b: String, limit: Int) -> Int?
+```
+
+Lines compare byte for byte, each with its own ending, so a CRLF that becomes
+LF is a change and so is a last newline that goes. In each changed place the
+deleted lines come before the inserted ones. `apply(old, unified(lines(old,
+new)))` is `new` for every pair of texts.
 
 ### `core.text.template`
 

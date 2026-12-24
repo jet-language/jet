@@ -1,0 +1,626 @@
+package: {
+    name: "core.text.diff"
+    version: "0.0.1"
+    edition: "2026"
+    description: "core.text.diff core library."
+    license: "MIT"
+    outputs: {
+        diff: .Library{ entry: diff }
+    }
+}
+
+// core.text.diff: what changed between two texts, line by line; the unified
+// format; applying a patch; and the edit distance of two names.
+//
+// The one diff engine: the test printer, the formatter and `jet codemod` show
+// its diffs, and every name suggestion uses its distance. Lines compare byte
+// for byte, each with its own line ending, so a CRLF that becomes LF, or a
+// last newline that goes, is a change.
+
+/// What a diff does with one line.
+LineEditKind: enum { Keep, Delete, Insert }
+
+/// One line of a diff, with its own line ending: `text` is in both sides, in
+/// the old one only, or in the new one only.
+LineEdit: struct {
+    kind: LineEditKind,
+    text: String,
+}
+
+/// The edits that turn an old text into a new one, in order. `simplified`
+/// says that a cost limit was reached, so that `edits` is right but not the
+/// smallest.
+LineDiff: struct {
+    edits: [LineEdit],
+    simplified: Bool,
+}
+
+/// Why `apply` refused a patch. `line` counts the patch's lines from 1.
+#Error
+PatchError: enum {
+    Malformed{line: Int, reason: String},
+    Mismatch{line: Int, reason: String},
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Malformed{line, reason} -> "Patch line {line} can't be read: {reason}."
+                .Mismatch{line, reason} -> "Patch line {line} doesn't fit the text: {reason}."
+            }
+        }
+    }
+}
+
+// The lines of `text`, each with its own `\n`; only the last can lack one.
+priv split_lines: fn(text: String) -> [String] {
+    ^found: [String]{}
+    ^start: 0
+    bytes: text.bytes()
+    loop (at, byte) in bytes {
+        if byte == 10 {
+            found.push(line_text(bytes, start, at + 1))
+            start = at + 1
+        }
+    }
+    if start < bytes.len() { found.push(line_text(bytes, start, bytes.len())) }
+    found
+}
+
+// A line starts and ends beside a `\n`, never inside a scalar.
+priv line_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    String.from_bytes(bytes[start..<end]) !! panic("a line of a text is text")
+}
+
+/// The smallest set of line edits that turns `old` into `new`. In each changed
+/// place the deleted lines come before the inserted ones. Memory grows with
+/// the texts, not with their product.
+///
+/// Two large texts with little in common can take long. `max_cost` is the most
+/// deleted and inserted lines to look for: past it, everything between the
+/// common beginning and the common end is one deletion and one insertion, and
+/// `simplified` is true.
+///
+/// ```jet
+/// edits: lines("a\nb\nc\n", "a\nc\n").edits
+/// edits.filter(fn(edit) { edit.kind == .Delete }).len() // => 1
+/// lines("a\nb\n", "c\nd\n", max_cost: 2).simplified // => true
+/// ```
+lines: fn(old: String, new: String, max_cost: Int?{None}) -> LineDiff {
+    old_lines: split_lines(old)
+    new_lines: split_lines(new)
+    // Lines compare as numbers: one for each distinct line.
+    ^numbers: Map<String, Int>.new()
+    a: line_numbers(old_lines, ^numbers)
+    b: line_numbers(new_lines, ^numbers)
+    ^old_kept: [Bool]{}
+    ^new_kept: [Bool]{}
+    loop _ in a { old_kept.push(false) }
+    loop _ in b { new_kept.push(false) }
+    smallest: mark_kept(a, b, max_cost ?? a.len() + b.len(), ^old_kept, ^new_kept)
+    ^edits: [LineEdit]{}
+    ^i: 0
+    ^j: 0
+    loop i < a.len() || j < b.len() {
+        // Kept lines pair up in order, so two kept lines are one common line.
+        if i < a.len() && j < b.len() && old_kept[i] && new_kept[j] {
+            edits.push(LineEdit{kind: .Keep, text: old_lines[i].copy()})
+            i += 1
+            j += 1
+            skip
+        }
+        loop i < a.len() && !old_kept[i] {
+            edits.push(LineEdit{kind: .Delete, text: old_lines[i].copy()})
+            i += 1
+        }
+        loop j < b.len() && !new_kept[j] {
+            edits.push(LineEdit{kind: .Insert, text: new_lines[j].copy()})
+            j += 1
+        }
+    }
+    LineDiff{edits: edits, simplified: !smallest}
+}
+
+priv line_numbers: fn(texts: [String], numbers: ^Map<String, Int>) -> [Int] {
+    ^out: [Int]{}
+    loop line in texts {
+        next: numbers.len()
+        out.push(numbers.get(line) ?? next)
+        if out[out.len() - 1] == next { numbers[line.copy()] = next }
+    }
+    out
+}
+
+// Marks the lines of one longest common subsequence of `a` and `b`, or, when
+// that takes more than `max_cost` edits, only the common ends; answers
+// whether it found the subsequence.
+priv mark_kept: fn(a: [Int], b: [Int], max_cost: Int, old_kept: ^[Bool], new_kept: ^[Bool]) -> Bool {
+    ^start: 0
+    loop start < a.len() && start < b.len() && a[start] == b[start] {
+        old_kept[start] = true
+        new_kept[start] = true
+        start += 1
+    }
+    ^a_end: a.len()
+    ^b_end: b.len()
+    loop start < a_end && start < b_end && a[a_end - 1] == b[b_end - 1] {
+        a_end -= 1
+        b_end -= 1
+        old_kept[a_end] = true
+        new_kept[b_end] = true
+    }
+    // A line the other side lacks is in no common subsequence. Without those
+    // lines the search is over what the two can share.
+    old_at: shared_places(a, start, a_end, b, start, b_end)
+    new_at: shared_places(b, start, b_end, a, start, a_end)
+    alone: (a_end - start - old_at.len()) + (b_end - start - new_at.len())
+    if alone > max_cost { return false }
+    left: [loop at in old_at { a[at] }]
+    right: [loop at in new_at { b[at] }]
+    ^spans: [Span]{Span{a0: 0, a1: left.len(), b0: 0, b1: right.len()}}
+    ^limit: max_cost - alone
+    loop spans.len() > 0 {
+        ^span: spans.pop() ?? break
+        loop span.a0 < span.a1 && span.b0 < span.b1 && left[span.a0] == right[span.b0] {
+            old_kept[old_at[span.a0]] = true
+            new_kept[new_at[span.b0]] = true
+            span.a0 += 1
+            span.b0 += 1
+        }
+        loop span.a0 < span.a1 && span.b0 < span.b1 && left[span.a1 - 1] == right[span.b1 - 1] {
+            span.a1 -= 1
+            span.b1 -= 1
+            old_kept[old_at[span.a1]] = true
+            new_kept[new_at[span.b1]] = true
+        }
+        size: (span.a1 - span.a0) + (span.b1 - span.b0)
+        if span.a0 == span.a1 || span.b0 == span.b1 {
+            // Only the first span can reach the limit: the others are parts of
+            // a path that kept it.
+            if size > limit { return unmark(old_at, new_at, ^old_kept, ^new_kept) }
+            skip
+        }
+        if middle(left, right, span, limit) == {
+            .Val(point) -> {
+                limit = size
+                spans.push(Span{a0: point.a, a1: span.a1, b0: point.b, b1: span.b1})
+                spans.push(Span{a0: span.a0, a1: point.a, b0: span.b0, b1: point.b})
+            }
+            None -> {
+                if size > limit { return unmark(old_at, new_at, ^old_kept, ^new_kept) }
+            }
+        }
+    }
+    true
+}
+
+// Takes back the marks of the searched lines, which leaves the common ends.
+priv unmark: fn(old_at: [Int], new_at: [Int], old_kept: ^[Bool], new_kept: ^[Bool]) -> Bool {
+    loop at in old_at { old_kept[at] = false }
+    loop at in new_at { new_kept[at] = false }
+    false
+}
+
+// The places in `own[start..<end]` whose line is also in `other`'s range.
+priv shared_places: fn(own: [Int], start: Int, end: Int, other: [Int], other_start: Int, other_end: Int) -> [Int] {
+    ^seen: [Bool]{}
+    loop at in other_start..<other_end {
+        loop seen.len() <= other[at] { seen.push(false) }
+        seen[other[at]] = true
+    }
+    [loop at in start..<end if own[at] < seen.len() && seen[own[at]] { at }]
+}
+
+priv Span: struct {
+    a0: Int,
+    a1: Int,
+    b0: Int,
+    b1: Int,
+}
+
+priv Point: struct {
+    a: Int,
+    b: Int,
+}
+
+// Myers' middle snake (An O(ND) Difference Algorithm and Its Variations,
+// 1986): a point on one shortest edit path through `span`, searched from both
+// ends at once in linear space; None when the ranges share no line, or when
+// the path takes more than `limit` edits. Each search keeps, per diagonal
+// `k = x - y`, the furthest `x` its paths with `d` edits reach.
+priv middle: fn(a: [Int], b: [Int], span: Span, limit: Int) -> Point? {
+    n: span.a1 - span.a0
+    m: span.b1 - span.b0
+    max_d: min((n + m + 1) /% 2, (limit + 1) /% 2 + 1)
+    offset: max_d
+    // Diagonals run from `-max_d` to `max_d`, and each step reads the slot one
+    // past its own.
+    size: 2 * max_d + 2
+    ^forward: [Int]{}
+    ^backward: [Int]{}
+    loop _ in 0..<size {
+        forward.push(-1)
+        backward.push(-1)
+    }
+    forward[offset + 1] = 0
+    backward[offset + 1] = 0
+    delta: n - m
+    // With an odd delta the forward search meets the backward paths first.
+    front: delta % 2 != 0
+    // Diagonals whose paths left the grid are not extended again.
+    ^k1_start: 0
+    ^k1_end: 0
+    ^k2_start: 0
+    ^k2_end: 0
+    loop d in 0..<max_d {
+        ^k1: k1_start - d
+        loop k1 <= d - k1_end {
+            at: offset + k1
+            ^x: if k1 == -d || (k1 != d && forward[at - 1] < forward[at + 1]) {
+                forward[at + 1]
+            } else {
+                forward[at - 1] + 1
+            }
+            ^y: x - k1
+            loop x < n && y < m && a[span.a0 + x] == b[span.b0 + y] {
+                x += 1
+                y += 1
+            }
+            forward[at] = x
+            if {
+                x > n -> k1_end += 2
+                y > m -> k1_start += 2
+                front && reached(backward, offset + delta - k1, n - x) -> {
+                    if 2 * d - 1 > limit { return None }
+                    return Val(Point{a: span.a0 + x, b: span.b0 + y})
+                }
+            }
+            k1 += 2
+        }
+        ^k2: k2_start - d
+        loop k2 <= d - k2_end {
+            at: offset + k2
+            ^x: if k2 == -d || (k2 != d && backward[at - 1] < backward[at + 1]) {
+                backward[at + 1]
+            } else {
+                backward[at - 1] + 1
+            }
+            ^y: x - k2
+            loop x < n && y < m && a[span.a1 - x - 1] == b[span.b1 - y - 1] {
+                x += 1
+                y += 1
+            }
+            backward[at] = x
+            if {
+                x > n -> k2_end += 2
+                y > m -> k2_start += 2
+                !front && reached(forward, offset + delta - k2, n - x) -> {
+                    if 2 * d > limit { return None }
+                    met: forward[offset + delta - k2]
+                    return Val(Point{a: span.a0 + met, b: span.b0 + met - delta + k2})
+                }
+            }
+            k2 += 2
+        }
+    }
+    None
+}
+
+// Whether the other search's path on diagonal slot `at` has come at least `x`
+// lines from its end, so the two searches overlap there.
+priv reached: fn(furthest: [Int], at: Int, x: Int) -> Bool {
+    at >= 0 && at < furthest.len() && furthest[at] >= x
+}
+
+/// `diff` in the unified format, as GNU `diff -u` writes it and `git apply`
+/// and `patch` read it, with `context` unchanged lines around each change.
+/// Empty when nothing changed.
+///
+/// ```jet
+/// patch: unified(lines("one\n", "two\n"), "a.txt", "b.txt")
+/// patch == "--- a.txt\n+++ b.txt\n@@ -1 +1 @@\n-one\n+two\n" // => true
+/// unified(lines("one\n", "one\n")) == "" // => true
+/// ```
+unified: fn(diff: LineDiff, old_name: String{"old"}, new_name: String{"new"}, context: Int{3}) -> String {
+    hunks: unified_hunks(diff, max(context, 0))
+    if hunks == "" { return hunks }
+    "--- {old_name}\n+++ {new_name}\n{hunks}"
+}
+
+priv unified_hunks: fn(diff: LineDiff, context: Int) -> String {
+    ^out: [String]{}
+    edits: diff.edits
+    ^old_line: 0
+    ^new_line: 0
+    ^at: 0
+    // The first line a hunk may still take as context.
+    ^free: 0
+    loop at < edits.len() {
+        if edits[at].kind == .Keep {
+            old_line += 1
+            new_line += 1
+            at += 1
+            skip
+        }
+        start: max(at - context, free)
+        // The hunk goes on while the next change is at most two contexts away.
+        ^end: at + 1
+        ^kept: 0
+        loop next in at + 1..<edits.len() {
+            if edits[next].kind == .Keep {
+                kept += 1
+                if kept > 2 * context { break }
+            } else {
+                kept = 0
+                end = next + 1
+            }
+        }
+        stop: min(end + context, edits.len())
+        old_start: old_line - (at - start)
+        new_start: new_line - (at - start)
+        ^old_count: 0
+        ^new_count: 0
+        ^body: [String]{}
+        loop index in start..<stop {
+            edit: edits[index]
+            mark: if edit.kind == {
+                .Keep -> " "
+                .Delete -> "-"
+                .Insert -> "+"
+            }
+            if edit.kind != .Insert { old_count += 1 }
+            if edit.kind != .Delete { new_count += 1 }
+            body.push(
+                if edit.text.ends_with("\n") {
+                    "{mark}{edit.text}"
+                } else {
+                    "{mark}{edit.text}\n{NO_NEWLINE}\n"
+                },
+            )
+        }
+        out.push("@@ -{hunk_range(old_start, old_count)} +{hunk_range(new_start, new_count)} @@\n")
+        out.push(body.join(""))
+        old_line = old_start + old_count
+        new_line = new_start + new_count
+        at = stop
+        free = stop
+    }
+    out.join("")
+}
+
+priv NO_NEWLINE: "\\ No newline at end of file"
+
+// One side of a hunk's header, for the lines after the first `before`: its
+// first line, or, when it has none, the line it follows. One line needs no
+// count.
+priv hunk_range: fn(before: Int, count: Int) -> String {
+    if count == {
+        0 -> "{before},0"
+        1 -> "{before + 1}"
+        else -> "{before + 1},{count}"
+    }
+}
+
+/// `old` changed as the unified `patch` of one file says. Strict: every line
+/// the patch keeps or deletes must stand in `old` at the line the patch names,
+/// and anything else is an error, never a guess. An empty patch changes
+/// nothing, and `apply(old, unified(lines(old, new)))` is always `new`.
+///
+/// ```jet
+/// patch: unified(lines("a\nb\n", "a\nc\n"))
+/// (apply("a\nb\n", patch) !! "refused") == "a\nc\n" // => true
+/// apply("a\nx\n", patch) == .Err(.Mismatch{line: 5, reason: "the text's line 2 is another"}) // => true
+/// ```
+apply: fn(old: String, patch: String) -> String PatchError! {
+    source: split_lines(old)
+    rows: split_lines(patch)
+    ^out: [String]{}
+    ^taken: 0
+    ^at: 0
+    if rows.len() == 0 { return old.copy() }
+    if rows.len() >= 2 && rows[0].starts_with("--- ") && rows[1].starts_with("+++ ") { at = 2 }
+    if at == rows.len() {
+        return Err(PatchError.Malformed{line: at, reason: "no hunk follows the file names"})
+    }
+    loop at < rows.len() {
+        head: hunk_head(rows[at]) ?? return Err(PatchError.Malformed{line: at + 1, reason: "a hunk starts with @@ -line,count +line,count @@"})
+        // A side without lines names the line it follows.
+        first: if head.old_count == 0 { head.old_line } else { head.old_line - 1 }
+        if first < taken || first > source.len() {
+            return Err(PatchError.Mismatch{line: at + 1, reason: "the text has {source.len()} lines, and the hunk starts at line {head.old_line}"})
+        }
+        loop taken < first {
+            out.push(source[taken].copy())
+            taken += 1
+        }
+        written: if head.new_count == 0 { head.new_line } else { head.new_line - 1 }
+        if written != out.len() {
+            return Err(PatchError.Malformed{line: at + 1, reason: "the new text is at line {out.len() + 1} here, not at line {head.new_line}"})
+        }
+        at += 1
+        ^old_left: head.old_count
+        ^new_left: head.new_count
+        loop old_left > 0 || new_left > 0 {
+            if at >= rows.len() {
+                return Err(PatchError.Malformed{line: at, reason: "the patch ends inside a hunk"})
+            }
+            row: rows[at]
+            keeps: row.starts_with(" ")
+            deletes: row.starts_with("-")
+            inserts: row.starts_with("+")
+            if !(keeps || deletes || inserts) {
+                return Err(PatchError.Malformed{line: at + 1, reason: "a hunk's line starts with a space, - or +"})
+            }
+            if (!inserts && old_left == 0) || (!deletes && new_left == 0) {
+                return Err(PatchError.Malformed{line: at + 1, reason: "the hunk has more lines than its head says"})
+            }
+            // The row's own newline is the line's, unless the next row says
+            // the line has none.
+            ends: at + 1 < rows.len() && rows[at + 1].starts_with("\\")
+            body: row.removeprefix(if keeps { " " } else if deletes { "-" } else { "+" })
+            text: if ends { body.removesuffix("\n") } else { body }
+            if !inserts {
+                if taken >= source.len() || source[taken] != text {
+                    return Err(PatchError.Mismatch{
+                        line: at + 1,
+                        reason: if taken >= source.len() {
+                            "the text ends at line {source.len()}"
+                        } else {
+                            "the text's line {taken + 1} is another"
+                        },
+                    })
+                }
+                taken += 1
+                old_left -= 1
+            }
+            if !deletes {
+                out.push(text)
+                new_left -= 1
+            }
+            at += if ends { 2 } else { 1 }
+        }
+    }
+    loop taken < source.len() {
+        out.push(source[taken].copy())
+        taken += 1
+    }
+    // Only a text's last line can lack its newline.
+    loop index in 0..<out.len() - 1 {
+        if !out[index].ends_with("\n") {
+            return Err(PatchError.Malformed{line: rows.len(), reason: "line {index + 1} of the new text has no newline, and more lines follow it"})
+        }
+    }
+    out.join("")
+}
+
+priv HunkHead: struct {
+    old_line: Int,
+    old_count: Int,
+    new_line: Int,
+    new_count: Int,
+}
+
+// `@@ -1,3 +1,4 @@`, with whatever follows the second `@@` ignored.
+priv hunk_head: fn(row: String) -> HunkHead? {
+    words: row.trim().split(" ").to_list()
+    if words.len() < 4 || words[0] != "@@" || words[3] != "@@" { return None }
+    old: side_range(words[1], "-") ?? return None
+    new: side_range(words[2], "+") ?? return None
+    Val(HunkHead{old_line: old.a, old_count: old.b, new_line: new.a, new_count: new.b})
+}
+
+// `-1,3` as the line 1 and the count 3; `-1` counts one line.
+priv side_range: fn(word: String, mark: String) -> Point? {
+    if !word.starts_with(mark) { return None }
+    parts: word.removeprefix(mark).split(",").to_list()
+    if parts.len() > 2 { return None }
+    line: patch_number(parts[0]) ?? return None
+    count: if parts.len() == 2 { patch_number(parts[1]) ?? return None } else { 1 }
+    if line == 0 && count != 0 { return None }
+    Val(Point{a: line, b: count})
+}
+
+priv patch_number: fn(digits: String) -> Int? {
+    bytes: digits.bytes()
+    if bytes.len() == 0 || bytes.len() > 18 { return None }
+    ^value: 0
+    loop byte in bytes {
+        if byte < 48 || byte > 57 { return None }
+        value = value * 10 + Int{byte} - 48
+    }
+    Val(value)
+}
+
+/// The Levenshtein distance of `a` and `b`, the fewest characters to insert,
+/// delete or replace that turn one into the other, or None when it is more
+/// than `limit`. A character is a Unicode scalar; for names that may spell one
+/// accent two ways, normalize both first.
+///
+/// ```jet
+/// distance_at_most("colour", "color", 2) // => 1
+/// distance_at_most("kitten", "sitting", 2) == None // => true
+/// ```
+distance_at_most: fn(a: String, b: String, limit: Int) -> Int? {
+    left: a.chars()
+    right: b.chars()
+    if max(left.len() - right.len(), right.len() - left.len()) > limit { return None }
+    // Two rows of the table; outside the band around its diagonal a value is
+    // more than `limit` anyway.
+    ^previous: [Int]{}
+    ^current: [Int]{}
+    loop column in 0..right.len() {
+        previous.push(column)
+        current.push(limit + 1)
+    }
+    loop row in 0..<left.len() {
+        start: max(row - limit, 0)
+        end: min(row + limit + 1, right.len())
+        current[start] = if start == 0 { row + 1 } else { limit + 1 }
+        if end < right.len() { current[end + 1] = limit + 1 }
+        ^smallest: current[start]
+        loop column in start..<end {
+            current[column + 1] = if left[row] == right[column] {
+                previous[column]
+            } else {
+                1 + min(min(previous[column], previous[column + 1]), current[column])
+            }
+            smallest = min(smallest, current[column + 1])
+        }
+        if smallest > limit { return None }
+        done: previous
+        previous = current
+        current = done
+    }
+    if previous[right.len()] <= limit { Val(previous[right.len()]) } else { None }
+}
+
+#Test("the smallest diff, patched back, gives the new text") {
+    // Every pair of texts of up to four lines over two letters, with and
+    // without a last newline.
+    ^texts: [String]{""}
+    ^from: 0
+    loop _ in 0..<4 {
+        to: texts.len()
+        loop at in from..<to {
+            texts.push("{texts[at]}a\n")
+            texts.push("{texts[at]}b\n")
+        }
+        from = to
+    }
+    loop at in 1..<texts.len() { texts.push(texts[at].removesuffix("\n")) }
+    loop old in texts {
+        loop new in texts {
+            found: lines(old, new)
+            assert(!found.simplified)
+            cost: found.edits.filter(fn(edit) { edit.kind != .Keep }).len()
+            assert_eq(cost == 0, old == new)
+            loop context in 0..2 { assert_eq(apply(old, unified(found, context: context)) !! "refused: {err}", new) }
+            // One edit less than it takes is a coarser diff that says so.
+            if cost > 0 {
+                coarse: lines(old, new, max_cost: cost - 1)
+                assert(coarse.simplified)
+                assert_eq(apply(old, unified(coarse)) !! "refused: {err}", new)
+                assert(!lines(old, new, max_cost: cost).simplified)
+            }
+        }
+    }
+}
+
+#Test("a patch that doesn't fit is refused with its line") {
+    old: "a\nb\nc\n"
+    refused: fn(patch: String) -> String { apply(old, patch) !! "{err}" }
+    assert_eq(refused("@@ -2 +2 @@\n-x\n+y\n"), "Patch line 2 doesn't fit the text: the text's line 2 is another.")
+    assert_eq(refused("@@ -9 +9 @@\n-x\n+y\n"), "Patch line 1 doesn't fit the text: the text has 3 lines, and the hunk starts at line 9.")
+    assert_eq(refused("@@ -2 +2 @@\n-b\n"), "Patch line 2 can't be read: the patch ends inside a hunk.")
+    assert_eq(refused("--- a\n+++ b\n"), "Patch line 2 can't be read: no hunk follows the file names.")
+    assert_eq(refused("hello\n"), "Patch line 1 can't be read: a hunk starts with @@ -line,count +line,count @@.")
+}
+
+#Test("the distance counts characters, up to its limit") {
+    assert_eq(distance_at_most("kitten", "sitting", 2), None)
+    assert_eq(distance_at_most("kitten", "sitting", 3), Val(3))
+    assert_eq(distance_at_most("kitten", "sitting", 18446744073709551615), Val(3))
+    assert_eq(distance_at_most("cargo", "cagro", 9), Val(2))
+    assert_eq(distance_at_most("abжж", "ab", 2), Val(2))
+    assert_eq(distance_at_most("", "é", 1), Val(1))
+    assert_eq(distance_at_most("", "", 0), Val(0))
+}

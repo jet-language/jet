@@ -12,6 +12,7 @@ Run a lesson from the repository root, for example `jet run Examples/Text/<Lesso
 - [CharsValue](CharsValue.jet) — `text.chars()` used as a value is a `[Char]` of the string's characters, one per Unicode scalar value, not per byte.
 - [ComputedSelectors](ComputedSelectors.jet) — A format selector's number may be any Int expression computed at run time, not only a literal.
 - [CutLast](CutLast.jet) — Terminal-boundary string splitting, paired with the existing first-boundary `split_once` operation.
+- [DiffContracts](DiffContracts.jet) — `core.text.diff`: the smallest line diff as a GNU patch, strict `apply`, a flagged cost limit and the distance of two names.
 - [FormatSelectors](FormatSelectors.jet)
 - [HasControl](HasControl.jet)
 - [HexBase64](HexBase64.jet) — Hex and base64 encode/decode
