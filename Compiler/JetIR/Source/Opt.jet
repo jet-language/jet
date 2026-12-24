@@ -704,23 +704,6 @@ glue_table: fn(m: shared3.Module) -> [Int] {
     table
 }
 
-// Per type row of `m`, whether its drop routine is a module function that
-// drops nothing the value holds: it only tests, releases and frees the block.
-drop_frees: fn(m: shared3.Module) -> [Bool] {
-    ^routes: [Int]{}
-    loop route in ([String]{"jet_rt_block_unique", "jet_rt_block_release", "jet_rt_free"}) { routes.push(shared3.interned_name(m, route) ?? -2) }
-    [loop id in glue_table(m) { id >= 0 && only_frees(m.functions[id], routes) }]
-}
-
-// Whether `f` drops nothing and calls nothing but the runtime's `routes`.
-only_frees: fn(f: shared3.Function, routes: [Int]) -> Bool {
-    loop at in 0..<f.op.len() {
-        op: f.op[at]
-        if op == .Drop || op == .DropList || op == .Call || op == .CallIndirect || (op == .CallRuntime && !routes.contains(f.a[at])) { return false }
-    }
-    true
-}
-
 // The functions of one thread of ir_opt_prepare, in order, the direct calls
 // its rewrite made, and the direct Calls it found in them
 // (ir_opt_calls_of): per function how many, then all of them in function
@@ -1222,15 +1205,6 @@ priv ir_opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [S
         report.aggregates_replaced += replaced
         if replaced > 0 { shared3.with2(m, ^out, ^scratch, ^report) }
         if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
-        // A List's header is in registers now, so its small buffer is no
-        // longer stored anywhere: it is a local box like any other.
-        if replaced > 0 && caps.boxes && enabled2(options, "localbox") && shared3.opt_local_boxes(m, ^out) > 0 {
-            if checking { checking = shared3.lint2(m, lint, out, "localbox", ^report) }
-            shared3.with2(m, ^out, ^scratch, ^report)
-            report.aggregates_replaced += shared3.replace2(m, ^out, false)
-            shared3.with2(m, ^out, ^scratch, ^report)
-            if checking { checking = shared3.lint2(m, lint, out, "scalar", ^report) }
-        }
     }
     if caps.loops && caps.multiply && level >= 1 && enabled2(options, "strength") && shared3.opt_strength(m, ^out) > 0 {
         if checking { checking = shared3.lint2(m, lint, out, "strength", ^report) }
@@ -2579,7 +2553,6 @@ optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerT
     // IR Lint reads every callee's signature while the bodies are out.
     lint: if options.verify { context2(m) } else { context_none() }
     ^entry_lint: if options.verify { context2(m) } else { context_none() }
-    m.drop_frees = drop_frees(m)
     ^functions: [Function]{}
     foundation.compiler_transfer_rows<Function>(^functions, ^m.functions)
     fn_count: functions.len()
@@ -2768,7 +2741,6 @@ lend2: fn(m: ^Module) -> Module {
 
 lend_into: fn(to: ^Module, from: ^Module) {
     foundation.compiler_transfer_rows<Type2>(^to.types, ^from.types)
-    foundation.compiler_transfer_rows<Bool>(^to.drop_frees, ^from.drop_frees)
     foundation.compiler_transfer_rows<foundation.Interner>(^to.interner, ^from.interner)
     foundation.compiler_transfer_rows<names_mod.Name>(^to.type_key, ^from.type_key)
     foundation.compiler_transfer_rows<PredicateFieldRange>(^to.field_ranges, ^from.field_ranges)

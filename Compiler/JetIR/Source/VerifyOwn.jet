@@ -54,11 +54,6 @@ OWN_PREFILL: 1 << 60
 // one. Bit `1 + w` beside it is a word `w` stored zero since a member left.
 OWN_HUSK: 1
 
-// Set in the `const_mask` of a dead owned record whose one owned member a
-// branch proved null (`make().limit ?? 0`, limit the only field): nothing
-// left it, so its own drop still runs there, once, and ends nothing.
-OWN_EMPTY: 1 << 61
-
 // Zero words are followed in this many leading bytes of a record: their bits,
 // and the three a String takes, fit an Int.
 OWN_HUSK_BYTES: 480
@@ -1645,13 +1640,6 @@ priv ir_verify_own_join_facts: fn(state: State2, lefts: [SlotFacts], rights: [Sl
         }
         return out
     }
-    // LIVE joined with a record that is only empty (OWN_EMPTY) is LIVE: the
-    // one drop after the join is right on both paths.
-    if (sa == OWN_LIVE && sb == OWN_DEAD && (b.const_mask & OWN_EMPTY) != 0) || (sb == OWN_LIVE && sa == OWN_DEAD && (a.const_mask & OWN_EMPTY) != 0) {
-        out.own = OWN_LIVE
-        out.parts_left = if sa == OWN_LIVE { a.parts_left } else { b.parts_left }
-        return out
-    }
     // An unconditional drop is valid for LIVE joined with raw. Keep
     // the guard too: lowering can instead drop only on the safe arm.
     out.own = if raw_arm { OWN_LIVE } else { OWN_MAYBE }
@@ -2003,11 +1991,7 @@ priv ir_verify_own_refine_branch: fn(context: Context3, f: shared3.Function, sta
                 subj: state.rows[target].load_source
                 off: state.rows[target].load_offset
                 if subj >= 0 && subj < n && ir_verify_own_tracks_parts(f, state, subj) {
-                    whole: state.rows[subj].parts_left == context.struct_drop_masks[f.slot_type[subj]]
-                    cleared: ir_verify_own_clear_part(context, f, ^state, subj, off, fixup_offsets)
-                    if cleared && whole && state.rows[subj].own == OWN_DEAD {
-                        state.rows[subj].const_mask = state.rows[subj].const_mask | OWN_EMPTY
-                    }
+                    ^_: ir_verify_own_clear_part(context, f, ^state, subj, off, fixup_offsets)
                 }
             }
         }
@@ -2365,13 +2349,12 @@ priv ir_verify_own_inert: fn(m: shared3.Module, context: Context3, row: Int, at:
     true
 }
 
-// Whether every member of the record in `slot` left it and was zeroed, or its
-// one member is null (OWN_EMPTY), so dropping it once more ends nothing. That says nothing of closing it: a
+// Whether every member of the record in `slot` left it and was zeroed, so
+// dropping it once more ends nothing. That says nothing of closing it: a
 // Close method runs on a zeroed value too.
 priv ir_verify_own_disarmed: fn(m: shared3.Module, context: Context3, f: shared3.Function, state: State2, slot: Int) -> Bool {
-    mask: state.rows[slot].const_mask
-    if state.rows[slot].own != OWN_DEAD || (mask & OWN_HUSK) == 0 { return false }
-    (mask & OWN_EMPTY) != 0 || ir_verify_own_inert(m, context, f.slot_type[slot], 0, mask, m.types.len())
+    state.rows[slot].own == OWN_DEAD && (state.rows[slot].const_mask & OWN_HUSK) != 0
+        && ir_verify_own_inert(m, context, f.slot_type[slot], 0, state.rows[slot].const_mask, m.types.len())
 }
 
 // Whether the partial close `g` ends nothing when its `armed` word is `armed`:

@@ -441,8 +441,6 @@ list_fill: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list:
     if stride == 0 {
         return
     }
-    glue: shared3.close_glue2(^m, p, ^b, row, false, span)
-    if shared3.failed2(b) { return }
     if shared3.kind_of(m, b, range) != .Aggregate {
         return shared3.fail(^b, span, "fill over a range that is not a Range value")
     }
@@ -469,7 +467,7 @@ list_fill: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list:
         shared3.list_bounds_stop(^m, p, ^b, period, zero, span)
         shared3.end2(^b.f, b.line)
         source: shared3.load_word(p, ^m, ^b, pattern, 16)
-        list_fill_span(^m, p, ^b, list, row, bounds[0], count, source, period, false, glue)
+        list_fill_span(^m, p, ^b, list, row, bounds[0], count, source, period, false)
         return
     }
     // The value's bytes are the one-element pattern: an aggregate's slot is
@@ -482,7 +480,7 @@ list_fill: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list:
         shared3.copy_bytes_ownership(^b.f, lent, shared3.CopyOwnership.Borrow)
     }
     one: shared3.word_const(^m, ^b, 1)
-    list_fill_span(^m, p, ^b, list, row, bounds[0], count, source, one, true, glue)
+    list_fill_span(^m, p, ^b, list, row, bounds[0], count, source, one, true)
 }
 
 // The fill fast path: `count` elements of `list` from `first` (native words)
@@ -492,12 +490,11 @@ list_fill: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list:
 // Plain data (ir_copy_needs, no drop) goes as one runtime fill of bytes
 // (JetRuntime RawWords.jet jet_rt_mem_fill: a word store for a 1-, 2-, 4-
 // or 8-byte period, else block copies). Any other element drops the one it
-// replaces (closed first by `glue`, -1 when it never closes) and stores a
-// copy of its pattern element.
-list_fill_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, first: Int, count: Int, source: Int, period: Int, single: Bool, glue: Int) {
+// replaces and stores a copy of its pattern element.
+list_fill_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, first: Int, count: Int, source: Int, period: Int, single: Bool) {
     stride: shared3.list_stride(m, row)
     data: shared3.load_word(p, ^m, ^b, list, 16)
-    if !shared3.copy_needs(^m, p, row) && m.types[row].drop.id == U32{0} && glue < 0 {
+    if !shared3.copy_needs(^m, p, row) && m.types[row].drop.id == U32{0} {
         width: shared3.word_const(^m, ^b, stride)
         total: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, count, width)
         period_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, period, width)
@@ -511,8 +508,10 @@ list_fill_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     index: shared3.count_open(p, ^m, ^b, count)
     at: shared3.word_op(p, ^m, ^b, shared3.Op2.Add, first, index)
     target: shared3.element_address(p, ^m, ^b, data, at, stride)
-    old: shared3.load_at2(m, ^b, target, 0, row)
-    list_drop_item(^m, p, ^b, row, glue, old, false)
+    if m.types[row].drop.id != U32{0} {
+        old: shared3.load_at2(m, ^b, target, 0, row)
+        shared3.emit2(^b.f, shared3.Op2.Drop, -1, old, -1, -1, b.line)
+    }
     from: if single { source } else { shared3.element_address(p, ^m, ^b, source, next, stride) }
     item: shared3.load_at2(m, ^b, from, 0, row)
     shared3.store_at(^m, p, ^b, target, 0, item)
@@ -1275,7 +1274,7 @@ fixed_filled: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty
     slot: shared3.value_as(^m, p, ^b, value, element_row, span)
     if shared3.failed2(b) || slot < 0 { return -1 }
     if count == 0 {
-        shared3.end_operand(^m, p, ^b, slot, span)
+        shared3.release3(m, ^b, slot)
         return shared3.list_from(^m, p, ^b, row, element_row, [Int]{})
     }
     ^elements: [loop _ in 1..<count { shared3.copy_value(^m, p, ^b, slot, span, false) }]
@@ -1378,7 +1377,7 @@ builtin_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
                 shared3.unguard_lent_handle_base(^b, pattern_guard)
                 shared3.unguard_lent_handle_base(^b, range_guard)
                 shared3.release3(m, ^b, operands[1])
-                shared3.end_operand(^m, p, ^b, operands[2], span)
+                shared3.release3(m, ^b, operands[2])
                 return -1
             }
             .ExtendList | .ConcatList -> {
@@ -1426,18 +1425,13 @@ builtin_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
                 // The buffer is the receiver's own (ir_make_unique above):
                 // its elements end here and the buffer stays for refilling.
                 // A write window's elements stay its owner's.
-                // An element that closes does so before it drops.
                 zero: shared3.word_const(^m, ^b, 0)
-                glue: shared3.close_glue2(^m, p, ^b, b.f.slot_type[subject], false, span)
-                if shared3.failed2(b) { return -1 }
-                drops: m.types[element].drop.id != U32{0}
-                if drops || glue >= 0 {
+                if m.types[element].drop.id != U32{0} {
                     capacity: shared3.load_word(p, ^m, ^b, subject, 8)
                     below: shared3.word_const(^m, ^b, -1)
                     owner: shared3.bool_op(p, ^m, ^b, shared3.Op2.Lt, below, capacity)
                     shared3.open_if(^b.f, owner, b.line)
-                    if glue >= 0 { shared3.close_call(^b, glue, subject) }
-                    if drops { shared3.list_drop_items(p, ^m, ^b, subject, element) }
+                    shared3.list_drop_items(p, ^m, ^b, subject, element)
                     shared3.end2(^b.f, b.line)
                 }
                 shared3.emit2(^b.f, shared3.Op2.Store, -1, subject, 0, zero, b.line)
@@ -1995,7 +1989,7 @@ closure_walk_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     shared3.unguard_operands(^b, guards)
     pending: shared3.ir_guard_pending(^m, p, ^b, result, span)
     loop slot in operands { shared3.release_closure(m, ^b, slot) }
-    shared3.end_operand(^m, p, ^b, source, span)
+    shared3.release3(m, ^b, source)
     shared3.unguard_lent_handle_base(^b, pending)
     result
 }
@@ -2139,7 +2133,7 @@ closure_list_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             inner: shared3.walk_open(p, ^m, ^b, part, part_element)
             shared3.list_push(^m, p, ^b, result, produced, inner.item)
             shared3.walk_close(p, ^m, ^b, inner)
-            shared3.end_operand(^m, p, ^b, part, span)
+            shared3.release3(m, ^b, part)
             shared3.walk_close(p, ^m, ^b, walk)
             return result
         }
@@ -2315,9 +2309,9 @@ closure_list_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             walk: shared3.walk_open(p, ^m, ^b, list, element)
             kept: shared3.call_callback(^m, p, ^b, operands[0], predicate_ty, [Int]{walk.item}, bool_row, span)
             shared3.open_if(^b.f, kept, b.line)
-            glue: shared3.close_glue2(^m, p, ^b, element, false, span)
-            if shared3.failed2(b) { return -1 }
-            list_drop_item(^m, p, ^b, element, glue, walk.item, false)
+            if walk.item >= 0 && shared3.has_drop2(m, b, walk.item) {
+                shared3.emit2(^b.f, shared3.Op2.Drop, -1, walk.item, -1, -1, b.line)
+            }
             elements: shared3.load_word(p, ^m, ^b, list, 16)
             stride: shared3.list_stride(m, element)
             slot_address: shared3.element_address(p, ^m, ^b, elements, walk.index, stride)
@@ -2330,7 +2324,7 @@ closure_list_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
             b.fresh[replacement] = pending
             shared3.walk_close(p, ^m, ^b, walk)
             shared3.unguard_lent_handle_base(^b, waiting)
-            shared3.end_operand(^m, p, ^b, replacement, span)
+            shared3.release3(m, ^b, replacement)
             shared3.end2(^b.f, b.line)
             return wrote
         }
@@ -2402,7 +2396,7 @@ option_map: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     item: shared3.option_payload(m, ^b, option, inner_row)
     called: shared3.call_closure(^m, p, ^b, callback, [Int]{item}, returned_row)
     // The payload was only lent to the call; a failure leaves without it.
-    shared3.end_operand(^m, p, ^b, option, span)
+    shared3.release3(m, ^b, option)
     if flattened { shared3.option_set(m, ^b, result, called) } else {
         ^mapped: called
         if unwrapped {
@@ -2419,7 +2413,7 @@ option_map: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     }
     shared3.else2(^b.f, b.line)
     b.fresh[option] = owned_option
-    shared3.end_operand(^m, p, ^b, option, span)
+    shared3.release3(m, ^b, option)
     shared3.end2(^b.f, b.line)
     shared3.unguard_lent_handle_base(^b, cb_guard)
     shared3.unguard_lent_handle_base(^b, opt_guard)
@@ -2484,8 +2478,8 @@ option_zip: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     shared3.emit2(^b.f, shared3.Op2.Copy, result, boxed, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
-    shared3.end_operand(^m, p, ^b, left, span)
-    shared3.end_operand(^m, p, ^b, right, span)
+    shared3.release3(m, ^b, left)
+    shared3.release3(m, ^b, right)
     b.fresh[result] = true
     result
 }
@@ -4998,7 +4992,7 @@ route_declared: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
             _: shared3.runtime3(^m, ^b, "jet_rt_handle_drop_{release.atom}", [Int]{release.slot}, -1)
         }
     }
-    loop slot in args { shared3.end_operand(^m, p, ^b, slot, span) }
+    loop slot in args { shared3.release3(m, ^b, slot) }
     shared3.ir_unguard_releases(^b, release_mark)
     dst
 }
@@ -7109,44 +7103,11 @@ builtin2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, receive
         ir_unguard_releases(^b, mark)
         return result
     }
-    // The operation only reads a fresh List, so its items close once the
-    // operation is done; `lazy()` takes them over instead.
-    ends: !mutates && operation != .ListLazy && receiver_items_close(^m, p, ^b, subject, span)
-    held: if ends { hold_receiver(^m, p, ^b, subject, span) } else { -1 }
     result: builtin_on(^m, p, ^b, ty, receiver_ty, operation, subject, mutates, args, span)
-    if ends { end_receiver(^m, p, ^b, subject, held, span) }
     if backs.len() > 0 { _: ir_guard_pending(^m, p, ^b, result, span) }
     write_backs_guarded(^m, p, ^b, backs, map_guards, span)
     ir_unguard_releases(^b, mark)
     result
-}
-
-// Whether `subject` is a fresh List whose items close (`make().len()`): the
-// operation reads it, and nothing else owns it.
-receiver_items_close: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, span: foundation.Span) -> Bool {
-    if !b.fresh[subject] || b.views.get(subject) != None || list_element2(^m, p, b, subject) == None { return false }
-    slot_close_glue(^m, p, ^b, subject, false, span) >= 0
-}
-
-// Lends that List to its operation. At the top level of a statement it is held
-// to the statement's end (ir_close_temporary); anywhere else a guard, whose
-// index this returns, ends it on a stop until ir_end_receiver does.
-hold_receiver: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, span: foundation.Span) -> Int {
-    if b.statement_depth >= 0 && b.f.open.len() == b.statement_depth {
-        close_temporary(^m, p, ^b, subject, span)
-        return -1
-    }
-    held: guard_operand(^m, p, ^b, subject, span)
-    b.fresh[subject] = false
-    held
-}
-
-end_receiver: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, held: Int, span: foundation.Span) {
-    if held < 0 { return }
-    unguard_lent_handle_base(^b, held)
-    b.fresh[subject] = true
-    close_temporary(^m, p, ^b, subject, span)
-    release3(m, ^b, subject)
 }
 
 // A function value: a named function's closure, a lambda (a wrapped function
@@ -7513,10 +7474,7 @@ closure_method: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, r
     if list != place {
         if in_place { fixed_store_back(^m, p, ^b, place, list) } else { release3(m, ^b, list) }
     }
-    if !in_place {
-        close_temporary(^m, p, ^b, place, span)
-        release3(m, ^b, place)
-    }
+    if !in_place { release3(m, ^b, place) }
     if backs.len() > 0 { _: ir_guard_pending(^m, p, ^b, result, span) }
     write_backs_guarded(^m, p, ^b, backs, map_guards, span)
     ir_unguard_releases(^b, mark)
@@ -7631,8 +7589,8 @@ option_lift2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, fun
     end2(^b.f, b.line)
     end2(^b.f, b.line)
     meet_paths(p, ^m, ^b, ran, then_states, false, false)
-    end_operand(^m, p, ^b, first, span)
-    end_operand(^m, p, ^b, second, span)
+    release3(m, ^b, first)
+    release3(m, ^b, second)
     if failure_ty == None {
         b.fresh[option] = true
         return option
@@ -7875,8 +7833,8 @@ route_inline: fn(m: ^Module, p: Program, b: ^Builder, name: String, inputs: [Int
             guard: ir_guard_pending(^m, p, ^b, other, span)
             same: equal2(^m, p, ^b, inputs[0], other, span)
             unguard_lent_handle_base(^b, guard)
-            if other != inputs[1] { end_operand(^m, p, ^b, other, span) }
-            loop slot in inputs { end_operand(^m, p, ^b, slot, span) }
+            if other != inputs[1] { release3(m, ^b, other) }
+            loop slot in inputs { release3(m, ^b, slot) }
             return Val(same)
         }
         "jet_ordering_then" | "jet_ordering_reverse" -> return Val(ordering_method(^m, p, ^b, name, inputs, span))
@@ -7894,7 +7852,7 @@ route_inline: fn(m: ^Module, p: Program, b: ^Builder, name: String, inputs: [Int
     }
     value: if strings { string_cut(^m, p, ^b, name, inputs, result, span) } else { list_route(^m, p, ^b, name, inputs, result, span) }
     if failed2(b) { return Val(-1) }
-    loop slot in inputs { end_operand(^m, p, ^b, slot, span) }
+    loop slot in inputs { release3(m, ^b, slot) }
     Val(value)
 }
 
@@ -8447,7 +8405,7 @@ reflect_of: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, args:
     if made.after != args.len() {
         return fail_slot(^b, span, "reflect.of field tree of {type_name2(m, p, value_ty)}")
     }
-    end_operand(^m, p, ^b, value, span)
+    release3(m, ^b, value)
     made.record
 }
 

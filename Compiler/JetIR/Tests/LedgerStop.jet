@@ -15,7 +15,7 @@ LEDGER_SPAN: foundation.Span{start: 0, end: 0}
 
 // Each shape is one safe expression that held a fresh operand, unguarded,
 // across a call that can stop.
-LEDGER_SHAPES: [String]{"chain Int", "chain String", "fixed pow", "bit count", "Float fold", "Shared same", "Option zip", "map", "filter", "max by", "sort by", "cell peek", "scan"}
+LEDGER_SHAPES: [String]{"chain Int", "chain String", "fixed pow", "bit count", "Float fold", "Shared same", "Option zip", "map", "filter", "max by", "scan"}
 
 // A borrowed parameter `name` of type `ty`, as the node that reads it.
 priv ledger_param: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, ty: foundation.TypeID) -> Int {
@@ -114,10 +114,9 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
             step: ledger_add_lambda(^m, p, ^b)
             shared3.node2(^m, p, ^b, float, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.Fold, args: [Int]{seed, step}}, LEDGER_SPAN)
         }
-        "map" | "filter" | "max by" | "sort by" | "scan" -> {
+        "map" | "filter" | "max by" | "scan" -> {
             texts: shared3.type_make2(^m, p, foundation.TypeView.List{element: text})
-            // `sort_by` writes its receiver, so that is a variable, never a fresh value.
-            list: if shape == "sort by" { ledger_param(^m, p, ^b, "a", texts) } else { ledger_operand(^m, p, ^b, "a", texts) }
+            list: ledger_operand(^m, p, ^b, "a", texts)
             item: ledger_local(^m, p, ^b, "item", text)
             copied: shared3.node2(^m, p, ^b, text, foundation.NodeKind.ExplicitCopy{value: item}, LEDGER_SPAN)
             if shape == {
@@ -135,11 +134,6 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
                     best: shared3.type_make2(^m, p, foundation.TypeView.Option{inner: text})
                     shared3.node2(^m, p, ^b, best, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.MaxBy, args: [Int]{step}}, LEDGER_SPAN)
                 }
-                // The key function is a fresh value the sort only reads.
-                "sort by" -> {
-                    step: ledger_lambda(^m, p, ^b, [String]{"item"}, text, text, copied)
-                    shared3.node2(^m, p, ^b, foundation.TYPE_ID_UNIT, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.SortBy, args: [Int]{step}}, LEDGER_SPAN)
-                }
                 else -> {
                     seed: ledger_operand(^m, p, ^b, "b", text)
                     step: ledger_lambda(^m, p, ^b, [String]{"sum", "item"}, text, text, copied)
@@ -147,16 +141,6 @@ priv ledger_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
                     shared3.node2(^m, p, ^b, steps, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.Scan, args: [Int]{seed, step}}, LEDGER_SPAN)
                 }
             }
-        }
-        "cell peek" -> {
-            cell_type: shared3.type_make2(^m, p, foundation.TypeView.Apply{name: "Cell", args: [foundation.TypeID]{text}})
-            cell: ledger_operand(^m, p, ^b, "b", cell_type)
-            waiting_node: ledger_operand(^m, p, ^b, "a", text)
-            waiting: shared3.expr2(^m, p, ^b, waiting_node)
-            peek: shared3.node2(^m, p, ^b, text, foundation.NodeKind.HandleMethod{receiver: cell, operation: foundation.HandleOp.ReactiveEffectMethod, args: [Int]{}}, LEDGER_SPAN)
-            read: shared3.expr2(^m, p, ^b, peek)
-            shared3.release3(m, ^b, waiting)
-            return read
         }
         "Shared same" -> {
             cells_type: shared3.type_make2(^m, p, foundation.TypeView.Shared{inner: text})
