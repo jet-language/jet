@@ -22,8 +22,16 @@ int_put_u32: fn(address: I64, value: I64) { sync_store_u32(address, value) }
 int_inline: fn(value: I64) -> Bool { (value << I64{1}) >> I64{1} == value }
 
 // Whether the value's magnitude is at most I64.MAX, so int_word reads it exactly.
-int_word_sized: fn(value: I64) -> Bool {
-    int_inline(value) || int_fits(value, U64{9223372036854775807})
+int_word_sized: fn(value: I64) -> Bool { int_small(value) >= I64{0} }
+
+// The value's magnitude where it is at most I64.MAX, else a number below zero.
+int_small: fn(value: I64) -> I64 {
+    if int_inline(value) { return int_abs(value) }
+    node: int_node(value)
+    // Three limbs up to 9 * 10^18 and the rest stay below 2^64, so a
+    // magnitude past I64.MAX sets the sign bit.
+    if (int_count(node) > I64{3} || (int_count(node) == I64{3} && int_get(node, I64{2}) > I64{9})) { return I64{-1} }
+    int_low_bits(node)
 }
 
 int_abs: fn(value: I64) -> I64 {
@@ -146,11 +154,6 @@ int_put: fn(node: I64, index: I64, value: I64) -> I64 {
     rest
 }
 
-// Whether a normalized workspace is zero.
-int_zero: fn(node: I64) -> Bool {
-    int_count(node) == I64{1} && int_get(node, I64{0}) == I64{0}
-}
-
 int_free_node: fn(node: I64) {
     cap: int_load(wrapping(node + I64{40}))
     if (cap != I64{0}) { jet_rt_free(int_load(wrapping(node + I64{24})), cap << I64{2}, I64{4}) }
@@ -186,18 +189,16 @@ int_low_bits: fn(node: I64) -> I64 {
 
 // Whether the value lies in -low..top.
 int_within: fn(value: I64, top: U64, low: U64) -> Bool {
-    ^magnitude: wrapping(U64{int_abs(value)})
-    ^below: value < I64{0}
+    sign: int_sign(value)
+    magnitude: wrapping(U64{int_signed(int_word(value), sign)})
     if !int_inline(value) {
         node: int_node(value)
-        // A third limb counts 10^18s, and 18 of them just fit 64 bits.
-        ^high: I64{0}
-        if (int_count(node) > I64{2}) { high = int_get(node, I64{2}) }
-        magnitude = wrapping(U64{int_low_bits(node)})
+        // The third limb, a boxed value's last or not, counts 10^18s, and 18
+        // of them just fit 64 bits.
+        high: int_get(node, I64{2})
         if (int_count(node) > I64{3} || high > I64{18} || magnitude < wrapping(U64{wrapping(high * I64{1000000000000000000})})) { return false }
-        below = int_below(node)
     }
-    if below { magnitude <= low } else { magnitude <= top }
+    magnitude <= (if sign == I64{0} { top } else { low })
 }
 
 int_fits_word: fn(value: I64) -> Bool {
@@ -221,21 +222,20 @@ int_saturated: fn(value: I64) -> I64 {
     if int_negative(value) { I64{-9223372036854775807 - 1} } else { I64{9223372036854775807} }
 }
 
-int_pack: fn(node: I64) -> I64 {
-    int_normalize(node)
-    tagged: int_tag(node)
-    if !int_within(tagged, U64{4611686018427387903}, U64{4611686018427387904}) { return tagged }
-    value: int_word(tagged)
-    int_free_node(node)
-    value
-}
+int_pack: fn(node: I64) -> I64 { int_finish(node, int_count(node), int_node_sign(node)) }
 
 // int_pack for a workspace whose length, and sign (0 or -1), are still to be
 // set.
 int_finish: fn(node: I64, length: I64, sign: I64) -> I64 {
     int_store(wrapping(node + I64{32}), length)
     int_store(wrapping(node + I64{16}), sign & I64{1})
-    int_pack(node)
+    int_normalize(node)
+    tagged: int_tag(node)
+    magnitude: int_small(tagged)
+    value: int_signed(magnitude, sign)
+    if (magnitude < I64{0} || !int_inline(value)) { return tagged }
+    int_free_node(node)
+    value
 }
 
 // A workspace of the value with room for `extra` more; a word's
@@ -420,16 +420,15 @@ int_try_wide: fn(value: I64, requested: I64) -> I64 {
 
 #Export(c) jet_int_add: fn(left: I64, right: I64) -> I64 {
     if int_inline(left) && int_inline(right) {
-        sum: wrapping(left + right)
-        if int_inline(sum) { return sum }
+        // Two inline operands sum to a word.
+        return jet_int_owned_from_i64(wrapping(left + right))
     }
     int_wide_op(left, right, I64{1})
 }
 
 #Export(c) jet_int_sub: fn(left: I64, right: I64) -> I64 {
     if int_inline(left) && int_inline(right) {
-        difference: wrapping(left - right)
-        if int_inline(difference) { return difference }
+        return jet_int_owned_from_i64(wrapping(left - right))
     }
     int_wide_op(left, right, I64{-1})
 }
@@ -467,7 +466,21 @@ int_mul_pass: fn(out: I64, node: I64, length: I64, factor: I64, offset: I64) -> 
 }
 
 #Export(c) jet_int_owned_from_i64: fn(value: I64) -> I64 {
-    return if int_inline(value) { value } else { int_tag(int_word_copy(value, I64{0})) }
+    if int_inline(value) { return value }
+    // A magnitude of 2^62 to 2^63 has three limbs. The rest stays below zero,
+    // where I64.MIN is a word too.
+    node: int_new(I64{3})
+    ^rest: if value < I64{0} { value } else { wrapping(I64{0} - value) }
+    ^at: I64{0}
+    loop at < I64{3} {
+        above: rest /% I64{-1000000000}
+        int_set(node, at, wrapping(I64{0} - wrapping(rest + wrapping(above * I64{1000000000}))))
+        rest = wrapping(I64{0} - above)
+        at = wrapping(at + I64{1})
+    }
+    int_store(wrapping(node + I64{16}), (value >> I64{63}) & I64{1})
+    int_store(wrapping(node + I64{32}), at)
+    int_tag(node)
 }
 
 // The absent word of an inline `Int?` (JetIR Build.jet IR_OPTION_INT_NONE):
@@ -518,15 +531,19 @@ INT_OPTION_NONE: I64{4611686018427387904}
 }
 
 int_stop: fn(file: I64, file_len: I64, line: I64, message: I64) {
-    trap_simple(I64{1}, file, file_len, line, rt_text_data(message), rt_text_len(message))
+    jet_rt_numeric_stop(file, file_len, line, rt_text_data(message), rt_text_len(message))
 }
 
 #Export(c) jet_int_owned_to_i64: fn(value: I64) -> I64 {
-    if !int_inline(value) && !int_fits_word(value) {
+    if int_inline(value) { return value }
+    // A magnitude past the word's range leaves the wrong sign.
+    sign: int_node_sign(int_node(value))
+    word: int_signed(int_small(value), sign)
+    if (word ~ sign < I64{0}) {
         trap_native_index_range_stop()
         if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     }
-    int_word(value)
+    word
 }
 
 // A native index argument checked at its call site before the route that
@@ -592,17 +609,16 @@ int_division: fn(left: I64, right: I64, file: I64, file_len: I64, line: I64, kin
     // rest up by the divisor; Euclid's below a negative divisor the other way.
     up: rs & wrapping(I64{0} - (kind >> I64{2}))
     want_quotient: (kind & I64{1}) == I64{0}
-    step: if want_quotient { I64{-1} } else { right }
-    // Inline operands divide in one instruction. Only wider values, and
-    // -2^62 by -1 past the inline range, take the long division below.
-    if int_inline(left) && int_inline(right) {
-        a: int_signed(left, ls)
-        b: int_signed(right, rs)
+    // Words divide in one instruction; only wider values take the long
+    // division below.
+    a: int_small(left)
+    b: int_small(right)
+    if (a >= I64{0} && b >= I64{0}) {
         times: int_quotient(a, b)
         rest: wrapping(a - wrapping(times * b))
         ^part: if want_quotient { int_signed(times, ls ~ rs) } else { int_signed(rest, ls) }
-        if rest != I64{0} && moves != I64{0} { part = wrapping(part + int_signed(step, up)) }
-        if int_inline(part) { return part }
+        if rest != I64{0} && moves != I64{0} { part = wrapping(part + int_signed(if want_quotient { I64{-1} } else { int_signed(b, rs) }, up)) }
+        return jet_int_owned_from_i64(part)
     }
     // Knuth's algorithm D in base 1e9. Both operands are scaled until the
     // divisor's top limb is at least half the base; the two leading limbs
@@ -611,9 +627,9 @@ int_division: fn(left: I64, right: I64, file: I64, file_len: I64, line: I64, kin
     divisor: int_copy(right, I64{1})
     rl: int_count(divisor)
     over: int_copy(left, wrapping(rl + I64{1}))
-    ^count: wrapping(int_count(over) - rl)
-    if (count < I64{0}) { count = I64{0} }
-    count = wrapping(count + I64{1})
+    // The quotient has no more limbs than the left operand; the ones too many
+    // are zero & cost a step each.
+    count: int_count(over)
     factor: int_quotient(I64{1000000000}, wrapping(int_get(divisor, wrapping(rl - I64{1})) + I64{1}))
     int_scale(over, factor, I64{0})
     int_scale(divisor, factor, I64{0})
@@ -638,11 +654,14 @@ int_division: fn(left: I64, right: I64, file: I64, file_len: I64, line: I64, kin
     int_free_node(divisor)
     int_store(wrapping(over + I64{32}), rl)
     _: int_div_small(over, factor)
-    exact: int_zero(over)
-    int_free_node(if want_quotient { over } else { times })
-    part: if want_quotient { int_finish(times, count, ls ~ rs) } else { int_finish(over, rl, ls) }
-    if exact || moves == I64{0} { return part }
-    result: int_wide_op(part, step, up | I64{1})
+    rest: int_finish(over, rl, ls)
+    ^part: rest
+    if want_quotient {
+        part = int_finish(times, count, ls ~ rs)
+        int_discard(rest)
+    } else { int_free_node(times) }
+    if rest == I64{0} || moves == I64{0} { return part }
+    result: int_wide_op(part, if want_quotient { I64{-1} } else { right }, up | I64{1})
     int_discard(part)
     result
 }
@@ -703,11 +722,11 @@ int_scale: fn(node: I64, factor: I64, add: I64) {
 
 // `value` shifted by `count` bits, up or down.
 int_shift: fn(value: I64, count: I64, file: I64, len: I64, line: I64, up: Bool) -> I64 {
-    if !int_within(count, U64{9223372036854775807}, U64{0}) {
+    ^remaining: int_small(count)
+    if (remaining < I64{0} || int_sign(count) != I64{0}) {
         int_stop(file, len, line, rt_static_text("Invalid shift count"))
         return I64{0}
     }
-    ^remaining: int_word(count)
     if int_inline(value) {
         step: (if (remaining > I64{63}) { I64{63} } else { remaining }) & I64{63}
         if up {
@@ -790,31 +809,25 @@ int_bit_op: fn(left: I64, right: I64, one: I64, both: I64) -> I64 {
     ((left ~ right) & one) | (left & right & both)
 }
 
-// The bits of a value below zero are the flipped bits of |value| - 1, which
-// int_bit_word takes off this node 32 at a time.
-int_bit_source: fn(value: I64) -> I64 {
-    node: int_copy(value, I64{0})
-    int_scale(node, I64{1}, int_node_sign(node))
-    node
-}
-
-int_bit_word: fn(rest: I64) -> I64 {
-    int_div_small(rest, I64{4294967296}) ~ (int_node_sign(rest) & I64{4294967295})
-}
-
 int_bitwise: fn(left: I64, right: I64, one: I64, both: I64) -> I64 {
     if int_inline(left) && int_inline(right) { return int_bit_op(left, right, one, both) }
-    a: int_bit_source(left)
-    b: int_bit_source(right)
+    // The bits of a value below zero are the flipped bits of |value| - 1,
+    // which int_div_small takes off its node 32 at a time.
+    a: int_copy(left, I64{0})
+    b: int_copy(right, I64{0})
+    ls: int_node_sign(a)
+    rs: int_node_sign(b)
+    int_scale(a, I64{1}, ls)
+    int_scale(b, I64{1}, rs)
     // A limb has under 30 bits, so one 32-bit word a limb holds them.
     ^at: int_count(a)
     if (at < int_count(b)) { at = int_count(b) }
     words: int_new(at)
     // The words above the operands' are all sign.
-    sign: int_bit_op(int_node_sign(a), int_node_sign(b), one, both)
+    sign: int_bit_op(ls, rs, one, both)
     ^filled: I64{0}
     loop filled < at {
-        int_set(words, filled, int_bit_op(int_bit_word(a), int_bit_word(b), one, both) ~ sign)
+        int_set(words, filled, int_bit_op(int_div_small(a, I64{4294967296}) ~ ls, int_div_small(b, I64{4294967296}) ~ rs, one, both) ~ sign)
         filled = wrapping(filled + I64{1})
     }
     int_free_node(a)
