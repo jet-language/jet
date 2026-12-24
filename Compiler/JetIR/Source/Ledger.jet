@@ -21,11 +21,13 @@ LedgerRow: struct {
     unpolled: Bool{false},
 }
 
-// `slot` was read out of, or points into, the ledgered value `root`; `offset`:
-// it is the word the value held there (-1: anything else).
+// `slot` was read out of, or points into, the ledgered value `root`: it is
+// the word at `offset` of what `base` names, the value or a member of it
+// (-1: anything else).
 LedgerPart: struct {
     slot: Int,
     root: Int,
+    base: Int{-1},
     offset: Int{-1},
 }
 
@@ -106,6 +108,14 @@ ledger_follow: fn(m: Module, b: ^Builder, declared: Int{-1}) {
     }
 }
 
+// Calls `callee` (-1: ir_resolve_deferred fills it in), which only reads the
+// values at `start`: a comparison, a key or a copy. A stop in it ends them.
+read_call: fn(m: Module, b: ^Builder, dst: Int, callee: Int, start: Int, count: Int) -> Int {
+    at: emit2(^b.f, Op2.Call, dst, callee, start, count, b.line)
+    ledger_follow(m, ^b, at)
+    at
+}
+
 ledger_step: fn(m: Module, b: ^Builder, at: Int, declared: Bool) {
     op: b.f.op[at]
     dst: b.f.dst[at]
@@ -137,18 +147,18 @@ ledger_step: fn(m: Module, b: ^Builder, at: Int, declared: Bool) {
         op == .Load || op == .Offset -> {
             root: ledger_root(b, a)
             if root < 0 { return }
-            if ledger_noted(b.f.owned_loads, at) { ledger_taken(^b, a) } else { b.ledger_parts.push(LedgerPart{slot: dst, root: root, offset: if op == .Load && a == root { b.f.b[at] } else { -1 }}) }
+            if ledger_noted(b.f.owned_loads, at) { ledger_taken(^b, a) } else { b.ledger_parts.push(if op == .Load { LedgerPart{slot: dst, root: root, base: a, offset: b.f.b[at]} } else { LedgerPart{slot: dst, root: root} }) }
         }
         op == .Move || op == .Copy -> ledger_moved(m, ^b, at, op == .Copy, dst, a)
         op == .Store -> {
             value: b.f.c[at]
             if value >= 0 && has_drop2(m, b, value) && !ledger_noted(b.f.borrow_copies, at) { ledger_taken(^b, value) }
             // A word written over is the value's no longer: a List that grew
-            // frees its old buffer and lives on.
+            // frees its old buffer and lives on, by itself or in a record.
             word: b.f.b[at]
             ^index: b.ledger_parts.len() - 1
             loop index >= 0 {
-                if b.ledger_parts[index].root == a && b.ledger_parts[index].offset == word { _: b.ledger_parts.remove(index, .Slot) }
+                if b.ledger_parts[index].base == a && b.ledger_parts[index].offset == word { _: b.ledger_parts.remove(index, .Slot) }
                 index -= 1
             }
         }
