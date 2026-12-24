@@ -239,16 +239,22 @@ priv AppUpload: struct {
     service: String,
     at: Int,
     signed_in: Bool,
-    check: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
+    check: fn(RemoteArgs) -> String [FieldError]!,
     files: fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!,
 }
 
-priv app_remote_run: fn(run: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, args: RemoteArgs) -[Net, FS.Read, State]> String [FieldError]! {
+priv app_remote_run: fn(run: fn(RemoteArgs) -> String [FieldError]!, args: RemoteArgs) -> String [FieldError]! {
     run(args)!
 }
 
-priv app_webhook_key_run: fn(run: fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!, args: RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]! {
+priv app_webhook_key_run: fn(run: fn(RemoteArgs) -> String? [FieldError]!, args: RemoteArgs) -> String? [FieldError]! {
     run(args)!
+}
+
+// The service's own method gives the key, so it may do whatever the service
+// does, like the call `app_transacted` runs.
+priv app_webhook_key: fn(run: fn() -> String? [FieldError]!) -> String? [FieldError]! {
+    run()!
 }
 
 priv app_upload_files_run: fn(run: fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, job: calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]! {
@@ -711,7 +717,7 @@ App: struct {
     // call is answered under (`app_remote_reply`); a method whose reply type
     // is cached `.Public` also answers GET `path`
     // (`app_remote_get_response`).
-    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
+    __remote_public: fn(self, path: String, answer: ^^fn(RemoteArgs) -> String [FieldError]!, limit: Int, window_ns: Int, reply: String, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: reply.copy(), kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: false, hook: None, mounted: None, upload: None})
@@ -721,7 +727,7 @@ App: struct {
     // An `#App.SignedIn` method of `app.mount(service)` answers POST `path`
     // (sema lowers each here) as `__remote_public` does, for a signed-in
     // caller only (`app_signed_in_response`).
-    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_signed_in: fn(self, path: String, answer: ^^fn(RemoteArgs) -> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: true, hook: None, mounted: None, upload: None})
@@ -739,9 +745,9 @@ App: struct {
     // steps of its files (the app module's `FileJob`). `service` keys the app
     // graph's `.api` row, whose `max_upload` bounds the body; `limit` and
     // `window_ns` are the marker's `limit:` and `per:` (`AppRemote`).
-    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, files: ^^fn(calls.FileJob) -[Net, FS.Read]> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
+    __remote_upload: fn(self, path: String, service: String, upload_at: Int, signed_in: Bool, check: ^^fn(RemoteArgs) -> String [FieldError]!, files: ^^fn(calls.FileJob) -> builtin.FileDone [FieldError]!, answer: ^^fn(RemoteArgs) -> String [FieldError]!, limit: Int, window_ns: Int, at: SourceLocation{#caller}) -> App {
         endpoint: AppRemote{path: path.copy(), answer: answer, limit: app_remote_limit(limit, window_ns), reply: "", kept: Shared{[String:AppKeptReply]{}}}
-        upload: AppUpload{service: service.copy(), at: upload_at, signed_in: signed_in, check: check, files: files}
+        upload: AppUpload{service: service.copy(), at: upload_at, signed_in: signed_in, check: check, files: fn(job: calls.FileJob) { files(job)! }}
         app_traced(self, path, app_endpoint_method(path))
         app_service_add(self, AppService{path: path.copy(), at: at.copy(), remote: Val(endpoint), signed_in: signed_in, hook: None, mounted: None, upload: Val(upload)})
         self.copy()
@@ -752,7 +758,7 @@ App: struct {
     // in its order, joined by commas. `key` runs the service's
     // `#App.SigningKey` method on them, and `answer` runs the webhook on them
     // and the delivery's body (`app_webhook_response`).
-    __webhook: fn(self, path: String, signature: Signature, params: String, key: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!, answer: ^^fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!, at: SourceLocation{#caller}) -> App {
+    __webhook: fn(self, path: String, signature: Signature, params: String, key: ^^fn(RemoteArgs) -> String? [FieldError]!, answer: ^^fn(RemoteArgs) -> String [FieldError]!, at: SourceLocation{#caller}) -> App {
         ^names: [String]{}
         if params != "" { names = params.split(",").to_list() }
         hook: AppWebhook{signature: signature, params: names, key: key, answer: answer}
@@ -1592,7 +1598,7 @@ priv app_service_routes: fn(web_app: App) -> [Shared<AppUploadEndpoint>] {
             http_server.route_add(table, "GET", path, answers, "", at)
         } else if service.hook == .Val(_) {
             hook: service.hook.move() ?? skip
-            http_server.route_add(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_webhook_response(hook, request)) }), "", at)
+            http_server.route_add(table, "POST", path, http_server.__handler_any(fn(request: HTTPRequest) { Ok(app_webhook_response(hook, request)) }), "", at)
         } else if service.mounted == .Val(mounted) {
             reads: mounted.copy()
             writes: mounted.copy()
@@ -3292,7 +3298,7 @@ priv app_mount_response: fn(table: HTTPMux, handler: AppHandler, request: HTTPRe
 // by the call's JSON array of arguments (`app_kept_reply`).
 priv AppRemote: struct {
     path: String,
-    answer: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
+    answer: fn(RemoteArgs) -> String [FieldError]!,
     limit: AppRemoteLimit,
     reply: String,
     kept: Shared<[String:AppKeptReply]>,
@@ -3601,14 +3607,14 @@ priv app_upload_routes: fn(table: HTTPMux, path: String, held: Shared<AppUploadE
     answers: held.copy()
     spools: app_upload_spool(held.copy())
     upload_table: http_server.mux_link(table)
-    http_server.__route_add_admitted(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_upload_response(http_server.mux_linked(upload_table), answers, request)) }), fn(request: HTTPRequest) { app_upload_admit(admits, request) }, spools, at)
+    http_server.__route_add_admitted(table, "POST", path, http_server.__handler_any(fn(request: HTTPRequest) { Ok(app_upload_response(http_server.mux_linked(upload_table), answers, request)) }), fn(request: HTTPRequest) { app_upload_admit(admits, request) }, spools, at)
     blob: "{calls.BLOB_PATH}/:id"
     loop route in http_server.mux_routes(table) {
         if route.method == "GET" && route.pattern == blob {
             return
         }
     }
-    http_server.route_add(table, "GET", blob, http_server.__handler(fn(request: HTTPRequest) { Ok(app_blob_response(held, request)) }), "", at)
+    http_server.route_add(table, "GET", blob, http_server.__handler_any(fn(request: HTTPRequest) { Ok(app_blob_response(held, request)) }), "", at)
 }
 
 // Removes what a server that stopped left staged for the upload endpoints
@@ -3690,7 +3696,7 @@ priv app_upload_query: fn(request: HTTPRequest, name: String, otherwise: String)
 // A call of an upload endpoint whose head it admitted (`app_upload_admit`),
 // acting for the session's account when the endpoint is signed-in. No one
 // keeps its answer: `Cache-Control: private, no-store`.
-priv app_upload_response: fn(table: HTTPMux, held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+priv app_upload_response: fn(table: HTTPMux, held: Shared<AppUploadEndpoint>, request: HTTPRequest) -> HTTPResponse {
     entry: held.guard_read()
     if !entry.value.upload.signed_in {
         return app_upload_call(table, entry.value, request).__with_header("cache-control", "private, no-store")
@@ -3803,7 +3809,7 @@ priv app_upload_step: fn(held: Shared<AppUploadEndpoint>, job: calls.FileJob) -[
 // has, get the same 404. The caller is the account of a bearer session, or
 // of the session cookie on a request whose `Origin`, if it has one, is this
 // server's: a link the browser follows sends none.
-priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+priv app_blob_response: fn(held: Shared<AppUploadEndpoint>, request: HTTPRequest) -> HTTPResponse {
     id: request.param("id") ?? ""
     entry: held.guard_read()
     cookie: if app_same_origin(request) { app_cookie_session(request) } else { "" }
@@ -3845,7 +3851,7 @@ priv app_reply_failed: fn(reply: String) -> Bool { reply.starts_with("{{\"err\":
 // call carries `request` (None for a call that carries no request key): a
 // store that keeps a reply under its key makes the call roll back, and the
 // call is answered 200 with that reply, marked `Idempotent-Replayed: true`.
-priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallRequest?, run: fn() -[Net, FS.Read, State]> {response: HTTPResponse, commit: Bool}) -[Net, FS.Read, State]> HTTPResponse {
+priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallRequest?, run: fn() -> {response: HTTPResponse, commit: Bool}) -> HTTPResponse {
     loop _ in 0..<calls.transactions.attempts() {
         call: calls.transactions.begin() ?? return run().response
         if delivery == .Val(given) { calls.transactions.deliver(call, given) }
@@ -4058,8 +4064,8 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
 priv AppWebhook: struct {
     signature: Signature,
     params: [String],
-    key: fn(RemoteArgs) -[Net, FS.Read, State]> String? [FieldError]!,
-    answer: fn(RemoteArgs) -[Net, FS.Read, State]> String [FieldError]!,
+    key: fn(RemoteArgs) -> String? [FieldError]!,
+    answer: fn(RemoteArgs) -> String [FieldError]!,
 }
 
 // A delivery of a webhook. Its path parameters, as a JSON array of strings,
@@ -4071,7 +4077,7 @@ priv AppWebhook: struct {
 // rolls it back, 422 with the field errors when the body is no JSON the
 // method takes, or 200 `{"repeated":<ID>}` when it has run already. Both
 // methods run as the system (`calls.callers`), as no account calls them.
-priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
+priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -> HTTPResponse {
     calls.callers.begin_system()
     #Defer { calls.callers.end() }
     unsigned: app_json(401, app_error_json("`{request.path}` takes only deliveries signed with its key"))
@@ -4079,7 +4085,7 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     loop name in hook.params { values.push(live_json.stringify(request.param(name) ?? "")) }
     params: live_json.parse("[{values.join(",")}]") !! return unsigned
     // A path parameter the key method can't take, or no key: either is 401.
-    key: if app_webhook_key_run(hook.key, RemoteArgs{tree: params}) == { .Val(key) -> key, .None -> return unsigned, .Err(_) -> return unsigned }
+    key: if app_webhook_key(fn() { app_webhook_key_run(hook.key, RemoteArgs{tree: params.copy()})! }) == { .Val(key) -> key, .None -> return unsigned, .Err(_) -> return unsigned }
     sent: request.header(webhook_header(hook.signature)) ?? return unsigned
     text: request.text() !! return unsigned
     if !webhook_signed(hook.signature, key, sent, text) { return unsigned }
@@ -4950,7 +4956,7 @@ priv openapi_schema: fn(value: Dyn, path: String, errors: ^[String]) -> String O
 // the checked contract wrote them, in one fixed order.
 priv openapi_rule_members: fn(fields: [{key: String, value: Dyn}]) -> String OpenAPIError! {
     ^members: [String]{}
-    loop key in ([String]{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "const", "maxLength", "minLength", "pattern", "x-jet-checks"}) {
+    loop key in ([String]{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "const", "maxLength", "minLength", "maxItems", "minItems", "pattern", "x-jet-checks"}) {
         value: openapi_member(fields, key) ?? skip
         text: live_json.to_string(value) !! return Err(openapi_fault("OpenAPI schema `{key}` does not render: {err:Debug}"))
         members.push("{live_json.stringify(key)}:{text}")
@@ -5413,7 +5419,7 @@ priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
 
 // The status `hook` answers a delivery of `body` to `/hooks/{project}`
 // signed `sent` ("" sends no signature).
-priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String, body: String) -[Net, FS.Read, State]> Int {
+priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String, body: String) -> Int {
     ^fields: web_http.headers()
     if sent != "" { fields = web_http.headers_set(fields, "X-Hub-Signature-256", web_http.HeaderValue.parse(sent) !! panic("signature `{sent}` is no header value")) }
     ^request: web_http.server_request("POST", "/hooks/{project}", web_http.body_text(body), fields)
@@ -6962,8 +6968,10 @@ priv web_route_table_lower_mount: fn(call: CompilerCall) -> Code? {
                             }
                             kpos.push(pos)
                         }
-                        sig_raw: sarg.value_text.trim()
-                        sig_code: #code { __ident(#{sig_raw}) }
+                        // An enum value's text is its case's name.
+                        sig_parts: sarg.value_text.split(".").to_list()
+                        sig_case: sig_parts[sig_parts.len() - 1].trim()
+                        sig_code: #code { Signature.#{sig_case} }
                         key_cb: web_mount_build_webhook_key(key_method, kpos)
                         answer: web_mount_build_answer(method)
                         body = #code {

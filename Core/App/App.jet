@@ -9346,25 +9346,26 @@ priv app_enqueue_is_builtin_codable: fn(name: String) -> Bool {
     name == "Int" || name == "Float" || name == "Bool" || name == "String" || name == "Char" || name == "Unit" || name == "U8" || name == "U16" || name == "U32" || name == "U64" || name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "F32" || name == "F64"
 }
 
-priv app_enqueue_type_codable: fn(ty: Type) -> Bool {
+// The codec `ty` lacks, `Encode` or `Decode`; "" when it has both. A list,
+// an option, a map or a tuple lacks what one of its parts lacks.
+priv app_enqueue_missing_codec: fn(ty: Type) -> String {
     if ty.kind == {
-        .Number(_, _) -> true
-        .Builtin -> app_enqueue_is_builtin_codable(ty.name)
-        .Struct | .Enum | .Distinct | .Union | .Quantity -> true
-        .List | .Option | .FixedList | .Map | .Tuple -> {
-            if ty.generic_bindings.len() == 0 { return true }
-            loop binding in ty.generic_bindings {
-                if !app_enqueue_type_codable(binding.type) { return false }
-            }
-            true
+        .Number(_, _) -> ""
+        .Builtin -> if app_enqueue_is_builtin_codable(ty.name) { "" } else { "Encode" }
+        .Struct | .Enum | .Distinct | .Union | .Quantity -> if {
+            !ty.traits.contains("Encode") -> "Encode"
+            !ty.traits.contains("Decode") -> "Decode"
+            else -> ""
         }
-        .Trait | .Result | .Shared | .Function | .Range | .TraitObject -> false
+        .List | .Option | .FixedList | .Map | .Tuple -> {
+            loop binding in ty.generic_bindings {
+                missing: app_enqueue_missing_codec(binding.type)
+                if missing != "" { return missing }
+            }
+            ""
+        }
+        .Trait | .Result | .Shared | .Function | .Range | .TraitObject -> "Encode"
     }
-}
-
-priv app_enqueue_missing_codec: fn(ty: Type, _expr: ExprInfo?) -> String {
-    if !app_enqueue_type_codable(ty) { return "Encode" }
-    ""
 }
 
 priv app_enqueue_retries: fn(info: FunctionInfo) -> Int {
@@ -9390,7 +9391,7 @@ priv AppEnqueueRule: struct {
                 reject(EnqueueNotOneJobCall{found: "it is given no closure"})
             }
             if call.args.len() > 1 {
-                reject(EnqueueNotOneJobCall{found: "arguments follow its closure, but its one call gives them"})
+                reject(EnqueueNotOneJobCall{found: "arguments follow its closure, but its one call gives them"}, at: call.args[1])
             }
             first_arg: call.args[0]
             if first_arg.label != None {
@@ -9407,34 +9408,34 @@ priv AppEnqueueRule: struct {
             }
             loop child in lambda.args {
                 if child.kind == .Param {
-                    reject(EnqueueNotOneJobCall{found: "its closure takes parameters"})
+                    reject(EnqueueNotOneJobCall{found: "its closure takes parameters"}, at: lambda)
                 }
             }
             body: app_enqueue_lambda_body(lambda) ?? {
-                reject(EnqueueNotOneJobCall{found: "its closure's body is not one call"})
+                reject(EnqueueNotOneJobCall{found: "its closure's body is not one call"}, at: lambda)
             }
             inner: if body.kind == .Try && body.args.len() == 1 { body.args[0].copy() } else { body }
             if inner.kind != .Method || inner.args.len() == 0 {
-                reject(EnqueueNotOneJobCall{found: "its closure's body is not a method call on `self`"})
+                reject(EnqueueNotOneJobCall{found: "its closure's body is not a method call on `self`"}, at: lambda)
             }
             if app_enqueue_has_type_args(inner) {
-                reject(EnqueueNotOneJobCall{found: "its call has type arguments"})
+                reject(EnqueueNotOneJobCall{found: "its call has type arguments"}, at: inner)
             }
             receiver: inner.args[0]
             if receiver.kind != .Name || receiver.text != "self" {
-                reject(EnqueueNotOneJobCall{found: "its call of `{inner.text}` is not on `self`"})
+                reject(EnqueueNotOneJobCall{found: "its call of `{inner.text}` is not on `self`"}, at: receiver)
             }
             target: inner.target.copy() ?? {
-                reject(EnqueueNotOneJobCall{found: "`{inner.text}` is not an `#App.Job` method"})
+                reject(EnqueueNotOneJobCall{found: "it is not in a method of a service, so no `self` names one"}, at: receiver)
             }
             if !target.has_marker("App.Job") {
-                reject(EnqueueNotOneJobCall{found: "`{target.name}` is not an `#App.Job` method"})
+                reject(EnqueueNotOneJobCall{found: "`{target.name}` is not an `#App.Job` method"}, at: inner)
             }
             ^method_args: [ExprInfo]{}
             loop idx in 1..<inner.args.len() {
                 child: inner.args[idx]
                 if child.kind == .Other && child.text == "spread" {
-                    reject(EnqueueNotOneJobCall{found: "an argument of `{inner.text}` is not passed in its place"})
+                    reject(EnqueueNotOneJobCall{found: "an argument of `{inner.text}` is not passed in its place"}, at: child)
                 }
                 if app_enqueue_is_metadata(child) { skip }
                 method_args.push(child.copy())
@@ -9452,9 +9453,9 @@ priv AppEnqueueRule: struct {
                 loop idx in 0..<expected_arity {
                     param: info.signature.params[idx + param_offset]
                     arg_node: method_args[idx]
-                    missing: app_enqueue_missing_codec(param.type, Val(arg_node))
+                    missing: app_enqueue_missing_codec(param.type)
                     if missing != "" {
-                        reject(EnqueueNotOneJobCall{found: "parameter `{param.name}` of `{target.name}` has the type `{param.type.name}`, which isn't `{missing}`"})
+                        reject(EnqueueNotOneJobCall{found: "parameter `{param.name}` of `{target.name}` has the type `{param.type.name}`, which isn't `{missing}`"}, at: arg_node)
                     }
                 }
             }
@@ -9508,12 +9509,9 @@ priv AppEnqueueRule: struct {
             ^decoded_refs: [Code]{}
             loop idx in 0..<method_args.len() {
                 arg_expr: method_args[idx]
-                arg_name: "__a{idx}"
-                arg_ref: #code { __ident(#{arg_name}) }
                 binds = #code {
                     #{binds}
-                    #{arg_name}: #{arg_expr}
-                    __keys.push(__enqueue_arg(#{wire}, #{idx}, #{arg_ref}))
+                    __keys.push(__enqueue_arg(#{wire}, #{idx}, #{arg_expr}))
                 }
                 dec_name: "__d{idx}"
                 decoded_names.push(dec_name.copy())
@@ -12236,8 +12234,7 @@ priv RemoteClientRule: struct {
                 if ret_is_unit {
                     #code {
                         __remote_write<#{svc_ty}, #{err_ty}>(#{recv_ref}, #{method_name}, #{encoded_code}, #{direct_code}, fn(__f) {
-                            __raised: __f.__raise<Unit>()
-                            Ok(__raised)
+                            __f.__raise<Unit>()!
                         })
                     }
                 } else {
