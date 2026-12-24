@@ -3,27 +3,36 @@
 // of its text.
 use {
     digest_crypto: core.crypto
+    digest_files: core.files
     emission: jet_backend.emission
     shared4: jet_driver.shared4
     build_options: jet_foundation.build_options
+    syntax_registry: jetpack_foundation.syntax_registry
 }
 
-// Each source of `snapshot`'s roots (their `.jet` files and package
-// manifests; not their foreign caches), hashed once: its path from the
-// entry root (jet_driver_display_path), as the compile names it, and the
-// sha256 of its text. An image's source record (jet_cli_native_object)
-// takes them, and `jet debug` proves a source unchanged since the build with
-// them (DebugCompile.jet). 33 bytes of the record a source, besides its path.
+// Each source of `snapshot`'s roots that holds code (their `.jet` files; not
+// their foreign caches), hashed once: its path from the entry root
+// (jet_driver_display_path), as the compile names it, and the sha256 of its
+// text. An image's source record
+// (jet_cli_native_object) takes them, and `jet debug` proves a source
+// unchanged since the build with them (DebugCompile.jet). 33 bytes of the
+// record a source, besides its path. `package.jet` holds none of the program's
+// code and isn't recorded: changing one configuration in it leaves the images
+// of the others as they were, byte for byte.
 source_digests: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [emission.X64DebugSource] {
     entry_root: shared4.entry_root_path(snapshot)
     ^digests: [emission.X64DebugSource]{}
     loop root in snapshot.roots {
         loop source in root.files {
+            if !holds_code(source.path) { skip }
             digests.push(emission.X64DebugSource{path: shared4.display_path(entry_root, source.path), digest: digest_crypto.sha256(source.source).as_bytes()})
         }
     }
     digests
 }
+
+// Whether the source at `path` can hold the program's code: all but a package file.
+holds_code: fn(path: String) -> Bool { digest_files.basename(path) != syntax_registry.PACKAGE_FILE }
 
 // The source record an image built under `options` carries: none without
 // `debug_info`, whose image has no debug sections.
