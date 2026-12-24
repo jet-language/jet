@@ -744,7 +744,7 @@ the machine running the build. Examples:
 An output can also build under its own profile, so one `jet build` makes a
 debug, a release and a web build of the same program:
 
-```jet ignore
+```jet
 build: fn(b: Build) Err! {
     web: b.toolchain("web", "wasm32-unknown-unknown")!
     _: b.add_executable("game", ["run.jet"], [])!
