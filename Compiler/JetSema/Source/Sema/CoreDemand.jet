@@ -58,7 +58,9 @@ Site2: struct {
     implementation: Bool{false},
     symbol: U32{0},
     record: Int{-1},
-    record_bytes: Int{0},
+    // What its check costs beside others': its source bytes, or its decoded
+    // record's.
+    weight: Int{0},
     seal: shared3.Line?{None},
 }
 
@@ -135,7 +137,7 @@ module_rows2: fn(graph: shared3.RegistrationGraph, module_index: Int, roots: nam
                 upfront.push(shared3.AheadKey{key: key, module_index: module_index})
                 skip
             }
-            defer(^rows, key, module_index, Site2{owner: item_index})
+            defer(^rows, key, module_index, Site2{owner: item_index, weight: func.span.end - func.span.start})
         }
     }
     loop (owner, nominal) in graph.modules[module_index].nominals {
@@ -153,7 +155,7 @@ module_rows2: fn(graph: shared3.RegistrationGraph, module_index: Int, roots: nam
                 }
                 skip
             }
-            defer(^rows, key, module_index, Site2{owner: owner, method: method_index})
+            defer(^rows, key, module_index, Site2{owner: owner, method: method_index, weight: method.declaration.span.end - method.declaration.span.start})
         }
     }
     loop (owner, implementation) in graph.modules[module_index].impls {
@@ -167,7 +169,7 @@ module_rows2: fn(graph: shared3.RegistrationGraph, module_index: Int, roots: nam
                 }
                 skip
             }
-            defer(^rows, key, module_index, Site2{owner: owner, method: method_index, implementation: true})
+            defer(^rows, key, module_index, Site2{owner: owner, method: method_index, implementation: true, weight: method.declaration.span.end - method.declaration.span.start})
         }
     }
 }
@@ -410,7 +412,7 @@ priv sema_core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: 
             row: graph.core_demand.deferred_symbols.get(entry.record.owner.id) ?? skip
             slots[row] = slot
             graph.core_demand.sites[row].record = entry.record.position
-            graph.core_demand.sites[row].record_bytes = entry.record.size
+            graph.core_demand.sites[row].weight = entry.record.size
         }
         loop at in first..<end {
             if graph.core_seal_pending { break }
@@ -534,6 +536,10 @@ priv sema_core_demand_workers: fn(environment: shared3.ScopeEnvironment, program
 priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^shared3.CheckPass, affected: [Int], functions: [shared3.ComptimeFunctionResult], landed: shared3.ComptimeFunctionRows, hooks: shared3.RegistrationHostHooks, cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, timed: Bool, trace_sink: trace.CompilerTraceSink?, modules: ^[shared3.GraphModuleResult]) -> Int {
     sema_core_demand_plan(^pass.program.registration_graph, affected)
     stand_ins: pass.program.registration_graph.core_stand_in_wave
+    // Without a bodies file every body is checked from its text, which needs
+    // no packet. The Core library's own check, which captures each body's
+    // demand by itself, is left as it was.
+    from_text: !pass.program.registration_graph.core_bodies_held && !pass.program.registration_graph.core_seal
     ^eligible: [Int]{}
     ^weights: [Int]{}
     ^count: 0
@@ -544,13 +550,13 @@ priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass
         ^weight: 0
         loop row in rows {
             site: pass.program.registration_graph.core_demand.sites[row]
-            if (stand_ins && site.seal == None) || (!stand_ins && site.record < 0) {
+            if (stand_ins && site.seal == None) || (!stand_ins && !from_text && site.record < 0) {
                 ready = false
                 break
             }
-            // Stand-ins have no packet. For full checks, balance decoded
-            // body volume, not just the number of functions in a module.
-            weight += if stand_ins { 1 } else { 1 + site.record_bytes }
+            // Stand-ins cost alike. For full checks, balance body volume,
+            // not just the number of functions in a module.
+            weight += if stand_ins { 1 } else { 1 + site.weight }
         }
         if ready {
             eligible.push(slot)
@@ -569,7 +575,7 @@ priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass
             ^lane: 0
             loop i in 1..<workers { if loads[i] < loads[lane] { lane = i } }
             loads[lane] += weights[position]
-            packets: if stand_ins { shared3.CoreBodiesCache{} } else { shared3.core_body_transfer(pass.program.registration_graph.core_demand, index, ^cache) }
+            packets: if stand_ins || from_text { shared3.CoreBodiesCache{} } else { shared3.core_body_transfer(pass.program.registration_graph.core_demand, index, ^cache) }
             prior: replace(^modules[index], shared3.graph_module_result_empty())
             batches[lane].push(Work{slot: slot, module_index: index, result: prior.move(), cache: packets.move()})
         }
