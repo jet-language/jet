@@ -5,35 +5,39 @@ use foundation: jet_foundation.common
 use {
     marker_names: jet_foundation.marker_names
     names: jet_foundation.names
+    overlay: jet_foundation.overlay
     types: jet_foundation.types
     views: jet_foundation.views
+    walk: jet_foundation.walk
 }
 
-ownership_last_use_enum_arg: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, argument: foundation.EnumLitArg, name: String) -> Bool {
+ownership_last_use_enum_arg: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, argument: foundation.EnumLitArg, name: String, after: Int{-1}) -> Bool {
     if argument == {
-        .Positional(value) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name)
-        .Named(_, value) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name)
+        .Positional(value) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after)
+        .Named(_, value) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after)
     }
 }
 
-ownership_last_use_lvalue: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: foundation.LValue, name: String) -> Bool {
+ownership_last_use_lvalue: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: foundation.LValue, name: String, after: Int{-1}) -> Bool {
     if target == {
-        .Local(candidate, _) -> return foundation.ast_over_name_text(ast_names, own, candidate) == name
-        .Index(base, index, _, _) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, base, name) || shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, index, name)
-        .Field(base, _, _) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, base, name)
+        .Local(candidate, span) -> return foundation.ast_over_name_text(ast_names, own, candidate) == name && span.start >= after
+        .Index(base, index, _, _) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, base, name, after: after) || shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, index, name, after: after)
+        .Field(base, _, _) -> return shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, base, name, after: after)
     }
 }
 
 // A switch's subject, arms and else body. Arms are read in place by index:
 // a loop element binding copied each one, its nested bodies included.
-ownership_last_use_switch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, subject: foundation.ExprNode, arms: [foundation.SwitchArm], else_body: [foundation.StmtNode]?, name: String) -> Bool {
-    if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, subject, name) { return true }
+ownership_last_use_switch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, subject: foundation.ExprNode, arms: [foundation.SwitchArm], else_body: [foundation.StmtNode]?, name: String, after: Int{-1}) -> Bool {
+    if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, subject, name, after: after) { return true }
     loop arm_index in 0..<arms.len() {
-        if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, arms[arm_index].cond, name) || shared3.ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, arms[arm_index].body, name) {
+        if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, arms[arm_index].cond, name, after: after) || shared3.ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, arms[arm_index].body, name, after: after) {
             return true
         }
+        // The other arms never run after this one.
+        if arms[arm_index].through == None && ownership_body_holds(tables, own, arms[arm_index].body, after) { return false }
     }
-    if else_body == .Val(body) { return shared3.ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, body, name) }
+    if else_body == .Val(body) { return shared3.ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, body, name, after: after) }
     false
 }
 
@@ -102,6 +106,66 @@ priv sema_ownership_loop_repeating_uses: fn(type_table: foundation.Interner, typ
     false
 }
 
+// The offset the checker has reached in the body of a tail frame: the end of
+// the statement being checked, or of the value the body hands back.
+ownership_tail_position: fn(tables: foundation.ASTTables, check: shared3.BodyCheck, frame_index: Int) -> Int {
+    frame: check.context.lambda_statement_tails[frame_index]
+    count: check.tail_store.bodies[frame.body_id].statements.len()
+    if frame.start_index > 0 && frame.start_index <= count {
+        return shared3.compiler_index_stmt_span(tables, check.tables_own, check.tail_store.bodies[frame.body_id].statements[frame.start_index - 1]).end
+    }
+    trailing: check.tail_store.bodies[frame.body_id].trailing ?? return 0
+    overlay.ast_over_expr_span(tables, check.tables_own, trailing).end
+}
+
+// Whether the statement or handed-back value a tail frame is checking reads
+// `name` after the point an inner body has reached: a later argument does, the
+// other arm of an `if` or a match does not.
+ownership_tail_reads_on: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, check: ^shared3.BodyCheck, frame_index: Int, at: Int, name: String) -> Bool {
+    // The innermost body knows the point best: a body in between can't tell its
+    // last statement from the value it hands back.
+    innermost: check.context.lambda_statement_tails.len() - 1
+    if frame_index >= innermost { return false }
+    after: ownership_tail_position(tables, check, innermost)
+    body_id: check.context.lambda_statement_tails[frame_index].body_id
+    if at < check.tail_store.bodies[body_id].statements.len() {
+        return shared3.ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, check.tables_own, check.tail_store.bodies[body_id].statements[at], name, after: after)
+    }
+    trailing: check.tail_store.bodies[body_id].trailing ?? return false
+    shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, check.tables_own, trailing, name, after: after)
+}
+
+// Whether the statements of `body` hold the offset `after`.
+ownership_body_holds: fn(tables: foundation.ASTTables, own: foundation.ASTTables, body: [foundation.StmtNode], after: Int) -> Bool {
+    if after < 0 || body.len() == 0 { return false }
+    shared3.compiler_index_stmt_span(tables, own, body[0]).start <= after && after <= shared3.compiler_index_stmt_span(tables, own, body[body.len() - 1]).end
+}
+
+// Whether the next statement after the one a tail frame is checking is the
+// `return` that ends its body, and nothing written in this one can jump past
+// it (`?? skip`): what the outer bodies read later is not reached from here.
+ownership_tail_before_return: fn(tables: foundation.ASTTables, check: shared3.BodyCheck, frame_index: Int) -> Bool {
+    frame: check.context.lambda_statement_tails[frame_index]
+    count: check.tail_store.bodies[frame.body_id].statements.len()
+    if frame.start_index < 1 || frame.start_index != count - 1 { return false }
+    if foundation.ast_over_stmt_kind(tables, check.tables_own, check.tail_store.bodies[frame.body_id].statements[count - 1]) != .Return { return false }
+    statement: check.tail_store.bodies[frame.body_id].statements[frame.start_index - 1]
+    kind: foundation.ast_over_stmt_kind(tables, check.tables_own, statement)
+    ^nodes: [foundation.ExprNode]{}
+    if kind == .Expr {
+        walk.ast_visit_expr(tables, check.tables_own, foundation.ast_over_stmt_expr(tables, check.tables_own, statement).expr, fn(^nodes, node: foundation.ExprNode) { nodes.push(node) })
+    } else if kind == .Assign {
+        assign_view: foundation.ast_over_stmt_assign(tables, check.tables_own, statement)
+        walk.ast_visit_expr(tables, check.tables_own, assign_view.place, fn(^nodes, node: foundation.ExprNode) { nodes.push(node) })
+        walk.ast_visit_expr(tables, check.tables_own, assign_view.value, fn(^nodes, node: foundation.ExprNode) { nodes.push(node) })
+    } else { return false }
+    loop node in nodes {
+        node_kind: foundation.ast_over_expr_kind(tables, check.tables_own, node)
+        if node_kind == .OrFallback || node_kind == .If { return false }
+    }
+    true
+}
+
 // Whether the statement a tail frame is checking is a `return`.
 ownership_tail_at_return: fn(tables: foundation.ASTTables, check: shared3.BodyCheck, frame_index: Int) -> Bool {
     body_id: check.context.lambda_statement_tails[frame_index].body_id
@@ -134,17 +198,17 @@ ownership_tail_last_read: fn(type_table: foundation.Interner, type_delta: ^[foun
     index
 }
 
-ownership_last_use_pattern: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, pattern: foundation.PatternNode, name: String) -> Bool {
+ownership_last_use_pattern: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, pattern: foundation.PatternNode, name: String, after: Int{-1}) -> Bool {
     if foundation.ast_over_pattern_kind(tables, own, pattern) == {
         .Struct -> {
             loop field in foundation.ast_over_pattern_struct(tables, own, pattern).fields {
                 if field == {
                     // Braces keep the table's fallback outside the nested `if`.
                     .Value(_, _, value) -> {
-                        if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name) { return true }
+                        if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after) { return true }
                     }
                     .Nested(_, _, nested) -> {
-                        if ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name) { return true }
+                        if ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name, after: after) { return true }
                     }
                     .Bind(_, _, _, _) -> {}
                 }
@@ -152,147 +216,147 @@ ownership_last_use_pattern: fn(type_table: foundation.Interner, type_delta: ^[fo
         }
         .Variant -> {
             loop slot in foundation.ast_over_pattern_variant(tables, own, pattern).bindings {
-                if ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, slot, name) { return true }
+                if ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, slot, name, after: after) { return true }
             }
         }
         .List -> {
             loop slot in foundation.ast_over_pattern_list(tables, own, pattern).items {
-                if ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, slot, name) { return true }
+                if ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, slot, name, after: after) { return true }
             }
         }
         .Map -> {
             loop entry in foundation.ast_over_pattern_map(tables, own, pattern).entries {
-                if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entry.key, name) || ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, entry.slot, name) {
+                if shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entry.key, name, after: after) || ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, entry.slot, name, after: after) {
                     return true
                 }
             }
         }
         .Or -> {
             loop alternative in foundation.ast_over_pattern_or(tables, own, pattern).alternatives {
-                if ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, alternative, name) { return true }
+                if ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, alternative, name, after: after) { return true }
             }
         }
         .Present -> {
-            if foundation.ast_over_pattern_present(tables, own, pattern).inner == .Val(nested) { return ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name) }
+            if foundation.ast_over_pattern_present(tables, own, pattern).inner == .Val(nested) { return ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name, after: after) }
         }
         .Ok -> {
-            if foundation.ast_over_pattern_ok(tables, own, pattern).inner == .Val(nested) { return ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name) }
+            if foundation.ast_over_pattern_ok(tables, own, pattern).inner == .Val(nested) { return ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name, after: after) }
         }
         .Err -> {
-            if foundation.ast_over_pattern_err(tables, own, pattern).inner == .Val(nested) { return ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name) }
+            if foundation.ast_over_pattern_err(tables, own, pattern).inner == .Val(nested) { return ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, nested, name, after: after) }
         }
         .Absent | .Range | .StrMatch | .BinMatch -> {}
     }
     false
 }
 
-ownership_last_use_slot: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, slot: foundation.PatSlot, name: String) -> Bool {
+ownership_last_use_slot: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, slot: foundation.PatSlot, name: String, after: Int{-1}) -> Bool {
     if slot == {
-        .Value(value) -> shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name)
-        .Nested(pattern) -> ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, pattern, name)
-        .Named(_, _, inner) -> ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, inner, name)
+        .Value(value) -> shared3.ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after)
+        .Nested(pattern) -> ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, pattern, name, after: after)
+        .Named(_, _, inner) -> ownership_last_use_slot(type_table, ^type_delta, ast_names, tables, own, inner, name, after: after)
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> false
     }
 }
 
 shared3: module {
-ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, name: String) -> Bool {
+ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, name: String, after: Int{-1}) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
-        .Ident -> return foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name) == name
+        .Ident -> return foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name) == name && (after < 0 || overlay.ast_over_expr_span(tables, own, expr).start >= after)
         .Call -> {
             call: foundation.ast_over_expr_call(tables, own, expr).call
-            if foundation.ast_over_name_text(ast_names, own, call.name) == name { return true }
+            if foundation.ast_over_name_text(ast_names, own, call.name) == name && call.name_span.start >= after { return true }
             loop index in 0..<call.args.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, call.args[index].expr, name, after: after) { return true }
             }
         }
         .CallValue -> {
             call_value_view: foundation.ast_over_expr_call_value(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, call_value_view.callee, name) { return true }
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, call_value_view.callee, name, after: after) { return true }
             loop index in 0..<call_value_view.args.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, call_value_view.args[index].expr, name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, call_value_view.args[index].expr, name, after: after) { return true }
             }
         }
         .MethodCall -> {
             method_call_view: foundation.ast_over_expr_method_call(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, method_call_view.receiver, name) { return true }
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, method_call_view.receiver, name, after: after) { return true }
             loop index in 0..<method_call_view.args.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, method_call_view.args[index].expr, name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, method_call_view.args[index].expr, name, after: after) { return true }
             }
         }
         .OptMethodCall -> {
             opt_method_call_view: foundation.ast_over_expr_opt_method_call(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, opt_method_call_view.receiver, name) { return true }
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, opt_method_call_view.receiver, name, after: after) { return true }
             loop index in 0..<opt_method_call_view.args.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, opt_method_call_view.args[index].expr, name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, opt_method_call_view.args[index].expr, name, after: after) { return true }
             }
         }
-        .Unary -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_unary(tables, own, expr).operand, name)
-        .Deref -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_deref(tables, own, expr).value, name)
-        .RawOf -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_raw_of(tables, own, expr).value, name)
-        .Copy -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_copy(tables, own, expr).value, name)
-        .Place -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_place(tables, own, expr).value, name)
-        .Field -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_field(tables, own, expr).base, name)
-        .OptField -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_opt_field(tables, own, expr).base, name)
-        .Tainted -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_tainted(tables, own, expr).value, name)
-        .Present -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_present(tables, own, expr).value, name)
-        .Paren -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value, name)
-        .Spread -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_spread(tables, own, expr).value, name)
+        .Unary -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_unary(tables, own, expr).operand, name, after: after)
+        .Deref -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_deref(tables, own, expr).value, name, after: after)
+        .RawOf -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_raw_of(tables, own, expr).value, name, after: after)
+        .Copy -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_copy(tables, own, expr).value, name, after: after)
+        .Place -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_place(tables, own, expr).value, name, after: after)
+        .Field -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_field(tables, own, expr).base, name, after: after)
+        .OptField -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_opt_field(tables, own, expr).base, name, after: after)
+        .Tainted -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_tainted(tables, own, expr).value, name, after: after)
+        .Present -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_present(tables, own, expr).value, name, after: after)
+        .Paren -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value, name, after: after)
+        .Spread -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_spread(tables, own, expr).value, name, after: after)
         .PtrFromAddr -> {
             from_addr: foundation.ast_over_expr_ptr_from_addr(tables, own, expr)
-            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, from_addr.addr, name)
+            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, from_addr.addr, name, after: after)
         }
         .Pipe -> {
             pipe_view: foundation.ast_over_expr_pipe(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, pipe_view.head, name) { return true }
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, pipe_view.head, name, after: after) { return true }
             loop index in 0..<pipe_view.steps.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, pipe_view.steps[index].value, name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, pipe_view.steps[index].value, name, after: after) { return true }
             }
         }
         .Binary -> {
             binary_view: foundation.ast_over_expr_binary(tables, own, expr)
-            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, binary_view.left, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, binary_view.right, name)
+            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, binary_view.left, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, binary_view.right, name, after: after)
         }
         .CompareChain -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             operands: foundation.ast_view_owned(foundation.ast_over_expr_compare_chain(tables, own, expr).operands)
             loop index in 0..<operands.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, operands[index], name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, operands[index], name, after: after) { return true }
             }
         }
         .Try -> {
             try_view: foundation.ast_over_expr_try(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, try_view.value, name) { return true }
-            if try_view.context == .Val(context) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, context, name) }
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, try_view.value, name, after: after) { return true }
+            if try_view.context == .Val(context) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, context, name, after: after) }
         }
-        .MemberSpread -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_member_spread(tables, own, expr).base, name)
+        .MemberSpread -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_member_spread(tables, own, expr).base, name, after: after)
         .Index -> {
             index_view: foundation.ast_over_expr_index(tables, own, expr)
-            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, index_view.base, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, index_view.index, name)
+            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, index_view.base, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, index_view.index, name, after: after)
         }
         .Slice -> {
             slice_view: foundation.ast_over_expr_slice(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, slice_view.base, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, slice_view.start, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, slice_view.end, name) {
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, slice_view.base, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, slice_view.start, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, slice_view.end, name, after: after) {
                 return true
             }
-            if slice_view.range == .Val(range) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, range, name) }
+            if slice_view.range == .Val(range) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, range, name, after: after) }
         }
         .Range -> {
             range_view: foundation.ast_over_expr_range(tables, own, expr)
-            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, range_view.start, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, range_view.end, name)
+            return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, range_view.start, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, range_view.end, name, after: after)
         }
         .ListLit -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             elements: foundation.ast_view_owned(foundation.ast_over_expr_list_lit(tables, own, expr).elements)
             loop index in 0..<elements.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, elements[index], name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, elements[index], name, after: after) { return true }
             }
         }
         .MapLit -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             entries: foundation.ast_view_owned(foundation.ast_over_expr_map_lit(tables, own, expr).entries)
             loop index in 0..<entries.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].key, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].value, name) {
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].key, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].value, name, after: after) {
                     return true
                 }
             }
@@ -301,14 +365,14 @@ ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[found
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             fields: foundation.ast_view_owned(foundation.ast_over_expr_tuple_lit(tables, own, expr).fields)
             loop index in 0..<fields.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[index].value, name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[index].value, name, after: after) { return true }
             }
         }
         .StructLit -> {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             fields: foundation.ast_view_owned(foundation.ast_over_expr_struct_lit(tables, own, expr).fields)
             loop index in 0..<fields.len() {
-                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[index].value, name) { return true }
+                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[index].value, name, after: after) { return true }
             }
         }
         .TypedLit -> {
@@ -316,22 +380,22 @@ ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[found
             if body == {
                 .Fields(fields) -> {
                     loop index in 0..<fields.len() {
-                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[index].value, name) { return true }
+                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[index].value, name, after: after) { return true }
                     }
                 }
                 .Elements(elements) -> {
                     loop index in 0..<elements.len() {
-                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, elements[index], name) { return true }
+                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, elements[index], name, after: after) { return true }
                     }
                 }
                 .Entries(entries) -> {
                     loop index in 0..<entries.len() {
-                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].key, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].value, name) {
+                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].key, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, entries[index].value, name, after: after) {
                             return true
                         }
                     }
                 }
-                .Value(value) -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name)
+                .Value(value) -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after)
                 .ByteText(_) | .Empty -> {}
             }
         }
@@ -339,30 +403,30 @@ ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[found
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             args: foundation.ast_view_owned(foundation.ast_over_expr_enum_lit(tables, own, expr).args)
             loop index in 0..<args.len() {
-                if ownership_last_use_enum_arg(type_table, ^type_delta, ast_names, tables, own, args[index], name) { return true }
+                if ownership_last_use_enum_arg(type_table, ^type_delta, ast_names, tables, own, args[index], name, after: after) { return true }
             }
         }
         .PatternTest -> {
             pattern_test_view: foundation.ast_over_expr_pattern_test(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, pattern_test_view.subject, name) { return true }
-            if ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, pattern_test_view.pattern, name) { return true }
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, pattern_test_view.subject, name, after: after) { return true }
+            if ownership_last_use_pattern(type_table, ^type_delta, ast_names, tables, own, pattern_test_view.pattern, name, after: after) { return true }
         }
-        .Ok -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_ok(tables, own, expr).value, name)
-        .Err -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_err(tables, own, expr).value, name)
+        .Ok -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_ok(tables, own, expr).value, name, after: after)
+        .Err -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_expr_err(tables, own, expr).value, name, after: after)
         .OrFallback -> {
             or_fallback_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, or_fallback_view.value, name) { return true }
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, or_fallback_view.value, name, after: after) { return true }
             if or_fallback_view.fallback == {
-                .Value(fallback_value) -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fallback_value, name)
+                .Value(fallback_value) -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fallback_value, name, after: after)
                 .Block(body, fallback_value, _) -> {
-                    if ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, body, name) { return true }
+                    if ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, body, name, after: after) { return true }
                     if fallback_value != None {
-                        return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fallback_value, name)
+                        return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fallback_value, name, after: after)
                     }
                 }
                 .Return(fallback_value, _) -> {
                     if fallback_value != None {
-                        return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fallback_value, name)
+                        return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fallback_value, name, after: after)
                     }
                 }
                 .Panic(_, _) -> {}
@@ -372,11 +436,16 @@ ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[found
         .If -> {
             if_view: foundation.ast_over_expr_if(tables, own, expr)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, if_view.cond, name) || ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(if_view.then_body), name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, if_view.then_value, name) {
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, if_view.cond, name, after: after) || ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(if_view.then_body), name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, if_view.then_value, name, after: after) {
                 return true
             }
+            // The other arm never runs after this one.
+            if after > overlay.ast_over_expr_span(tables, own, if_view.cond).end {
+                other: if if_view.else_body.len() > 0 { compiler_index_stmt_span(tables, own, if_view.else_body[0]) } else { overlay.ast_over_expr_span(tables, own, if_view.else_value) }
+                if after <= other.start { return false }
+            }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(if_view.else_body), name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, if_view.else_value, name)
+            return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(if_view.else_body), name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, if_view.else_value, name, after: after)
         }
         .Lambda -> {
             lambda: foundation.ast_over_expr_lambda(tables, own, expr).lambda
@@ -384,11 +453,11 @@ ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[found
                 if foundation.ast_over_name_text(ast_names, own, parameter.name) == name { return false }
             }
             loop capture in lambda.take_names {
-                if foundation.ast_over_name_text(ast_names, own, capture.name) == name { return true }
+                if foundation.ast_over_name_text(ast_names, own, capture.name) == name && (after < 0 || overlay.ast_over_expr_span(tables, own, expr).start >= after) { return true }
             }
             if lambda.body == {
-                .Expr(value) -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name)
-                .Block(body) -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, body, name)
+                .Expr(value) -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after)
+                .Block(body) -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, body, name, after: after)
             }
         }
         .Str -> {
@@ -396,7 +465,7 @@ ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[found
             parts: foundation.ast_view_owned(foundation.ast_over_expr_str(tables, own, expr).parts)
             loop index in 0..<parts.len() {
                 if parts[index] == .Interp(value, _) {
-                    if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name) { return true }
+                    if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after) { return true }
                 }
             }
         }
@@ -405,68 +474,68 @@ ownership_last_use_expr: fn(type_table: foundation.Interner, type_delta: ^[found
     false
 }
 
-ownership_last_use_statement: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode, name: String) -> Bool {
+ownership_last_use_statement: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode, name: String, after: Int{-1}) -> Bool {
     if foundation.ast_over_stmt_kind(tables, own, statement) == {
-        .Expr -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_expr(tables, own, statement).expr, name)
-        .Emit -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_emit(tables, own, statement).value, name)
-        .DeferClose -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_defer_close(tables, own, statement).close, name)
-        .Val -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_val(tables, own, statement).binding.init, name)
+        .Expr -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_expr(tables, own, statement).expr, name, after: after)
+        .Emit -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_emit(tables, own, statement).value, name, after: after)
+        .DeferClose -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_defer_close(tables, own, statement).close, name, after: after)
+        .Val -> return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_stmt_val(tables, own, statement).binding.init, name, after: after)
         .Assign -> {
             assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
-            return ownership_last_use_lvalue(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_lvalue(tables, own, assign_view.place), name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, assign_view.value, name)
+            return ownership_last_use_lvalue(type_table, ^type_delta, ast_names, tables, own, foundation.ast_over_lvalue(tables, own, assign_view.place), name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, assign_view.value, name, after: after)
         }
         .Return -> {
-            if foundation.ast_over_stmt_return(tables, own, statement).value == .Val(value) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name) }
+            if foundation.ast_over_stmt_return(tables, own, statement).value == .Val(value) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after) }
         }
         .Jump -> {
-            if foundation.ast_over_stmt_jump(tables, own, statement).value == .Val(value) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name) }
+            if foundation.ast_over_stmt_jump(tables, own, statement).value == .Val(value) { return ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, value, name, after: after) }
         }
         .Loop -> {
             loop_view: foundation.ast_over_stmt_loop(tables, own, statement)
             if loop_view.head == {
                 .Forever -> {}
                 .While(cond) -> {
-                    if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name) { return true }
+                    if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name, after: after) { return true }
                 }
                 .For(_, _, _, kind, _) -> {
                     if kind == {
                         .Range(start, end, step, _) -> {
-                            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, start, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, end, name) {
+                            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, start, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, end, name, after: after) {
                                 return true
                             }
                             if step != None {
-                                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+                                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name, after: after) { return true }
                             }
                         }
                         .In(collection, step, _) | .InMut(collection, step, _) -> {
-                            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, collection, name) { return true }
+                            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, collection, name, after: after) { return true }
                             if step != None {
-                                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name) { return true }
+                                if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, step, name, after: after) { return true }
                             }
                         }
                     }
                 }
                 .Counted(init, cond, step) -> {
-                    if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, init.init, name) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name) {
+                    if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, init.init, name, after: after) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, cond, name, after: after) {
                         return true
                     }
                     if step == .Val(step_stmt) {
-                        if ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, step_stmt, name) { return true }
+                        if ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, step_stmt, name, after: after) { return true }
                     }
                 }
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(loop_view.body), name)
+            return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(loop_view.body), name, after: after)
         }
         .Switch -> {
             switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return ownership_last_use_switch(type_table, ^type_delta, ast_names, tables, own, switch_view.subject, foundation.ast_view_owned(switch_view.arms), views.ast_list_owned(switch_view.else_body), name)
+            return ownership_last_use_switch(type_table, ^type_delta, ast_names, tables, own, switch_view.subject, foundation.ast_view_owned(switch_view.arms), views.ast_list_owned(switch_view.else_body), name, after: after)
         }
         .ComptimeSwitch -> {
             comptime_switch_view: foundation.ast_over_stmt_comptime_switch(tables, own, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return ownership_last_use_switch(type_table, ^type_delta, ast_names, tables, own, comptime_switch_view.subject, foundation.ast_view_owned(comptime_switch_view.arms), views.ast_list_owned(comptime_switch_view.else_body), name)
+            return ownership_last_use_switch(type_table, ^type_delta, ast_names, tables, own, comptime_switch_view.subject, foundation.ast_view_owned(comptime_switch_view.arms), views.ast_list_owned(comptime_switch_view.else_body), name, after: after)
         }
         .Marked -> {
             marked_view: foundation.ast_over_stmt_marked(tables, own, statement)
@@ -476,39 +545,39 @@ ownership_last_use_statement: fn(type_table: foundation.Interner, type_delta: ^[
                 }
                 .ContextBlock(fields) -> {
                     loop field_index in 0..<fields.len() {
-                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[field_index].value, name) { return true }
+                        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, fields[field_index].value, name, after: after) { return true }
                     }
                 }
                 .Unsafe(_, _) | .Impure(_, _) | .Reactive | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Transact(_) | .AssumeDet(_, _) | .Live -> {}
             }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(marked_view.body), name)
+            return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(marked_view.body), name, after: after)
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .Defer -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_defer(tables, own, statement).body), name)
+        .Defer -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_defer(tables, own, statement).body), name, after: after)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .TaskGroup -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_task_group(tables, own, statement).body), name)
+        .TaskGroup -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_task_group(tables, own, statement).body), name, after: after)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .AuthorityScope -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, own, statement).body), name)
+        .AuthorityScope -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, own, statement).body), name, after: after)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ComptimeBlock -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_comptime_block(tables, own, statement).body), name)
+        .ComptimeBlock -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_comptime_block(tables, own, statement).body), name, after: after)
         .ComptimeIf -> {
             comptime_if_view: foundation.ast_over_stmt_comptime_if(tables, own, statement)
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, comptime_if_view.cond, name) || ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(comptime_if_view.then_body), name) {
+            if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, own, comptime_if_view.cond, name, after: after) || ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(comptime_if_view.then_body), name, after: after) {
                 return true
             }
-            if comptime_if_view.else_body == .Val(else_body) { return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, else_body.copy(), name) }
+            if comptime_if_view.else_body == .Val(else_body) { return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, else_body.copy(), name, after: after) }
         }
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        .ScopeMember -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_scope_member(tables, own, statement).body), name)
+        .ScopeMember -> return ownership_last_use_statements(type_table, ^type_delta, ast_names, tables, own, foundation.ast_view_owned(foundation.ast_over_stmt_scope_member(tables, own, statement).body), name, after: after)
     }
     false
 }
 
-ownership_last_use_statements: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], name: String) -> Bool {
+ownership_last_use_statements: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], name: String, after: Int{-1}) -> Bool {
     loop index in 0..<statements.len() {
-        if ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, statements[index], name) { return true }
+        if ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, own, statements[index], name, after: after) { return true }
     }
     false
 }
@@ -519,6 +588,7 @@ ownership_last_use_statements: fn(type_table: foundation.Interner, type_delta: ^
 // and reused, instead of rewalking every remaining statement on each query. A
 // `return` leaves every body of its function or closure (statement_return_floor),
 // so what they read after it never runs; a closure's enclosing bodies still do.
+// The statement just before such a `return` leaves with it (ownership_tail_before_return).
 // An open `#Defer` body runs when its block closes, on every way out of it,
 // so the binding it reads is live until then (sema_ownership_note_defer_reads).
 ownership_name_live_after: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, name: String, check: ^BodyCheck) -> Bool {
@@ -548,8 +618,21 @@ ownership_name_live_after_symbol: fn(type_table: foundation.Interner, type_delta
         frame: check.context.lambda_statement_tails[frame_index]
         body_id: frame.body_id
         last_read: ownership_tail_last_read(type_table, ^type_delta, ast_names, tables, check.tables_own, ^check.tail_store, body_id, name)
-        if last_read >= frame.start_index {
-            return true
+        if last_read >= frame.start_index || last_read == frame.start_index - 1 {
+            if target_id == None {
+                if last_read >= frame.start_index { return true }
+            } else {
+                if !binding_frame_loaded {
+                    binding_frame = sema_ownership_binding_frame_for(check.scopes, name, target_id)
+                    binding_frame_loaded = true
+                }
+                // A body outside the binding's scope reads another binding of
+                // the same name.
+                if binding_frame < 0 || sema_ownership_scope_encloses(check.scopes, binding_frame, frame.scope) {
+                    handed_back: frame.start_index == last_read && last_read == check.tail_store.bodies[body_id].statements.len() && frame_index < last_frame_index
+                    if (last_read >= frame.start_index && !handed_back) || ownership_tail_reads_on(type_table, ^type_delta, ast_names, tables, ^check, frame_index, last_read, name) { return true }
+                }
+            }
         }
         at: frame.start_index - 1
         if at >= 0 && last_read == at && at < check.tail_store.bodies[body_id].statements.len() {
@@ -567,7 +650,7 @@ ownership_name_live_after_symbol: fn(type_table: foundation.Interner, type_delta
                 }
             }
         }
-        frame_index -= 1
+        frame_index = if frame_index == last_frame_index && ownership_tail_before_return(tables, check, frame_index) { check.context.statement_return_floor - 1 } else { frame_index - 1 }
     }
     false
 }
