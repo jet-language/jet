@@ -2576,7 +2576,7 @@ expression_lambda_rewrite_loop_label: fn(tables: foundation.ASTTables, own: ^fou
     changed
 }
 
-expression_lambda_install_loop_label: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, lambda: ^foundation.Lambda, label: foundation.NamedSpan, check: ^shared3.BodyCheck) {
+expression_lambda_install_loop_label: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, lambda: ^foundation.Lambda, label: ^^foundation.NamedSpan, check: ^shared3.BodyCheck) {
     if lambda.body == {
         .Block(statements) -> {
             ^updated_statements: statements.copy()
@@ -2588,9 +2588,10 @@ expression_lambda_install_loop_label: fn(ast_names: names_mod.NameTable, tables:
             if root_kind != .Loop {
                 return
             }
-            // copy: the rebuilt loop owns its label; the lambda's metadata keeps
-            // `label`, and its name still names the jumps the body rewrites.
-            new_label: Val(label.copy())
+            // The rebuilt loop owns its label, whose name still names the jumps
+            // the body rewrites.
+            label_name: label.name
+            new_label: Val(label.move())
             ^old_label: names_mod.Name?{None}
             loop_view: foundation.ast_over_stmt_loop(tables, check.tables_own, root)
             head: loop_view.head.copy()
@@ -2601,8 +2602,8 @@ expression_lambda_install_loop_label: fn(ast_names: names_mod.NameTable, tables:
             previous: loop_view.label
             if previous != None { old_label = Val(previous.name) }
             updated_statements[0] = views.ast_add_stmt_loop(^check.tables_own, head, body, span, arrow_body, new_label)
-            if old_label == .Val(old) && old != label.name {
-                ^_: expression_lambda_rewrite_loop_label(tables, ^check.tables_own, ^updated_statements, old, label.name)
+            if old_label == .Val(old) && old != label_name {
+                ^_: expression_lambda_rewrite_loop_label(tables, ^check.tables_own, ^updated_statements, old, label_name)
             }
             lambda.body = foundation.LambdaBody.Block{body: updated_statements}
         }
@@ -2660,7 +2661,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
     inline_loop: lambda_work.params.len() == 0 && (lambda_work.meta.collecting_loop || lambda_work.meta.result_loop)
     if inline_loop && lambda_work.meta.loop_label == .Val(named) {
         label: named.copy()
-        expression_lambda_install_loop_label(program.registration_graph.interner.names, tables, ^lambda_work, label, ^check)
+        expression_lambda_install_loop_label(program.registration_graph.interner.names, tables, ^lambda_work, label.move(), ^check)
     }
     parent_last_loop_result: check.context.last_loop_result_type
     parent_arrow_loop_body: check.context.arrow_loop_body

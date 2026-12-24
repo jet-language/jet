@@ -67,26 +67,25 @@ jet_frame_precompute_row: fn(type_table: common.Interner, type_delta: [common.In
     if types.defs[row].kind == {
         .Enum(_, _) -> { result = types.defs[row].enum_inline_bytes }
         .UnitFamily(_, _) -> { result = 0 }
-        // The recursion writes `types`, so what it still reads is copied out.
+        // The recursion writes `types`: the types it lays out are read first.
         .Distinct(base, _) -> {
-            inner: base.copy()
+            inner: common.TypeID{id: base.id}
             result = jet_frame_precompute_type(type_table, type_delta, ^types, inner, ^laying)
         }
         .Alias(target) -> {
-            inner: target.copy()
+            inner: common.TypeID{id: target.id}
             result = jet_frame_precompute_type(type_table, type_delta, ^types, inner, ^laying)
         }
-        .Struct(written, _) -> {
-            fields: written.copy()
+        .Struct(fields, _) -> {
             ^total: 0
+            ^stored: [common.TypeID]{}
+            loop field in fields {
+                if field.computed { skip }
+                if types.defs[row].boxed_edges.contains(field.name) { total += 8 } else { stored.push(common.TypeID{id: field.ty.id}) }
+            }
             ^ok: true
-            loop field_idx in 0..<fields.len() {
-                if fields[field_idx].computed { skip }
-                if types.defs[row].boxed_edges.contains(fields[field_idx].name) {
-                    total += 8
-                    skip
-                }
-                bytes: jet_frame_precompute_type(type_table, type_delta, ^types, fields[field_idx].ty, ^laying)
+            loop ty in stored {
+                bytes: jet_frame_precompute_type(type_table, type_delta, ^types, ty, ^laying)
                 if bytes < 0 {
                     ok = false
                     break
