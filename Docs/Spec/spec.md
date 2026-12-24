@@ -4725,6 +4725,8 @@ set-user-ID executable.
   that leaves it unlocked: `System Calls on Linux: not locked, because the
   program uses Exec`.
 - A profiled or recorded run may also make the calls that profiling adds.
+- A program that makes a temporary folder with `testing.temp_dir` may make the
+  calls that create and clear it, without a file right.
 - A web program makes no system calls: the browser's own sandbox confines it.
 
 `jet Tools/Agent/ProgramFilterRows.jet --check` proves the list: it follows
