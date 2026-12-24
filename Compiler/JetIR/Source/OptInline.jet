@@ -10,7 +10,8 @@
 // sites call), the call is not a generated entry function's (its synthetic
 // frame would hide the entry's own from a backtrace), it doesn't read
 // `context.trace` (the trace names the reading function's own frame, on
-// every tier), and its stops name the
+// every tier), it reserves no frame storage when the caller opens a
+// `#Context(allocator: a)` block (ir_opt_inline_reserves), and its stops name the
 // caller's source file (selection
 // reports a stop at the function's file, so a callee whose arithmetic can
 // stop is inlined only into its own file). At O2
@@ -101,6 +102,7 @@ priv ir_opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: 
     // Only the O2 once-called exception tests the whole caller's size.
     ^grown: if once_called { shared3.size3(caller) } else { 0 }
     caller_entry_wrapper: if inline == .Marked { false } else { shared3.name2(m, caller.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX) }
+    opens_block: inline != .Marked && ir_opt_inline_opens_block(m, caller)
     loop at in start..<op_count {
         if caller.op[at] != .Call { skip }
         ^selected: false
@@ -115,7 +117,7 @@ priv ir_opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: 
             callee_id: caller.a[at]
             once: once_called && callee_id >= 0 && callee_id < sites.len() && sites[callee_id] == 1
             weighed: ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, if once { shared3.ONCE_O2 } else { limit }, false, caller_entry_wrapper)
-            cost: weighed.cost
+            cost: if opens_block && weighed.cost >= 0 && ir_opt_inline_reserves(bodies, callee_id) { -1 } else { weighed.cost }
             size: weighed.size
             name = weighed.name
             if cost >= 0 && once && cost > limit {
@@ -223,6 +225,35 @@ Weighed: struct {
     cost: Int,
     size: Int,
     name: names_mod.Name,
+}
+
+// Whether `caller` opens a `#Context(allocator: a)` block, over an allocator
+// or an arena.
+priv ir_opt_inline_opens_block: fn(m: shared3.Module, caller: shared3.Function) -> Bool {
+    allocator: shared3.interned_name(m, "jet_ctx_push_allocator") ?? -2
+    arena: shared3.interned_name(m, "jet_ctx_push_arena") ?? -2
+    if allocator == -2 && arena == -2 { return false }
+    loop at in 0..<caller.op.len() {
+        if caller.op[at] == .CallRuntime && (caller.a[at] == allocator || caller.a[at] == arena) { return true }
+    }
+    false
+}
+
+// Whether the body of `callee_id` reserves frame storage. The runtime tells
+// which allocator a list or text in a frame grows from by the frame's age
+// (JetRuntime Alloc.jet alloc_owner): called inside a block, the callee's
+// frame is younger than the block, so its containers grow from the block's
+// allocator. Spliced into the body that opens the block, they would sit in
+// the older frame and grow from the heap.
+priv ir_opt_inline_reserves: fn(bodies: shared3.Cells, callee_id: Int) -> Bool {
+    idx: bodies.slot[callee_id]
+    if bodies.flat.len() > 0 { return bodies.flat[idx].op.contains(shared3.Op2.StackAddress) }
+    if bodies.published.len() > 0 {
+        ready: bodies.published[idx].guard_read()
+        return ready.value.body.len() > 0 && ready.value.body[0].op.contains(shared3.Op2.StackAddress)
+    }
+    permit: bodies.cells[idx].guard_read()
+    permit.value.len() > 0 && permit.value[0].op.contains(shared3.Op2.StackAddress)
 }
 
 weigh2: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool) -> Weighed {
@@ -1004,6 +1035,19 @@ test_module: fn(file: String, body: shared3.Op2, write_param: Bool, param: found
     f.inline_always = false
     m.functions.push(f)
     Val(m)
+}
+
+#Test("A callee's frame storage stays out of a body that opens an allocator block") {
+    ^m: test_module("marked.jet", shared3.Op2.StackAddress, false, foundation.TYPE_ID_INT, foundation.TYPE_ID_INT) ?? panic("no type rows")
+    ^f: m.functions.pop() ?? panic("no f")
+    g: m.functions.pop() ?? panic("no g")
+    bodies: shared3.Cells{slot: [Int]{0, 1}, cells: [Shared<[shared3.Function]>]{Shared{[shared3.Function]{g.move()}}, Shared{[shared3.Function]{f.copy()}}}}
+    assert(ir_opt_inline_reserves(bodies, 0))
+    assert(!ir_opt_inline_reserves(bodies, 1))
+    assert(!ir_opt_inline_opens_block(m, f))
+    push: shared3.intern_name(^m, "jet_ctx_push_allocator")
+    ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, push, -1, -1, 4)
+    assert(ir_opt_inline_opens_block(m, f))
 }
 
 #Test("A marked callee is inlined though it writes its parameter") {

@@ -3860,7 +3860,9 @@ type carry the row in the arrow: `-[FS.Read]> String`, `-[]>` for pure, and
 a module, a struct, an enum, a trait or a file's `use` lines, or around a
 block as `#FX(...) { ... }`. Inside the list, `!E` denies and
 `Mem.Alloc(above: N)` bounds a denial. `#FX()` is the empty cap, so the code
-under it is pure; a bare `#FX` with no list is refused (E0785), with a fix that
+under it is pure. Pure code can't read context: the input is the task's current
+context record, not a parameter its caller passes, so a read is an effect,
+`Context.Read`, that the empty row leaves out (E0740). A bare `#FX` with no list is refused (E0785), with a fix that
 adds the empty parentheses, and so is an `#FX:` line in a declaration's body,
 with a fix that moves the cap above it, or into the arrow row for a function,
 whose cap is its row. The package writes

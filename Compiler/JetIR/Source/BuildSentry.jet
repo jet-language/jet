@@ -364,9 +364,9 @@ core_volatile: fn(m: ^Module, p: Program, b: ^Builder, member: String, args: [In
 // The moves through a raw pointer (Core/Mem/Mem.jet), each checked under the
 // operation's own name: PtrWriteUninit stores the value into the pointee as
 // an initializing write (ir_assign_at), which reads, closes and drops
-// nothing there; PtrReadMove takes the pointee's value as a fresh one its
-// consumer owns, an aggregate's bytes copied to the frame first so a later
-// write of the storage cannot change it; PtrDropInPlace closes and drops the
+// nothing there, and moves it to the heap; PtrReadMove takes the pointee's
+// value as a fresh one its consumer owns, an aggregate's bytes copied to the
+// frame first so a later write of the storage cannot change it; PtrDropInPlace closes and drops the
 // pointee where it stands, as an overwriting write does before its store.
 core_ptr_move: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrinsicKind, args: [Int], type_args: [foundation.TypeID], span: foundation.Span) -> Int {
     writes: operation == RuntimeIntrinsicKind.PtrWriteUninit
@@ -390,8 +390,16 @@ core_ptr_move: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrins
         // binding into the uninitialized pointee without cloning, leaving
         // `ir_assign_at` (`ir_store_from`) to disarm `Close` and disown it.
         if !b.fresh[value] && owned_binding(b, value) { b.moving = value }
-        assign_at(^m, p, ^b, address, row, None, value, type_args[0], true, span)
+        assign_at(^m, p, ^b, address, row, None, value, type_args[0], true, span, true)
         if b.moving == value { b.moving = -1 }
+        // Raw storage is no `#Context(allocator:)` block's: a container's is
+        // the heap's, and a frame slot hands its value to another task or a
+        // handler, which outlive the block. So the value moves to the heap
+        // (BuildMove.jet), whatever the storage's address says.
+        if m.user_values && move_needs(^m, p, row) {
+            heap: word_const(^m, ^b, 0)
+            move_stored_into(^m, p, ^b, row, address, 0, MOVE_ENTER, heap)
+        }
         return -1
     }
     address: sentry_access(^m, p, ^b, pointer, row, member, span)

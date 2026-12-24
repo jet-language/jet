@@ -390,14 +390,24 @@ call_effect_trait_method: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         return failed
     }
     ^checked_args: [foundation.CallArg2]{}
+    ^params: [CallParam]{}
     loop arg_index in 0..<args.len() {
         param: trait_method.parameters[param_offset + arg_index]
         param_ty: type_resolve_declared_recursive(^type_delta, graph, param.ty, resolved.module_index, [foundation.TGenericParam]{})
+        params.push(CallParam{label: param.name.copy(), name: param.name.copy(), zone: foundation.ParamZone.PositionalOnly, default: None, default_ref: None, convention: param.convention, ty: param_ty, variadic: false})
         checked_arg: check_expression(^type_delta, tables, args[arg_index].expr, param_ty, program, environment, ^check) ?? return failed
-        adapted_arg: expr_expected_owned(^type_delta, checked_arg, param_ty, environment, program, ^check.diagnostics) ?? return failed
+        taken: param.convention == foundation.AccessConvention.Move && !scope_type_is_copy(^type_delta, checked_arg.ty, environment, program) && call_marked_move_place(^type_delta, tables, check.tables_own, args[arg_index].expr, checked_arg, program, environment)
+        given: call_marked_move_value(^type_delta, tables, program, environment, ^check, taken, args[arg_index].expr, ^^checked_arg) ?? return failed
+        adapted_arg: expr_expected_owned(^type_delta, given, param_ty, environment, program, ^check.diagnostics) ?? return failed
         row: arena_adopt(graph.interner, ^check.context, adapted_arg)
         checked_args.push(foundation.CallArg2{value: row, template_items: [foundation.SymbolID]{}, borrow: param.convention == foundation.AccessConvention.Read, mut_borrow: param.convention == foundation.AccessConvention.Write, fn_coerce: None, widen_to_vec: false, widen_to_union: foundation.type_none(), box_as_trait: foundation.type_none(), label: None, spread: false})
     }
+    // The provider's method takes, lends and writes its arguments as any call
+    // does: a `^^` argument is given up here, so a later use is refused and
+    // a `#Linear` value's job is done.
+    ^ownership_args: args
+    ownership: ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "{written}.{method}", params, ^ownership_args, check.scopes, ^check.diagnostics)
+    if !ownership.accepted || !ownership.complete { return failed }
     ^result_ty: foundation.TYPE_ID_UNIT
     if trait_method.declaration.return_type == .Val(ret_ty) {
         ret_ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, ret_ty)
@@ -442,13 +452,7 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
                         skip
                     }
                     if stmt_context_dir_path(program.registration_graph.interner, type_delta, checked_dir.ty) {
-                        declared_to_string: expr_declares_nominal_method(^type_delta, program, environment, check, checked_dir.ty, "to_string", true)
-                        dir_text: if declared_to_string {
-                            expr_check_declared_method(^type_delta, tables, field.value, checked_dir, "to_string", "to_string", field.span, [foundation.TypeID]{}, [foundation.TypeID]{}, [foundation.CallArg]{}, foundation.TYPE_ID_STRING, program, environment, ^check)
-                        } else {
-                            special: expr_try_method_special_routes(^type_delta, tables, field.value, checked_dir, "to_string", [foundation.TypeID]{}, [foundation.TypeID]{}, [foundation.CallArg]{}, field.span, foundation.TYPE_ID_STRING, program, environment, ^check)
-                            if special.handled { special.value.move() } else { TExpr?{None} }
-                        }
+                        dir_text: expr_check_method_on(^type_delta, tables, field.value, checked_dir, "to_string", field.span, [foundation.TypeID]{}, [foundation.TypeID]{}, [foundation.CallArg]{}, found.ty, program, environment, ^check)
                         raw_dir: dir_text ?? {
                             complete = false
                             skip

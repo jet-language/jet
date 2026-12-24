@@ -1,0 +1,53 @@
+package: {
+    name: "context_effect_landing"
+    authority: { allow: [IO] }
+}
+
+// Six ways to read the task context, with one answer on every tier. A read is
+// the `Context.Read` effect: it needs no grant, so the package allows only
+// `IO`, and only a row the program writes has to name it.
+
+#ContextKey request_id: 0
+
+// Inferred: with no row written, the compiler finds `Context.Read` itself.
+time_left: fn(now: Int) -> Int { (context.deadline ?? now) - now }
+
+// Written: the row names the read, and any function it calls may read too.
+worker: fn() -[Context.Read]> Int { context.thread }
+
+budget: fn(now: Int) -[Context.Read]> Int { time_left(now) + worker() }
+
+request: fn() -[Context.Read]> Int { context.get(request_id) }
+
+// Memo: the kept result belongs to the argument and the request it was read
+// in, so another request never gets it.
+#Memo label: fn(name: String) -[Context.Read]> String { "{name}-{context.get(request_id)}" }
+
+// Compile time: the build reads its own root context, where the thread is 0,
+// there is no deadline and every key holds its default.
+BUILD_THREAD: #run worker()
+
+BUILD_LEFT: #run time_left(5)
+
+BUILD_REQUEST: #run request()
+
+run: fn() {
+    print("inferred: {time_left(5)}")
+    print("written: {budget(5)}")
+    #Deadline(3600s) { print("with a deadline: {time_left(5) > 0} {budget(5) > 0}") }
+
+    #Context(request_id: 7) {
+        print("block: {request()}")
+        task: #Task request()
+        if task.join() == {
+            .Ok(id) -> { print("spawned: {id}") }
+            .Err(_) -> { print("spawned: failed") }
+        }
+        print("memo: {label("job")} {label("job")}")
+    }
+    print("after the block: {request()} {label("job")}")
+    counts: label.cache()
+    print("memo hits {counts.hits}, misses {counts.misses}")
+
+    #Context(request_id: 9) { print("compile time: {BUILD_THREAD} {BUILD_LEFT} {BUILD_REQUEST}") }
+}
