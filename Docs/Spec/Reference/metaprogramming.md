@@ -1690,7 +1690,21 @@ reflection info records), split from
   through keeps its own checks. The calls one rule hears in a pass run as
   one batch, so a rule costs one evaluation per pass plus its body per
   call. Rules run with one meaning under `jet check`, `jet run` and
-  `jet build` at every tier. A `check`
+  `jet build` at every tier.
+  `record(claim: text, rule: name, premises: list, payload: value, at: part)`
+  ends the rule with evidence instead: what it proved about a call it lets
+  through. `claim` is one short line, `rule` names the proof, `premises` are
+  the facts it rests on, a `[String]` kept in the order given, and `payload`
+  is any value with an `Encode` impl (E0905 otherwise). `at:` is the call,
+  `call.name` or one argument, the call when it is not written. The compiler
+  keeps one derivation record at that part, its producer the marker
+  (`ecs.ScheduleCheck`), its payload canonical JSON: keys sorted, every
+  number finite, at most 16 MiB (E0984). An editor's hover over the part shows
+  `Known by ecs.ScheduleCheck · schedule · static derivation: 2 systems, 1
+  wave`, and `jet explain main.on_tick --json` and `jet inspect semindex
+  --json` print the record whole. A record is for reading only: it changes no
+  type, no effect and no safety check. A marker of any package may record;
+  `record` outside a `check` rule is E0962. A `check`
   whose signature differs is E0907, a second one E0105.
   A rule that pairs calls also declares
   `row: fn(self, call: CompilerCall) -> String? { … }` and takes the

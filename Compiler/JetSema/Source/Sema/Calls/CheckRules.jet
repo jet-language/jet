@@ -3,8 +3,8 @@
 // a method called on a type carrying it. The rule runs before the call's
 // arguments bind, or, when one is a lambda, once they have bound, so the
 // lambda is heard as its parameter types it. Its answer, a
-// `CompilerRejection?` (with any successful evidence), is a body comptime
-// value like any `#run` site's: the first check of a body stages the call
+// CompilerRejection or, when `record` ended it, a CompilerDerivation
+// (call_rule_answer_type), is a body comptime value like any `#run` site's: the first check of a body stages the call
 // (SemaComptimeBodySource.rule) as its row, and the driver runs every
 // staged call of one rule in one batch (sema_call_rule_batches), so the
 // calls travel as one batch's prepared columns. A check that finds the
@@ -18,20 +18,19 @@ use {
 use {
     comptime_mod: jet_foundation.comptime_mod
     core_heads
-    derivation_types: jet_foundation.derivation_types
     derivations: jet_foundation.derivations
     diagnostic_mod: jet_foundation.diagnostic
     diagnostics_mod: jet_foundation.diagnostics
     expressions: jet_foundation.expressions
     foundation: jet_foundation.common
     items_mod: jet_foundation.items
+    json: core.encoding.json
     names: jet_foundation.names
     nodes: jet_foundation.nodes
     overlay: jet_foundation.overlay
     owned_traits: jet_foundation.owned_traits
     prelude_rows
     recorded
-    remap_mod: jet_foundation.remap
     text_mod: jet_foundation.text
     type_views: jet_foundation.type_views
     types_mod: jet_foundation.types
@@ -1060,7 +1059,6 @@ CallRuleBatch: struct {
     sites: [CallRuleBatchSite],
     rows: [Int],
     lowers: Bool{false},
-    schedule_type: String{""},
 }
 
 CallRuleBatchSite: struct {
@@ -1087,7 +1085,7 @@ call_rule_batches: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Re
         }
         if row == batches.len() {
             member: if site.lowers { "lower" } else { "check" }
-            batches.push(CallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{member}.{pass}", paired: !site.lowers && site.call.words[CALL_RULE_PAIRED_WORD] == 1, sites: [CallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers, schedule_type: rule_schedule_type(graph, site.module_identity, site.marker, site.lowers)})
+            batches.push(CallRuleBatch{module_identity: site.module_identity, marker: "{site.marker}", span: pending[index].span, key: "{site.module_identity.id}.rules.{site.marker}.{member}.{pass}", paired: !site.lowers && site.call.words[CALL_RULE_PAIRED_WORD] == 1, sites: [CallRuleBatchSite]{}, rows: [Int]{}, lowers: site.lowers})
         }
         batches[row].rows.push(index)
         batches[row].sites.push(CallRuleBatchSite{module_identity: pending[index].module_identity, key: pending[index].key.copy(), destination_key: pending[index].destination_key.copy(), place: shared3.comptime_body_source_place(pending[index])})
@@ -1225,13 +1223,7 @@ call_rule_batch_source: fn(type_delta: ^[foundation.InternerDelta], graph: share
     file: if shared3.registration_module_index2(graph, batch.module_identity) == .Val(row) { "{graph.modules[row].source_file}" } else { "" }
     marker: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: shared3.module_key2(names.module_text(graph.module_table, batch.module_identity), batch.marker)})
     texts: foundation.TComptimeValue.List{values: [loop text in columns.names.texts { foundation.TComptimeValue.String{value: "{text}"} }]}
-    answer: call_rule_answer_type(graph.interner, ^type_delta, batch.lowers, batch.schedule_type)
-    loop_body: if {
-        batch.schedule_type != "" -> rule_schedule_batch(graph.interner, ^type_delta)
-        else -> {
-            {expression: call_rule_batch_expression(batch), tables: call_rule_batch_tables(batch)}
-        }
-    }
+    answer: shared3.call_rule_answer_type(graph.interner, ^type_delta, batch.lowers)
     written_part_list_ty: shared3.fact_list_of(graph.interner, ^type_delta, core_heads.CORE_COMPILER_WRITTEN_PART)
     shared3.ComptimeItemSource{
         module_identity: batch.module_identity,
@@ -1240,8 +1232,8 @@ call_rule_batch_source: fn(type_delta: ^[foundation.InternerDelta], graph: share
         name: if batch.lowers { "{batch.marker}.lower" } else { "{batch.marker}.check" },
         source_file: file,
         kind: shared3.ComptimeItemKind.BodyExpression,
-        expression: loop_body.expression,
-        tables: [foundation.ASTTables]{loop_body.tables.move()},
+        expression: call_rule_batch_expression(batch),
+        tables: [foundation.ASTTables]{call_rule_batch_tables(batch)},
         expected_type: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.List{element: answer}),
         span: batch.span,
         dependencies: [String]{},
@@ -1263,8 +1255,7 @@ call_rule_batch_source: fn(type_delta: ^[foundation.InternerDelta], graph: share
 // SEMA_CALL_RULE_BATCH_LOOP, SEMA_CALL_RULE_BATCH_PAIRED_LOOP and
 // SEMA_CALL_RULE_BATCH_LOWER_LOOP (PreludeRows.jet) are what
 // sema_call_rule_batch_read returns for each, written by
-// Compiler/Toolchain/PreludeRows. Only a module-local evidence type needs
-// the corresponding loop parsed in the declaring module's name table.
+// Compiler/Toolchain/PreludeRows.
 call_rule_batch_expression: fn(batch: CallRuleBatch) -> foundation.ExprNode {
     if {
         batch.lowers -> prelude_rows.CALL_RULE_BATCH_LOWER_LOOP
@@ -1291,18 +1282,16 @@ call_rule_batch_tables: fn(batch: CallRuleBatch) -> foundation.ASTTables {
 // marker's `row`) and the first earlier call with that row under one of its
 // table's keys, then checks each call with that call, or None. The batch of
 // a `lower` rule lowers each call (SemaCallRule.lowers).
-call_rule_batch_text: fn(paired: Bool{false}, lowers: Bool{false}, schedules: Bool{false}) -> String {
+call_rule_batch_text: fn(paired: Bool{false}, lowers: Bool{false}) -> String {
     w: "__jet_w"
     t: "__jet_t"
     answer: if {
-        schedules -> "{{finding: CompilerRejection?, schedule: FrameSchedule?}}?"
         lowers -> "Code?"
-        else -> "CompilerRejection?"
+        else -> "{{finding: CompilerRejection?, derivation: CompilerDerivation?}}?"
     }
     call: call_rule_call_text("row")
     unpack: "        ^{w}: [Int]{{}}\n        ^__jet_word: 0\n        ^__jet_shift: 0\n        loop __jet_byte in __jet_b {{\n            __jet_part: Int{{__jet_byte}}\n            __jet_word += (__jet_part & 127) << __jet_shift\n            __jet_shift += 7\n            if __jet_part < 128 {{\n                {w}.push(__jet_word)\n                __jet_word = 0\n                __jet_shift = 0\n            }}\n        }}\n        ^__jet_rows: [Int]{{}}\n        ^__jet_at: 0\n        loop __jet_at < {w}.len() {{\n            __jet_rows.push(__jet_at)\n            __jet_keys: __jet_at + {shared3.CALL_RULE_ARGS_WORD} + {shared3.CALL_RULE_ARG_WORDS} * {w}[__jet_at + {shared3.CALL_RULE_COUNT_WORD}]\n            __jet_types: __jet_keys + 1 + {w}[__jet_keys]\n            __jet_at = __jet_types + 1 + {w}[__jet_types] + {w}[__jet_at + {shared3.CALL_RULE_LOOPS_WORD}]\n        }}\n"
     body: if {
-        schedules -> rule_schedule_checks(call)
         lowers -> "        [loop row in __jet_rows {{ __jet_r[{w}[row]].lower({call}) }}]\n"
         paired -> "        ^__jet_first: [Int]{{}}\n        ^__jet_seen: [String: Int]{{}}\n        loop row in __jet_rows {{\n            ^first: -1\n            if __jet_r[{w}[row]].row({call}) == .Val(key) {{\n                at: row + {shared3.CALL_RULE_ARGS_WORD} + {shared3.CALL_RULE_ARG_WORDS} * {w}[row + {shared3.CALL_RULE_COUNT_WORD}]\n                loop k in 1..<{w}[at] + 1 {{\n                    if __jet_seen.get(\"{{{t}[{w}[at + k]]}}|{{key}}\") == .Val(earlier) && (first < 0 || earlier < first) {{ first = earlier }}\n                }}\n                own: \"{{{t}[{w}[at + {w}[at]]]}}|{{key}}\"\n                if __jet_seen.get(own) == None {{ __jet_seen[own] = row }}\n            }}\n            __jet_first.push(first)\n        }}\n        [loop (at, row) in __jet_rows {{ __jet_r[{w}[row]].check({call}, if __jet_first[at] < 0 {{ None }} else {{ Val({call_rule_call_text("__jet_first[at]")}) }})! }}]\n"
         else -> "        [loop row in __jet_rows {{ __jet_r[{w}[row]].check({call})! }}]\n"
@@ -1405,7 +1394,7 @@ call_rule_batch_land: fn(type_table: foundation.Interner, type_delta: ^[foundati
     whole: answers.len() == batch.sites.len()
     ^rejected: false
     ^index: batch.sites.len()
-    ty: call_rule_answer_type(type_table, ^type_delta, batch.lowers, batch.schedule_type)
+    ty: shared3.call_rule_answer_type(type_table, ^type_delta, batch.lowers)
     loop index > 0 {
         index -= 1
         answer: if whole { answers.pop() ?? foundation.TComptimeValue.Unit } else { foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: ty}} }
@@ -1413,20 +1402,6 @@ call_rule_batch_land: fn(type_table: foundation.Interner, type_delta: ^[foundati
         values.push(shared3.ComptimeItemValue{module_identity: batch.sites[index].module_identity, key: batch.sites[index].key.copy(), destination_key: batch.sites[index].destination_key.copy(), kind: shared3.ComptimeItemKind.BodyExpression, value: answer, ty: ty, place: Val(batch.sites[index].place.copy())})
     }
     rejected
-}
-
-// Keep the batch, staged site and landed value on the same answer type.
-call_rule_answer_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], lowers: Bool{false}, schedule_type: String{""}) -> foundation.TypeID {
-    inner: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: if lowers { "Code" } else { "CompilerRejection" }})
-    ordinary: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: inner})
-    if schedule_type == "" { return ordinary }
-    schedule: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: schedule_type.copy()})
-    optional: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: schedule})
-    answer: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{
-        foundation.TypeIDTupleField{name: "finding", ty: ordinary},
-        foundation.TypeIDTupleField{name: "schedule", ty: optional},
-    }})
-    foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: answer})
 }
 
 // Whether a staged call among `pending` held its errors back.
@@ -1437,181 +1412,16 @@ call_rules_held: fn(pending: [shared3.ComptimeBodySource]) -> Bool {
     false
 }
 
-rule_schedule_type: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, marker: String, lowers: Bool) -> String {
-    if lowers || marker != "FrameScheduleCheck" || !names.module_is_core(module_identity) { return "" }
-    row: shared3.registration_module_index2(graph, module_identity) ?? return ""
-    if graph.modules[row].module_name != "core.game" { return "" }
-    shared3.module_key2(names.module_text(graph.module_table, module_identity), "FrameSchedule")
-}
-
-// Core prepares each row once. Its ordinary check owns any rejection,
-// and the typed attachment comes from the same prepared value.
-rule_schedule_checks: fn(call: String) -> String {
-    "        [loop row in __jet_rows {{\n            heard: {call}\n            prepared: __jet_r[__jet_w[row]].prepare(heard)\n            finding: prepared.check(heard)!\n            ^schedule: FrameSchedule?{{None}}\n            if finding == None {{ schedule = prepared.schedule() }}\n            if finding == None && schedule == None {{ None }} else {{ Val({{finding: finding, schedule: schedule}}) }}\n        }}]\n"
-}
-
-// The private names are not prelude names. Intern them in the same delta
-// as the batch's types before handing its tables to the body checker.
-rule_schedule_batch: fn(shared: foundation.Interner, type_delta: ^[foundation.InternerDelta]) -> {expression: foundation.ExprNode, tables: foundation.ASTTables} {
-    text: call_rule_batch_text(schedules: true)
-    ^parsed: entry.parse_generated_source(text.bytes())
-    loop diagnostic in parsed.diagnostics {
-        if diagnostic.severity == diagnostic_mod.ERROR { panic("invalid schedule rule batch: {diagnostic.what}") }
-    }
-    if parsed.program.items.len() == 1 && parsed.program.items[0] == .Const(definition) {
-        if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(shared)) }
-        ^remap: [names.Name]{}
-        loop index in names.NAME_WELL_KNOWN_COUNT..<parsed.names.texts.len() {
-            remap.push(foundation.delta_name_intern(shared, ^type_delta[0], parsed.names.texts[index]))
-        }
-        remap_mod.ast_tables_remap_names(^parsed.program.tables, names.NAME_WELL_KNOWN_COUNT, remap)
-        return {expression: definition.value, tables: parsed.program.tables.move()}
-    }
-    panic("the schedule rule batch must be one constant")
-}
-
-// Decode the checked value, never re-derive order or resource facts from
-// the caller's syntax. A shape mismatch here is an internal schema error.
-rule_field: fn(row: foundation.TComptimeValue, field: String) -> foundation.TComptimeValue {
-    shared3.fact_struct_field(row, field) ?? panic("missing schedule field {field}")
-}
-
-rule_rows: fn(row: foundation.TComptimeValue, field: String) -> [foundation.TComptimeValue] {
-    if rule_field(row, field) == .List(values) { return values }
-    panic("expected a schedule list for {field}")
-}
-
-rule_text2: fn(value: foundation.TComptimeValue) -> String {
-    if value == .String(text) { return text.copy() }
-    panic("expected schedule text")
-}
-
-rule_number: fn(value: foundation.TComptimeValue) -> Int {
-    if value == .Int(number) { return number }
-    panic("expected a schedule integer")
-}
-
-rule_flag: fn(row: foundation.TComptimeValue, field: String) -> Bool {
-    if rule_field(row, field) == .Bool(flag) { return flag }
-    panic("expected a schedule flag for {field}")
-}
-
-rule_resource: fn(value: foundation.TComptimeValue) -> foundation.ResourceIdentity {
-    if value == .Enum(_, variant, args) {
-        if variant == "Unknown" { return foundation.ResourceIdentity.Unknown }
-        if variant == "Named" { return foundation.ResourceIdentity.Named{name: rule_text2(args[0].value)} }
-    }
-    panic("invalid schedule resource")
-}
-
-rule_mode: fn(value: foundation.TComptimeValue) -> foundation.AccessConvention {
-    if value == .Enum(_, variant, _) {
-        if variant == "Read" { return foundation.AccessConvention.Read }
-        if variant == "Write" { return foundation.AccessConvention.Write }
-        if variant == "Move" { return foundation.AccessConvention.Move }
-    }
-    panic("invalid schedule access mode")
-}
-
-rule_region: fn(value: foundation.TComptimeValue) -> foundation.ResourceRegion {
-    if value == .Enum(_, variant, args) {
-        if variant == "Whole" { return foundation.ResourceRegion.Whole }
-        if variant == "Unknown" { return foundation.ResourceRegion.Unknown }
-        if variant == "Bytes" { return foundation.ResourceRegion.Bytes{start: rule_number(args[0].value), length: rule_number(args[1].value)} }
-    }
-    panic("invalid schedule region")
-}
-
-rule_layout: fn(value: foundation.TComptimeValue) -> foundation.ResourceLayout? {
-    if value == .Failed(.Clean(_)) { return None }
-    if value == .Present(row) {
-        return Val(foundation.ResourceLayout{
-            size: rule_number(rule_field(row, "size")),
-            align: rule_number(rule_field(row, "align")),
-            layout: rule_text2(rule_field(row, "layout")),
-            device: rule_text2(rule_field(row, "device")),
-        })
-    }
-    panic("invalid schedule layout")
-}
-
-rule_completion: fn(value: foundation.TComptimeValue) -> foundation.FrameCompletion {
-    if value == .Enum(_, variant, args) {
-        if variant == "Synchronous" { return foundation.FrameCompletion.Synchronous }
-        if variant == "Pending" { return foundation.FrameCompletion.Pending{token: rule_text2(args[0].value)} }
-        if variant == "Event" { return foundation.FrameCompletion.Event{token: rule_text2(args[0].value)} }
-    }
-    panic("invalid schedule completion")
-}
-
-rule_token: fn(value: foundation.TComptimeValue) -> String? {
-    if value == .Failed(.Clean(_)) { return None }
-    if value == .Present(token) { return Val(rule_text2(token)) }
-    panic("invalid schedule completion token")
-}
-
-rule_schedule: fn(value: foundation.TComptimeValue) -> foundation.FrameSchedule {
-    foundation.FrameSchedule{
-        operations: [loop row in rule_rows(value, "operations") {
-            foundation.FrameOperation{
-                name: rule_text2(rule_field(row, "name")),
-                source_index: rule_number(rule_field(row, "source_index")),
-                accesses: [loop access in rule_rows(row, "accesses") {
-                    foundation.ResourceAccess{
-                        resource: rule_resource(rule_field(access, "resource")),
-                        mode: rule_mode(rule_field(access, "mode")),
-                        region: rule_region(rule_field(access, "region")),
-                        layout: rule_layout(rule_field(access, "layout")),
-                        temporary: rule_flag(access, "temporary"),
-                    }
-                }],
-                completion: rule_completion(rule_field(row, "completion")),
-                completion_provider: None,
-                external_effect: rule_flag(row, "external_effect"),
-            }
-        }],
-        dependencies: [loop row in rule_rows(value, "dependencies") {
-            foundation.FrameDependency{
-                before: rule_number(rule_field(row, "before")),
-                after: rule_number(rule_field(row, "after")),
-                resource: rule_text2(rule_field(row, "resource")),
-                reason: rule_text2(rule_field(row, "reason")),
-            }
-        }],
-        transfers: [loop row in rule_rows(value, "transfers") {
-            foundation.FrameTransfer{
-                before: rule_number(rule_field(row, "before")),
-                after: rule_number(rule_field(row, "after")),
-                resource: rule_text2(rule_field(row, "resource")),
-                from_device: rule_text2(rule_field(row, "from_device")),
-                to_device: rule_text2(rule_field(row, "to_device")),
-            }
-        }],
-        reuse: [loop row in rule_rows(value, "reuse") {
-            foundation.FrameReuse{
-                previous_resource: rule_text2(rule_field(row, "previous_resource")),
-                next_resource: rule_text2(rule_field(row, "next_resource")),
-                previous_last_use: rule_number(rule_field(row, "previous_last_use")),
-                next_first_use: rule_number(rule_field(row, "next_first_use")),
-                legal: rule_flag(row, "legal"),
-                reason: rule_text2(rule_field(row, "reason")),
-            }
-        }],
-        retentions: [loop row in rule_rows(value, "retentions") {
-            foundation.FrameRetention{
-                resource: rule_text2(rule_field(row, "resource")),
-                operation: rule_number(rule_field(row, "operation")),
-                owner: rule_text2(rule_field(row, "owner")),
-                completion_token: rule_token(rule_field(row, "completion_token")),
-                completed: rule_flag(row, "completed"),
-            }
-        }],
-        conservative: [loop reason in rule_rows(value, "conservative") { rule_text2(reason) }],
-    }
-}
-
 shared3: module {
 CALL_RULE_TYPES_LOCAL: "__jet_call_types"
+
+// What a rule answers, the same for its batch, its staged site and its landed
+// value: a `lower` the `Code` its call is checked as, a `check` the finding
+// its `reject` made or the derivation its `record` made, never both.
+call_rule_answer_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], lowers: Bool{false}) -> foundation.TypeID {
+    answer: if lowers { foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Code"}) } else { foundation.types_intern_syntax(type_table, ^type_delta, items_mod.marker_check_answer()) }
+    foundation.types_make(type_table, ^type_delta, foundation.TypeView.Option{inner: answer})
+}
 
 CALL_RULE_FUNCTIONS_LOCAL: "__jet_call_functions"
 
@@ -1649,7 +1459,6 @@ CallRuleHearing: struct {
     from: Int{0},
     lowering: foundation.TComptimeValue?{None},
     lowered_by: Int{-1},
-    schedule: foundation.FrameSchedule?{None},
 }
 
 // The rules of the markers the callable row `row` carries.
@@ -1765,20 +1574,7 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
                 }
                 skip
             }
-            rule: rules[index]
-            if rule_schedule_type(program.registration_graph, rule.module_identity, rule.marker, rule.lowers) != "" {
-                if landed.value == .Failed(_) { skip }
-                answer: if landed.value == .Present(inner) { inner } else { landed.value.move() }
-                if call_rule_rejects(rule_field(answer, "finding"), span, ^check.diagnostics) {
-                    hearing.rejected = true
-                    return hearing
-                }
-                if rule_field(answer, "schedule") == .Present(schedule) {
-                    hearing.schedule = Val(rule_schedule(schedule))
-                }
-                skip
-            }
-            if call_rule_rejects(landed.value, span, ^check.diagnostics) {
+            if call_rule_rejects(landed.value, span, ^check.diagnostics) || !call_rule_records(landed.value, rules[index], name, span, program, environment, ^check) {
                 hearing.rejected = true
                 return hearing
             }
@@ -1953,7 +1749,7 @@ call_rule_stage: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTab
             name: if rule.lowers { "{rule.marker}.lower" } else { "{rule.marker}.check" },
             expression: unit_node,
             tables: unit_tables,
-            expected_type: call_rule_answer_type(program.registration_graph.interner, ^type_delta, rule.lowers, rule_schedule_type(program.registration_graph, rule.module_identity, rule.marker, rule.lowers)),
+            expected_type: call_rule_answer_type(program.registration_graph.interner, ^type_delta, rule.lowers),
             span: rule.span,
             site_span: site_span,
             prepared: [ComptimePreparedLocal]{},
@@ -2183,7 +1979,7 @@ rule_known3: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
     expr_comptime_value(value, check.context)
 }
 
-// A rule's landed answer, a `CompilerRejection?`. A rejection's finding is
+// A rule's landed answer (call_rule_answer_type). A rejection's finding is
 // pushed at its span (`fallback`, the call's, when it holds none): an
 // `.Error` one rejects the call and the result is true; a `.Tidy` one is a
 // lint and a `.Report` one no diagnostic, and neither replaces the call's
@@ -2195,7 +1991,10 @@ rule_known3: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
 call_rule_rejects: fn(answer: foundation.TComptimeValue, fallback: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     if answer == .Present(inner) { return call_rule_rejects(inner, fallback, ^diagnostics) }
     if answer == .Struct(type_name, fields) {
-        if type_name != "CompilerRejection" { return false }
+        if type_name != "CompilerRejection" {
+            finding: fact_struct_field(answer, "finding") ?? return false
+            return call_rule_rejects(finding, fallback, ^diagnostics)
+        }
         ^code: ""
         ^tier: ""
         ^what: ""
@@ -2274,29 +2073,88 @@ call_rule_batch_item: fn(source: ComptimeItemSource) -> Bool {
     source.prepared.len() > 0 && source.prepared[0].name == CALL_RULE_RULES_LOCAL
 }
 
-// Put both views on the checked callback itself. Flattening keeps them
-// together and the semantic index interns this exact derivation by id.
-rule_attach_schedule: fn(call: ^TExpr, schedule: foundation.FrameSchedule, graph: RegistrationGraph, environment: ScopeEnvironment) {
-    if call.kind.in_place() == .InlineBlock(body) {
-        if body.len() == 0 { return }
-        last_index: body.len() - 1
-        if body[last_index].in_place() == .ExprStmt(last, _) {
-            rule_attach_schedule(^last, schedule, graph, environment)
+// The most canonical JSON one record's payload may take.
+CALL_RULE_PAYLOAD_BYTES: 16777216
+
+// The derivation a rule's landed answer holds, if any: kept with the body
+// being checked (CheckContext.derivations), at the part of the call the rule
+// named, once however often the call is checked. The record names the call
+// (`main.on_frame@120`), the marker that proved the claim and the rule and
+// premises it gave; its payload is the rule's value as canonical JSON. False
+// when the payload has no such JSON, which is reported (E0984).
+call_rule_records: fn(landed: foundation.TComptimeValue, rule: CallRule, name: String, call_span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    if landed == .Present(answer) {
+        made: fact_struct_field(answer, "derivation") ?? return true
+        if made == .Present(value) {
+            graph: program.registration_graph
+            at: comptime_reflection_span_of(fact_struct_field(value, "span") ?? return true) ?? call_span
+            marker: module_key2(names.module_text(graph.module_table, rule.module_identity), rule.marker)
+            tree: rule_payload_dyn(fact_struct_field(value, "payload") ?? return true)
+            encoded: json.canonical(tree) !! {
+                check.diagnostics.push(error2("E0984", at, "the evidence `{marker}` recorded has no canonical JSON: {err.reason}", "the compiler keeps a rule's payload as canonical JSON, so equal evidence always has the same identity", "record values JSON can hold exactly: finite numbers, and a whole number past 2^53 as text"))
+                return false
+            }
+            if encoded.len() > CALL_RULE_PAYLOAD_BYTES {
+                check.diagnostics.push(error2("E0984", at, "the evidence `{marker}` recorded takes {encoded.len()} bytes, over the {CALL_RULE_PAYLOAD_BYTES} a record may hold", "each record is kept with the checked body and shown by `jet explain`, so its payload is bounded", "record the facts a reader needs, not all the rule computed"))
+                return false
+            }
+            module_path: if scope_caller_index(environment, graph) == .Val(row) { graph.modules[row].module_path.copy() } else { names.module_text(graph.module_table, environment.module_identity) }
+            identity: derivations.derivation_identity(module_path, "", "", shared_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, at))
+            premises: [loop premise in rule_record_texts(value, "premises") { premise }]
+            record: derivations.marker_derivation_record("{module_path}.{name}@{at.start}", rule_record_text(value, "claim"), marker, rule_record_text(value, "rule"), premises, identity, encoded)
+            loop held in check.context.derivations {
+                if held.record.id == record.id { return true }
+            }
+            check.context.derivations.push(foundation.MarkerDerivation{span: at, record: record})
         }
-        return
     }
-    if call.kind.in_place() == .MethodCall(_, method, _, args) {
-        if args.len() == 0 { return }
-        if args[0].value.kind.in_place() == .Lambda(lambda) {
-            row: scope_caller_index(environment, graph) ?? return
-            module_path: graph.modules[row].module_path
-            source_file: shared_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, lambda.source_span)
-            premises: [loop operation in schedule.operations { "{operation.name}@{operation.source_index}" }]
-            identity: derivations.derivation_identity(module_path, "", "", source_file)
-            record: derivations.derivation_record("{module_path}.{method.name}@{lambda.source_span.start}", "checked frame resource schedule", "jet-sema", derivation_types.DerivationMethod.StaticDerivation, "checked-frame-accesses", premises, identity)
-            lambda.frame_schedule = Val(schedule.copy())
-            lambda.frame_schedule_derivation = Val(derivations.derivation_record_with_payload(record, derivations.DerivationPayload.FrameSchedule{schedule: schedule.copy()}))
+    true
+}
+
+rule_record_text: fn(row: foundation.TComptimeValue, field: String) -> String {
+    if fact_struct_field(row, field) == .Val(value) {
+        if value == .String(text) { return text.copy() }
+    }
+    ""
+}
+
+rule_record_texts: fn(row: foundation.TComptimeValue, field: String) -> [String] {
+    ^texts: [String]{}
+    if fact_struct_field(row, field) == .Val(value) {
+        if value == .List(items) {
+            loop item in items {
+                if item == .String(text) { texts.push(text.copy()) }
+            }
         }
     }
+    texts
+}
+
+// A number a compile-time run's Dyn holds by its spelling.
+rule_payload_number: fn(lexeme: String) -> Dyn {
+    #Raw("the compile-time run's Dyn already holds this as a validated numeric lexeme") { return Dyn.Number(lexeme.copy()) }
+}
+
+// The Dyn a compile-time run's Dyn value `value` is.
+rule_payload_dyn: fn(value: foundation.TComptimeValue) -> Dyn {
+    if value == .Enum(_, variant, args) {
+        if args.len() == 0 { return Dyn.Null }
+        if args[0].value == {
+            .Bool(flag) -> return Dyn.Bool(flag)
+            .Int(number) -> return Dyn.Int(number)
+            .BigInt(decimal) -> return rule_payload_number(decimal)
+            .Float(number, _) -> return Dyn.Float(number)
+            .String(text) -> return if variant == "Number" { rule_payload_number(text) } else { Dyn.Text(text.copy()) }
+            .Bytes(bytes) -> return Dyn.Bytes(bytes.copy())
+            .List(items) -> {
+                if variant != "Object" { return Dyn.Array([loop item in items { rule_payload_dyn(item) }]) }
+                ^entries: [{key: String, value: Dyn}]{}
+                loop item in items { entries.push({key: rule_record_text(item, "key"), value: rule_payload_dyn(fact_struct_field(item, "value") ?? foundation.TComptimeValue.Unit)}) }
+                return Dyn.Object(entries)
+            }
+            .Char(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {}
+        }
+    }
+    Dyn.Null
 }
 }

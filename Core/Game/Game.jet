@@ -729,23 +729,27 @@ priv ReplayPathCheck: struct {
 
 // ---- Compile-time Marker: Scene.on_frame schedule solver (E2967) ------------
 
+#Codable
 priv FrameAccessMode: enum {
     Read,
     Write,
     Move,
 }
 
+#Codable
 priv FrameResourceIdentity: enum {
     Named(name: String),
     Unknown,
 }
 
+#Codable
 priv FrameResourceRegion: enum {
     Whole,
     Bytes(start: Int, length: Int),
     Unknown,
 }
 
+#Codable
 priv FrameResourceLayout: struct {
     size: Int,
     align: Int,
@@ -753,6 +757,7 @@ priv FrameResourceLayout: struct {
     device: String,
 }
 
+#Codable
 priv FrameResourceAccess: struct {
     resource: FrameResourceIdentity,
     mode: FrameAccessMode,
@@ -761,12 +766,14 @@ priv FrameResourceAccess: struct {
     temporary: Bool,
 }
 
+#Codable
 priv FrameCompletion: enum {
     Synchronous,
     Pending(token: String),
     Event(token: String),
 }
 
+#Codable
 priv FrameOperation: struct {
     name: String,
     source_index: Int,
@@ -775,6 +782,7 @@ priv FrameOperation: struct {
     external_effect: Bool,
 }
 
+#Codable
 priv FrameDependency: struct {
     before: Int,
     after: Int,
@@ -788,6 +796,7 @@ priv FrameDependencyKey: struct {
     resource: String,
 }
 
+#Codable
 priv FrameTransfer: struct {
     before: Int,
     after: Int,
@@ -796,6 +805,7 @@ priv FrameTransfer: struct {
     to_device: String,
 }
 
+#Codable
 priv FrameReuse: struct {
     previous_resource: String,
     next_resource: String,
@@ -805,6 +815,7 @@ priv FrameReuse: struct {
     reason: String,
 }
 
+#Codable
 priv FrameRetention: struct {
     resource: String,
     operation: Int,
@@ -813,6 +824,7 @@ priv FrameRetention: struct {
     completed: Bool,
 }
 
+#Codable
 priv FrameSchedule: struct {
     operations: [FrameOperation],
     dependencies: [FrameDependency],
@@ -820,6 +832,7 @@ priv FrameSchedule: struct {
     reuse: [FrameReuse],
     retentions: [FrameRetention],
     conservative: [String],
+    schema: String{"core.game.FrameSchedule"},
 }
 
 priv FrameScheduleBuild: struct {
@@ -874,36 +887,46 @@ priv FrameScheduleConflictDiagnostic: struct {
     }
 }
 
-/// Checks frame-schedule system registrations for ordering and access conflicts at compile time.
+/// Checks the systems a frame callback runs for ordering and access conflicts
+/// at compile time, and records the schedule it proved: `jet explain
+/// main.on_frame` and an editor's hover show it.
 priv FrameScheduleCheck: struct {
-    // One prepared value per heard call. The ordinary check also works
-    // directly when no consumer needs the successful schedule.
-    prepared: FrameScheduleBuild?{None},
-
-    prepare: fn(self, call: CompilerCall) -> FrameScheduleCheck {
-        FrameScheduleCheck{prepared: Val(frame_check_call(call))}
-    }
-
-    schedule: fn(self) -> FrameSchedule? {
-        if self.prepared == .Val(built) { return built.schedule.copy() }
-        None
-    }
-
     impl Marker {
         sites: [.Method],
 
         check: fn(self, call: CompilerCall) {
-            refusal: if self.prepared == .Val(built) { built.error.copy() } else { frame_check_call(call).error }
-            detail: refusal ?? return None
-            reject(FrameScheduleConflictDiagnostic{detail: detail.copy()}, at: call.args[0])
+            if call.args.len() == 0 { return None }
+            built: frame_check_expr(call.args[0].expr ?? return None)
+            if built.error == .Val(detail) {
+                reject(FrameScheduleConflictDiagnostic{detail: detail.copy()}, at: call.args[0])
+            }
+            if built.schedule == .Val(schedule) {
+                record(
+                    claim: frame_schedule_summary(schedule),
+                    rule: "frame_schedule",
+                    premises: [loop operation in schedule.operations { "{operation.name}@{operation.source_index}" }],
+                    payload: schedule,
+                    at: call.args[0],
+                )
+            }
         }
     }
 }
 
-priv frame_check_call: fn(call: CompilerCall) -> FrameScheduleBuild {
-    if call.args.len() == 0 { return FrameScheduleBuild{schedule: None, error: None} }
-    callback: call.args[0].expr ?? return FrameScheduleBuild{schedule: None, error: None}
-    frame_check_expr(callback)
+// `3 systems, 2 waves`: a wave is the systems no dependency orders among
+// themselves, so the count is the longest chain of dependencies.
+priv frame_schedule_summary: fn(schedule: FrameSchedule) -> String {
+    ^wave: [loop _ in schedule.operations { 1 }]
+    ^waves: 0
+    // Every dependency points forward in source order.
+    loop index in 0..<wave.len() {
+        loop dependency in schedule.dependencies {
+            if dependency.after == index && wave[dependency.before] >= wave[index] { wave[index] = wave[dependency.before] + 1 }
+        }
+        if wave[index] > waves { waves = wave[index] }
+    }
+    systems: schedule.operations.len()
+    "{systems} {if systems == 1 { "system" } else { "systems" }}, {waves} {if waves == 1 { "wave" } else { "waves" }}"
 }
 
 priv frame_check_expr: fn(callback: ExprInfo) -> FrameScheduleBuild {
@@ -1740,6 +1763,7 @@ priv TestSeen: struct {
     assert_eq(scheduled.operations.len(), 1)
     assert_eq(scheduled.operations[0].name, "c.scale")
     assert_eq(scheduled.operations[0].source_index, span.start)
+    assert_eq(frame_schedule_summary(scheduled), "1 system, 1 wave")
 
     // Schedule solver builds write->read dependency, cross-device transfer, and reuse.
     gpu_layout: Val(FrameResourceLayout{size: 64, align: 16, layout: "rgba8", device: "gpu0"})

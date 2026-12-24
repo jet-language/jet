@@ -2610,12 +2610,12 @@ call_try_compiler_method: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 // call's own errors (sema_call_rule_rejects). The finding's
 // `impl Diagnostic` gives its code and tier as for `meta.report`
 // (sema_compiler_report_facts). The call is checked, under the rule's
-// `CompilerRejection? Err!` result, as
+// marker_check_answer result, as
 //     finding: <finding>
 //     at: <part>.span
 //     also: <other>.span
 //     label: <text>
-//     return CompilerRejection{code: <code>, tier: <tier>, what: finding.what(), why: finding.why(), fix: finding.fix(), span: at, also: Val(also), label: label}
+//     return Val({finding: Val(CompilerRejection{code: <code>, tier: <tier>, what: finding.what(), why: finding.why(), fix: finding.fix(), span: at, also: Val(also), label: label}), derivation: None})
 // in a frame of its own: the rule reads `part` without taking it. In a
 // `#On(compiler.settled)` hook (`context.settled_hook`), `at:` is required
 // and `also:`/`label:` are not taken: the call is the CompilerRejection
@@ -2660,9 +2660,7 @@ call_check_marker_reject: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     also_name: "__jet_reject_also_{at}"
     label_name: "__jet_reject_label_{at}"
     named_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "CompilerRejection"})
-    option_id: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: named_id})
-    named_id2: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: "Err"})
-    return_type: Val(foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: option_id, err: named_id2}))
+    return_type: call_marker_answer_type(program.registration_graph.interner, ^type_delta)
     mark: scope_mark2(^check.scopes)
     scope_enter(^check.scopes, ^check.state, "reject@{at}")
     interned_name_1086_0: intern_name(program, ^check.context, "{heard}")
@@ -2683,7 +2681,7 @@ call_check_marker_reject: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     if label_part == .Val(text) {
         bindings.push(compiler_events_binding(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, label_name, foundation.TYPE_ID_STRING, text, span, ^check))
     }
-    bound: check_statements2(^type_delta, tables, bindings, return_type ?? foundation.type_none(), program, environment, ^check, check.scopes.loop_depth)
+    bound: check_statements2(^type_delta, tables, bindings, return_type, program, environment, ^check, check.scopes.loop_depth)
     if !bound.complete {
         scope_leave(^check.scopes, ^check.state)
         return None
@@ -2746,8 +2744,8 @@ call_check_marker_reject: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         made_value: call_inline_block(program.registration_graph.interner, type_delta, ^check, named_id, made_body, span)
         return expr_expected(^type_delta, made_value, expected, environment, program, ^check.diagnostics)
     }
-    returned: [foundation.StmtNode]{views.ast_add_stmt_return(^check.tables_own, Val(rejection), span)}
-    checked: check_statements2(^type_delta, tables, returned, return_type ?? foundation.type_none(), program, environment, ^check, check.scopes.loop_depth)
+    returned: [foundation.StmtNode]{call_marker_answer(program, ^check, Val(rejection), None, span)}
+    checked: check_statements2(^type_delta, tables, returned, return_type, program, environment, ^check, check.scopes.loop_depth)
     if !checked.complete {
         scope_leave(^check.scopes, ^check.state)
         return None
@@ -2758,6 +2756,115 @@ call_check_marker_reject: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     body.extend(checked.value.move())
     value: call_inline_block(program.registration_graph.interner, type_delta, ^check, foundation.TYPE_ID_NEVER, body, span)
     expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+}
+
+// `record(claim: text, rule: text, premises: list, payload: value, at: part)`
+// in a marker's `check` rule, the twin of `reject`: the rule ends having
+// proved something about the heard call. The compiler keeps the claim, the
+// name of the rule, the facts it rests on, in the order given, and the
+// payload, any value with an `Encode` impl, as a derivation record at
+// `part`, the heard call when no `at:` is written (call_rule_records); `jet
+// explain`, the semantic index and an editor's hover read it. The call is
+// checked, under the rule's marker_check_answer result, as
+//     claim: <claim>
+//     rule: <rule>
+//     premises: <premises>
+//     payload: <payload>.encode()
+//     at: <part>.span
+//     return Val({finding: None, derivation: Val(CompilerDerivation{claim: claim, rule: rule, premises: premises, payload: payload, span: at})})
+// in a frame of its own.
+call_check_marker_record: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
+    heard: check.context.marker_check_call ?? return None
+    ^end: call.name_span.end
+    loop argument in call.args { end = argument.span.end }
+    span: foundation.Span{start: call.name_span.start, end: end}
+    parts: ["claim", "rule", "premises", "payload", "at"]
+    ^written: [foundation.CallArg?]{None, None, None, None, None}
+    ^shaped: true
+    loop argument in call.args {
+        label: if argument.label == .Val(named) { "{name_text2(program, check.context, named.name)}" } else { "" }
+        slot: parts.index_of(label) ?? -1
+        if slot < 0 || argument.spread {
+            shaped = false
+            break
+        }
+        if written[slot] != None { shaped = false }
+        written[slot] = Val(argument.copy())
+    }
+    loop slot in 0..<4 {
+        if written[slot] == None { shaped = false }
+    }
+    if !shaped {
+        check.diagnostics.push(error2("E0104", span, "`record` takes `claim:`, `rule:`, `premises:` and `payload:`, each once, and, optionally, `at:` the part of the call it names", "a record says what the rule proved, which rule proved it, the facts it rests on and the evidence itself, a value whose type implements `Encode`", "write `record(claim: \"2 systems\", rule: \"frame_schedule\", premises: names, payload: schedule, at: call.args[0])`"))
+        return None
+    }
+    interner: program.registration_graph.interner
+    return_type: call_marker_answer_type(interner, ^type_delta)
+    part_types: [foundation.TYPE_ID_STRING, foundation.TYPE_ID_STRING, foundation.types_make(interner, ^type_delta, foundation.TypeView.List{element: foundation.TYPE_ID_STRING}), foundation.type_none(), foundation.type_none()]
+    mark: scope_mark2(^check.scopes)
+    scope_enter(^check.scopes, ^check.state, "record@{span.start}")
+    ^bindings: [foundation.StmtNode]{}
+    ^fields: [foundation.ExprField]{}
+    loop (slot, part) in parts {
+        ^value: if written[slot] == .Val(argument) { argument.expr.copy() } else { foundation.ast_add_expr_ident(^check.tables_own, intern_name(program, ^check.context, "{heard}"), span, foundation.AST_NODE_GENERATED) }
+        if part == "payload" {
+            at: overlay.ast_over_expr_span(tables, check.tables_own, value)
+            value = foundation.ast_add_expr_method_call(^check.tables_own, value, intern_name(program, ^check.context, "encode"), at, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, foundation.AST_NODE_GENERATED)
+        } else if part == "at" {
+            // The record owns its span: a written copy, not a read.
+            placed: views.ast_add_expr_field(^check.tables_own, value, intern_name(program, ^check.context, "span"), span, foundation.AST_NODE_GENERATED)
+            value = foundation.ast_add_expr_method_call(^check.tables_own, placed, names_mod.NAME_COPY, span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{}, foundation.AST_NODE_GENERATED)
+        }
+        local: "__jet_record_{part}_{span.start}"
+        bindings.push(compiler_events_binding(interner, type_delta, interner.names, local, part_types[slot], value, span, ^check))
+        fields.push(foundation.ExprField{name: intern_name(program, ^check.context, if part == "at" { "span" } else { part }), name_span: span, value: foundation.ast_add_expr_ident(^check.tables_own, intern_name(program, ^check.context, local), span, foundation.AST_NODE_GENERATED)})
+    }
+    bound: check_statements2(^type_delta, tables, bindings, return_type, program, environment, ^check, check.scopes.loop_depth)
+    if !bound.complete {
+        scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    derivation: views.ast_add_expr_struct_lit(^check.tables_own, names_mod.NAME_COMPILER_DERIVATION, [foundation.Type]{}, names_mod.name_empty(), names_mod.name_empty(), fields, false, span, foundation.AST_NODE_GENERATED)
+    returned: [foundation.StmtNode]{call_marker_answer(program, ^check, None, Val(derivation), span)}
+    checked: check_statements2(^type_delta, tables, returned, return_type, program, environment, ^check, check.scopes.loop_depth)
+    if !checked.complete {
+        scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    leave_scope(^check)
+    scope_rollback(^check.scopes, mark)
+    ^body: bound.value.move()
+    body.extend(checked.value.move())
+    value: call_inline_block(interner, type_delta, ^check, foundation.TYPE_ID_NEVER, body, span)
+    expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
+}
+
+// The result the parser gives a marker's `check` rule (parse_marker_check).
+call_marker_answer_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta]) -> foundation.TypeID {
+    failure: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: "Err"})
+    answer: call_rule_answer_type(type_table, ^type_delta)
+    foundation.types_make(type_table, ^type_delta, foundation.TypeView.Result{ok: answer, err: failure})
+}
+
+// `return Val({finding: …, derivation: …})`, each part None when absent: how
+// `reject` and `record` end a marker's `check` rule.
+call_marker_answer: fn(program: ProgramTables, check: ^BodyCheck, finding: foundation.ExprNode?, derivation: foundation.ExprNode?, span: foundation.Span) -> foundation.StmtNode {
+    finding_field: foundation.TupleField{name: intern_name(program, ^check.context, "finding"), value: call_marker_optional(program, ^check, finding, span)}
+    derivation_field: foundation.TupleField{name: names_mod.NAME_DERIVATION, value: call_marker_optional(program, ^check, derivation, span)}
+    answer: views.ast_add_expr_tuple_lit(^check.tables_own, [foundation.TupleField]{finding_field, derivation_field}, span, None, foundation.AST_NODE_GENERATED)
+    present: call_marker_optional(program, ^check, Val(answer), span)
+    views.ast_add_stmt_return(^check.tables_own, Val(present), span)
+}
+
+// `Val(value)`, or `None`.
+call_marker_optional: fn(program: ProgramTables, check: ^BodyCheck, value: foundation.ExprNode?, span: foundation.Span) -> foundation.ExprNode {
+    ^variant: "None"
+    ^args: [foundation.EnumLitArg]{}
+    if value == .Val(held) {
+        args.push(foundation.EnumLitArg.Positional{value: held.copy()})
+        variant = "Val"
+    }
+    views.ast_add_expr_enum_lit(^check.tables_own, names_mod.name_empty(), intern_name(program, ^check.context, variant), Val(span), args, false, span, foundation.AST_NODE_GENERATED)
 }
 
 // `items` formatted as Jet source, as the items of `program`, whose tables

@@ -1,0 +1,59 @@
+// A small entity scheduler whose marker proves the order its systems run in
+// while the program compiles: a clash is refused, and an order that holds is
+// recorded for `jet explain` and the editor.
+DoubledSystem: struct {
+    name: String,
+
+    impl Diagnostic {
+        what: fn(self) -> String { "`{self.name}` runs twice in one tick" }
+
+        why: fn(self) -> String { "each system updates the world once a tick" }
+
+        fix: fn(self) -> String { "remove one of the two" }
+    }
+}
+
+#Codable
+Wave: struct {
+    index: Int,
+    systems: [String],
+}
+
+#Codable
+Schedule: struct {
+    waves: [Wave],
+    schema: String{"ecs.Schedule"},
+}
+
+ScheduleCheck: struct {
+    impl Marker {
+        sites: [.Method],
+
+        check: fn(self, call: CompilerCall) {
+            ^systems: [String]{}
+            if call.args[0].value == .Val(known) && known == .Array(items) {
+                loop item in items {
+                    name: item.to_text() ?? skip
+                    if systems.contains(name) { reject(DoubledSystem{name: name}, at: call.args[0]) }
+                    systems.push(name)
+                }
+            }
+            if systems.len() == 0 { return None }
+            schedule: Schedule{waves: [loop (index, name) in systems { Wave{index: index, systems: [name.copy()]} }]}
+            record(
+                claim: "{systems.len()} systems, {schedule.waves.len()} waves",
+                rule: "schedule",
+                premises: [loop (index, name) in systems { "{name}@{index}" }],
+                payload: schedule,
+                at: call.name,
+            )
+        }
+    }
+}
+
+World: struct {
+    ticks: Int,
+
+    #ScheduleCheck
+    on_tick: fn(^self, systems: [String]) { self.ticks += systems.len() }
+}
