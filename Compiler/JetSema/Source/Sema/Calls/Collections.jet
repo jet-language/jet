@@ -1177,6 +1177,10 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
         call_collections_record_disjoint_views(program.registration_graph.interner.names, tables, receiver, method, updated_args, span, ^check)
     }
 
+    if !call_collections_given_items(^type_delta, contract.row, receiver_value, result_type, call_collections_shown_call(program.registration_graph.interner, type_delta, method, typed), span, program, environment, ^check) {
+        return MethodSpecialCheck{handled: true, value: None}
+    }
+
     // A group keeps the item, and `counts` keeps it as the map key. Check
     // copies from a list place at this call, including the obligation on
     // a generic item. Owned rows move through the consuming terminal.
@@ -1478,6 +1482,31 @@ call_collections_lent_items: fn(type_delta: ^[foundation.InternerDelta], value: 
     }
     generic_copy_note(^type_delta, element, "", environment, program, ^check.context)
     true
+}
+
+// Whether a row's result holds items of its receiver themselves (`first()`,
+// `filter(…)`, `slice(…)`), not values a callback made or facts about them.
+call_collections_gives_items: fn(result: collections.CollectionResult) -> Bool {
+    result == .Element || result == .OptionElement || result == .ElementList || result == .ElementSet || result == .SameKind || result == .Filtered || result == .ListFiltered || result == .EntryFiltered || result == .Entries || result == .EntryPairs || result == .Flattened || result == .Partitioned || result == .SplitPair || result == .MinMax
+}
+
+// A method that gives items out of a collection it only reads gives copies
+// (`CollectionLaw.Lookup`: "an optional copy of the found item"). An item that
+// holds a resource has one cleanup owner, and the collection keeps closing it,
+// so the call is E0211; a type parameter's argument decides it at each call of
+// the generic function (GenericDuties.jet). An Iter hands its items over.
+call_collections_given_items: fn(type_delta: ^[foundation.InternerDelta], row: collections.CollectionOperationRow, value: TExpr, result_type: foundation.TypeID, call: String, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    if row.access == collections.CollectionAccess.Write || row.access == collections.CollectionAccess.Move || !call_collections_gives_items(row.result) { return true }
+    if collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, value.ty) { return true }
+    facts: classify(^type_delta, result_type, Intent.Clone, environment, program, check.context.generic_params, false)
+    if !facts.complete { return true }
+    if !facts.holds_resource {
+        generic_duty_note(type_delta, result_type, "{copy_site_place_text(value)}.{call}", false, environment, program, ^check.context)
+        return true
+    }
+    shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, result_type))
+    check.diagnostics.push(error2("E0211", span, "`.{call}` can't give a copy of an item that holds a resource", "the result would be `{shown}`, whose resource the collection still owns, so both would close it", "read the item where it is (`items[i]`, or a loop over the collection), or take it out with `.pop()` or `.remove(…)`"))
+    false
 }
 
 // Whether no call in the written value `expr` returned a view of another

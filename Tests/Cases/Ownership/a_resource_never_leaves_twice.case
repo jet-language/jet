@@ -1,0 +1,42 @@
+# A function that returns an element or a field it only borrows would hand out a
+# second owner of the resource in it, and both would close it. The refusal
+# could not see the place behind the hidden wrapper of a returned value, in the
+# tail of a `??` block or match arm, on the last line of a closure or in a
+# generic body, so the program was accepted and closed its handle twice.
+# A plain field read there is still copied, and a resource its owner gives
+# away with `.move()` closes once.
+fixture: AResourceNeverLeavesTwice
+env: NO_COLOR=1
+step refused: jet check main.jet
+exit: 1
+stderr: count "Error: Jet.CopyNotSupported: `Handle` can't be copied out of the place it is read from" = 10 # each of the ten functions is refused
+step generic: jet check generic.jet
+exit: 1
+stderr: count "`head` copies `xs[0]`" = 1 # the call names the place
+step given: jet check given.jet
+exit: 1
+stderr: count "can't give a copy of an item that holds a resource" = 12 # each of the twelve methods is refused
+step plain_o0: jet run -O0 --checked-alloc plain.jet
+exit: 0
+stdout: = "a name past the inline bytes\na name past the inline bytes\na name past the inline bytes\n[x]\nfallback\na name past the inline bytes\n1\na name past the inline bytes\n"
+stderr: !~ "live at exit" # every copy is freed once
+step plain_o2: jet run -O2 --checked-alloc plain.jet
+exit: 0
+stdout: = "a name past the inline bytes\na name past the inline bytes\na name past the inline bytes\n[x]\nfallback\na name past the inline bytes\n1\na name past the inline bytes\n"
+stderr: !~ "live at exit" # every copy is freed once
+step moved_o0: jet run -O0 --checked-alloc moved.jet
+exit: 0
+stdout: = "first 1\nfallback\nsecond 2\nclosed 2\nclosed 1\n"
+stderr: !~ "live at exit" # both handles are freed once
+step moved_o2: jet run -O2 --checked-alloc moved.jet
+exit: 0
+stdout: = "first 1\nfallback\nsecond 2\nclosed 2\nclosed 1\n"
+stderr: !~ "live at exit" # both handles are freed once
+step lent_o0: jet run -O0 --checked-alloc lent.jet
+exit: 0
+stdout: = "2\nclosed 1\nclosed 2\ntrue\nclosed 3\nclosed 4\n[5, 6]\nclosed 5\nclosed 6\nclosed 7\nclosed 8\nclosed 9\nclosed 10\nfound\nclosed 11\nclosed 12\ncleared 0\nclosed 14\nleft 1\nclosed 13\n"
+stderr: !~ "live at exit" # every list is freed once
+step lent_o2: jet run -O2 --checked-alloc lent.jet
+exit: 0
+stdout: = "2\nclosed 1\nclosed 2\ntrue\nclosed 3\nclosed 4\n[5, 6]\nclosed 5\nclosed 6\nclosed 7\nclosed 8\nclosed 9\nclosed 10\nfound\nclosed 11\nclosed 12\ncleared 0\nclosed 14\nleft 1\nclosed 13\n"
+stderr: !~ "live at exit" # every list is freed once

@@ -1,0 +1,41 @@
+// Assemble with production Bootstrap sources, replacing the CLI entry.
+// A resource read from a place that keeps it has no second owner: behind the
+// hidden wrapper of a returned value, in a `??` block, a match arm, a closure
+// and a generic body. Plain values read there are still copied. The programs
+// are the ones Tests/Cases/Ownership/a_resource_never_leaves_twice.case runs.
+use {
+    shared4: jet_driver.shared4
+    shared5: jet_cli.shared5
+    diagnostic_mod: jet_foundation.diagnostic
+}
+use verbs: jet_driver.verbs
+
+resource_copy_refusals: fn(file: String) -> Int Err! {
+    checked: shared5.compile_file("Tests/Cases/Ownership/{file}", false, None, shared4.CompileMode.Program)!
+    if checked == {
+        .Refused(refusal) -> { panic("{file}: {refusal.stderr}") }
+        .Compiled(result, snapshot) -> {
+            if result.internal_problem != None { panic("{file}: internal compiler failure") }
+            ^refused: 0
+            loop diagnostic in verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                if diagnostic.severity == diagnostic_mod.ERROR {
+                    if diagnostic.code != "E0211" { panic("{file}: unexpected {diagnostic.code}: {diagnostic.message}") }
+                    refused += 1
+                }
+            }
+            return refused
+        }
+    }
+}
+
+#Test("resource_copy_sites") {
+    borrowed: resource_copy_refusals("AResourceNeverLeavesTwice/main.jet")!
+    if borrowed != 10 { panic("main.jet: {borrowed} of 10 functions refused") }
+    generic: resource_copy_refusals("AResourceNeverLeavesTwice/generic.jet")!
+    if generic != 1 { panic("generic.jet: {generic} refusals") }
+    given: resource_copy_refusals("AResourceNeverLeavesTwice/given.jet")!
+    if given != 12 { panic("given.jet: {given} of 12 calls refused") }
+    if resource_copy_refusals("AResourceNeverLeavesTwice/plain.jet")! != 0 { panic("plain.jet is refused") }
+    if resource_copy_refusals("AResourceNeverLeavesTwice/moved.jet")! != 0 { panic("moved.jet is refused") }
+    if resource_copy_refusals("AMoveInOneArmLeavesTheOtherArmItsName.fixture/run.jet")! != 0 { panic("a move in one arm ends the other arm's name") }
+}

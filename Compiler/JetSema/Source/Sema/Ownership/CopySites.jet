@@ -9,6 +9,7 @@
 // `.copy()` edit unless it is written `.copy()` or `.move()`.
 use foundation: jet_foundation.common
 use {
+    body_mod: jet_foundation.body
     diagnostic_mod: jet_foundation.diagnostic
     names: jet_foundation.names
     overlay: jet_foundation.overlay
@@ -105,6 +106,9 @@ CopySiteWalk: struct {
     forwarded: Bool,
     // The position is a `:` view binding (sema_copy_site_check_view_binding).
     binds_view: Bool,
+    // The position copies a plain value unasked (a closure's last line), so
+    // only a second owner of a resource is refused.
+    resources_only: Bool,
 }
 
 copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
@@ -168,6 +172,7 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         }
         .Field(_, _) | .Index(_, _, _, _, _, _) | .OptField(_, _, _) -> {
             if walk.taken { return true }
+            if walk.resources_only { return copy_site_check_resource_place(^type_delta, value, program, environment, ^check, walk) }
             if !shared3.copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check) { return false }
             if !walk.binds_view && !copy_site_refuse_in_place_copy(^type_delta, value, program, environment, ^check) {
                 return false
@@ -176,6 +181,7 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         }
         .Local(local) -> {
             if walk.taken { return true }
+            if walk.resources_only { return copy_site_check_resource_place(^type_delta, value, program, environment, ^check, walk) }
             if walk.forwarded && !copy_site_refuse_forwarded_param(^type_delta, value, local.name, walk.binds_view, program, environment, ^check) {
                 return false
             }
@@ -185,9 +191,92 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
             }
             walk.binds_view || copy_site_require_move_mark(^type_delta, tables, value, program, environment, ^check)
         }
+        .Flat(row) -> walk.taken || copy_site_check_owned_row(^type_delta, tables, row, None, program, environment, ^check, walk)
         // An authored copy or a window is not a payload move.
-        .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> true
+        .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> true
     }
+}
+
+// The walk of sema_copy_site_check_owned_walk below a node a builder filed
+// flat (the carrier of a returned value, a `??` block, a match table), through
+// its rows. It judges only a place that holds a resource: a second owner of one
+// closes it twice. A plain value read there is copied, as before. `arms` holds
+// the conditions of the `if` arms around the row, innermost last: a name one of
+// them binds is out of scope by now.
+copy_site_check_owned_row: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, row: Int, arms: shared3.TIfCond?, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
+    base: check.context.arena.tree.node_base
+    if row < base { return true }
+    kind: body_mod.kind_at(check.context.arena.tree, row - base)
+    if kind == .Present(inner) | .Ok(inner) | .Err(inner) | .TraitBox(inner, _) { return copy_site_check_owned_row(^type_delta, tables, inner, arms, program, environment, ^check, walk) }
+    ^forwarding: walk
+    forwarding.forwarded = true
+    if kind == .IfExpr(condition, _, then_value, _, else_value) {
+        own: copy_site_row_condition(check.context.arena.tree, condition)
+        inside: if arms == .Val(outer) { shared3.TIfCond.And{left: outer.copy(), right: own} } else { own }
+        left: copy_site_check_owned_row(^type_delta, tables, then_value, Val(inside), program, environment, ^check, forwarding)
+        right: copy_site_check_owned_row(^type_delta, tables, else_value, arms, program, environment, ^check, forwarding)
+        return left && right
+    }
+    if kind == .OrFallback(inner, fallback, _) {
+        left: copy_site_check_owned_row(^type_delta, tables, inner, arms, program, environment, ^check, forwarding)
+        right: if fallback == .Value(other) { copy_site_check_owned_row(^type_delta, tables, other, arms, program, environment, ^check, forwarding) } else { true }
+        return left && right
+    }
+    if kind == .InlineBlock(body) {
+        if body.len() == 0 { return true }
+        last: body_mod.stmt_at(check.context.arena.tree, body[body.len() - 1] - check.context.arena.tree.stmt_base)
+        if last == .ExprStmt(tail, _) { return copy_site_check_owned_row(^type_delta, tables, tail, arms, program, environment, ^check, forwarding) }
+        return true
+    }
+    place: copy_site_row_place(check.context.arena.tree, row)
+    if place.kind == .Flat(_) { return true }
+    if arms == .Val(condition) {
+        if !copy_site_check_arm_payload(^type_delta, tables, condition, place, program, environment, ^check, walk) { return false }
+    }
+    copy_site_check_resource_place(^type_delta, place, program, environment, ^check, walk)
+}
+
+// A place read whose plain values are copied unasked: only a second owner of a
+// resource is refused, whether the place is read in place or is a parameter a
+// form hands on. True when it is neither.
+copy_site_check_resource_place: fn(type_delta: ^[foundation.InternerDelta], place: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
+    if walk.forwarded && place.kind == .Local(local) {
+        facts: shared3.classify(^type_delta, place.ty, shared3.Intent.Clone, environment, program, check.context.generic_params, false)
+        if facts.complete && facts.holds_resource && !copy_site_refuse_forwarded_param(^type_delta, place, local.name, walk.binds_view, program, environment, ^check) {
+            return false
+        }
+    }
+    shared3.copy_site_refuse_resource_copy(^type_delta, place, program, environment, ^check)
+}
+
+// The condition of a flat `if` as far as its pattern's bindings and their
+// subject, which is all the payload rule (sema_copy_site_check_arm_payload) reads.
+copy_site_row_condition: fn(tree: foundation.Tree, condition: foundation.IfCond) -> shared3.TIfCond {
+    if condition == {
+        .Plain(value) -> shared3.TIfCond.Plain{value: copy_site_row_place(tree, value)}
+        .And(left, right) -> shared3.TIfCond.And{left: copy_site_row_condition(tree, left), right: copy_site_row_condition(tree, right)}
+        .IfLet(pattern, subject) -> {
+            read: copy_site_row_place(tree, subject)
+            shape: shared3.TPatternShape.Absent{span: read.span}
+            shared3.TIfCond.IfLet{pattern: shared3.TPattern{shape: shape, bindings: pattern.bindings.copy(), enum_type: None, position: pattern.position, mutable: pattern.mutable, boxed: pattern.boxed}, subj: read}
+        }
+    }
+}
+
+// The place row `row` reads (a name, a field or an element of one) as a tree;
+// any other row stays a handle.
+copy_site_row_place: fn(tree: foundation.Tree, row: Int) -> shared3.TExpr {
+    at: row - tree.node_base
+    ty: tree.expr_types[at].ty
+    kind: body_mod.kind_at(tree, at)
+    read: if {
+        kind == .Local(local) -> shared3.TExprKind.Local{local: local}
+        kind == .Field(receiver, field) -> shared3.TExprKind.Field{receiver: copy_site_row_place(tree, receiver), field: field}
+        kind == .OptField(base, member, flatten) -> shared3.TExprKind.OptField{base: copy_site_row_place(tree, base), member: member, flatten: flatten}
+        kind == .Index(base, index, index_kind, access, checked_call, location) -> shared3.TExprKind.Index{base: copy_site_row_place(tree, base), index: copy_site_row_place(tree, index), kind: index_kind, access: access, checked_call: checked_call, location: location}
+        else -> shared3.TExprKind.Flat{index: row}
+    }
+    shared3.TExpr{ty: ty, kind: read, span: tree.nodes[at].span, type_id: ty}
 }
 
 // The `then` tail of a value `if`: a name its own condition's pattern binds
@@ -641,8 +730,16 @@ copy_site_check_arms: fn(type_delta: ^[foundation.InternerDelta], tables: founda
                 if_view: foundation.ast_over_expr_if(tables, check.tables_own, value)
                 then_value: if_view.then_value
                 else_value: if_view.else_value
-                then_end: overlay.ast_over_expr_span(tables, check.tables_own, then_value).end
                 cond_end: overlay.ast_over_expr_span(tables, check.tables_own, if_view.cond).end
+                ^then_end: overlay.ast_over_expr_span(tables, check.tables_own, then_value).end
+                // A call's span is its callee's name, so an arm ending in one
+                // (`taken(^^s)`) reaches to that call's `)`.
+                if check.state.moved.len() > 0 && foundation.ast_over_expr_kind(tables, check.tables_own, then_value) != .Ident {
+                    tail_end: then_end
+                    loop close in tables.call_closes {
+                        if close.name_start >= cond_end && close.name_start < tail_end && close.close_end > then_end { then_end = close.close_end }
+                    }
+                }
                 if_end: if_view.span.end
                 siblings.push(foundation.Span{start: then_end, end: if_end})
                 copy_site_check_arm(^type_delta, tables, then_value, typed_then, program, environment, ^check, ^moved, ^siblings)
@@ -773,7 +870,16 @@ copy_site_is_type_parameter: fn(type_delta: [foundation.InternerDelta], type_tab
 // `.move()` at the position itself.
 copy_site_check_guard_owned: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, exact_move: Bool) -> Bool {
     ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
-    walk: CopySiteWalk{exact_move: exact_move, taken: exact_move, forwarded: false, binds_view: false}
+    walk: CopySiteWalk{exact_move: exact_move, taken: exact_move, forwarded: false, binds_view: false, resources_only: false}
+    copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
+}
+
+// A closure's last line hands its value to the caller, so a resource read
+// there from a place that keeps it would be closed twice
+// (`boxes.map(fn(b) { b.handle })`). A plain value is copied, as the common
+// `users.map(fn(u) { u.name })` expects.
+copy_site_check_closure_tail: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: true, binds_view: false, resources_only: true}
     copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
 
@@ -783,7 +889,7 @@ copy_site_check_guard_owned: fn(type_delta: ^[foundation.InternerDelta], tables:
 // it; every other check is the owning position's.
 copy_site_check_view_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
-    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: false, binds_view: true}
+    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: false, binds_view: true, resources_only: false}
     copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
 
@@ -842,7 +948,7 @@ copy_site_refuse_resource_copy: fn(type_delta: ^[foundation.InternerDelta], valu
     facts: classify(^type_delta, value.ty, Intent.Clone, environment, program, check.context.generic_params, false)
     if !facts.complete || !facts.holds_resource {
         // A type parameter's argument decides it at each call (GenericDuties.jet).
-        if facts.complete { generic_duty_note(type_delta, value.ty, copy_site_place_text(value), false, environment, program, ^check.context) }
+        if facts.complete { generic_duty_note(type_delta, value.ty, copy_site_place_base_text(value), false, environment, program, ^check.context) }
         return true
     }
     val_ty_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))
