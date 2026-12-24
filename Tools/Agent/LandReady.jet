@@ -1,0 +1,889 @@
+// The landing cycle for a finished commit (`Tools/Agent/Land.jet cycle ready`
+// and `cycle land`): a batch that is already joined, built and tested lands
+// with the compiler and the results it has. `ready` judges them and stops;
+// `land`, the word to land, judges them again and then moves `dev`.
+//
+// RESULTS and BEFORE, the same for the build `dev` has, are folders:
+//   run.tsv         `jet<TAB>SHA256` of the compiler the results come from and
+//                   `commit<TAB>SHA`, the commit it was built from
+//   cases/ ui/ golden/ core/
+//                   `jet test Compiler --profile NAME` logs in any depth: the
+//                   newest row of a case counts, and one the memory limit or a
+//                   signal stopped is no result. `core` names only its failing
+//                   rows, so each of its logs ends in `rc=0` or `rc=1`.
+//   guards/NAME.log each `jet test Tests/Guards/NAME`, ending in `rc=N`
+//   gates/check.log, gates/tables.log
+//                   `jet check --keep-going` of the compiler and
+//                   Tools/Agent/RuntimeGenerators.jet `--check`, ending in `rc=0`
+//   proofs/*.log    the landed cards' own proofs, ending in `rc=0`
+//   accepted.tsv    `FINDING<TAB>WHO<TAB>WHY` for each finding the owner lets
+//                   through; the ready line counts them and the log names them
+// BEFORE needs only run.tsv, the profiles and the guards.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+// The verdicts `jet test` gives a row, and those that fail it.
+VERDICTS: [String]{"PASS", "FAIL", "KNOWN-FAILING", "UNEXPECTED-PASS", "UNSUPPORTED", "SKIP-HOST", "OPT-IN", "REFUSED", "ERROR", "TIMEOUT"}
+
+FAILING_VERDICTS: [String]{"FAIL", "ERROR", "TIMEOUT", "REFUSED"}
+
+// A row whose detail says one of these was stopped from outside: no verdict.
+STOPPED: [String]{"memory was nearly gone", "memory limit hit", "terminated by signal"}
+
+GATES: [String]{"check", "tables"}
+
+// The folders of the repository a guard names a file in.
+TREES: [String]{"Compiler", "Core", "Docs", "Examples", "Jetpack", "Tests", "Tools"}
+
+BRANCH: "refs/heads/dev"
+
+BIG_FILE: 2000000
+
+// Private mail providers, tailnet addresses, keys and tokens (extended regular
+// expressions of `git grep`), beside LaneCheck's rules for this machine.
+PRIVATE: [String]{
+    "[A-Za-z0-9._%+-]+@(gmail|googlemail|me|icloud|mac|outlook|hotmail|live|yahoo|proton|protonmail|gmx|web)\\.(com|me|net|de|ch)",
+    "100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]+\\.[0-9]+",
+    "BEGIN [A-Z ]*PRIVATE KEY",
+    "gh[pousr]_[A-Za-z0-9]{{30}}",
+    "github_pat_[A-Za-z0-9]",
+    "sk-[A-Za-z0-9_-]{{24}}",
+    "AKIA[0-9A-Z]{{16}}",
+    "xox[bp]-[0-9]",
+}
+
+Ran: struct {
+    code: Int,
+    output: String,
+    errors: String,
+}
+
+run_in: fn(dir: String, argv: [String]) -[Exec, Time.Wait]> Ran {
+    receipt: process.cmd(argv).cwd(dir).env("GIT_TERMINAL_PROMPT", "0").output_limit(1073741824).run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err:Debug}"}
+    code: if receipt.signal == .Val(_) { 128 } else { receipt.code }
+    Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
+}
+
+git: fn(dir: String, args: [String]) -[Exec, Time.Wait]> Ran {
+    ^argv: [String]{"git"}
+    argv.extend(args.copy())
+    run_in(dir, argv)
+}
+
+line_of: fn(ran: Ran) -> String { ran.output.trim().partition("\n").head.copy() }
+
+said: fn(ran: Ran) -> String {
+    text: if ran.errors.trim() != "" { ran.errors.trim() } else { ran.output.trim() }
+    text.partition("\n").head.copy()
+}
+
+short: fn(commit: String) -> String { if commit.len() > 11 { commit[0..<11] } else { commit.copy() } }
+
+// What a landing is judged by.
+Ask: struct {
+    commit: String,
+    jet_dir: String,
+    results: String,
+    before: String,
+    remote: String,
+}
+
+// What a judgement found. `refused` is empty when the commit may land.
+Judged: struct {
+    refused: [String],
+    accepted: [String],
+    facts: [String],
+    dev: String,
+    sha: String,
+    fails: [String],
+    fresh: [String],
+    fixed: [String],
+}
+
+// --- results ----------------------------------------------------------------
+
+Log: struct {
+    path: String,
+    at: Int,
+}
+
+logs_under: fn(dir: String, into: ^[Log]) -[FS]> {
+    loop entry in files.list_dir(dir) !! [files.DirEntry]{} {
+        path: files.join(dir, entry.name)
+        if entry.is_dir {
+            logs_under(path, ^into)
+        } else {
+            at: files.getmtime(path) !! 0
+            into.push(Log{path: path, at: at})
+        }
+    }
+}
+
+// The logs under `dir`, oldest first; those of one second by path.
+logs_of: fn(dir: String) -[FS]> [Log] {
+    ^logs: [Log]{}
+    logs_under(dir, ^logs)
+    logs.sort_by(fn(log) { "{log.at} {log.path}" })
+    logs
+}
+
+// `rows` with the rows of one `jet test` log of `profile`, a newer row over an
+// older one: `PROFILE<TAB>PATH<TAB>TIER` to its verdict.
+add_rows: fn(rows: ^[String:String], profile: String, text: String) {
+    loop line in text.lines() {
+        fields: line.split("\t").to_list()
+        if fields.len() >= 3 {
+            verdict: fields[0].trim()
+            path: fields[1].trim()
+            if !VERDICTS.contains(verdict) || path == "" { skip }
+            detail: if fields.len() > 3 { fields[3].copy() } else { "" }
+            if FAILING_VERDICTS.contains(verdict) && STOPPED.any(fn(word) { detail.contains(word) }) { skip }
+            rows["{profile}\t{path}\t{fields[2].trim()}"] = verdict.copy()
+            skip
+        }
+        red: code_suite_row(profile, line)
+        if red != "" { rows[red.removesuffix("\tFAIL").copy()] = "FAIL" }
+    }
+}
+
+// A red row from a `jet test --profile <suite>` code-suite summary line
+// (`jet test: profile `<suite>`, `<run>`: failed <path> [<tier>]: <detail>`)
+// as SUITE<TAB>PATH<TAB>TIER<TAB>FAIL, or "" when the line is not one.
+code_suite_row: fn(suite: String, line: String) -> String {
+    prefix: "jet test: profile `{suite}`, "
+    trimmed: line.trim()
+    if !trimmed.starts_with(prefix) { return "" }
+    split: trimmed.removeprefix(prefix).partition(": ")
+    if split.sep == "" || !split.head.starts_with("`") || !split.head.ends_with("`") { return "" }
+    if !split.tail.starts_with("failed ") { return "" }
+    rest: split.tail.removeprefix("failed ")
+    id: rest.partition(": ").head.trim()
+    if id == "" { return "" }
+    bracket: id.rpartition(" [")
+    path: if bracket.sep != "" && bracket.tail.ends_with("]") { bracket.head.trim() } else { id.copy() }
+    tier: if bracket.sep != "" && bracket.tail.ends_with("]") {
+        inner: bracket.tail.removesuffix("]").trim()
+        if inner == "" { "-" } else { inner }
+    } else {
+        "-"
+    }
+    if path == "" { return "" }
+    "{suite}\t{path}\t{tier}\tFAIL"
+}
+
+// The code of a log that ends in `rc=N`, -1 for one that was cut off.
+log_code: fn(text: String) -> Int {
+    last: text.trim_end().rpartition("\n").tail.trim()
+    if !last.starts_with("rc=") { return -1 }
+    Int.parse(last.removeprefix("rc=").partition(" ").head) !! -1
+}
+
+fails: fn(verdict: String?) -> Bool {
+    if verdict == .Val(found) { return FAILING_VERDICTS.contains(found) }
+    false
+}
+
+// The rows that must not land, each as the finding `accepted.tsv` names:
+// `red` rows fail in `now` and not in `before`; `no result` rows are wanted
+// (`expected`, or not failing in `before`) and have none in `now`.
+row_findings: fn(now: [String:String], before: [String:String], expected: [String]) -> [String] {
+    ^found: [String]{}
+    loop key in now.keys().to_list() {
+        if fails(now.get(key)) && !fails(before.get(key)) { found.push("red {shown(key)}") }
+    }
+    ^wanted: before.copy()
+    loop key in expected {
+        if wanted.get(key) == None { wanted[key.copy()] = "" }
+    }
+    loop key in wanted.keys().to_list() {
+        if now.get(key) == None && !fails(before.get(key)) { found.push("no result {shown(key)}") }
+    }
+    found.sort()
+    found
+}
+
+// A row's key as a finding shows it, its tier only when it has one.
+shown: fn(key: String) -> String { key.removesuffix("\t-").replace("\t", " ") }
+
+// --- guards -----------------------------------------------------------------
+
+// A line of a guard's report without what may change by itself: where the tree
+// lies, line numbers. `key` has `#` for each number, `numbers` holds them.
+Finding: struct {
+    key: String,
+    numbers: [Int],
+}
+
+word_byte: fn(byte: U8) -> Bool {
+    at: Int{byte}
+    (at >= 48 && at <= 57) || (at >= 65 && at <= 90) || (at >= 97 && at <= 122) || at == 95 || at >= 128
+}
+
+digit_byte: fn(byte: U8) -> Bool {
+    at: Int{byte}
+    at >= 48 && at <= 57
+}
+
+// `word` from the repository folder it names, or from the last part of a path
+// into a temporary folder.
+without_root: fn(word: String) -> String {
+    slash: word.partition("/")
+    if slash.sep == "" || !word.contains("/") { return word.copy() }
+    head: slash.head
+    // Only a path from the root: what stands before it is no name.
+    if head != "" && word_byte(head.bytes()[head.bytes().len() - 1]) { return word.copy() }
+    rest: "/{slash.tail}"
+    ^best: -1
+    loop tree in TREES {
+        cut: rest.partition("/{tree}/")
+        if cut.sep == "" { skip }
+        at: cut.head.count_bytes()
+        if best < 0 || at < best { best = at }
+    }
+    if best >= 0 { return "{head}{String.from_bytes_lossy(rest.bytes()[best + 1..<rest.count_bytes()])}" }
+    if rest.contains("/tmp/") { return "{head}{rest.rpartition("/").tail}" }
+    word.copy()
+}
+
+finding: fn(raw: String) -> Finding {
+    ^words: [String]{}
+    loop word in raw.trim().split(" ") { words.push(without_root(word)) }
+    text: words.join(" ").bytes()
+    ^out: [U8]{}
+    ^numbers: [Int]{}
+    ^at: 0
+    loop at < text.len() {
+        before: if out.len() > 0 { Int{out[out.len() - 1]} } else { 32 }
+        starts: digit_byte(text[at]) && before != 46 && !(before >= 128) && !(out.len() > 0 && word_byte(out[out.len() - 1]))
+        if !starts {
+            out.push(text[at])
+            at += 1
+            skip
+        }
+        ^end: at
+        loop end < text.len() && digit_byte(text[end]) { end += 1 }
+        // `1.5`, `3abc`: part of a name, not a count.
+        ^tail: end
+        ^name: false
+        loop tail < text.len() && (word_byte(text[tail]) || Int{text[tail]} == 46) {
+            if word_byte(text[tail]) { name = true }
+            tail += 1
+        }
+        if name {
+            loop step in at..<tail { out.push(text[step]) }
+            at = tail
+            skip
+        }
+        // `FILE:12`, `FILE:12:3`, `(12:3)` and `line 12` say where, not how many.
+        placed: before == 58 && out.len() > 1 && (word_byte(out[out.len() - 2]) || Int{out[out.len() - 2]} == 96 || Int{out[out.len() - 2]} == 41 || Int{out[out.len() - 2]} == 93)
+        paired: before == 40 && end < text.len() && Int{text[end]} == 58
+        so_far: String.from_bytes_lossy(out)
+        if placed {
+            _: out.pop()
+        } else if paired {
+            loop end < text.len() && Int{text[end]} != 41 { end += 1 }
+        } else if !so_far.ends_with("line ") && !so_far.ends_with("lines ") {
+            out.push(35)
+            numbers.push(Int.parse(String.from_bytes_lossy(text[at..<end])) !! 0)
+        }
+        at = end
+    }
+    Finding{key: String.from_bytes_lossy(out).trim().copy(), numbers: numbers}
+}
+
+has_word: fn(text: String) -> Bool { text.bytes().any(fn(byte) { word_byte(byte) }) }
+
+// The findings of a guard's log, None when it was cut off, ran no test or was
+// killed: its red tests and each line of what they report.
+guard_findings: fn(text: String) -> [Finding]? {
+    code: log_code(text)
+    if code != 0 && code != 1 && code != 70 { return None }
+    tallied: text.lines().any(fn(line) { digit_first(line) && line.contains(" passed, ") })
+    if code == 0 && !tallied { return None }
+    ^found: [Finding]{}
+    ^inside: false
+    ^bodies: 0
+    ^errors: [String]{}
+    loop line in text.lines() {
+        if line.starts_with("Error: ") { errors.push(line.copy()) }
+        loop mark in [String]{": FAIL", ": UNEXPECTED-PASS"} {
+            if line.contains(mark) && !line.starts_with(" ") { found.push(finding("red: {line.rpartition(mark).head}")) }
+        }
+        ^body: line.copy()
+        if line.starts_with("Stop: ") {
+            inside = true
+            bodies += 1
+            body = stop_text(line.removeprefix("Stop: "))
+        } else if (line.starts_with("  --> ") && line.contains(" in ")) || line.starts_with("Backtrace:") || line.starts_with("rc=") {
+            inside = false
+        }
+        if !inside { skip }
+        loop part in body.replace("\\n", "\n").replace("\", \"", "\n").lines() {
+            if report_line(part) || !has_word(part) { skip }
+            found.push(finding(bare(part.trim().removeprefix("+ got:"))))
+        }
+    }
+    if bodies == 0 && code != 0 {
+        loop error in errors { found.push(finding(error)) }
+        if errors.len() == 0 { found.push(finding("rc {code}")) }
+    }
+    Val(found)
+}
+
+// `text` without the marks of a list or a quotation around it.
+bare: fn(text: String) -> String {
+    ^rest: text.trim().copy()
+    ^length: -1
+    loop length != rest.len() {
+        length = rest.len()
+        loop mark in [String]{"\"", ",", "[", "]", "`"} { rest = rest.removeprefix(mark).removesuffix(mark).trim().copy() }
+    }
+    rest
+}
+
+digit_first: fn(line: String) -> Bool { line.count_bytes() > 0 && digit_byte(line.bytes()[0]) }
+
+// A stop's message without the words of `panic` and `assert_eq` before it.
+stop_text: fn(text: String) -> String {
+    inner: text.partition(": `")
+    ^rest: if inner.sep != "" && !inner.head.contains(" ") { inner.tail.copy() } else { text.copy() }
+    rest = rest.removeprefix("panic: ").copy()
+    if rest.starts_with("expected: ") && rest.contains(", got: ") { return rest.partition(", got: ").tail.copy() }
+    rest
+}
+
+// The lines of a diagnostic around what it reports.
+report_line: fn(line: String) -> Bool {
+    text: line.trim()
+    if text.starts_with("-->") || text.starts_with("|") { return true }
+    loop head in [String]{"Why:", "Fix:", "More:", "note: "} {
+        if text.starts_with(head) { return true }
+    }
+    cut: text.partition(" |")
+    cut.sep != "" && cut.head.bytes().all(fn(byte) { digit_byte(byte) })
+}
+
+words_in: fn(key: String) -> [String] {
+    ^words: [String]{}
+    ^word: [U8]{}
+    loop byte in key.bytes() {
+        if word_byte(byte) || Int{byte} == 46 || Int{byte} == 47 {
+            word.push(byte)
+            skip
+        }
+        if word.len() > 0 { words.push(String.from_bytes_lossy(word)) }
+        word = [U8]{}
+    }
+    if word.len() > 0 { words.push(String.from_bytes_lossy(word)) }
+    words
+}
+
+grouped: fn(found: [Finding]) -> [String:[[Int]]] {
+    ^by: [String:[[Int]]]{}
+    loop item in found {
+        ^rows: by.get(item.key) ?? [[Int]]{}
+        rows.push(item.numbers.copy())
+        by[item.key.copy()] = rows
+    }
+    by
+}
+
+// The findings `now` has over `before`: a new one, one seen more often, one
+// with a higher number. A finding that only lost words is none.
+guard_more: fn(before: [Finding], now: [Finding]) -> [String] {
+    old: grouped(before)
+    new: grouped(now)
+    ^gone: [[String]]{}
+    loop key in old.keys().to_list() {
+        if new.get(key) == None { gone.push(words_in(key)) }
+    }
+    ^more: [String]{}
+    loop key in new.keys().to_list() {
+        rows: new.get(key) ?? skip
+        was: old.get(key) ?? {
+            words: words_in(key)
+            ^from: -1
+            loop at in 0..<gone.len() {
+                if from < 0 && gone[at].len() > words.len() && words.all(fn(word) { gone[at].contains(word) }) { from = at }
+            }
+            if from >= 0 {
+                gone[from] = [String]{}
+            } else {
+                more.push(key.copy())
+            }
+            skip
+        }
+        if rows.len() > was.len() {
+            more.push("{key} ({rows.len()} times, before {was.len()})")
+            skip
+        }
+        high: falling(was)
+        up: falling(rows)
+        ^over: false
+        loop at in 0..<up.len() {
+            loop place in 0..<up[at].len() {
+                if place < high[at].len() && up[at][place] > high[at][place] { over = true }
+            }
+        }
+        if over { more.push("{key} (now {up[0]}, before {high[0]})") }
+    }
+    more.sort()
+    more
+}
+
+// `rows` from the highest to the lowest, by their first number first.
+falling: fn(rows: [[Int]]) -> [[Int]] {
+    ^out: rows.copy()
+    out.sort_by(fn(row) { row.map(fn(number) { "{number}".pad_start(20, "0") }).join(" ") })
+    out.reverse()
+    out
+}
+
+// --- accepted ---------------------------------------------------------------
+
+// `found` without the findings an `accepted.tsv` row names with who and why;
+// `named` gets those rows. A row that names nothing found is a finding too.
+unaccepted: fn(found: [String], text: String, named: ^[String]) -> [String] {
+    ^left: found.copy()
+    loop line in text.lines() {
+        if line.trim() == "" || line.starts_with("#") { skip }
+        fields: line.split("\t").to_list()
+        if fields.len() != 3 || fields[1].trim() == "" || fields[2].trim() == "" {
+            left.push("accepted.tsv: not FINDING<TAB>WHO<TAB>WHY: {line}")
+            skip
+        }
+        count: left.len()
+        left = left.filter(fn(kept) { kept != fields[0] })
+        if left.len() == count {
+            left.push("accepted.tsv: nothing found is `{fields[0]}`")
+        } else {
+            named.push("{fields[0]} ({fields[1]}: {fields[2]})")
+        }
+    }
+    left
+}
+
+// --- the judgement ----------------------------------------------------------
+
+// Whether the commits from `from` to `to` leave the compiler as it is.
+same_compiler: fn(dir: String, from: String, to: String) -[Exec, Time.Wait]> Bool {
+    changed: git(dir, [String]{"diff", "--name-only", "--no-renames", from, to})
+    changed.code == 0 && !changed.output.lines().any(fn(path) { compiler_part(path) })
+}
+
+compiler_part: fn(path: String) -> Bool {
+    (path.starts_with("Compiler/") || path.starts_with("Core/") || path.starts_with("Jetpack/")) && !path.contains("/Tests/")
+}
+
+run_field: fn(dir: String, name: String) -[FS]> String {
+    loop line in (files.read(files.join(dir, "run.tsv")) !! "").lines() {
+        cut: line.partition("\t")
+        if cut.head == name { return cut.tail.trim().copy() }
+    }
+    ""
+}
+
+sha256: fn(path: String) -[Exec, Time.Wait]> String {
+    line_of(run_in("/", [String]{"sha256sum", "--", path})).partition(" ").head.removeprefix("\\").copy()
+}
+
+// One digest over the names and contents of the files under `dir`.
+digest: fn(dir: String) -[Exec, FS, Time.Wait]> String {
+    line_of(run_in(dir, [String]{"bash", "-c", "find -L . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum"})).partition(" ").head.copy()
+}
+
+// Judges `ask` in the checkout `dir`, whose HEAD is the commit to land.
+judge: fn(dir: String, ask: Ask, profiles: [String], work: String) -[Env, Exec, FS, Time, Time.Wait]> Judged {
+    ^found: [String]{}
+    ^facts: [String]{}
+    commit: ask.commit
+
+    // The commit and dev.
+    head: line_of(git(dir, [String]{"rev-parse", "HEAD"}))
+    if head != commit { found.push("the checkout is at {short(head)}, not at {short(commit)}") }
+    if git(dir, [String]{"status", "--porcelain", "--untracked-files=no"}).output.trim() != "" { found.push("the checkout has tracked changes") }
+    fetched: git(dir, [String]{"fetch", "-q", "--no-tags", ask.remote.copy(), BRANCH})
+    dev: if fetched.code == 0 { line_of(git(dir, [String]{"rev-parse", "FETCH_HEAD"})) } else { "" }
+    if dev == "" { found.push("{ask.remote} has no {BRANCH}: {said(fetched)}") } else if dev == commit {
+        found.push("{short(commit)} is on dev already")
+    } else if git(dir, [String]{"merge-base", "--is-ancestor", dev.copy(), commit.copy()}).code != 0 {
+        found.push("{short(commit)} does not follow dev ({short(dev)}): no fast-forward")
+    } else {
+        count: line_of(git(dir, [String]{"rev-list", "--count", "{dev}..{commit}"}))
+        facts.push("{short(commit)} follows dev {short(dev)}: {count} commit(s),{git(dir, [String]{"diff", "--shortstat", dev.copy(), commit.copy()}).output.trim_end()}")
+        found.extend(publishable(dir, dev, commit, ask, work))
+    }
+
+    // The compiler and what the results say they ran on.
+    jet: files.join(ask.jet_dir, "jet")
+    sha: if files.is_file(jet) { sha256(jet) } else { "" }
+    built: (files.read(files.join(ask.jet_dir, "COMMIT")) !! "").trim().partition(" ").head.copy()
+    if sha == "" { found.push("{ask.jet_dir} has no jet") }
+    if !files.is_file(files.join(ask.jet_dir, "jet-runtime/native.key")) { found.push("{ask.jet_dir} has no runtime pack") }
+    if built == "" || !same_compiler(dir, built, commit) { found.push("the compiler was built from {if built == "" { "an unnamed commit" } else { short(built) }}, whose compiler sources are not those of {short(commit)}") }
+    if sha != "" { facts.push("compiler {ask.jet_dir}/jet sha256 {sha}, built from {short(built)}") }
+    if run_field(ask.results, "jet") != sha || sha == "" { found.push("the results come from another compiler: {run_field(ask.results, "jet")}") }
+    ran: run_field(ask.results, "commit")
+    if ran == "" || !same_compiler(dir, ran, commit) { found.push("the results come from {if ran == "" { "an unnamed commit" } else { short(ran) }}, not from {short(commit)}'s compiler") }
+    was: run_field(ask.before, "commit")
+    if was == "" || dev == "" || !same_compiler(dir, was, dev) { found.push("the results before come from {if was == "" { "an unnamed commit" } else { short(was) }}, not from dev's compiler") }
+
+    // The rows of each profile.
+    listed: git(dir, [String]{"ls-tree", "-r", "--name-only", commit.copy()}).output.lines().map(fn(path) { path.copy() })
+    ^all_now: [String:String]{}
+    ^all_before: [String:String]{}
+    loop profile in profiles {
+        now: profile_rows(ask.results, profile, listed, ^found)
+        ^ignored: [String]{}
+        before: profile_rows(ask.before, profile, listed, ^ignored)
+        expected: if profile == "cases" { listed.filter(fn(path) { path.starts_with("Tests/Cases/") && path.ends_with(".case") }).map(fn(path) { "cases\t{path}\t-" }) } else { [String]{} }
+        ran_any: files.is_dir(files.join(ask.results, profile))
+        if before.len() == 0 { found.push("no results of {profile} before") }
+        if !ran_any { found.push("no results of {profile}") } else { found.extend(row_findings(now, before, expected)) }
+        red: now.values().to_list().filter(fn(verdict) { fails(Val(verdict)) }).len()
+        facts.push("{profile}: {now.len()} row(s), {red} red; dev {before.len()} row(s)")
+        loop key in now.keys().to_list() { all_now[key.copy()] = now.get(key) ?? "" }
+        loop key in before.keys().to_list() { all_before[key.copy()] = before.get(key) ?? "" }
+    }
+
+    // The guards.
+    ^guards: 0
+    ^unknown: [String]{}
+    loop name in guard_names(dir, listed) {
+        now: guard_findings(files.read(files.join(ask.results, "guards/{name}.log")) !! "") ?? {
+            found.push("guard {name}: no result")
+            skip
+        }
+        guards += 1
+        old_path: files.join(ask.before, "guards/{name}.log")
+        before: guard_findings(files.read(old_path) !! "") ?? {
+            // A guard dev cannot run has nothing to compare; a new one must pass.
+            if files.is_file(old_path) { unknown.push(name.copy()) }
+            if files.is_file(old_path) || now.len() == 0 { skip }
+            [Finding]{}
+        }
+        loop more in guard_more(before, now) { found.push("guard {name}: {more}") }
+    }
+    facts.push("guards: {guards} compared with dev's")
+    if unknown.len() > 0 { facts.push("guards without a result on dev, so nothing to compare: {unknown.join(", ")}") }
+
+    // The gates and the cards' own proofs.
+    loop gate in GATES {
+        if log_code(files.read(files.join(ask.results, "gates/{gate}.log")) !! "") != 0 { found.push("gate {gate} is not green") }
+    }
+    ^proofs: 0
+    loop log in logs_of(files.join(ask.results, "proofs")) {
+        proofs += 1
+        if log_code(files.read(log.path) !! "") != 0 { found.push("proof {files.basename(log.path)} is not green") }
+    }
+    facts.push("gates: {GATES.join(", ")}; {proofs} proof(s)")
+
+    ^accepted: [String]{}
+    refused: unaccepted(found, files.read(files.join(ask.results, "accepted.tsv")) !! "", ^accepted)
+    ^red: failing(all_now)
+    red.sort()
+    Judged{
+        refused: refused,
+        accepted: accepted,
+        facts: facts,
+        dev: dev,
+        sha: sha,
+        fresh: failing_over(all_now, all_before),
+        fixed: failing_over(all_before, all_now),
+        fails: red,
+    }
+}
+
+// The rows of `profile` under `dir`, but those of a file the tree lost. A
+// `core` log that is not whole is a finding.
+profile_rows: fn(dir: String, profile: String, listed: [String], found: ^[String]) -[FS]> [String:String] {
+    ^rows: [String:String]{}
+    loop log in logs_of(files.join(dir, profile)) {
+        text: files.read(log.path) !! skip
+        code: log_code(text)
+        if profile == "core" && code != 0 && code != 1 { found.push("the core log {files.basename(log.path)} is not whole") }
+        add_rows(^rows, profile, text)
+    }
+    ^present: [String:Bool]{}
+    loop path in listed { present[path.copy()] = true }
+    ^kept: [String:String]{}
+    loop key in rows.keys().to_list() {
+        path: key.split("\t").to_list()[1].copy()
+        if path.contains("/") && (path.ends_with(".case") || path.ends_with(".jet")) && present.get(path) == None { skip }
+        kept[key.copy()] = rows.get(key) ?? ""
+    }
+    kept
+}
+
+failing: fn(rows: [String:String]) -> [String] {
+    ^out: [String]{}
+    loop key in rows.keys().to_list() {
+        verdict: rows.get(key) ?? skip
+        if FAILING_VERDICTS.contains(verdict) { out.push("{key}\t{verdict}") }
+    }
+    out
+}
+
+// The rows that fail in `now` and not in `before`.
+failing_over: fn(now: [String:String], before: [String:String]) -> [String] {
+    ^out: failing(now).filter(fn(row) { !fails(before.get(row.rpartition("\t").head.copy())) })
+    out.sort()
+    out
+}
+
+// The guards of the tree: each loose file with a test, and the guard package.
+guard_names: fn(dir: String, listed: [String]) -[FS]> [String] {
+    ^names: [String]{"CompilerGuards"}
+    loop path in listed {
+        name: path.removeprefix("Tests/Guards/")
+        if !path.starts_with("Tests/Guards/") || name.contains("/") || !name.ends_with(".jet") { skip }
+        if "\n{files.read(files.join(dir, path)) !! ""}".contains("\n#Test") { names.push(name.copy()) }
+    }
+    names
+}
+
+// What must not be published: every commit on the way is, so what one adds and
+// a later one removes counts too.
+publishable: fn(dir: String, dev: String, commit: String, ask: Ask, work: String) -[Env, Exec, FS, Time.Wait]> [String] {
+    ^found: [String]{}
+    range: "{dev}..{commit}"
+    known: git(dir, [String]{"log", "--format=%ae%n%ce", dev}).output.lines().map(fn(mail) { mail.copy() })
+    ^strangers: [String]{}
+    loop mail in git(dir, [String]{"log", "--format=%ae%n%ce", range.copy()}).output.lines() {
+        if !known.contains(mail) && !strangers.contains(mail) { strangers.push(mail.copy()) }
+    }
+    if strangers.len() > 0 { found.push("{strangers.len()} author address(es) dev does not show already") }
+
+    text: files.join(work, "published")
+    files.remove_all(text) !! ()
+    files.create_dir_all(text) !! return [String]{"{text} cannot be created: {err:Debug}"}
+    messages: git(dir, [String]{"log", "--format=%B", range.copy()}).output
+    ^history: [String]{}
+    loop line in git(dir, [String]{"log", "-p", "--no-color", "--no-ext-diff", "--format=", range}).output.lines() {
+        if line.starts_with("+") && !line.starts_with("+++") { history.push(line.removeprefix("+").copy()) }
+    }
+    files.write(files.join(text, "messages"), messages) !! return [String]{"the messages cannot be kept: {err:Debug}"}
+    files.write(files.join(text, "history"), history.join("\n")) !! return [String]{"the history cannot be kept: {err:Debug}"}
+    ^argv: [String]{"git", "grep", "--no-index", "-n", "-I", "-E"}
+    loop pattern in PRIVATE { argv.extend([String]{"-e", pattern.copy()}) }
+    argv.extend([String]{"--", "messages", "history"})
+    hits: run_in(text, argv)
+    if hits.code == 0 {
+        loop line in hits.output.lines() { found.push("private: {line.partition(":").head} line {line.split(":").to_list()[1]}") }
+    } else if hits.code != 1 {
+        found.push("the search for private data failed: {said(hits)}")
+    }
+    guard: files.join(dir, "Tools/Agent/LaneCheck.jet")
+    loop place in [String]{dir.copy(), text.copy()} {
+        ran: run_in(dir, [String]{files.join(ask.jet_dir, "jet"), guard.copy(), "--personal-info", place.copy()})
+        if ran.code != 0 { found.push("LaneCheck --personal-info of {if place == dir { "the tree" } else { "messages and history" }}: {said(ran)}") }
+    }
+    files.remove_all(text) !! ()
+
+    sizes: git(dir, [String]{"diff", "--name-only", "--no-renames", "--diff-filter=AM", dev, commit}).output
+    loop path in sizes.lines() {
+        size: Int.parse(line_of(git(dir, [String]{"cat-file", "-s", "{commit}:{path}"}))) !! 0
+        if size > BIG_FILE { found.push("{path} has {size} bytes") }
+    }
+    dry: git(dir, [String]{"push", "--dry-run", "--porcelain", ask.remote.copy(), "{commit}:{BRANCH}"})
+    if dry.code != 0 { found.push("the dry push fails: {said(dry)}") }
+    found
+}
+
+// --- the two commands -------------------------------------------------------
+
+note: fn(log: String, line: String) -[FS, IO, Time]> {
+    dt: time.gmtime(time.unix_ns() /% 1000000000)
+    print(line)
+    files.append_all(log, "{time.isoformat_date(dt.date())} {time.isoformat_time(dt.time())} {line}\n") !! ()
+}
+
+// How many rows without a result the log names; `refused.txt` has them all.
+MISSING_SHOWN: 20
+
+report: fn(place: String, log: String, judged: Judged) -[FS, IO, Time]> {
+    loop fact in judged.facts { note(log, fact) }
+    loop row in judged.accepted { note(log, "ACCEPTED {row}") }
+    files.write(files.join(place, "refused.txt"), rows_text(judged.refused)) !! ()
+    ^missing: 0
+    loop row in judged.refused {
+        if row.starts_with("no result ") {
+            missing += 1
+            if missing > MISSING_SHOWN { skip }
+        }
+        note(log, "REFUSED {row}")
+    }
+    if missing > MISSING_SHOWN { note(log, "REFUSED {missing - MISSING_SHOWN} more row(s) without a result: {place}/refused.txt") }
+}
+
+rows_text: fn(rows: [String]) -> String { if rows.len() == 0 { "" } else { "{rows.join("\n")}\n" } }
+
+// `cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE`: judges and stops. 0 when
+// the commit may land, 1 when not, 2 when it cannot be judged.
+ready: fn(dir: String, cycles: String, profiles: [String], args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
+    commit: line_of(git(dir, [String]{"rev-parse", "--verify", "-q", "{args[0]}^{{commit}}"}))
+    if commit == "" {
+        print("cycle ready: no commit {args[0]} here")
+        return 2
+    }
+    ask: Ask{commit: commit.copy(), jet_dir: absolute(args[1]), results: absolute(args[2]), before: absolute(args[3]), remote: args[4].copy()}
+    ^id: "{time.unix_ns() /% 1000000000}"
+    loop files.exists(files.join(cycles, id)) { id = "{id}-2" }
+    place: files.join(cycles, id)
+    files.create_dir_all(place) !! {
+        print("cycle ready: {place} cannot be created: {err:Debug}")
+        return 2
+    }
+    log: files.join(place, "cycle.log")
+    note(log, "cycle {id}: the finished commit {commit}")
+    judged: judge(dir, ask, profiles, place)
+    report(place, log, judged)
+    files.write(files.join(place, "fails.txt"), rows_text(judged.fails)) !! ()
+    files.write(files.join(place, "new.txt"), rows_text(judged.fresh)) !! ()
+    files.write(files.join(place, "fixed.txt"), rows_text(judged.fixed)) !! ()
+    if judged.refused.len() > 0 {
+        note(log, "NOT READY: {judged.refused.len()} finding(s)")
+        return 1
+    }
+    fields: [String]{ask.commit.copy(), ask.jet_dir.copy(), ask.results.copy(), ask.before.copy(), ask.remote.copy(), judged.dev.copy(), judged.sha.copy(), digest(ask.results), digest(ask.before)}
+    files.write(files.join(place, "ready.tsv"), "{fields.join("\t")}\n") !! {
+        note(log, "NOT READY: ready.tsv: {err:Debug}")
+        return 2
+    }
+    note(log, "READY, NOT LANDED: {judged.fresh.len()} newly red, {judged.fixed.len()} fixed, {judged.accepted.len()} accepted. The word to land: jet Tools/Agent/Land.jet cycle land {id} {commit} \"WHO GAVE IT\"")
+    0
+}
+
+// `cycle land ID COMMIT WHO`: the word. Judges what `ready` judged once more,
+// moves `dev` by a fast-forward and reads it back. 0 landed, 1 refused, 2 no
+// such ready cycle, 6 the push failed or `dev` is not the commit after it.
+land: fn(dir: String, cycles: String, profiles: [String], args: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Int {
+    place: files.join(cycles, args[0])
+    fields: (files.read(files.join(place, "ready.tsv")) !! "").trim_end().split("\t").to_list()
+    if args[0].contains("/") || fields.len() != 9 {
+        print("cycle land: {args[0]} is no ready cycle")
+        return 2
+    }
+    log: files.join(place, "cycle.log")
+    if files.exists(files.join(place, "landed.txt")) {
+        note(log, "REFUSED cycle {args[0]} has landed")
+        return 1
+    }
+    if args[1] != fields[0] || args[2].trim() == "" {
+        note(log, "REFUSED the word names {args[1]}, ready is {fields[0]}")
+        return 1
+    }
+    ask: Ask{commit: fields[0].copy(), jet_dir: fields[1].copy(), results: fields[2].copy(), before: fields[3].copy(), remote: fields[4].copy()}
+    note(log, "the word to land {ask.commit}: {args[2]}")
+    ^moved: [String]{}
+    if digest(ask.results) != fields[7] { moved.push("the results changed since they were judged") }
+    if digest(ask.before) != fields[8] { moved.push("the results before changed since they were judged") }
+    ^judged: judge(dir, ask, profiles, place)
+    if judged.dev != fields[5] { moved.push("dev moved from {short(fields[5])} to {short(judged.dev)}") }
+    if judged.sha != fields[6] { moved.push("the compiler changed since it was judged") }
+    judged.refused.extend(moved)
+    report(place, log, judged)
+    if judged.refused.len() > 0 {
+        note(log, "NOT LANDED: {judged.refused.len()} finding(s)")
+        return 1
+    }
+    pushed: git(dir, [String]{"push", "--porcelain", ask.remote.copy(), "{ask.commit}:{BRANCH}"})
+    after: line_of(git(dir, [String]{"ls-remote", ask.remote.copy(), BRANCH})).partition("\t").head.copy()
+    if pushed.code != 0 || after != ask.commit {
+        note(log, "NOT LANDED: push rc={pushed.code} {said(pushed)}; dev is {if after == "" { "unknown" } else { after.copy() }}")
+        return 6
+    }
+    files.write(files.join(place, "landed.txt"), "{ask.commit}\n") !! ()
+    files.write(files.join(cycles, "last"), "{args[0]}\n") !! ()
+    note(log, "LANDED {ask.commit}: {ask.remote} {BRANCH} was {short(fields[5])} and is {after}")
+    note(log, "cycle {args[0]} done rc=0")
+    0
+}
+
+absolute: fn(path: String) -[FS, Env]> String { files.absolute(path) !! path.copy() }
+
+#Test("a row counts once, by its newest verdict, and not when it was stopped from outside") {
+    ^rows: [String:String]{}
+    add_rows(^rows, "cases", "FAIL\tTests/Cases/A/x.case\t-\tbad\nPASS\tTests/Cases/A/y.case\t-\t\nnoise\n")
+    add_rows(^rows, "cases", "PASS\tTests/Cases/A/x.case\t-\t\nERROR\tTests/Cases/A/y.case\t-\tmemory limit hit at 4 GB\n")
+    add_rows(^rows, "core", "jet test: profile `core`, `CoreText/o0`: failed Core/Text/Text.jet [o0]: exit 1\n")
+    assert_eq(rows.get("cases\tTests/Cases/A/x.case\t-"), Val("PASS"))
+    assert_eq(rows.get("cases\tTests/Cases/A/y.case\t-"), Val("PASS"))
+    assert_eq(rows.get("core\tCore/Text/Text.jet\to0"), Val("FAIL"))
+    assert_eq(rows.len(), 3)
+}
+
+#Test("a newly red row and a row without a result hold the landing back; one red on dev does not") {
+    before: [String:String]{"cases\ta\t-": "PASS", "cases\tb\t-": "FAIL", "cases\tc\t-": "PASS", "cases\td\t-": "FAIL"}
+    now: [String:String]{"cases\ta\t-": "TIMEOUT", "cases\tb\t-": "FAIL", "cases\te\t-": "ERROR"}
+    expected: [String]{"cases\ta\t-", "cases\tf\t-"}
+    assert_eq(row_findings(now, before, expected), [String]{"no result cases c", "no result cases f", "red cases a", "red cases e"})
+    assert_eq(row_findings(before, before, [String]{}), [String]{})
+}
+
+#Test("a log says its code only when it is whole") {
+    assert_eq(log_code("x\nrc=0\n"), 0)
+    assert_eq(log_code("x\nrc=70 12s\n"), 70)
+    assert_eq(log_code("rc=0\nx\n"), -1)
+    assert_eq(log_code(""), -1)
+}
+
+#Test("an accepted finding needs who and why and must be there") {
+    ^named: [String]{}
+    left: unaccepted([String]{"red cases a", "red cases b"}, "# note\nred cases a\tJarvis\tknown\nred cases b\t\tknown\nred cases z\tJarvis\tgone\n", ^named)
+    assert_eq(named, [String]{"red cases a (Jarvis: known)"})
+    assert_eq(left, [String]{
+        "red cases b",
+        "accepted.tsv: not FINDING<TAB>WHO<TAB>WHY: red cases b\t\tknown",
+        "accepted.tsv: nothing found is `red cases z`",
+    })
+}
+
+// A guard's log whose one test stops with `text`.
+red_guard: fn(text: String) -> String {
+    "x: FAIL\n0 passed, 1 failed, 0 skipped\nStop: Jet.Panic: `panic: expected: \"\", got: \"{text}\"`\n  --> g.jet:3:5 in test \"x\"\nrc=1\n"
+}
+
+// How many findings the log `now` has over the log `before`, -1 without a result.
+more_of: fn(now: String, before: String) -> Int {
+    found: guard_findings(now) ?? return -1
+    guard_more(guard_findings(before) ?? [Finding]{}, found).len()
+}
+
+#Test("a guard may move or lose findings and may not gain one") {
+    one: "Core/A.jet:76: `colour` is British; write `color`"
+    ledger: "Core/B.jet: 7 copies over its ceiling of 6; move it"
+    base: red_guard("{one}\\n{ledger}")
+    green: "1 passed, 0 failed, 0 skipped\nrc=0\n"
+    assert_eq(more_of(base, base), 0)
+    assert_eq(more_of(base.replace(":76:", ":91:").replace(":3:5", ":9:5"), base), 0)
+    assert_eq(more_of(red_guard("{one}\\n{ledger}\\nCore/C.jet:4: `colour` is British; write `color`"), base), 1)
+    assert_eq(more_of(red_guard("{one}\\n{one.replace("76", "80")}\\n{ledger}"), base), 1)
+    assert_eq(more_of(base.replace("7 copies", "8 copies"), base), 1)
+    assert_eq(more_of(base.replace("7 copies", "6 copies"), base), 0)
+    assert_eq(more_of(red_guard("Core/D.jet: 7 rows\\nCore/D.jet: 5 rows"), red_guard("Core/D.jet: 7 rows\\nCore/D.jet: 3 rows")), 1)
+    assert_eq(more_of(red_guard("Core/D.jet: 12 rows\\nCore/D.jet: 3 rows"), red_guard("Core/D.jet: 3 rows\\nCore/D.jet: 13 rows")), 0)
+    assert_eq(more_of(red_guard(one), base), 0)
+    assert_eq(more_of(green, base), 0)
+    assert(more_of(base, green) > 0)
+    assert_eq(more_of("rc=143\n", base), -1)
+    assert_eq(more_of("rc=0\n", base), -1)
+    assert_eq(more_of(base.removesuffix("rc=1\n"), base), -1)
+}
+
+#Test("a guard's report of another program counts what it reports, not the frame") {
+    three: "x: FAIL\nStop: Jet.Panic: `panic: Error: a word\n  --> T.jet:1:1\n  1 | x\nno row for a.b, c.d, e.f`\n  --> g.jet:1:1 in test \"x\"\nrc=1\n"
+    two: three.replace(", e.f", "")
+    assert_eq(more_of(two, three), 0)
+    assert_eq(more_of(three, two), 1)
+}
+
+#Test("where the tree lies is no part of a finding, a version is") {
+    assert_eq(finding("/home/a/jet/Core/X.jet:12: 3 rows").key, finding("/mnt/b/Core/X.jet:99: 3 rows").key)
+    assert_eq(finding("needs 1.5 of a0.0.47").key, "needs 1.5 of a0.0.47")
+    assert_eq(finding("line 12 has 3 rows").numbers, [Int]{3})
+}

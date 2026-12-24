@@ -10,6 +10,8 @@
 //   jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR
 //   jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR
 //   jet Tools/Agent/Land.jet cycle [--once]
+//   jet Tools/Agent/Land.jet cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE
+//   jet Tools/Agent/Land.jet cycle land ID COMMIT WHO
 //   jet Tools/Agent/Land.jet batch LIST
 //   jet Tools/Agent/Land.jet publish latest | base COMMIT | jetpack COMMIT
 //   jet Tools/Agent/Land.jet release-train SHA
@@ -141,6 +143,16 @@
 // $JET_RUN_ROOT/lander.stop exists; `--once` runs at most one cycle and
 // exits with its code (5: the landed tip's suite could not run).
 //
+// `cycle ready` takes a batch that is joined, built and tested already: the
+// checkout's HEAD COMMIT, its compiler JET_DIR (jet, jet-runtime, COMMIT), its
+// RESULTS and those of dev's compiler, BEFORE (Tools/Agent/LandReady.jet says
+// how the folders look). It refuses a row that is red and was not on dev, one
+// without a result, a guard that finds more than on dev, a red gate or proof,
+// a compiler or results of another source, private data anywhere in what would
+// be published, and a commit that does not follow REMOTE's dev. Then it stops:
+// nothing has moved. `cycle land ID COMMIT WHO` is the word to land: it judges
+// all of it once more, moves dev by a fast-forward and reads it back.
+//
 // `batch` lands the jobs of LIST (`LANE<TAB>MSG<TAB>PATCH[<TAB>NAME]` lines,
 // absolute paths) on $JET_DEV_WORKTREE under $JET_RUN_ROOT/commit.lock with
 // one verification, by the train speed rules
@@ -188,6 +200,7 @@
 use {
     crypto: core.crypto
     files: core.files
+    handed: "LandReady"
     json: core.encoding.json
     process: core.process
     roots: "Roots"
@@ -323,7 +336,7 @@ run: fn() {
     sys.unset("GIT_INDEX_FILE") !! false
     rest: args[1..<args.len()]
     code: if args[0] == {
-        "land" -> land_main(rest)
+        "land" -> patches_main(rest)
         "queue" -> queue_main(rest)
         "census" -> census_main(rest)
         "precommit" -> precommit_main(rest)
@@ -339,7 +352,7 @@ run: fn() {
 }
 
 usage: fn() -[Exec, IO]> Never {
-    process.fail(64, "usage: jet Tools/Agent/Land.jet land [--scratch-copy DIR] PATCH MSG [PATCH MSG]...\n       jet Tools/Agent/Land.jet queue LANE BASE...\n       jet Tools/Agent/Land.jet census [FILE]...\n       jet Tools/Agent/Land.jet precommit [--census] FILE...\n       jet Tools/Agent/Land.jet ratchets\n       jet Tools/Agent/Land.jet receipt identity TREE\n       jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR\n       jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR\n       jet Tools/Agent/Land.jet cycle [--once]\n       jet Tools/Agent/Land.jet batch LIST\n       jet Tools/Agent/Land.jet publish latest | base COMMIT | golden-worker | golden-run | jetpack COMMIT\n       jet Tools/Agent/Land.jet release-train SHA | --run")
+    process.fail(64, "usage: jet Tools/Agent/Land.jet land [--scratch-copy DIR] PATCH MSG [PATCH MSG]...\n       jet Tools/Agent/Land.jet queue LANE BASE...\n       jet Tools/Agent/Land.jet census [FILE]...\n       jet Tools/Agent/Land.jet precommit [--census] FILE...\n       jet Tools/Agent/Land.jet ratchets\n       jet Tools/Agent/Land.jet receipt identity TREE\n       jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR\n       jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR\n       jet Tools/Agent/Land.jet cycle [--once]\n       jet Tools/Agent/Land.jet cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE\n       jet Tools/Agent/Land.jet cycle land ID COMMIT WHO\n       jet Tools/Agent/Land.jet batch LIST\n       jet Tools/Agent/Land.jet publish latest | base COMMIT | golden-worker | golden-run | jetpack COMMIT\n       jet Tools/Agent/Land.jet release-train SHA | --run")
 }
 
 // --- processes --------------------------------------------------------------
@@ -483,11 +496,11 @@ Pair: struct {
 }
 
 #Error
-LandError: struct {
+ToolError: struct {
     message: String,
 }
 
-land_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
+patches_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
     ^copy_dir: ""
     ^positional: [String]{}
     ^index: 0
@@ -531,13 +544,13 @@ land_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
 }
 
 // Clone `source` into `dir` with the checkout's commit identity.
-scratch_copy: fn(source: String, dir: String) -[Exec, FS, IO, Time.Wait]> String LandError! {
+scratch_copy: fn(source: String, dir: String) -[Exec, FS, IO, Time.Wait]> String ToolError! {
     if files.exists(dir) {
-        return Err(LandError{message: "{dir} already exists; a scratch copy needs a new directory"})
+        return Err(ToolError{message: "{dir} already exists; a scratch copy needs a new directory"})
     }
     cloned: git(source, [String]{"clone", "--quiet", "--no-hardlinks", source, dir})
     if cloned.code != 0 {
-        return Err(LandError{message: "git clone into {dir} failed: {first_line(cloned)}"})
+        return Err(ToolError{message: "git clone into {dir} failed: {first_line(cloned)}"})
     }
     loop key in IDENTITY_KEYS {
         value: git(source, [String]{"config", "--get", key.copy()})
@@ -653,7 +666,7 @@ check: fn(dir: String, touched: [String]) -[Exec, Env, FS, IO, Time.Wait]> Bool 
 
 // One commit per patch, chained on `pre` in a private index; HEAD moves once,
 // and only if it is still `pre`. Returns `<short sha> <subject>` per commit.
-commit_stack: fn(dir: String, pre: String, pairs: [Pair]) -[Exec, Env, FS, Time.Wait]> [String] LandError! {
+commit_stack: fn(dir: String, pre: String, pairs: [Pair]) -[Exec, Env, FS, Time.Wait]> [String] ToolError! {
     index_path: git(dir, [String]{"rev-parse", "--git-path", "land-index"}).output.trim()
     index: if index_path.starts_with("/") { index_path.copy() } else { files.join(dir, index_path) }
     files.remove(index) !! ()
@@ -693,10 +706,10 @@ commit_stack: fn(dir: String, pre: String, pairs: [Pair]) -[Exec, Env, FS, Time.
         }
     }
     files.remove(index) !! ()
-    if failure != "" { return Err(LandError{message: failure}) }
+    if failure != "" { return Err(ToolError{message: failure}) }
     moved: git(dir, [String]{"update-ref", "-m", "land: {pairs.len()} commit(s) on {pre.slice(0..<10)}", "HEAD", tip, pre})
     if moved.code != 0 {
-        return Err(LandError{message: "update-ref of HEAD {pre.slice(0..<10)} failed (HEAD moved?): {first_line(moved)}"})
+        return Err(ToolError{message: "update-ref of HEAD {pre.slice(0..<10)} failed (HEAD moved?): {first_line(moved)}"})
     }
     Ok(landed)
 }
@@ -717,9 +730,9 @@ queue_main: fn(args: [String]) -[Exec, Env, FS, IO, Time]> Int {
         }
     }
     if SPEED_LANES.contains(lane) {
-        refusal: pareto_refusal(lane, bases)
-        if refusal != "" {
-            print(refusal)
+        why: pareto_refusal(lane, bases)
+        if why != "" {
+            print(why)
             return 1
         }
     }
@@ -857,12 +870,12 @@ stack_applies: fn(worktree: String, bases: [String]) -[Exec, Env, FS, IO, Time.W
 // identity. Land runs the dev worktree's copy of it on a tree with the seed.
 
 // The nonblank lines CompilerPackages.jet prints for `args` on `tree`.
-compiler_packages_run: fn(tree: String, args: [String]) -[Exec, Env, FS, Time.Wait]> [String] LandError! {
+compiler_packages_run: fn(tree: String, args: [String]) -[Exec, Env, FS, Time.Wait]> [String] ToolError! {
     ^argv: [String]{"{seed_dir()}/jet", files.join(dev_worktree(), "Tools/Agent/CompilerPackages.jet"), "--root", tree}
     argv.extend(args.copy())  // copy: the caller keeps its arguments
     ran: run_in(tree, argv, "")
     if ran.code != 0 {
-        return Err(LandError{message: "Tools/Agent/CompilerPackages.jet {args[0]} on {tree} failed: {first_line(ran)}"})
+        return Err(ToolError{message: "Tools/Agent/CompilerPackages.jet {args[0]} on {tree} failed: {first_line(ran)}"})
     }
     ^lines: [String]{}
     loop line in ran.output.lines() {
@@ -872,16 +885,16 @@ compiler_packages_run: fn(tree: String, args: [String]) -[Exec, Env, FS, Time.Wa
 }
 
 // The compiler's source identity of `tree`: `<binary>@<version>#<sha256>`.
-compiler_source_identity: fn(tree: String) -[Exec, Env, FS, Time.Wait]> String LandError! {
+compiler_source_identity: fn(tree: String) -[Exec, Env, FS, Time.Wait]> String ToolError! {
     rows: compiler_packages_run(tree, [String]{"identity"}) !! return Err(err)
     if rows.len() != 1 {
-        return Err(LandError{message: "Tools/Agent/CompilerPackages.jet identity on {tree} printed {rows.len()} lines"})
+        return Err(ToolError{message: "Tools/Agent/CompilerPackages.jet identity on {tree} printed {rows.len()} lines"})
     }
     rows[0].copy()
 }
 
 // The repo-relative directories of the compiler's packages in `tree`.
-compiler_package_dirs: fn(tree: String) -[Exec, Env, FS, Time.Wait]> [String] LandError! {
+compiler_package_dirs: fn(tree: String) -[Exec, Env, FS, Time.Wait]> [String] ToolError! {
     rows: compiler_packages_run(tree, [String]{"packages"}) !! return Err(err)
     ^dirs: [String]{}
     loop row in rows { dirs.push(row.partition("\t").tail.copy()) }
@@ -889,7 +902,7 @@ compiler_package_dirs: fn(tree: String) -[Exec, Env, FS, Time.Wait]> [String] La
 }
 
 // The repo-relative `paths` that are compiler inputs of `tree`.
-compiler_input_paths: fn(tree: String, paths: [String]) -[Exec, Env, FS, Time.Wait]> [String] LandError! {
+compiler_input_paths: fn(tree: String, paths: [String]) -[Exec, Env, FS, Time.Wait]> [String] ToolError! {
     if paths.len() == 0 { return Ok([String]{}) }
     ^args: [String]{"select"}
     args.extend(paths.copy())  // copy: the caller keeps its paths
@@ -1001,8 +1014,8 @@ compile_env: fn(identity: String, tree: String) -> [Setting] {
 }
 
 // COMMIT of the checkout `repo` (only `paths` when there are any) unpacked into `dir`.
-export_tree: fn(repo: String, commit: String, dir: String, paths: [String]) -[Exec, FS, Time.Wait]> LandError! {
-    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err:Debug}"})
+export_tree: fn(repo: String, commit: String, dir: String, paths: [String]) -[Exec, FS, Time.Wait]> ToolError! {
+    files.create_dir_all(dir) !! return Err(ToolError{message: "`{dir}` cannot be created: {err:Debug}"})
     archive: "{dir}.tar"
     ^argv: [String]{"archive", "--format=tar", "-o", archive.copy(), commit}
     if paths.len() > 0 {
@@ -1012,12 +1025,12 @@ export_tree: fn(repo: String, commit: String, dir: String, paths: [String]) -[Ex
     made: git(repo, argv)
     if made.code != 0 {
         files.remove(archive) !! ()
-        return Err(LandError{message: "git archive {commit} failed: {first_line(made)}"})
+        return Err(ToolError{message: "git archive {commit} failed: {first_line(made)}"})
     }
     unpacked: run_in(dir, [String]{"tar", "-x", "-f", archive.copy(), "-C", dir}, "")
     files.remove(archive) !! ()
     if unpacked.code != 0 {
-        return Err(LandError{message: "unpacking {commit} failed: {first_line(unpacked)}"})
+        return Err(ToolError{message: "unpacking {commit} failed: {first_line(unpacked)}"})
     }
     Ok()
 }
@@ -1026,23 +1039,23 @@ export_tree: fn(repo: String, commit: String, dir: String, paths: [String]) -[Ex
 // objects are borrowed from `repo`, and HEAD at COMMIT, so a check that lists
 // tracked files (`git ls-files`) or diffs against HEAD sees exactly what it
 // sees in a checkout. No object is copied and nothing is checked out.
-git_view: fn(repo: String, commit: String, dir: String) -[Exec, FS, Time.Wait]> LandError! {
+git_view: fn(repo: String, commit: String, dir: String) -[Exec, FS, Time.Wait]> ToolError! {
     common: git(repo, [String]{"rev-parse", "--path-format=absolute", "--git-common-dir"})
     if common.code != 0 {
-        return Err(LandError{message: "git rev-parse --git-common-dir failed: {first_line(common)}"})
+        return Err(ToolError{message: "git rev-parse --git-common-dir failed: {first_line(common)}"})
     }
     made: git(dir, [String]{"init", "-q"})
     if made.code != 0 {
-        return Err(LandError{message: "git init in {dir} failed: {first_line(made)}"})
+        return Err(ToolError{message: "git init in {dir} failed: {first_line(made)}"})
     }
-    files.write("{dir}/.git/objects/info/alternates", "{common.output.trim()}/objects\n") !! return Err(LandError{message: "the snapshot's alternates cannot be written: {err:Debug}"})
+    files.write("{dir}/.git/objects/info/alternates", "{common.output.trim()}/objects\n") !! return Err(ToolError{message: "the snapshot's alternates cannot be written: {err:Debug}"})
     indexed: git(dir, [String]{"read-tree", commit})
     if indexed.code != 0 {
-        return Err(LandError{message: "git read-tree {commit} in {dir} failed: {first_line(indexed)}"})
+        return Err(ToolError{message: "git read-tree {commit} in {dir} failed: {first_line(indexed)}"})
     }
     pointed: git(dir, [String]{"update-ref", "--no-deref", "HEAD", commit})
     if pointed.code != 0 {
-        return Err(LandError{message: "git update-ref HEAD {commit} in {dir} failed: {first_line(pointed)}"})
+        return Err(ToolError{message: "git update-ref HEAD {commit} in {dir} failed: {first_line(pointed)}"})
     }
     Ok()
 }
@@ -1392,13 +1405,13 @@ first_of: fn(lines: [String], limit: Int) -> [String] {
 
 // Whether the pass `name` ran and came out clean.
 pass_clean: fn(runs: [PassRun], name: String) -> Bool {
-    runs.any(fn(run) { run.name == name && run.rc == 0 })
+    runs.any(fn(pass) { pass.name == name && pass.rc == 0 })
 }
 
 // The census's exit: 0 when every pass that ran but a REPORTED_PASSES one is
 // clean, else 1.
 census_rc: fn(runs: [PassRun]) -> Int {
-    if runs.any(fn(run) { run.name != "" && run.rc != 0 && !REPORTED_PASSES.contains(run.name) }) { 1 } else { 0 }
+    if runs.any(fn(pass) { pass.name != "" && pass.rc != 0 && !REPORTED_PASSES.contains(pass.name) }) { 1 } else { 0 }
 }
 
 // A compile `argv` of the snapshot `snap` as the pass `name`: its keep-going
@@ -3488,8 +3501,6 @@ S2_PROBE_GOLDEN_FILTER: "ProcessExitUnmapped"
 
 S2_PROBE_SECONDS: 900
 
-PROBE_VERDICTS: [String]{"PASS", "FAIL", "KNOWN-FAILING", "UNEXPECTED-PASS", "UNSUPPORTED", "SKIP-HOST", "OPT-IN", "REFUSED", "ERROR", "TIMEOUT"}
-
 ProbeRow: struct {
     suite: String,
     path: String,
@@ -3534,7 +3545,7 @@ parse_probe_rows: fn(suite: String, text: String, code: Int) -> ProbeRun {
         fields: line.split("\t").to_list()
         if fields.len() < 3 { skip }
         verdict: fields[0].trim()
-        if !PROBE_VERDICTS.contains(verdict) { skip }
+        if !handed.VERDICTS.contains(verdict) { skip }
         path: fields[1].trim()
         tier: fields[2].trim()
         if path == "" { skip }
@@ -3870,7 +3881,7 @@ rows_of: fn(report: String, job: Job, name: String) -> [String] {
 
 // Stage `paths` in the private index and commit it on `tip` with `message`:
 // the new commit. `what` names the commit in a failure.
-chain_commit: fn(dir: String, index: String, tip: String, what: String, paths: [String], message: String) -[Exec, FS, Time.Wait]> String LandError! {
+chain_commit: fn(dir: String, index: String, tip: String, what: String, paths: [String], message: String) -[Exec, FS, Time.Wait]> String ToolError! {
     // A path one member creates and a later one removes (a move within the
     // group) is neither on disk nor tracked; staging it would fail the group.
     tracked: nul_paths(git_paths(dir, index, [String]{"ls-files", "-z"}, paths))
@@ -3880,25 +3891,25 @@ chain_commit: fn(dir: String, index: String, tip: String, what: String, paths: [
         if on_disk(dir, path) || tracked.contains(path) { live.push(path.copy()) }
     }
     if live.len() == 0 {
-        return Err(LandError{message: "{what}: none of its paths is on disk or tracked"})
+        return Err(ToolError{message: "{what}: none of its paths is on disk or tracked"})
     }
     added: git_paths(dir, index, [String]{"add", "-A"}, live)
     if added.code != 0 {
-        return Err(LandError{message: "{what}: git add failed: {first_line(added)}"})
+        return Err(ToolError{message: "{what}: git add failed: {first_line(added)}"})
     }
     tree: git_index(dir, index, [String]{"write-tree"})
     if tree.code != 0 {
-        return Err(LandError{message: "{what}: write-tree failed: {first_line(tree)}"})
+        return Err(ToolError{message: "{what}: write-tree failed: {first_line(tree)}"})
     }
     if tree.output.trim() == git(dir, [String]{"rev-parse", "{tip}^{{tree}}"}).output.trim() {
-        return Err(LandError{message: "{what}: would be an empty commit (its net change is nothing, or an earlier commit of this batch took it: a grouping bug)"})
+        return Err(ToolError{message: "{what}: would be an empty commit (its net change is nothing, or an earlier commit of this batch took it: a grouping bug)"})
     }
     file: "{index}.msg"
-    files.write(file, stripspace(message)) !! return Err(LandError{message: "{what}: the message cannot be written to {file}: {err:Debug}"})
+    files.write(file, stripspace(message)) !! return Err(ToolError{message: "{what}: the message cannot be written to {file}: {err:Debug}"})
     made: git(dir, [String]{"commit-tree", tree.output.trim(), "-p", tip, "-F", file.copy()})
     files.remove(file) !! ()
     if made.code != 0 {
-        return Err(LandError{message: "{what}: commit-tree failed: {first_line(made)}"})
+        return Err(ToolError{message: "{what}: commit-tree failed: {first_line(made)}"})
     }
     made.output.trim()
 }
@@ -3954,6 +3965,7 @@ unstick: fn(dir: String) -[Exec, FS, Time.Wait]> String {
 
 // `cycle [--once]`: the landing loop (see the head of this file).
 cycle_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+    if args.len() > 0 && (args[0] == "ready" || args[0] == "land") { return finished_main(args) }
     once: args.len() == 1 && args[0] == "--once"
     if args.len() > 1 || (args.len() == 1 && !once) { usage() }
     tools: tools_checkout()
@@ -3999,6 +4011,22 @@ cycle_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     }
 }
 
+// `cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE` and `cycle land ID COMMIT
+// WHO` (Tools/Agent/LandReady.jet), logged as every cycle is.
+finished_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
+    rest: args[1..<args.len()]
+    if rest.len() != (if args[0] == "ready" { 5 } else { 3 }) { usage() }
+    worktree: dev_worktree()
+    if worktree == "" {
+        term.eprint("cycle: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
+        return 2
+    }
+    cycles: "{run_root()}/cycles"
+    code: if args[0] == "ready" { handed.ready(worktree, cycles, CYCLE_PROFILES, rest) } else { handed.land(worktree, cycles, CYCLE_PROFILES, rest) }
+    note("{run_root()}/lander.log", "cycle {args.join(" ")} rc={code}")
+    code
+}
+
 // `line` appended to the service log, after the time.
 note: fn(log: String, line: String) -[FS, Time]> {
     files.append_all(log, "{stamp()} {line}\n") !! ()
@@ -4034,9 +4062,6 @@ CYCLE_PROFILES: [String]{"cases", "ui", "golden", "core"}
 
 CYCLE_PROFILE_SECONDS: 7200
 
-// The verdicts of a suite row that fail it.
-FAILING_VERDICTS: [String]{"FAIL", "ERROR", "TIMEOUT", "REFUSED"}
-
 // One cycle: land `jobs` as a batch with the full census (bisecting a failed
 // one), then the suite of what landed on its batch compiler. Its directory
 // is $JET_RUN_ROOT/cycles/<id> (the epoch it started): cycle.log (appended
@@ -4062,7 +4087,7 @@ cycle: fn(tools: String, worktree: String, results: String, lander: String, jobs
     loop job in jobs { lines.push(job_line(job)) }
     list: "{dir}/jobs.list"
     files.write(list, lines_text(lines)) !! ()
-    land_bisecting(tools, worktree, results, log, list, jobs)
+    bisect(tools, worktree, results, log, list, jobs)
     tip: git(worktree, [String]{"rev-parse", "HEAD"}).output.trim()
     landed: landed_jobs(worktree, results, jobs)
     note(log, "landed {landed.len()} of {jobs.len()} job(s); HEAD {short_sha(tip)}")
@@ -4204,13 +4229,13 @@ failing_rows: fn(suite: String, text: String, code: Int) -> [String] {
     ^unexpected: false
     loop item in probe.rows {
         if item.verdict == "UNEXPECTED-PASS" { unexpected = true }
-        if !FAILING_VERDICTS.contains(item.verdict) { skip }
+        if !handed.FAILING_VERDICTS.contains(item.verdict) { skip }
         row: "{suite}\t{item.path}\t{item.tier}\t{item.verdict}"
         if !rows.contains(row) { rows.push(row) }
     }
     loop line in text.lines() {
         if code_suite_unexpected(suite, line) { unexpected = true }
-        row: code_suite_row(suite, line)
+        row: handed.code_suite_row(suite, line)
         if row != "" && !rows.contains(row) { rows.push(row) }
     }
     if rows.len() == 0 && code != 0 && !unexpected {
@@ -4218,31 +4243,6 @@ failing_rows: fn(suite: String, text: String, code: Int) -> [String] {
     }
     rows.sort()
     rows
-}
-
-// A failing row from a `jet test --profile <suite>` code-suite summary line
-// (`jet test: profile `<suite>`, `<run>`: failed <path> [<tier>]: <detail>`)
-// as SUITE<TAB>PATH<TAB>TIER<TAB>FAIL, or "" when the line is not one.
-code_suite_row: fn(suite: String, line: String) -> String {
-    prefix: "jet test: profile `{suite}`, "
-    trimmed: line.trim()
-    if !trimmed.starts_with(prefix) { return "" }
-    split: trimmed.removeprefix(prefix).partition(": ")
-    if split.sep == "" || !split.head.starts_with("`") || !split.head.ends_with("`") { return "" }
-    if !split.tail.starts_with("failed ") { return "" }
-    rest: split.tail.removeprefix("failed ")
-    id: rest.partition(": ").head.trim()
-    if id == "" { return "" }
-    bracket: id.rpartition(" [")
-    path: if bracket.sep != "" && bracket.tail.ends_with("]") { bracket.head.trim() } else { id.copy() }
-    tier: if bracket.sep != "" && bracket.tail.ends_with("]") {
-        inner: bracket.tail.removesuffix("]").trim()
-        if inner == "" { "-" } else { inner }
-    } else {
-        "-"
-    }
-    if path == "" { return "" }
-    "{suite}\t{path}\t{tier}\tFAIL"
 }
 
 // Whether `line` is a `jet test --profile <suite>` code-suite unexpected-pass
@@ -4416,7 +4416,7 @@ whole_run_of: fn(line: String, profiles: [String]) -> Bool {
 // Land `jobs` as one batch with the full census; when it fails, land each
 // half the same way. A lane's jobs are a stack: once one did not land, its
 // later ones in the second half are left for the lane.
-land_bisecting: fn(tools: String, worktree: String, results: String, log: String, list: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> {
+bisect: fn(tools: String, worktree: String, results: String, log: String, list: String, jobs: [Job]) -[Exec, Env, FS, IO, Time, Time.Wait]> {
     code: batch(tools, worktree, jobs, true)
     report: files.read("{run_root()}/batch-land.log") !! ""
     files.write("{list}.out", report) !! ()
@@ -4437,7 +4437,7 @@ land_bisecting: fn(tools: String, worktree: String, results: String, log: String
         if at < half { first.push(jobs[at].copy()) } else { second.push(jobs[at].copy()) }
     }
     note(log, "batch of {jobs.len()} failed (rc {code}); bisecting {half} + {jobs.len() - half}")
-    land_bisecting(tools, worktree, results, log, "{list}.a", first)
+    bisect(tools, worktree, results, log, "{list}.a", first)
     // A lane whose job in the first half did not land keeps its later jobs.
     ^failed: [String:String]{}
     loop job in first {
@@ -4453,7 +4453,7 @@ land_bisecting: fn(tools: String, worktree: String, results: String, log: String
         }
         rest.push(job.copy())
     }
-    if rest.len() > 0 { land_bisecting(tools, worktree, results, log, "{list}.b", rest) }
+    if rest.len() > 0 { bisect(tools, worktree, results, log, "{list}.b", rest) }
 }
 
 // Each job's result file from a batch report: LANDED <sha>, STALE (does not
@@ -4812,7 +4812,7 @@ run_spec_in_env: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Set
 // The golden census rows of a `jet test --list` (`suite<TAB>path`): the
 // golden Examples rows minus the `exclude` example stems. Each stem must drop
 // a row, or the exclusion could not hold.
-golden_rows: fn(listed: String, exclude: [String]) -> [String] LandError! {
+golden_rows: fn(listed: String, exclude: [String]) -> [String] ToolError! {
     ^hit: [Bool]{}
     loop _ in exclude { hit.push(false) }
     ^rows: [String]{}
@@ -4833,7 +4833,7 @@ golden_rows: fn(listed: String, exclude: [String]) -> [String] LandError! {
         if !dropped { rows.push(path.copy()) }
     }
     loop at in 0..<exclude.len() {
-        if !hit[at] { return Err(LandError{message: "exclusion {exclude[at]} matched no example"}) }
+        if !hit[at] { return Err(ToolError{message: "exclusion {exclude[at]} matched no example"}) }
     }
     rows
 }
@@ -5049,8 +5049,8 @@ receipt_path: fn(source_identity: String, dir: String) -> String {
 // identity is `source_identity`: COMMIT plus the `named` worktree files, by
 // the seed of `seed_identity`, with every row it ran (receipt_rows). Written
 // whole (a temporary file renamed).
-write_receipt: fn(source_identity: String, seed_identity: String, commit: String, named: [String], rows: [Dyn], dir: String) -[Env, FS, Time]> String LandError! {
-    files.create_dir_all(dir) !! return Err(LandError{message: "`{dir}` cannot be created: {err:Debug}"})
+write_receipt: fn(source_identity: String, seed_identity: String, commit: String, named: [String], rows: [Dyn], dir: String) -[Env, FS, Time]> String ToolError! {
+    files.create_dir_all(dir) !! return Err(ToolError{message: "`{dir}` cannot be created: {err:Debug}"})
     path: receipt_path(source_identity, dir)
     receipt: Dyn.Object(
         [String:Dyn]{
@@ -5063,10 +5063,10 @@ write_receipt: fn(source_identity: String, seed_identity: String, commit: String
             "finished": Dyn.Text("{time.isoformat(time.now_utc())}Z"),
         },
     )
-    text: json.to_string_pretty(receipt) !! return Err(LandError{message: "the receipt cannot be encoded: {err:Debug}"})
+    text: json.to_string_pretty(receipt) !! return Err(ToolError{message: "the receipt cannot be encoded: {err:Debug}"})
     temp: "{path}.{sys.pid()}.tmp"
-    files.write(temp, "{text}\n") !! return Err(LandError{message: "`{temp}` cannot be written: {err:Debug}"})
-    files.rename(temp, path) !! return Err(LandError{message: "`{path}` cannot be written: {err:Debug}"})
+    files.write(temp, "{text}\n") !! return Err(ToolError{message: "`{temp}` cannot be written: {err:Debug}"})
+    files.rename(temp, path) !! return Err(ToolError{message: "`{path}` cannot be written: {err:Debug}"})
     path
 }
 
@@ -5114,7 +5114,7 @@ refusal: fn(launcher: String, reason: String, seed: String, commit: String) -> S
 
 // The source identity of COMMIT of the checkout `repo`, from an export of its
 // compiler trees.
-commit_source_identity: fn(repo: String, commit: String) -[Exec, Env, FS, Time.Wait]> String LandError! {
+commit_source_identity: fn(repo: String, commit: String) -[Exec, Env, FS, Time.Wait]> String ToolError! {
     dir: "{receipt_dir()}/gate-{sys.pid()}"
     files.remove_all(dir) !! ()
     export_tree(repo, commit, dir, IDENTITY_TREES.copy()) !! {
@@ -5177,8 +5177,8 @@ receipt_main: fn(args: [String]) -[Exec, Env, FS, IO, Time.Wait]> Int {
 }
 
 field: fn(tree: Dyn, name: String) -> Dyn {
-    if tree == .Object(entries) {
-        loop entry in entries {
+    if tree == .Object(members) {
+        loop entry in members {
             if entry.key == name { return entry.value.copy() }
         }
     }

@@ -369,3 +369,12 @@ the landed `tests` lines and the cases, ui, golden and core profiles on it,
 and writes `$JET_RUN_ROOT/cycles/<id>/{cycle.log,fails.txt,new.txt,fixed.txt}`
 against the previous cycle. Each new row names its candidate submissions, and
 their result files get it.
+
+A batch that is joined, built and tested already lands through the same loop
+in two steps. `cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE` judges the
+finished commit with its compiler and results against those of `dev`
+(`Tools/Agent/LandReady.jet` says how the folders look), writes the same cycle
+folder and stops. `cycle land ID COMMIT WHO` is the owner's or the
+orchestrator's word: it judges everything again, moves `dev` by a fast-forward
+and reads it back. A finding that is let through stands by name in
+`accepted.tsv`, with who and why.
