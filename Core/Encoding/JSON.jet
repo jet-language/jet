@@ -11,7 +11,7 @@
 // emits a trailing newline, sorts keys, or is a hashing contract: insertion
 // order is the document order. `stringify` writes the text JavaScript's
 // `JSON.stringify(value, null, indent)` writes (ECMAScript numbers, NaN and
-// the infinities as null). `canonical` is the one byte-exact form, RFC 8785
+// the infinities as null), but a whole number keeps every digit. `canonical` is the one byte-exact form, RFC 8785
 // JCS keys sorted by UTF-16 code units, ECMAScript shortest
 // numbers, and explicit `EncodingError`s for values JCS cannot encode.
 // `at<T>` reads a typed value at a `/`-separated path.
@@ -299,9 +299,11 @@ canonical: fn(value: Dyn) -> String EncodingError! {
 }
 
 /// The text JavaScript's `JSON.stringify(value, null, indent)` writes for the
-/// same value: numbers as ECMAScript `Number::toString` spells them (shortest
-/// round trip, no trailing `.0`, exponent form from `1e+21` and below
-/// `1e-6`, `-0` as `0`), NaN and the infinities as `null`, JSON.stringify's
+/// same value, with one difference: a whole number keeps every digit, where
+/// JavaScript rounds past 2^53. A `Float` is spelled as ECMAScript
+/// `Number::toString` spells it (shortest round trip, no trailing `.0`,
+/// exponent form from `1e+21` and below `1e-6`, `-0` as `0`), NaN and the
+/// infinities as `null`, JSON.stringify's
 /// string escapes, and objects in insertion order. With `indent` above zero
 /// (at most 10, as JavaScript clamps it) every element and member sits on its
 /// own line, `indent` spaces deeper per level; empty arrays and objects stay
@@ -313,6 +315,7 @@ canonical: fn(value: Dyn) -> String EncodingError! {
 /// tree: Dyn{[String: Dyn]{"name": "jet", "sizes": [1, 2]}}
 /// stringify(tree) == "{{\"name\":\"jet\",\"sizes\":[1,2]}}" // => true
 /// stringify(Dyn.Array([Dyn]{Dyn.Float(0.5)}), 2) == "[\n  0.5\n]" // => true
+/// stringify(9007199254740993) // => 9007199254740993
 /// ```
 stringify: fn<T: Encode>(value: T, indent: Int{0}) -> String {
     ^out: [U8]{}
@@ -921,12 +924,23 @@ priv write_stringify: fn(out: ^[U8], value: Dyn, step: Int, depth: Int) {
     if value == {
         .Null -> { write_ascii(^out, "null") }
         .Bool(v) -> { write_ascii(^out, if v { "true" } else { "false" }) }
-        // A JavaScript number is a binary64: an Int it cannot hold rounds.
-        .Int(n) -> {
-            write_stringify_number(^out, if stream.int_is_binary64(n) { Float{n} } else { Float.parse("{n}") !! math.NAN })
-        }
+        .Int(n) -> { write_ascii(^out, "{n}") }
         .Float(n) -> { write_stringify_number(^out, n) }
-        .Number(text) -> { write_stringify_number(^out, Float.parse(text) !! math.NAN) }
+        .Number(text) -> {
+            // Below 2^53 a Float holds every whole number; from there on a
+            // whole lexeme is written as the Int it spells, and one too long
+            // to expand (`1e999999999`) as it was read.
+            n: Float.parse(text) !! math.INFINITY
+            if math.abs(n) < 9007199254740992.0 {
+                write_stringify_number(^out, n)
+            } else if value.decode<Int>() == .Ok(whole) {
+                write_ascii(^out, "{whole}")
+            } else if math.is_finite(n) {
+                write_stringify_number(^out, n)
+            } else {
+                write_ascii(^out, text)
+            }
+        }
         .Text(s) -> { write_json_string(^out, s) }
         .Bytes(bytes) -> { write_json_string(^out, base64.encode(bytes)) }
         .DateTime(_) -> { write_json_string(^out, value.to_text() ?? "") }
@@ -2314,8 +2328,9 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
 }
 
 // The expected texts are node's JSON.stringify output for the same values
-// (node 22: JSON.stringify(numbers), JSON.stringify(object, null, 2), …).
-#Test("stringify writes the text node's JSON.stringify(value, null, indent) writes") {
+// (node 22: JSON.stringify(numbers), JSON.stringify(object, null, 2), …), but
+// for whole numbers past 2^53, which node rounds and Jet writes in full.
+#Test("stringify writes the text node's JSON.stringify(value, null, indent) writes, whole numbers in full") {
     numbers: Dyn.Array(
         [Dyn]{
             Dyn.Int(0),
@@ -2341,11 +2356,10 @@ to_string_excluding: fn<T: Encode>(value: T, fields: [String]) -> String Encodin
             Dyn.Float(math.INFINITY),
             Dyn.Float(-math.INFINITY),
             stream.typed_number("1.50"),
-            stream.typed_number("1e400"),
             stream.typed_number("-0.0"),
         },
     )
-    assert_eq(stringify(numbers), "[0,1,-7,9007199254740992,1e+30,0.1,1.5,-2.25,0.3333333333333333,5e-324,1e-7,0.000001,0.000001234,1.234e-7,123456789.125,1e+21,100000000000000000000,1.7976931348623157e+308,0,null,null,null,1.5,null,0]")
+    assert_eq(stringify(numbers), "[0,1,-7,9007199254740993,1000000000000000000000000000000,0.1,1.5,-2.25,0.3333333333333333,5e-324,1e-7,0.000001,0.000001234,1.234e-7,123456789.125,1e+21,100000000000000000000,1.7976931348623157e+308,0,null,null,null,1.5,0]")
     controls: String.from_bytes_lossy([U8]{97, 1, 31, 127, 34, 92, 10, 9, 8, 12, 13})
     del: String.from_bytes_lossy([U8]{127})
     object: Dyn{

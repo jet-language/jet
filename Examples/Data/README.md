@@ -100,7 +100,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [JSONPatch](JSON/JSONPatch.jet) — json.patch: RFC 6902 JSON Patch applied atomically.
 - [JSONPointer](JSON/JSONPointer.jet) — json.pointer: RFC 6901 selection over a parsed Dyn.
 - [JSONSelective](JSON/JSONSelective.jet)
-- [JSONStringify](JSON/JSONStringify.jet) — json.stringify: the text JavaScript's JSON.stringify(value, null, indent) writes.
+- [JSONStringify](JSON/JSONStringify.jet) — json.stringify: the text JavaScript's JSON.stringify(value, null, indent) writes, whole numbers in full.
 - [JSONTyped](JSON/JSONTyped.jet) — Typed JSON keeps Decimal and Int number tokens exact.
 - [JSONTypedFile](JSON/JSONTypedFile.jet)
 
