@@ -125,7 +125,7 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   tests. Shipped `jet run` and `jet build` binaries emit zero test-reset
   overhead.
 - **Block footprint inspection:** `jet inspect footprint FILE:LINE[-LINE] [--json]`
-  prints the names, fields, and block-scoped capability effects a checked block
+  prints the names, fields, and block-scoped access effects a checked block
   or line range reads, writes, takes, and performs (expanding solved
   `^self.[a, b]` receiver footprints on method calls), along with the root
   parameter conventions (`T`, `^T`, `^^T`) shared with JetLSP's hover, code

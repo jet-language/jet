@@ -1298,7 +1298,7 @@
       return { ok: false, label: "Function value cannot connect to " + inputBase + " input", color: "#fb7185" };
     }
     if (outAbility !== inputAbility) {
-      return { ok: false, label: "Capability mismatch " + (outAbility || "value") + " -> " + (inputAbility || "value"), color: "#fb7185" };
+      return { ok: false, label: "Access mismatch " + (outAbility || "value") + " -> " + (inputAbility || "value"), color: "#fb7185" };
     }
     if (outFallible && !inputFallible) {
       return { ok: false, label: "Fallible output cannot connect to infallible " + inputBase + " input", color: "#fb7185" };

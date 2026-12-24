@@ -17,8 +17,8 @@
 // `jet run` keeps no program, so every jet-run run compiles. The phases each
 // run under their own user cache, OUT/cache/ID-PHASE: jet-run-first empties it
 // before every timed run; jet-run-edit runs a copy of run.jet,
-// OUT/edit/ID/run.jet, whose last line `Bench.jet --edit FILE` changes before
-// every timed run.
+// OUT/edit/ID/run.jet, whose last line this program, built once into OUT/tool,
+// changes with `--edit FILE` before every timed run.
 //
 // `--check-floor` holds the launcher's peak against a reference reading: the
 // release hello and coreutils `true` each print one row with the launcher's
@@ -340,6 +340,17 @@ edit: fn(file: String) -> Int {
     0
 }
 
+// Builds this program once into OUT/tool, for the `--edit` before each
+// jet-run-edit run: `jet Bench.jet --edit` would compile it every time, which
+// takes longer than the run it prepares.
+build_editor: fn(opts: Options, bench: String) -> String {
+    out: "{opts.out}/tool"
+    fs.create_dir_all(out) !! fail("mkdir {out}")
+    receipt: process.cmd([opts.jet.copy(), "build", "--output-dir", out.copy(), "{bench}/Bench.jet"]).output_limit(16777216).run() !! fail("{opts.jet} could not start")
+    if !receipt.success { fail("Bench.jet does not build: {receipt.output}{receipt.errors}") }
+    "{out}/Bench"
+}
+
 // Builds run.jet at one level into OUT/bin/ID/LEVEL and returns the binary.
 build: fn(opts: Options, bench: String, w: Workload, level: String, flag: String) -> String? {
     out: "{opts.out}/bin/{w.id}/{level}"
@@ -591,6 +602,7 @@ run: fn() {
     }
     fs.create_dir_all("{opts.out}/json") !! fail("mkdir {opts.out}/json")
     launcher: build_launcher(root, opts.out)
+    editor: build_editor(opts, bench)
     gen: process.cmd([opts.jet.copy(), "run", "{bench}/Gen.jet", "--", opts.data.copy()]).output_limit(16777216).run() !! fail("Gen.jet could not start")
     if !gen.success { fail("Gen.jet failed (exit {gen.code}): {gen.output}{gen.errors}") }
     ^errors: 0
@@ -629,7 +641,7 @@ run: fn() {
             cache: "{opts.out}/cache/{w.id}-{phase}"
             fs.remove_all(cache).drop("a cache left by an earlier ScriptBench run may be absent")
             entry: if phase == "edit" { "{edit_dir}/run.jet" } else { "{bench}/{w.dir}/run.jet" }
-            prepare: if phase == "edit" { "{opts.jet} {bench}/Bench.jet --edit {entry}" } else { "rm -rf {cache}" }
+            prepare: if phase == "edit" { "{editor} --edit {entry}" } else { "rm -rf {cache}" }
             ^run_argv: [opts.jet.copy(), "run", entry]
             if w.args.len() > 0 { run_argv.push("--") }
             loop a in w.args { run_argv.push(a.copy()) }

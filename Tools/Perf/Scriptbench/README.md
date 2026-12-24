@@ -25,7 +25,7 @@ A full run does the following:
    - `jet-run-first` empties its cache before every timed run.
    - `jet-run-edit` is the run after a one-line edit. It runs `OUT/edit/wNN/run.jet`, a copy of
      `run.jet` whose last line, `bench_edit: fn() -> Int { N }`, counts up before every timed
-     run (`Bench.jet --edit FILE`).
+     run (`Bench.jet --edit FILE`, built once into `OUT/tool`, so no run waits for its compile).
 
    Each command gets 2 warmups and 5 timed runs per round, over 3 rounds. The commands go one
    after another, starting one position later each round, so they interleave. A command whose

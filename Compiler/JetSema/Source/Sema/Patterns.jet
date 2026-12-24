@@ -233,7 +233,7 @@ pattern_dyn_payload: fn(type_table: foundation.Interner, type_delta: ^[foundatio
 // source declares (`IOError`, `PreparedValue`) or a declared one its module
 // does not load (a bare `Key`). The variant's payload comes from the Core
 // enum rows.
-pattern_core_enum_payload: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], owner_name: String, variant: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> PatternPayload {
+pattern_core_enum_payload: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], owner_name: String, variant: String, span: foundation.Span, name_start: Int, diagnostics: ^[foundation.Diagnostic]) -> PatternPayload {
     ^result: PatternPayload{types: [foundation.TypeID]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
     if core_modules.core_enum_payload_variants(owner_name) == None && core_modules.core_enum_cases(owner_name) == None {
         diagnostics.push(shared3.error2("E0305", span, "pattern `{variant}` doesn't match `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling"))
@@ -241,7 +241,7 @@ pattern_core_enum_payload: fn(type_table: foundation.Interner, type_delta: ^[fou
     }
     result.range_forbidden = true
     payload: core_modules.core_enum_variant_payload(owner_name, variant) ?? {
-        diagnostics.push(shared3.error2("E0305", span, "pattern `{variant}` doesn't belong to `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling"))
+        diagnostics.push(shared3.pattern_unknown_variant(owner_name, variant, core_modules.core_enum_cases(owner_name) ?? [String]{}, span, name_start))
         return result
     }
     result.types = [loop each_type in payload { foundation.types_intern_syntax(type_table, ^type_delta, each_type) }]
@@ -633,7 +633,7 @@ pattern_validate_variant: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // A compiler-owned fact enum has no registered nominal.
     fact_enum: shared3.fact_enum_pattern(^type_delta, carrier, variant, written_slots, leading_dot, span, environment, program, ^check.diagnostics)
     if fact_enum == .Val(validation) { return validation }
-    payload: shared3.pattern_payload(^type_delta, subject_ty, variant, environment, program, span, ^check.diagnostics)
+    payload: shared3.pattern_payload(^type_delta, subject_ty, variant, environment, program, span, name_start, ^check.diagnostics)
     ^facts: [foundation.TPatternBindingFact]{}
     ^tree_bindings: [shared3.TPatternBinding]{}
     ^complete: payload.known
@@ -1447,7 +1447,7 @@ pattern_flat_union_owner: fn(type_delta: ^[foundation.InternerDelta], carrier: f
     ^owners: [foundation.TypeID]{}
     loop member in members {
         ^probe: [foundation.Diagnostic]{}
-        if pattern_payload(^type_delta, member, variant, environment, program, span, ^probe).known {
+        if pattern_payload(^type_delta, member, variant, environment, program, span, span.start, ^probe).known {
             owners.push(member)
         }
     }
@@ -1463,7 +1463,7 @@ pattern_flat_union_owner_name: fn(type_delta: ^[foundation.InternerDelta], carri
     Val(foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, pattern_unwrap_tags(program.registration_graph.interner, type_delta, owner))))
 }
 
-pattern_payload: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundation.TypeID, variant: String, env: ScopeEnvironment, program: ProgramTables, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> PatternPayload {
+pattern_payload: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundation.TypeID, variant: String, env: ScopeEnvironment, program: ProgramTables, span: foundation.Span, name_start: Int, diagnostics: ^[foundation.Diagnostic]) -> PatternPayload {
     normalized: pattern_unwrap_tags(program.registration_graph.interner, type_delta, subject_ty)
     ^result: PatternPayload{types: [foundation.TypeID]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
     if foundation.types_view(program.registration_graph.interner, type_delta, normalized) == {
@@ -1550,7 +1550,7 @@ pattern_payload: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundat
     ^found_row: pattern_nominal_row(^type_delta, graph, env.module_identity, normalized)
     if found_row == None { found_row = registration_compiler_builtin_row(graph, owner_name) }
     nominal_row: found_row ?? {
-        return pattern_core_enum_payload(program.registration_graph.interner, ^type_delta, owner_name, variant, span, ^diagnostics)
+        return pattern_core_enum_payload(program.registration_graph.interner, ^type_delta, owner_name, variant, span, name_start, ^diagnostics)
     }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     result.owner = Val(nominal.symbol.id)
@@ -1589,7 +1589,7 @@ pattern_payload: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundat
             return result
         }
     }
-    diagnostics.push(error2("E0305", span, "pattern `{variant}` doesn't belong to `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling"))
+    diagnostics.push(pattern_unknown_variant(owner_name, variant, [loop row in nominal.variants { row.symbol.name.copy() }], span, name_start))
     result
 }
 
@@ -1599,7 +1599,7 @@ pattern_payload: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundat
 pattern_bare_case: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundation.TypeID, name: String, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.Diagnostic? {
     if name.len() == 0 || (Int{name.bytes()[0]}) < 65 || (Int{name.bytes()[0]}) > 90 { return None }
     ^probe: [foundation.Diagnostic]{}
-    payload: pattern_payload(^type_delta, subject_ty, name, environment, program, span, ^probe)
+    payload: pattern_payload(^type_delta, subject_ty, name, environment, program, span, span.start, ^probe)
     if !payload.known || payload.group || payload.owner == None { return None }
     written: if payload.types.len() > 0 { ".{name}(…)" } else { ".{name}" }
     Val(error2("E0367", span, "pattern `{name}` needs a leading `.`", "match patterns take a leading dot so the name isn't read as a variable or call", "write `{written}`"))

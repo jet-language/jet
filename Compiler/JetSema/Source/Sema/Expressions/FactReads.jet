@@ -56,15 +56,6 @@ fact_enum_unknown_variant: fn(owner: String, variant: String, variants: [String]
     shared3.error2("E0302", span, "`{owner}` has no variant `{variant}`", "`{owner}` is a closed compiler fact menu: {variants.join(", ")}", "use one of the listed variants")
 }
 
-// An enum case whose name changed; the old spelling gets a direct rewrite to
-// the current case.
-enum_renamed_variant: fn(display_type_name: String, variant: String, variants: [String]) -> String? {
-    if (display_type_name == "DataInvalidationCause" || display_type_name.ends_with(".DataInvalidationCause")) && variant.len() == 10 && variant.starts_with("Capabil") && variant.ends_with("ity") && variants.contains("Authority") {
-        return Val("Authority")
-    }
-    None
-}
-
 fact_field_when: fn(condition: Bool, ty: foundation.TypeID) -> foundation.TypeID {
     if condition { return foundation.TypeID{id: ty.id} }
     foundation.type_none()
@@ -1459,15 +1450,44 @@ suggest_field: fn(name: String, candidates: [String]) -> String? {
     if best == "" || ambiguous { None } else { Val(best) }
 }
 
+// An enum case whose name changed. No alias is kept: the old spelling is an
+// error that rewrites itself to the current case, wherever a case is named.
+RenamedEnumCase: struct {
+    owner: String,
+    old: String,
+    current: String,
+    why: String,
+}
+
+RENAMED_ENUM_CASES: [RenamedEnumCase]{
+    RenamedEnumCase{owner: "DataInvalidationCause", old: "Capability", current: "Authority", why: "access rights in Jet are named `Authority`, matching the loader's `authority` field"},
+}
+
+// The report of a renamed case, for a value and a pattern alike. None when
+// `variant` is no old name of a case that `variants` still declares.
+enum_renamed_case: fn(display_type_name: String, variant: String, variants: [String], span: foundation.Span, variant_span: foundation.Span?) -> foundation.Diagnostic? {
+    loop row in RENAMED_ENUM_CASES {
+        if row.old != variant || !variants.contains(row.current) { skip }
+        if display_type_name != row.owner && !display_type_name.ends_with(".{row.owner}") { skip }
+        diagnostic: error2("E0304", span, "`{variant}` was renamed; use `{display_type_name}.{row.current}`", row.why, "replace `{variant}` with `{row.current}`")
+        if variant_span == .Val(edit_span) {
+            return Val(diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: edit_span, new_text: row.current.copy()}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
+        }
+        return Val(diagnostic)
+    }
+    None
+}
+
+// A pattern names a case the enum lacks. `name_start` is where the arm writes
+// the case's name, past its leading `.` or its type's name.
+pattern_unknown_variant: fn(owner_name: String, variant: String, variants: [String], span: foundation.Span, name_start: Int) -> foundation.Diagnostic {
+    name_span: foundation.Span{start: name_start, end: name_start + variant.count_bytes()}
+    enum_renamed_case(owner_name, variant, variants, span, Val(name_span)) ?? error2("E0305", span, "pattern `{variant}` doesn't belong to `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling")
+}
+
 // An enum literal names a variant the enum lacks.
 enum_unknown_variant: fn(display_type_name: String, variant: String, variants: [String], span: foundation.Span, variant_span: foundation.Span?) -> foundation.Diagnostic {
-    if enum_renamed_variant(display_type_name, variant, variants) == .Val(renamed) {
-        diagnostic: error2("E0304", span, "`{variant}` was renamed; use `{display_type_name}.{renamed}`", "access rights in Jet are named `Authority`, matching the loader's `authority` field", "replace `{variant}` with `{renamed}`")
-        if variant_span == .Val(edit_span) {
-            return diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: edit_span, new_text: renamed}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-        }
-        return diagnostic
-    }
+    if enum_renamed_case(display_type_name, variant, variants, span, variant_span) == .Val(renamed) { return renamed }
     suggestion: suggest_field(variant, variants)
     fix: if suggestion == .Val(candidate) { "did you mean `{candidate}`?" } else { "check the variant name" }
     diagnostic: error2("E0304", span, "`{display_type_name}` has no variant `{variant}`", "enum literals must name a variant on the type", fix)
