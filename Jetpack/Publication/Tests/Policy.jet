@@ -1,5 +1,7 @@
-// SPDX-only proofs use the canonical ByteText helpers, not a trim copy.
+// How a package policy meets a candidate's license and source; the license
+// grammar itself is proven in Core/Package/Tests/License.jet.
 use {
+    core.package.[License, LicenseExpr]
     shared5: jet_pkg_model.shared5
     sem_ver: jetpack_publication.sem_ver
     files: core.files
@@ -18,57 +20,14 @@ use {
     tier: jetpack_publication.tier
 }
 
-publication_policy_test_ids: fn(raw: String) -> [String] {
-    if policy_mod.publication_parse_spdx_expression(raw) == {
-        .Ok(ids) -> ids
-        .Err(error) -> panic(error.detail)
-    }
+publication_policy_test_license: fn(text: String) -> LicenseExpr? {
+    Val(LicenseExpr.parse(text) !! panic("{err}"))
 }
 
-publication_policy_test_spdx_error: fn(raw: String) -> String {
-    if policy_mod.publication_parse_spdx_expression(raw) == {
-        .Ok(_) -> panic("expected invalid SPDX")
-        .Err(error) -> error.detail
-    }
+publication_policy_test_allow: fn(entries: [String]) -> [shared4.AllowedLicense]? {
+    Val([loop entry in entries { shared4.AllowedLicense.parse(entry) !! panic("{err}") }])
 }
 
-#Test("publication policy SPDX operators precedence parentheses and dedup") {
-    assert_eq(publication_policy_test_ids("MIT OR Apache-2.0 AND GPL-2.0+ WITH Classpath-exception-2.0"), [String]{"Apache-2.0", "Classpath-exception-2.0", "GPL-2.0+", "MIT"})
-    assert_eq(publication_policy_test_ids("(MIT OR Apache-2.0) AND MIT"), [String]{"Apache-2.0", "MIT"})
-    assert_eq(publication_policy_test_ids("(MIT AND Apache-2.0) WITH LLVM-exception"), [String]{"Apache-2.0", "LLVM-exception", "MIT"})
-    assert_eq(publication_policy_test_ids("LicenseRef-X OR DocumentRef-Y:LicenseRef-Z OR and"), [String]{"DocumentRef-Y:LicenseRef-Z", "LicenseRef-X", "and"})
-    whitespace: String.from_bytes([U8]{226, 128, 131, 77, 73, 84, 194, 133, 79, 82, 227, 128, 128, 77, 73, 84}) !! panic("Unicode whitespace fixture")
-    assert_eq(publication_policy_test_ids(whitespace), [String]{"MIT"})
-}
-
-#Test("publication policy SPDX exact errors and precedence") {
-    assert_eq(publication_policy_test_spdx_error(""), "the expression is empty")
-    assert_eq(publication_policy_test_spdx_error(" \t\n"), "the expression is empty")
-    assert_eq(publication_policy_test_spdx_error("MIT Apache-2.0"), "expected an SPDX operator or closing parenthesis")
-    assert_eq(publication_policy_test_spdx_error("MIT)"), "expected an SPDX operator or closing parenthesis")
-    assert_eq(publication_policy_test_spdx_error(")"), "unexpected closing parenthesis")
-    assert_eq(publication_policy_test_spdx_error("(MIT"), "missing closing parenthesis")
-    assert_eq(publication_policy_test_spdx_error("((MIT)"), "missing closing parenthesis")
-    assert_eq(publication_policy_test_spdx_error("()"), "unexpected closing parenthesis")
-    loop raw in
-        ([String]{"AND MIT", "OR MIT", "WITH MIT", "MIT AND", "MIT OR", "(", "MIT OR AND Apache-2.0"}) {
-        assert_eq(publication_policy_test_spdx_error(raw), "expected an SPDX license identifier")
-    }
-    loop raw in ([String]{"MIT WITH", "MIT WITH (X)", "MIT WITH AND", "MIT WITH )"}) {
-        assert_eq(publication_policy_test_spdx_error(raw), "`WITH` must be followed by an SPDX exception identifier")
-    }
-    assert_eq(publication_policy_test_spdx_error("MIT WITH X WITH Y"), "expected an SPDX operator or closing parenthesis")
-    assert_eq(publication_policy_test_spdx_error("MIT AND )"), "unexpected closing parenthesis")
-    assert_eq(publication_policy_test_spdx_error("MIT, Apache"), "unsupported character `,`")
-    assert_eq(publication_policy_test_spdx_error("MÍT"), "unsupported character `Í`")
-    assert_eq(publication_policy_test_spdx_error("MIT OR @"), "unsupported character `@`")
-    assert_eq(publication_policy_test_spdx_error("MIT OR 𐍈"), "unsupported character `𐍈`")
-}
-
-// Canonical policy closure: #4303 affects authorize's borrowed trimmed license
-// passed into tokenizer.bytes; retain the real call, never copy borrowed trim.
-// Shared ClaimsGrade.parse optional lowering #4415 and real clock ABI #4438.
-// Native gates #3593/#3598/#3597; Lock Parse codec defaults retain #4326.
 publication_policy_test_receipt: fn(result: policy_mod.PublicationPackagePolicyReceipt policy_mod.PublicationPackagePolicyError!) -> policy_mod.PublicationPackagePolicyReceipt {
     if result == {
         .Ok(receipt) -> receipt
@@ -85,9 +44,9 @@ publication_policy_test_error: fn(result: policy_mod.PublicationPackagePolicyRec
 
 #Test("publication policy valid_spdx_and_mapped_source_emit_receipt") {
     ^policy: shared4.PackagePolicy.default()
-    policy.licenses = Val([String]{"MIT", "Apache-2.0"})
+    policy.licenses = publication_policy_test_allow([String]{"MIT", "Apache-2.0"})
     policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "Acme.*", sources: [String]{"internal"}}}
-    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", Val("MIT OR Apache-2.0"), "internal"))
+    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", publication_policy_test_license("MIT OR Apache-2.0"), "internal"))
     assert(policy_mod.publication_policy_receipt_summary(receipt).contains("source-rule=Acme.*"))
     assert(receipt.fingerprint.starts_with("sha256-"))
     assert_eq(receipt.source_rule, "Acme.* => [internal]")
@@ -95,42 +54,40 @@ publication_policy_test_error: fn(result: policy_mod.PublicationPackagePolicyRec
     assert_eq(receipt.license, "MIT OR Apache-2.0")
 }
 
-#Test("publication policy invalid_license_and_unmapped_source_fail_closed") {
-    if policy_mod.publication_validate_spdx_license(Val("not a license")) == {
-        .Ok(_) -> { panic("invalid SPDX accepted") }
-        .Err(_) -> {}
-    }
+#Test("publication policy unmapped_source_fails_closed") {
     ^policy: shared4.PackagePolicy.default()
-    policy.licenses = Val([String]{"MIT"})
+    policy.licenses = publication_policy_test_allow([String]{"MIT"})
     policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "widget", sources: [String]{"internal"}}}
-    error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "widget", "1.0.0", Val("MIT"), "public"))
+    error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "widget", "1.0.0", publication_policy_test_license("MIT"), "public"))
     assert_eq(error.detail, "`widget#1.0.0` source authority `public` is not allowed by its source mapping")
     assert_eq(error.fix, "use an allowed source for `widget`, or add `public` to its `policy.sources` rule")
 }
 
 #Test("publication policy license error and allow list precedence") {
     ^policy: shared4.PackagePolicy.default()
-    loop license in ([String?]{None, Val(""), Val(" \t\n")}) {
-        error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", license, "local"))
-        assert_eq(error.detail, "`x#1` has no SPDX license expression")
-    }
-    policy.licenses = Val([String]{"MIT", "invalid entry"})
-    invalid: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR @"), "local"))
-    assert_eq(invalid.detail, "`x#1` has invalid SPDX metadata: unsupported character `@`")
+    missing: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", None, "local"))
+    assert_eq(missing.detail, "`x#1` has no SPDX license expression")
+    // Values built by hand are checked where they are used, on both sides.
+    custom: LicenseExpr.One(License.Custom("Acme"))
+    invalid: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val(custom.copy()), "local"))
+    assert(invalid.detail.starts_with("`x#1` has invalid SPDX metadata: `Acme` is not a custom license reference"))
     assert_eq(invalid.fix, "publish a valid SPDX expression such as `MIT` or `MIT OR Apache-2.0`, then refresh the trusted registry metadata")
-    unusable: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR NONE"), "local"))
-    assert_eq(unusable.detail, "`x#1` does not make a usable SPDX license claim")
-    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("NOASSERTION"), "local")).detail, unusable.detail)
-    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local")).detail, "package policy has invalid SPDX allow-list entry `invalid entry`: expected an SPDX operator or closing parenthesis")
-    policy.licenses = Val([String]{"MIT OR Apache-2.0", "LLVM-exception"})
-    allowed: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val(" MIT WITH LLVM-exception "), "local"))
+    policy.licenses = Val([shared4.AllowedLicense]{.Expr(custom)})
+    entry: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", publication_policy_test_license("MIT"), "local"))
+    assert(entry.detail.starts_with("package policy has invalid SPDX allow-list entry `Acme`: "))
+    policy.licenses = publication_policy_test_allow([String]{"mit OR Apache-2.0", "LLVM-exception", "DocumentRef-Acme:LicenseRef-Internal"})
+    allowed: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "x", "1", publication_policy_test_license(" MIT WITH llvm-exception "), "local"))
     assert_eq(allowed.license, "MIT WITH LLVM-exception")
     assert_eq(allowed.source_rule, "")
-    outside: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT OR GPL-3.0"), "local"))
+    qualified: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "x", "1", publication_policy_test_license("DocumentRef-Acme:LicenseRef-Internal"), "local"))
+    assert_eq(qualified.license, "DocumentRef-Acme:LicenseRef-Internal")
+    // The same reference without its document is another license.
+    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", publication_policy_test_license("LicenseRef-Internal"), "local")).detail, "`x#1` license `LicenseRef-Internal` is outside the SPDX allow-list")
+    outside: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", publication_policy_test_license("MIT OR GPL-3.0"), "local"))
     assert_eq(outside.detail, "`x#1` license `GPL-3.0` is outside the SPDX allow-list")
     assert_eq(outside.fix, "add `GPL-3.0` to `policy.licenses: .Allow([...])`, or use a package whose license is already allowed")
-    policy.licenses = Val([String]{})
-    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local")).detail, "`x#1` license `MIT` is outside the SPDX allow-list")
+    policy.licenses = publication_policy_test_allow([String]{})
+    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "x", "1", publication_policy_test_license("MIT"), "local")).detail, "`x#1` license `MIT` is outside the SPDX allow-list")
 }
 
 #Test("publication policy source longest prefix exact and last tie") {
@@ -150,12 +107,12 @@ publication_policy_test_error: fn(result: policy_mod.PublicationPackagePolicyRec
     assert(policy_mod.publication_pattern_matches("é*", "éclair"))
     ^policy: shared4.PackagePolicy.default()
     policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "x", sources: [String]{"private"}}}
-    error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "y", "2", Val("MIT"), "public"))
+    error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "y", "2", publication_policy_test_license("MIT"), "public"))
     assert_eq(error.detail, "`y#2` has no source mapping for authority `public`")
     assert_eq(error.fix, "add a `policy.sources` rule for `y` that names `public`")
     // Exceptions record reviewed evidence; they do NOT waive license/source rules.
     policy.exceptions = [shared4.PackagePolicyException]{shared4.PackagePolicyException{id: "e", scope: "y#2", reason: "reviewed", expires_at: 9223372036854775807}}
-    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "y", "2", Val("MIT"), "public")).detail, error.detail)
+    assert_eq(publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "y", "2", publication_policy_test_license("MIT"), "public")).detail, error.detail)
 }
 
 #Test("publication policy source exception exact identity strict expiry first active") {
@@ -170,7 +127,7 @@ publication_policy_test_error: fn(result: policy_mod.PublicationPackagePolicyRec
     assert_eq(policy_mod.publication_active_source_exception_at(exceptions, "xx", "1", 99), None)
     ^policy: shared4.PackagePolicy.default()
     policy.exceptions = [shared4.PackagePolicyException]{shared4.PackagePolicyException{id: "review", scope: "x#1", reason: "approved", expires_at: 9223372036854775807}}
-    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "x", "1", Val("MIT"), "local"))
+    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "x", "1", publication_policy_test_license("MIT"), "local"))
     assert_eq(receipt.exception, Val("id=review;scope=x#1;reason=approved;expires=9223372036854775807"))
     assert_eq(policy_mod.publication_policy_receipt_summary(receipt), "package=x#1;license=MIT;source=local;source-rule=default;fingerprint={receipt.fingerprint};exception=id=review;scope=x#1;reason=approved;expires=9223372036854775807")
 }
@@ -179,25 +136,25 @@ publication_policy_test_error: fn(result: policy_mod.PublicationPackagePolicyRec
     ^policy: shared4.PackagePolicy.default()
     assert_eq(policy_mod.publication_policy_fingerprint_text(policy), "licenses=None;sources=[];exceptions=[]")
     assert_eq(policy_mod.publication_policy_fingerprint(policy), "sha256-9377e0e5898ebd8719e877a6cbb4270ecf897bf4e517567ad95b1dd6a31dcef0")
-    policy.licenses = Val([String]{"MIT", "Apache-2.0"})
+    policy.licenses = publication_policy_test_allow([String]{"MIT", "Apache-2.0"})
     policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "z*", sources: [String]{"public", "internal"}}, shared4.SourceMap{pattern: "a", sources: [String]{"local"}}}
     policy.exceptions = [shared4.PackagePolicyException]{shared4.PackagePolicyException{id: "b", scope: "z#2", reason: "quoted \"reason\"", expires_at: 9}, shared4.PackagePolicyException{id: "a", scope: "a#1", reason: "reviewed", expires_at: 7}}
     canonical: "licenses=Some([\"Apache-2.0\", \"MIT\"]);sources=[(\"a\", [\"local\"]), (\"z*\", [\"internal\", \"public\"])];exceptions=[PackagePolicyException {{ id: \"a\", scope: \"a#1\", reason: \"reviewed\", expires_at: 7 }}, PackagePolicyException {{ id: \"b\", scope: \"z#2\", reason: \"quoted \\\"reason\\\"\", expires_at: 9 }}]"
     assert_eq(policy_mod.publication_policy_fingerprint_text(policy), canonical)
     assert_eq(policy_mod.publication_policy_fingerprint(policy), "sha256-8c6bc618f50d5c5cf2c4432a8139f5b841a711b5c3de070ea76eb0da5f2c45cc")
     ^reordered: policy.copy()
-    reordered.licenses = Val([String]{"Apache-2.0", "MIT"})
+    reordered.licenses = publication_policy_test_allow([String]{"Apache-2.0", "MIT"})
     reordered.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "a", sources: [String]{"local"}}, shared4.SourceMap{pattern: "z*", sources: [String]{"internal", "public"}}}
     reordered.exceptions = [shared4.PackagePolicyException]{policy.exceptions[1].copy(), policy.exceptions[0].copy()}
     assert_eq(policy_mod.publication_policy_fingerprint(reordered), policy_mod.publication_policy_fingerprint(policy))
     reordered.harden = true
     assert_eq(policy_mod.publication_policy_fingerprint(reordered), policy_mod.publication_policy_fingerprint(policy))
-    reordered.licenses = Val([String]{"MIT"})
+    reordered.licenses = publication_policy_test_allow([String]{"MIT"})
     assert(policy_mod.publication_policy_fingerprint(reordered) != policy_mod.publication_policy_fingerprint(policy))
     ^duplicates: shared4.PackagePolicy.default()
-    duplicates.licenses = Val([String]{"MIT", "MIT"})
+    duplicates.licenses = publication_policy_test_allow([String]{"MIT", "MIT"})
     assert_eq(policy_mod.publication_policy_fingerprint_text(duplicates), "licenses=Some([\"MIT\", \"MIT\"]);sources=[];exceptions=[]")
-    duplicates.licenses = Val([String]{})
+    duplicates.licenses = publication_policy_test_allow([String]{})
     assert_eq(policy_mod.publication_policy_fingerprint_text(duplicates), "licenses=Some([]);sources=[];exceptions=[]")
 }
 

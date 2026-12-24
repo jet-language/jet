@@ -935,6 +935,13 @@ Package-model operations use separate schema version 1 views:
 | `lock()` | `CompilerLock` with schema, file, version, root dependencies, and locked packages | Lock model order; package records retain source and digest facts |
 | `profiles()` | `CompilerProfileSet` with schema, file, and profiles | Profile and collision keys sorted; declaration-order extends, packages, and sources retained |
 
+A package's `license` and each entry of `policy.licenses: .Allow([...])` is a
+checked SPDX expression, not free text: `"MIT OR Apache-2.0"` becomes a
+`core.package.LicenseExpr` when `package.jet` is read, and an unknown
+identifier such as `"MTI"` is refused there (E1215). Policy and publication
+compare those values and never parse the text again; the views above show the
+canonical spelling.
+
 Nested records are fixed: `CompilerDependency` requires `name` and `source`;
 `CompilerPackageTarget` requires `name` and `targets`;
 `CompilerPackageOutput` requires `name` and `kind` and may have `entry`; and

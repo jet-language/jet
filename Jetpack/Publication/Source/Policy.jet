@@ -1,142 +1,19 @@
 // Package metadata evidence before Hangar ingest.
-// SPDX operators bind WITH > AND > OR. Identifiers include WITH exceptions.
+// `core.package` reads and checks every license; here a policy meets it.
 use {
+    core.package.[LicenseExpr]
     foundation: jet_foundation.common
     shared4: jet_pkg_model.shared4
     files: core.files
 }
 use {
     advisory
-    byte_text: jet_pkg_model.byte_text
     diagnostics: jet_foundation.diagnostics
     digest: jet_pkg_model.digest
     facts_debug: jet_pkg_model.facts_debug
     name_policy_mod: name_policy
     shared5: jet_pkg_model.shared5
     tier
-}
-
-#Error
-PublicationSpdxError: struct {
-    detail: String,
-}
-
-PublicationSpdxParser: struct {
-    tokens: [String],
-    index: Int,
-}
-
-publication_parse_spdx_expression: fn(raw: String) -> [String] PublicationSpdxError! {
-    tokens: publication_tokenize_spdx(raw)!
-    if tokens.len() == 0 { return Err(PublicationSpdxError{detail: "the expression is empty"}) }
-    ^parser: PublicationSpdxParser{tokens: tokens, index: 0}
-    ^ids: publication_spdx_or(^parser)!
-    if parser.index != parser.tokens.len() {
-        return Err(PublicationSpdxError{detail: "expected an SPDX operator or closing parenthesis"})
-    }
-    ids.sort()
-    ^unique: [String]{}
-    loop id in ids {
-        if unique.len() == 0 || unique[unique.len() - 1] != id { unique.push(id) }
-    }
-    Ok(unique)
-}
-
-publication_tokenize_spdx: fn(raw: String) -> [String] PublicationSpdxError! {
-    bytes: raw.bytes()
-    ^tokens: [String]{}
-    ^cursor: 0
-    loop cursor < bytes.len() {
-        width: byte_text.pkg_bytes_space_width(bytes, cursor)
-        if width > 0 {
-            cursor += width
-            skip
-        }
-        delimiter_code: byte_text.pkg_bytes_code(bytes, cursor)
-        if delimiter_code == 40 || delimiter_code == 41 {
-            tokens.push(if delimiter_code == 40 { "(" } else { ")" })
-            cursor += 1
-            skip
-        }
-        start: cursor
-        loop cursor < bytes.len() {
-            code: byte_text.pkg_bytes_code(bytes, cursor)
-            if byte_text.pkg_bytes_space_width(bytes, cursor) > 0 || code == 40 || code == 41 { break }
-            if !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 46 || code == 45 || code == 43 || code == 58) {
-                scalar_width: if code >= 240 { 4 } else if code >= 224 { 3 } else if code >= 128 { 2 } else { 1 }
-                character: byte_text.pkg_bytes_text(bytes, cursor, cursor + scalar_width)
-                return Err(PublicationSpdxError{detail: "unsupported character `{character}`"})
-            }
-            cursor += 1
-        }
-        if cursor == start { return Err(PublicationSpdxError{detail: "empty SPDX token"}) }
-        tokens.push(byte_text.pkg_bytes_text(bytes, start, cursor))
-    }
-    Ok(tokens)
-}
-
-publication_spdx_take: fn(parser: ^PublicationSpdxParser, expected: String) -> Bool {
-    if parser.index < parser.tokens.len() && parser.tokens[parser.index] == expected {
-        parser.index += 1
-        return true
-    }
-    false
-}
-
-publication_spdx_or: fn(parser: ^PublicationSpdxParser) -> [String] PublicationSpdxError! {
-    ^ids: publication_spdx_and(^parser)!
-    loop publication_spdx_take(^parser, "OR") {
-        more: publication_spdx_and(^parser)!
-        loop id in more { ids.push(id) }
-    }
-    Ok(ids)
-}
-
-publication_spdx_and: fn(parser: ^PublicationSpdxParser) -> [String] PublicationSpdxError! {
-    ^ids: publication_spdx_with(^parser)!
-    loop publication_spdx_take(^parser, "AND") {
-        more: publication_spdx_with(^parser)!
-        loop id in more { ids.push(id) }
-    }
-    Ok(ids)
-}
-
-publication_spdx_with: fn(parser: ^PublicationSpdxParser) -> [String] PublicationSpdxError! {
-    ^ids: publication_spdx_primary(^parser)!
-    if publication_spdx_take(^parser, "WITH") {
-        if parser.index >= parser.tokens.len() {
-            return Err(PublicationSpdxError{detail: "`WITH` must be followed by an SPDX exception identifier"})
-        }
-        token: parser.tokens[parser.index]
-        if token == "AND" || token == "OR" || token == "WITH" || token == "(" || token == ")" {
-            return Err(PublicationSpdxError{detail: "`WITH` must be followed by an SPDX exception identifier"})
-        }
-        parser.index += 1
-        ids.push(token.copy())
-    }
-    Ok(ids)
-}
-
-publication_spdx_primary: fn(parser: ^PublicationSpdxParser) -> [String] PublicationSpdxError! {
-    if parser.index >= parser.tokens.len() {
-        return Err(PublicationSpdxError{detail: "expected an SPDX license identifier"})
-    }
-    if parser.tokens[parser.index] == "(" {
-        parser.index += 1
-        ids: publication_spdx_or(^parser)!
-        if !publication_spdx_take(^parser, ")") {
-            return Err(PublicationSpdxError{detail: "missing closing parenthesis"})
-        }
-        return Ok(ids)
-    }
-    token: parser.tokens[parser.index]
-    if token == {
-        ")" -> return Err(PublicationSpdxError{detail: "unexpected closing parenthesis"})
-        "AND" | "OR" | "WITH" -> return Err(PublicationSpdxError{detail: "expected an SPDX license identifier"})
-        else -> {}
-    }
-    parser.index += 1
-    Ok([String]{token.copy()})
 }
 
 // Package policy carriers are shared with the manifest; only evidence lives here.
@@ -177,60 +54,37 @@ publication_active_source_exception_at: fn(exceptions: [shared4.PackagePolicyExc
     None
 }
 
-publication_authorize_package_candidate: fn(policy: shared4.PackagePolicy, package: String, version: String, license: String?, source: String) -[Env, Time]> PublicationPackagePolicyReceipt PublicationPackagePolicyError! {
-    raw: license.copy() ?? return Err(
+publication_authorize_package_candidate: fn(policy: shared4.PackagePolicy, package: String, version: String, license: LicenseExpr?, source: String) -[Env, Time]> PublicationPackagePolicyReceipt PublicationPackagePolicyError! {
+    expression: license.copy() ?? return Err(
         PublicationPackagePolicyError{
             detail: "`{package}#{version}` has no SPDX license expression",
             fix: "add a valid SPDX expression to the dependency's `license:` field, or use a reviewed source with complete metadata",
         },
     )
-    text: raw.trim()
-    if text.copy() == "" {
+    // A caller may have built the value by hand; no parser checked that one.
+    if expression.check() == .Err(error) {
         return Err(
             PublicationPackagePolicyError{
-                detail: "`{package}#{version}` has no SPDX license expression",
-                fix: "add a valid SPDX expression to the dependency's `license:` field, or use a reviewed source with complete metadata",
+                detail: "`{package}#{version}` has invalid SPDX metadata: {error}",
+                fix: "publish a valid SPDX expression such as `MIT` or `MIT OR Apache-2.0`, then refresh the trusted registry metadata",
             },
         )
-    }
-    identifiers: if publication_parse_spdx_expression(text.copy()) == {
-        .Ok(ids) -> ids
-        .Err(error) -> {
-            return Err(
-                PublicationPackagePolicyError{
-                    detail: "`{package}#{version}` has invalid SPDX metadata: {error.detail}",
-                    fix: "publish a valid SPDX expression such as `MIT` or `MIT OR Apache-2.0`, then refresh the trusted registry metadata",
-                },
-            )
-        }
-    }
-    loop id in identifiers {
-        if id == "NONE" || id == "NOASSERTION" {
-            return Err(
-                PublicationPackagePolicyError{
-                    detail: "`{package}#{version}` does not make a usable SPDX license claim",
-                    fix: "publish a concrete SPDX license expression; `NONE` and `NOASSERTION` cannot satisfy package policy",
-                },
-            )
-        }
     }
     if policy.licenses == .Val(allowed) {
         ^allowed_ids: [String]{}
         loop entry in allowed {
-            ids: if publication_parse_spdx_expression(entry) == {
-                .Ok(values) -> values
-                .Err(error) -> {
-                    return Err(
-                        PublicationPackagePolicyError{
-                            detail: "package policy has invalid SPDX allow-list entry `{entry}`: {error.detail}",
-                            fix: "use SPDX identifiers in `policy.licenses: .Allow([...])`",
-                        },
-                    )
-                }
+            if entry.check() == .Err(error) {
+                return Err(
+                    PublicationPackagePolicyError{
+                        detail: "package policy has invalid SPDX allow-list entry `{entry.to_string()}`: {error}",
+                        fix: "use SPDX identifiers in `policy.licenses: .Allow([...])`",
+                    },
+                )
             }
-            loop id in ids { allowed_ids.push(id) }
+            loop id in entry.identities() { allowed_ids.push(id) }
         }
-        loop identifier in identifiers {
+        // Every branch of an `OR` must be allowed, and so must an exception.
+        loop identifier in expression.identities() {
             if !allowed_ids.contains(identifier) {
                 return Err(
                     PublicationPackagePolicyError{
@@ -264,14 +118,10 @@ publication_authorize_package_candidate: fn(policy: shared4.PackagePolicy, packa
     if publication_active_source_exception(policy.exceptions, package, version) == .Val(active) {
         exception = Val(active.summary())
     }
-    Ok(PublicationPackagePolicyReceipt{package: package.copy(), version: version.copy(), license: text.copy(), source: source.copy(), source_rule: source_rule, exception: exception, fingerprint: publication_policy_fingerprint(policy)})
+    Ok(PublicationPackagePolicyReceipt{package: package.copy(), version: version.copy(), license: expression.to_string(), source: source.copy(), source_rule: source_rule, exception: exception, fingerprint: publication_policy_fingerprint(policy)})
 }
 
-publication_validate_spdx_license: fn(license: String?) -[Env, Time]> PublicationPackagePolicyError! {
-    _: publication_validate_published_license("published-package", "unknown", license)!
-}
-
-publication_validate_published_license: fn(package: String, version: String, license: String?) -[Env, Time]> PublicationPackagePolicyReceipt PublicationPackagePolicyError! {
+publication_validate_published_license: fn(package: String, version: String, license: LicenseExpr?) -[Env, Time]> PublicationPackagePolicyReceipt PublicationPackagePolicyError! {
     publication_authorize_package_candidate(shared4.PackagePolicy.default(), package, version, license, "local")!
 }
 
@@ -297,7 +147,7 @@ publication_package_policy_edge_diagnostic: fn(owner: String, edge: String, sour
 
 publication_policy_fingerprint_text: fn(policy: shared4.PackagePolicy) -> String {
     ^licenses: [String]?{None}
-    if policy.licenses == .Val(values) {
+    if facts_debug.pkg_license_texts(policy) == .Val(values) {
         ^sorted: values.copy()
         sorted.sort()
         licenses = Val(sorted)
