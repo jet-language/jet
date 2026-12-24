@@ -83,8 +83,10 @@ RECORDER_CALLS: [Int]{
     linux_x64_syscalls.OS_SYS_SYMLINK,
     linux_x64_syscalls.OS_SYS_SYMLINKAT,
     linux_x64_syscalls.OS_SYS_CHMOD,
+    RECORDER_FCHMOD,
     linux_x64_syscalls.OS_SYS_FCHMODAT,
     RECORDER_FCHMODAT2,
+    RECORDER_FCHOWN,
     RECORDER_CHOWN,
     RECORDER_LCHOWN,
     RECORDER_FCHOWNAT,
@@ -101,6 +103,10 @@ RECORDER_CALLS: [Int]{
     RECORDER_LLISTXATTR,
     RECORDER_REMOVEXATTR,
     RECORDER_LREMOVEXATTR,
+    linux_x64_syscalls.OS_SYS_UNSHARE,
+    linux_x64_syscalls.OS_SYS_SETNS,
+    linux_x64_syscalls.OS_SYS_CHROOT,
+    linux_x64_syscalls.OS_SYS_PIVOT_ROOT,
     linux_x64_syscalls.OS_SYS_SOCKET,
     linux_x64_syscalls.OS_SYS_CONNECT,
     linux_x64_syscalls.OS_SYS_SENDTO,
@@ -131,7 +137,11 @@ RECORDER_CHDIR: 80
 
 RECORDER_RMDIR: 84
 
+RECORDER_FCHMOD: 91
+
 RECORDER_CHOWN: 92
+
+RECORDER_FCHOWN: 93
 
 RECORDER_LCHOWN: 94
 
@@ -197,9 +207,17 @@ NOTIF_SEND: 0xC0182101
 
 NOTIF_CONTINUE: 1
 
+// SECCOMP_USER_NOTIF_FD_SYNC_WAKE_UP (Linux 6.6): caller and recorder take
+// turns on one processor instead of waking each other across two.
+NOTIF_SET_FLAGS: 0x40082104
+
 NOTIF_BYTES: 80
 
 PR_SET_PDEATHSIG: 1
+
+// A program whose parent ended becomes the recorder's child, so the kernel
+// still lets the recorder read its paths.
+PR_SET_CHILD_SUBREAPER: 36
 
 PR_SET_NO_NEW_PRIVS: 38
 
@@ -252,10 +270,10 @@ recorder_filter: fn() -> [U8] {
     comptime_wire.x64_comptime_bpf_bytes(program)
 }
 
-// Start `argv` (its program at `path`) with this process's environment and
-// standard files under the recorder. The command dies with the thread that
+// Start `argv` (its program at `path`) with the environment `env` (rows of
+// `NAME=value`) and this process's standard files under the recorder. The command dies with the thread that
 // starts it.
-recorder_start: fn(path: String, argv: [String]) -> Recorder {
+recorder_start: fn(path: String, argv: [String], env: [String]) -> Recorder {
     ^recorder: Recorder{}
     page: linux.os_map_with(0, PAGES, linux.OS_PROT_READ + linux.OS_PROT_WRITE, loader.MAP_SHARED_ANONYMOUS, -1, 0)
     if linux.os_failed(page) {
@@ -263,7 +281,7 @@ recorder_start: fn(path: String, argv: [String]) -> Recorder {
         return recorder
     }
     recorder.page = page
-    exec: loader.exec_block(path, argv, None)
+    exec: loader.exec_block(path, argv, Val(env.copy()))
     if exec.failure != "" {
         recorder.failure = exec.failure.copy()
         return recorder
@@ -292,6 +310,7 @@ recorder_start: fn(path: String, argv: [String]) -> Recorder {
     }
     ours: pair & 0xffffffff
     theirs: I64{(pair >> 32) & 0xffffffff}
+    ^_: linux.os_prctl_i64(I64{PR_SET_CHILD_SUBREAPER}, I64{1}, I64{0}, I64{0}, I64{0})
     words: I64{page}
     program_path: I64{exec.path}
     program_argv: I64{exec.argv}
@@ -321,6 +340,9 @@ recorder_start: fn(path: String, argv: [String]) -> Recorder {
         recorder.failure = "the kernel refused the recorder's filter (errno {-refusal})"
         return recorder
     }
+    #Raw("the ioctl takes its flags by value and no pointer; an older kernel refuses it, which costs only speed") {
+        ^_: linux.os_ioctl_i64(I64{recorder.listener}, I64{NOTIF_SET_FLAGS}, I64{1})
+    }
     recorder.process = Int{linux.os_pidfd_open_i64(I64{child}, I64{0})}
     recorder
 }
@@ -330,6 +352,8 @@ recorder_start: fn(path: String, argv: [String]) -> Recorder {
 #Unsafe("runs in a fork on the shared pages and the argument block, both live; it makes only system calls and never returns")
 recorder_child: fn(page: I64, channel_fd: I64, path: I64, argv: I64, envp: I64) {
     ^_: linux.os_prctl_i64(I64{PR_SET_PDEATHSIG}, I64{9}, I64{0}, I64{0}, I64{0})
+    // A session of its own: no terminal to read, so /dev/tty always refuses.
+    ^_: linux.os_setsid_i64()
     ^_: linux.os_rt_sigaction_i64(I64{13}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
     ^_: linux.os_rt_sigprocmask_i64(I64{2}, I64{0})
     ^made: linux.os_prctl_i64(I64{PR_SET_NO_NEW_PRIVS}, I64{1}, I64{0}, I64{0}, I64{0})
@@ -489,7 +513,7 @@ recorder_close: fn(recorder: ^Recorder) {
 }
 
 #Test("a recorded command runs as it would alone, and its reads come before the kernel makes them") {
-    ^recorder: recorder_start("/bin/sh", [String]{"sh", "-c", "read line < /proc/self/stat; [ -e /nonexistent/recorded ]; exit 3"})
+    ^recorder: recorder_start("/bin/sh", [String]{"sh", "-c", "read line < /proc/self/stat; [ -e /nonexistent/recorded ]; exit 3"}, [String]{"PATH=/bin"})
     if recorder.failure.contains("refused") {
         return
     }
