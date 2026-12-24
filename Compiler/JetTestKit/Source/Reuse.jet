@@ -42,7 +42,8 @@ PLAIN_KEY: "test.reuse.child"
 TRACE_HEAD: "jet inputs 1"
 
 // A unit's kept result: digests of its settings, environment and machine, when it
-// passed, its inputs as rows of the store's table, and its output. A
+// passed, its inputs as rows of the store's table, and its output. An
+// `environment` or `machine` of "" is this run's own, the store's. A
 // `refusal` has no output: why its last run can't be kept.
 Kept: struct {
     settings: String,
@@ -73,10 +74,11 @@ Store: struct {
     ran: Int{0},
 }
 
-// A lookup: the kept output, or why the unit runs; `note` says it to the user.
+// A lookup: whether the kept output (`units[id].output`) stands, else the unit
+// runs; `note` says why to the user.
 Found: struct {
-    output: String?,
-    note: String,
+    stands: Bool{false},
+    note: String{""},
 }
 
 store_off: fn() -> Store { Store{path: ""} }
@@ -130,7 +132,7 @@ store_read: fn(dir: String, suite: String) -> Store {
     ^store: Store{
         path: files.join(dir, "reuse/{suite}.tsv"),
         // What `jet test` hands a code suite reaches none of the suite's runs.
-        environment: state.input_digest_of([loop row in state.input_environment() if !row.starts_with(environment_names.ENV_JET_TEST_SUITE) { row.copy() }].join("\n").bytes()),
+        environment: state.input_digest_of(state.input_environment().filter(fn(row) { !row.starts_with(environment_names.ENV_JET_TEST_SUITE) }).join("\n").bytes()),
         machine: state.input_digest_of(state.input_machine().bytes()),
         saved_ns: state.input_now(),
     }
@@ -143,10 +145,16 @@ store_read: fn(dir: String, suite: String) -> Store {
     loop at in 1..<lines.len() - 1 {
         line: lines[at]
         if line.starts_with("unit\t") {
-            fields: line.split("\t").to_list()
+            ^fields: line.split("\t").to_list()
             if fields.len() != 9 { return store }
-            inputs: rows_read(fields[6], records.len()) ?? return store
-            units[text_read(fields[1])] = Kept{settings: fields[2].copy(), environment: fields[3].copy(), machine: fields[4].copy(), passed_ns: Int.parse(fields[5]) !! return store, inputs: inputs, output: text_read(fields[7]), refusal: text_read(fields[8])}
+            refusal: text_read(fields.pop() ?? "")
+            output: text_read(fields.pop() ?? "")
+            inputs: rows_read(fields.pop() ?? "", records.len()) ?? return store
+            passed_ns: Int.parse(fields.pop() ?? "") !! return store
+            machine: fields.pop() ?? ""
+            environment: fields.pop() ?? ""
+            settings: fields.pop() ?? ""
+            units[text_read(fields.pop() ?? "")] = Kept{settings: settings, environment: environment, machine: machine, passed_ns: passed_ns, inputs: inputs, output: output, refusal: refusal}
         } else {
             records.push(state.input_line_read(line) ?? return store)
         }
@@ -177,7 +185,7 @@ store_save: fn(store: ^Store) {
             places[row] = count
             count += 1
         }
-        units.push("unit\t{text_line(id)}\t{kept.settings}\t{kept.environment}\t{kept.machine}\t{kept.passed_ns}\t{rows_line([loop row in kept.inputs { places[row] }])}\t{text_line(kept.output)}\t{text_line(kept.refusal)}")
+        units.push("unit\t{text_line(id)}\t{kept.settings}\t{if kept.environment == "" { store.environment } else { kept.environment }}\t{if kept.machine == "" { store.machine } else { kept.machine }}\t{kept.passed_ns}\t{rows_line([loop row in kept.inputs { places[row] }])}\t{text_line(kept.output)}\t{text_line(kept.refusal)}")
     }
     lines.extend(units)
     lines.push("end")
@@ -186,8 +194,8 @@ store_save: fn(store: ^Store) {
 }
 
 // Rows as ranges, `0-1392,1400`: most units read the same table's start.
-rows_line: fn(rows: [Int]) -> String {
-    ^sorted: rows.copy()
+rows_line: fn(rows: ^^[Int]) -> String {
+    ^sorted: rows
     sorted.sort()
     ^parts: [String]{}
     ^at: 0
@@ -228,18 +236,18 @@ text_read: fn(field: String) -> String {
 
 // Whether unit `id` with these settings has a result that still stands.
 store_find: fn(store: ^Store, id: String, settings: String) -> Found {
-    if store.path == "" { return Found{output: None, note: ""} }
+    if store.path == "" { return Found{} }
     store.ran += 1
-    kept: store.units.get(id) ?? return Found{output: None, note: "ran: no kept result"}
-    if kept.refusal != "" { return Found{output: None, note: "ran: never reused, {kept.refusal}"} }
+    kept: store.units.get(id) ?? return Found{note: "ran: no kept result"}
+    if kept.refusal != "" { return Found{note: "ran: never reused, {kept.refusal}"} }
     why: if {
         kept.settings != state.input_digest_of(settings.bytes()) -> "its settings changed"
-        kept.environment != store.environment -> "the environment changed"
-        kept.machine != store.machine -> "the machine or its limits changed"
+        kept.environment != "" && kept.environment != store.environment -> "the environment changed"
+        kept.machine != "" && kept.machine != store.machine -> "the machine or its limits changed"
         state.input_now() - kept.passed_ns > KEPT_NS || kept.passed_ns > state.input_now() -> "its result is older than 7 days"
         else -> ""
     }
-    if why != "" { return Found{output: None, note: "ran: {why}"} }
+    if why != "" { return Found{note: "ran: {why}"} }
     loop row in kept.inputs {
         if store.found[row] == 0 {
             store.found[row] = if state.input_unchanged(store.records[row], ^store.memo) {
@@ -249,31 +257,26 @@ store_find: fn(store: ^Store, id: String, settings: String) -> Found {
             }
         }
         if store.found[row] == 2 {
-            return Found{output: None, note: "ran: {store.records[row].path} changed"}
+            return Found{note: "ran: {store.records[row].path} changed"}
         }
     }
     store.ran -= 1
     store.reused += 1
     when: time.strftime("%d %b %H:%M UTC", time.from_unix_seconds(kept.passed_ns /% 1000000000))
-    Found{output: Val(kept.output.copy()), note: "reused ({kept.inputs.len()} inputs unchanged, passed {when})"}
+    Found{stands: true, note: "reused ({kept.inputs.len()} inputs unchanged, passed {when})"}
 }
 
-// Keep a passed unit's output with the inputs its recorder wrote to `trace`.
-// The result is why it can't be kept, "" when it is.
-store_keep: fn(store: ^Store, id: String, settings: String, trace: String, output: String) -> String {
-    if store.path == "" { return "" }
-    ^kept: Kept{settings: state.input_digest_of(settings.bytes()), environment: store.environment.copy(), machine: store.machine.copy(), passed_ns: state.input_now(), inputs: [Int]{}, output: output.copy(), refusal: ""}
-    if trace_rows(^store, trace) == {
-        .Ok(rows) -> { kept.inputs = rows.copy() }
-        .Err(why) -> {
-            kept.refusal = why.message.copy()
-            kept.output = ""
-        }
-    }
-    refusal: kept.refusal.copy()
-    store.units[id.copy()] = kept
+// Keep a passed unit's output with the inputs its recorder wrote to `trace`,
+// or only why it can't be kept: `units[id].refusal`.
+store_keep: fn(store: ^Store, id: ^^String, settings: String, trace: String, output: ^^String) {
+    if store.path == "" { return }
+    ^kept: Kept{settings: state.input_digest_of(settings.bytes()), environment: "", machine: "", passed_ns: state.input_now(), inputs: [Int]{}, output: output, refusal: ""}
+    taken: trace_rows(^store, trace)
+    if taken.refusal != "" { kept.output = "" }
+    kept.inputs = taken.rows.move()
+    kept.refusal = taken.refusal.move()
+    store.units[id] = kept
     if state.input_now() - store.saved_ns > SAVE_NS { store_save(^store) }
-    refusal
 }
 
 // A unit that didn't pass keeps nothing.
@@ -281,19 +284,25 @@ store_forget: fn(store: ^Store, id: String) {
     if store.path != "" { ^_: store.units.remove(id) }
 }
 
-// The store's rows of the inputs in the file `trace`, each still as it was
-// before its unit read it.
-trace_rows: fn(store: ^Store, trace: String) -> [Int] Err! {
-    text: files.read(trace) !! return Err("its recorder wrote no inputs")
+// The store's rows of the inputs in the file `trace`, or why they can't be
+// kept.
+TraceRows: struct {
+    rows: [Int]{[Int]{}},
+    refusal: String{""},
+}
+
+// Each input is still as it was before its unit read it.
+trace_rows: fn(store: ^Store, trace: String) -> TraceRows {
+    text: files.read(trace) !! return TraceRows{refusal: "its recorder wrote no inputs"}
     lines: text.split("\n").to_list()
     head: lines[0].split("\t").to_list()
     if head.len() != 2 || head[0] != TRACE_HEAD || lines[lines.len() - 1] != "end" {
-        return Err("its recorder stopped early")
+        return TraceRows{refusal: "its recorder stopped early"}
     }
-    if head[1] != "" { return Err(text_read(head[1])) }
+    if head[1] != "" { return TraceRows{refusal: text_read(head[1])} }
     ^rows: [Int]{}
     loop at in 1..<lines.len() - 1 {
-        read: state.input_line_read(lines[at]) ?? return Err("its recorder wrote an input nobody can read")
+        read: state.input_line_read(lines[at]) ?? return TraceRows{refusal: "its recorder wrote an input nobody can read"}
         key: "{state.input_form_name(read.form)} {read.path}"
         if store.taken.get(key) == .Val(row) {
             // Taken in this run, and still the same before this unit read it
@@ -303,36 +312,44 @@ trace_rows: fn(store: ^Store, trace: String) -> [Int] Err! {
                 skip
             }
         }
-        record: state.input_record(read.path, read.form, Val(read.stamp)) ?? return Err("{read.path} changed while it ran")
-        line: state.input_line(record) ?? return Err("a path it read has a line break")
+        record: state.input_record(read.path.move(), read.form.move(), Val(read.stamp.move())) ?? {
+            return TraceRows{refusal: "{lines[at].rpartition("\t").tail} changed while it ran"}
+        }
+        line: state.input_line(record) ?? return TraceRows{refusal: "a path it read has a line break"}
         row: store.rows.get(line) ?? store.records.len()
         if row == store.records.len() {
             store.records.push(record)
-            store.rows[line.copy()] = row
+            store.rows[line] = row
             store.found.push(1)
         }
-        store.taken[key.copy()] = row
+        store.taken[key] = row
         rows.push(row)
     }
-    Ok(rows)
+    TraceRows{rows: rows}
 }
 
 // `argv` (its program first) as a command of the jet `recorder` that runs it
 // recorded: its inputs go to `trace`, it works on the tree `root`, and it may
 // change the folders `own`, the first of which holds its TMPDIR and
 // XDG_RUNTIME_DIR and lies in a folder made for this run.
-recorded_argv: fn(recorder: String, argv: [String], trace: String, root: String, own: [String]) -> [String] {
+recorded_argv: fn(recorder: ^^String, argv: ^^[String], trace: ^^String, root: String, own: [String]) -> [String] {
+    ^words: [String]{recorder}
+    words.extend(recorded_words(argv, trace, root, own))
+    words
+}
+
+// The words after the recorder's own name.
+recorded_words: fn(argv: ^^[String], trace: ^^String, root: String, own: [String]) -> [String] {
     ^words: [String]{
-        recorder.copy(),
         evidence_io.HANDOFF_FLAG,
         evidence_io.handoff_encode(
             [evidence_io.HandoffEntry]{
-                evidence_io.HandoffEntry{key: RECORD_KEY, value: trace.copy()},
+                evidence_io.HandoffEntry{key: RECORD_KEY, value: trace},
                 evidence_io.HandoffEntry{key: OWN_KEY, value: "{root}\n{own.join("\n")}"},
             },
         ),
     }
-    loop word in argv { words.push(word.copy()) }
+    words.extend(argv)
     words
 }
 
@@ -360,18 +377,26 @@ store_summary: fn(store: Store) -> String {
     write_text: fn(path: String, text: String) { files.write(path, text) !! panic("{err}") }
     write_text(input, "one")
     record: fn(path: String) -> String {
-        state.input_line(state.InputRecord{path: path.copy(), form: state.InputForm.Contents, stamp: state.input_stamp(path, state.InputForm.Contents), digest: "", taken_ns: 0}) ?? panic("no line")
+        state.input_line_of(path, state.InputForm.Contents, state.input_stamp(path, state.InputForm.Contents), "", 0) ?? panic("no line")
     }
     write_text(trace, "{TRACE_HEAD}\t\n{record(input)}\n{record("{root}/missing")}\nend")
     find: fn(settings: String) -> Found {
         ^store: store_open(root, "s")
         store_find(^store, "row", settings)
     }
+    // Whether the unit is kept, or refused in these words.
+    keep: fn(store: ^Store, output: ^^String, refusal: String) -> Bool {
+        store_keep(^store, "row", "O0", trace, output)
+        kept: store.units.get("row") ?? return false
+        if refusal == "" { kept.refusal == "" } else { kept.refusal.contains(refusal) }
+    }
     ^store: store_open(root, "s")
     assert_eq(store_find(^store, "row", "O0").note, "ran: no kept result")
-    assert_eq(store_keep(^store, "row", "O0", trace, "PASS 50%\n\ttwo"), "")
+    assert(keep(^store, "PASS 50%\n\ttwo", ""))
     store_save(^store)
-    assert_eq(find("O0").output, Val("PASS 50%\n\ttwo"))
+    assert(find("O0").stands)
+    again: store_open(root, "s")
+    assert_eq((again.units.get("row") ?? panic("no kept result")).output, "PASS 50%\n\ttwo")
     assert(find("O0").note.starts_with("reused (2 inputs unchanged, passed "))
     assert_eq(find("O2").note, "ran: its settings changed")
     write_text("{root}/missing", "")
@@ -380,10 +405,10 @@ store_summary: fn(store: Store) -> String {
     write_text(input, "two")
     assert_eq(find("O0").note, "ran: {input} changed")
     // The trace's stamp is from before this edit.
-    assert(store_keep(^store, "row", "O0", trace, "PASS").contains("changed while it ran"))
+    assert(keep(^store, "PASS", "changed while it ran"))
     write_text(trace, "{TRACE_HEAD}\tit read performance counters\nend")
     ^refused: store_open(root, "s")
-    assert_eq(store_keep(^refused, "row", "O0", trace, "PASS"), "it read performance counters")
+    assert(keep(^refused, "PASS", "it read performance counters"))
     store_save(^refused)
     assert_eq(find("O0").note, "ran: never reused, it read performance counters")
     // A cut file is no store.
@@ -398,16 +423,16 @@ store_summary: fn(store: Store) -> String {
     time.sleep(2100ms)
     write_text(trace, "{TRACE_HEAD}\t\n{record(large)}\nend")
     ^first: store_open(root, "s")
-    assert_eq(store_keep(^first, "row", "O0", trace, "PASS"), "")
+    assert(keep(^first, "PASS", ""))
     store_save(^first)
     ^second: store_open(root, "other")
     assert_eq(second.records.len(), 1)
-    assert_eq(store_keep(^second, "row", "O0", trace, "PASS"), "")
+    assert(keep(^second, "PASS", ""))
     assert_eq(second.records.len(), 1)
     write_text(large, "y".repeat(LARGE_BYTES))
     write_text(trace, "{TRACE_HEAD}\t\n{record(large)}\nend")
     ^third: store_open(root, "other")
-    assert_eq(store_keep(^third, "row", "O0", trace, "PASS"), "")
+    assert(keep(^third, "PASS", ""))
     assert(third.records.len() == 2 && third.records[1].digest != third.records[0].digest)
     assert_eq(rows_line([5, 1, 2, 3]), "1-3,5")
     assert_eq(rows_read("1-3,5", 6), Val([1, 2, 3, 5]))

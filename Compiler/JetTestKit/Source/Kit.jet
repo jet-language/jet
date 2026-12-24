@@ -575,7 +575,7 @@ execute_stage: fn(entries: [Selected], options: common.Options, root: String) ->
         folder: folders.pop() ?? break
         loop child in files.list_dir(folder) !! [] {
             if child.is_dir {
-                folders.push(child.path.copy())
+                folders.push(files.join(folder, child.name))
             } else {
                 digests.push("{child.path} {input_state.input_digest(child.path, input_state.InputForm.Contents) ?? "unread"}")
             }
@@ -598,31 +598,20 @@ execute_recorded: fn(item: Selected, options: common.Options, root: String) -> B
 // read. The paths of this run's own scratch are left out.
 unit_settings: fn(item: Selected, options: common.Options, env: common.Env2, known: [String:String], root: String) -> String {
     entry: item.entry
-    fixed: ui.kit_ui_fixed_path(entry.path)
-    [
-        item.suite.copy(),
-        entry.path.copy(),
-        entry.expected.copy(),
-        entry.project.copy(),
-        entry.suite.copy(),
-        entry.mode.copy(),
-        options.tiers.join(","),
-        "{options.opt_in}",
-        "{options.cases != "" || options.filter == entry.path}",
-        common.kit_known_ledger(known, entry.path),
-        common.kit_known_ledger(known, fixed),
-        root.copy(),
-        env.jet.copy(),
-        env.jetpack.copy(),
-        "{env.timeout.ns}",
-        "{if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }}",
-        "{env.scratch_memory}",
-        env.version.copy(),
-        env.version_display.copy(),
-        env.version_error.copy(),
-        env.cc_pack.copy(),
-        if item.suite == "ui" { env.stage.copy() } else { "" },
-    ].join(evidence_io.HANDOFF_RECORD_SEP)
+    case: common.kit_known_ledger(known, entry.path)
+    fixed: common.kit_known_ledger(known, ui.kit_ui_fixed_path(entry.path))
+    single: options.cases != "" || options.filter == entry.path
+    cpu: if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }
+    stage: if item.suite == "ui" { "{env.stage}" } else { "" }
+    s: evidence_io.HANDOFF_RECORD_SEP
+    row: "{item.suite}{s}{entry.path}{s}{entry.expected}{s}{entry.project}{s}{entry.suite}{s}{entry.mode}{s}{options.tiers.join(",")}{s}{options.opt_in}{s}{single}{s}{case}{s}{fixed}"
+    place: "{root}{s}{env.jet}{s}{env.jetpack}{s}{env.timeout.ns}{s}{cpu}{s}{env.scratch_memory}"
+    "{row}{s}{place}{s}{env.version}{s}{env.version_display}{s}{env.version_error}{s}{env.cc_pack}{s}{stage}"
+}
+
+// The row of an entry that couldn't be run to its end.
+entry_error: fn(entry: common.Entry, why: ^^String) -> common.CaseResult {
+    common.CaseResult{suite: entry.suite.copy(), case: entry.path.copy(), tier: "-", status: "ERROR", detail: why, exit: -1}
 }
 
 // Runs one entry as the private command `test.unit` of this jet, recorded.
@@ -632,68 +621,87 @@ execute_unit: fn(index: Int, item: Selected, settings: String, root: String, run
     folder: files.join(run_scratch, "unit-{index}")
     unit: files.join(folder, "unit")
     argv: [String]{sys.executable(), evidence_io.HANDOFF_FLAG, evidence_io.handoff_push("", reuse.UNIT_KEY, unit)}
-    own: [String]{folder.copy(), files.join(run_scratch, "{index}"), files.join(run_scratch, "ui-source"), files.join(run_scratch, "ui-support")}
-    failed: fn(why: String) -> common.CaseResult {
-        common.CaseResult{suite: item.entry.suite.copy(), case: item.entry.path.copy(), tier: "-", status: "ERROR", detail: why.copy(), exit: -1}
-    }
+    own: [String]{files.join(run_scratch, "unit-{index}"), files.join(run_scratch, "{index}"), files.join(run_scratch, "ui-source"), files.join(run_scratch, "ui-support")}
     files.create_dir_all(folder) !! {
-        run.results.push(failed("unit folder: {err:Debug}"))
+        run.results.push(entry_error(item.entry, "unit folder: {err:Debug}"))
         return run
     }
-    files.write(unit, [settings.copy(), "{index}", run_scratch.copy(), "{guard}", "{claim}"].join(evidence_io.HANDOFF_RECORD_SEP)) !! {
-        run.results.push(failed("unit settings: {err:Debug}"))
+    s: evidence_io.HANDOFF_RECORD_SEP
+    files.write(unit, "{settings}{s}{index}{s}{run_scratch}{s}{guard}{s}{claim}") !! {
+        run.results.push(entry_error(item.entry, "unit settings: {err:Debug}"))
         return run
     }
     receipt: process.cmd(reuse.recorded_argv(sys.executable(), argv, files.join(folder, "inputs"), root, own)).run() !! {
-        run.results.push(failed("unit: {err:Debug}"))
+        run.results.push(entry_error(item.entry, "unit: {err:Debug}"))
         return run
     }
-    run.results = unit_rows(files.read(files.join(folder, "rows")) !! "") ?? [common.CaseResult]{failed("the entry's process stopped (exit {receipt.code}) before it reported: {receipt.errors}")}
+    run.results = unit_rows(files.read(files.join(folder, "rows")) !! "") ?? [common.CaseResult]{entry_error(item.entry, "the entry's process stopped (exit {receipt.code}) before it reported: {receipt.errors}")}
     run
 }
 
 // The private command `test.unit`: one entry of a run with reused results, as
 // the settings in the file `unit` say; its rows go beside it.
 unit_command: fn(unit: String) -> Int {
-    fields: (files.read(unit) !! return 2).split(evidence_io.HANDOFF_RECORD_SEP).to_list()
+    ^fields: (files.read(unit) !! return 2).split(evidence_io.HANDOFF_RECORD_SEP).to_list()
     if fields.len() != 26 { return 2 }
-    number: fn(at: Int) -> Int { Int.parse(fields[at]) !! panic("the unit's field {at} is no number") }
-    entry: common.Entry{path: fields[1].copy(), expected: fields[2].copy(), project: fields[3].copy(), suite: fields[4].copy(), mode: fields[5].copy()}
+    // First field first (unit_settings, then execute_unit).
+    fields.reverse()
+    suite: unit_field(^fields)
+    entry: common.Entry{path: unit_field(^fields), expected: unit_field(^fields), project: unit_field(^fields), suite: unit_field(^fields), mode: unit_field(^fields)}
     ^options: exec.kit_exec_defaults()
-    options.tiers = [loop tier in fields[6].split(",") if tier != "" { "{tier}" }]
-    options.opt_in = fields[7] == "true"
-    if fields[8] == "true" { options.filter = entry.path.copy() }
-    known: [String:String]{entry.path.copy(): fields[9].copy(), ui.kit_ui_fixed_path(entry.path): fields[10].copy()}
-    root: fields[11].copy()
-    env: common.Env2{
-        root: root.copy(),
-        scratch: fields[23].copy(),
-        jet: fields[12].copy(),
-        jetpack: fields[13].copy(),
-        timeout: Duration{ns: number(14)},
-        cpu_limit: if number(15) > 0 { Val(Duration{ns: number(15)}) } else { None },
+    options.tiers = [loop tier in unit_field(^fields).split(",") if tier != "" { "{tier}" }]
+    options.opt_in = unit_field(^fields) == "true"
+    // Any name says that this run picked its entry by its exact path.
+    if unit_field(^fields) == "true" { options.cases = reuse.UNIT_KEY }
+    ^known: [String:String]{}
+    known[entry.path.copy()] = unit_field(^fields)
+    known[ui.kit_ui_fixed_path(entry.path)] = unit_field(^fields)
+    ^env: common.Env2{
+        root: unit_field(^fields),
+        scratch: "",
+        jet: unit_field(^fields),
+        jetpack: unit_field(^fields),
+        timeout: Duration{ns: unit_number(^fields)},
+        cpu_limit: None,
         memory_limit: 0,
-        scratch_memory: fields[16] == "true",
-        version: fields[17].copy(),
-        version_display: fields[18].copy(),
-        version_error: fields[19].copy(),
-        cc_pack: fields[20].copy(),
+        scratch_memory: false,
+        version: "",
+        version_display: "",
+        version_error: "",
+        cc_pack: "",
     }
-    options.jet = env.jet.copy()
-    options.jetpack = env.jetpack.copy()
+    cpu: unit_number(^fields)
+    if cpu > 0 { env.cpu_limit = Val(Duration{ns: cpu}) }
+    env.scratch_memory = unit_field(^fields) == "true"
+    env.version = unit_field(^fields)
+    env.version_display = unit_field(^fields)
+    env.version_error = unit_field(^fields)
+    env.cc_pack = unit_field(^fields)
+    // The stage's digest only sets the kept result apart.
+    ^_: unit_field(^fields)
+    index: unit_number(^fields)
+    env.scratch = unit_field(^fields)
+    guard: unit_number(^fields)
+    claim: unit_number(^fields)
+    if guard < 0 || claim < 0 { return 2 }
     if common.kit_exec_stack_limit() != None { return 2 }
-    ^run: execute_entry(number(22), Selected{entry: entry, suite: fields[0].copy()}, options, env, known, root, fields[23], number(24), number(25)) !! return 2
+    ^run: execute_entry(index, Selected{entry: entry, suite: suite}, options, env, known, env.root, env.scratch, guard, claim) !! return 2
     // The witnesses stay in this process, so it judges them.
     common.kit_report_enforce_witnesses(^run.results)
     files.write(files.join(files.dirname(unit), "rows"), unit_text(run.results)) !! return 2
     0
 }
 
+// The next field of a unit's settings; -1 for one that is no number.
+unit_field: fn(fields: ^[String]) -> String { fields.pop() ?? "" }
+
+unit_number: fn(fields: ^[String]) -> Int { Int.parse(unit_field(^fields)) !! -1 }
+
 // Rows as text, one a line, and back.
 unit_text: fn(results: [common.CaseResult]) -> String {
     ^lines: [String]{}
     loop row in results {
-        lines.push([row.suite.copy(), row.case.copy(), row.tier.copy(), row.status.copy(), reuse.text_line(row.detail), "{row.exit}", reuse.text_line(row.diff), "{row.wall_ms}", "{row.peak_kib}"].join("\t"))
+        lines.push("{row.suite}\t{row.case}\t{row.tier}\t{row.status}\t{reuse.text_line(row.detail)}\t{row.exit}\t{reuse.text_line(row.diff)}\t{row.wall_ms}\t{row.peak_kib}")
     }
     lines.push("end")
     lines.join("\n")
@@ -704,9 +712,20 @@ unit_rows: fn(text: String) -> [common.CaseResult]? {
     if lines.len() < 2 || lines[lines.len() - 1] != "end" { return None }
     ^rows: [common.CaseResult]{}
     loop at in 0..<lines.len() - 1 {
-        fields: lines[at].split("\t").to_list()
+        ^fields: lines[at].split("\t").to_list()
         if fields.len() != 9 { return None }
-        rows.push(common.CaseResult{suite: fields[0].copy(), case: fields[1].copy(), tier: fields[2].copy(), status: fields[3].copy(), detail: reuse.text_read(fields[4]), exit: Int.parse(fields[5]) !! return None, diff: reuse.text_read(fields[6]), wall_ms: Int.parse(fields[7]) !! return None, peak_kib: Int.parse(fields[8]) !! return None})
+        fields.reverse()
+        rows.push(common.CaseResult{
+            suite: unit_field(^fields),
+            case: unit_field(^fields),
+            tier: unit_field(^fields),
+            status: unit_field(^fields),
+            detail: reuse.text_read(unit_field(^fields)),
+            exit: Int.parse(unit_field(^fields)) !! return None,
+            diff: reuse.text_read(unit_field(^fields)),
+            wall_ms: Int.parse(unit_field(^fields)) !! return None,
+            peak_kib: Int.parse(unit_field(^fields)) !! return None,
+        })
     }
     Val(rows)
 }
@@ -730,9 +749,11 @@ execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Opt
         )
         if recorded {
             found: reuse.store_find(^store, history_key(item.suite, item.entry.path), settings[index])
-            notes[index] = found.note.copy()
-            if found.output == .Val(text) {
-                if unit_rows(text) == .Val(rows) {
+            stands: found.stands
+            notes[index] = found.note.move()
+            if stands {
+                kept: store.units.get(history_key(item.suite, item.entry.path)) ?? skip
+                if unit_rows(kept.output) == .Val(rows) {
                     runs[index].results = rows
                     runs[index].ran = true
                     runs[index].done = true
@@ -773,7 +794,7 @@ execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Opt
             // A child that stopped (a panic in its entry) leaves that entry unreported.
             if !run.done {
                 entry: entries[run.index].entry
-                run.results = [common.CaseResult{suite: entry.suite.copy(), case: entry.path.copy(), tier: "-", status: "ERROR", detail: "testkit task stopped before reporting this entry", exit: -1}]
+                run.results = [entry_error(entry, "testkit task stopped before reporting this entry")]
                 run.done = true
             }
             common.kit_report_enforce_witnesses(^run.results)
@@ -783,7 +804,7 @@ execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Opt
                 id: history_key(item.suite, item.entry.path)
                 folder: files.join(run_scratch, "unit-{run.index}")
                 if run.results.len() > 0 && !run.results.any(fn(result) { result.status != "PASS" }) {
-                    ^_: reuse.store_keep(^store, id, settings[run.index], files.join(folder, "inputs"), unit_text(run.results))
+                    reuse.store_keep(^store, id, settings[run.index], files.join(folder, "inputs"), unit_text(run.results))
                 } else {
                     reuse.store_forget(^store, id)
                 }
@@ -806,8 +827,7 @@ execute_note: fn(results: ^[common.CaseResult], note: String, measured: Bool) {
     loop at in 0..<results.len() {
         if !measured { results[at].wall_ms = 0 }
         if note == "" || results[at].status != "PASS" { skip }
-        detail: results[at].detail.copy()
-        results[at].detail = if detail == "" { note.copy() } else { "{detail}; {note}" }
+        results[at].detail = "{results[at].detail}{if results[at].detail == "" { "" } else { "; " }}{note}"
     }
 }
 
@@ -919,7 +939,7 @@ execute_entry: fn(index: Int, item: Selected, options: common.Options, env: comm
     ^run: EntryRun{index: index, suite: item.suite.copy(), ran: false, done: true, results: [common.CaseResult]{}}
     scratch: files.join(run_scratch, "{index}")
     files.create_dir_all(scratch) !! {
-        run.results.push(common.CaseResult{suite: entry.suite.copy(), case: entry.path.copy(), tier: "-", status: "ERROR", detail: "case scratch: {err:Debug}", exit: -1})
+        run.results.push(entry_error(entry, "case scratch: {err:Debug}"))
         return run
     }
     run.ran = true
@@ -933,7 +953,7 @@ execute_entry: fn(index: Int, item: Selected, options: common.Options, env: comm
     }
     common.kit_exec_stop_strays(scratch)
     common.kit_exec_remove_tree(scratch) !! {
-        run.results.push(common.CaseResult{suite: entry.suite.copy(), case: entry.path.copy(), tier: "-", status: "ERROR", detail: "remove case scratch: {err:Debug}", exit: -1})
+        run.results.push(entry_error(entry, "remove case scratch: {err:Debug}"))
         false
     }
     held: peak.guard_read()

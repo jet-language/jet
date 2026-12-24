@@ -73,6 +73,7 @@ use {
     opt_mod: jet_ir.opt
     output_profile
     package_facts: jet_pkg_model.package_facts
+    jet_foundation.source_files.[SOURCELESS_DIRS]
     package_mod: jet_semindex.package
     parser: jet_parser.shared
     path_case
@@ -3348,8 +3349,9 @@ semindex_side: fn(file: String, color: Bool, json: Bool) -> SemindexSide Err! {
     }
 }
 
-// `IGNORED_DIRS`: directory walks never enter these.
-FMT_IGNORED_DIRS: [String]{"vendor", "target", "build", ".git", "node_modules", ".jet"}
+// The formatter's walks enter neither the folders without sources nor those
+// that hold other projects' files or a build's output.
+fmt_skips_folder: fn(name: String) -> Bool { name == "vendor" || name == "build" || SOURCELESS_DIRS.contains(name) }
 
 // The text after the last `needle` in `text`.
 fmt_after_last: fn(text: String, needle: String) -> String? {
@@ -3553,7 +3555,7 @@ external_fmt_walk: fn(directory: String, language: String, files: ^[String]) {
         if stat.is_symlink { skip }
         if {
             stat.is_dir -> {
-                if !FMT_IGNORED_DIRS.contains(name) {
+                if !fmt_skips_folder(name) {
                     external_fmt_walk(path, language, ^files)
                 }
             }
@@ -4502,7 +4504,7 @@ main2: fn(args: [String]) Err! {
     ^discovery: shared5_mod.WorkspaceDeclarationCache.new()
     plan: shared5.front2(clean, ^discovery)
     if plan == .Test(file, _, color, _, _, options) {
-        if shared5.test_reuse_run(args, clean, file, color, options) == .Val(output) { shared5.finish3(output) }
+        if shared5.test_reuse_run(args, file, color, options) == .Val(output) { shared5.finish3(output) }
     }
     if plan_allows_attach(plan) { allow_same_user_attach() }
     compiles: shared5.plan_compiles(plan)
@@ -6693,7 +6695,7 @@ fmt_walk: fn(directory: String, files: ^[String]) {
         if cli_files.is_symlink(path) { skip }
         if {
             cli_files.is_dir(path) -> {
-                if !FMT_IGNORED_DIRS.contains(name) && !fmt_skip_walk_path(path) {
+                if !fmt_skips_folder(name) && !fmt_skip_walk_path(path) {
                     fmt_walk(path, ^files)
                 }
             }

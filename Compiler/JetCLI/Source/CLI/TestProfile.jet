@@ -302,9 +302,12 @@ TestMemberEnd: struct {
 }
 
 test_member_kept: fn(text: String) -> TestMemberKept? {
-    fields: text.split("\t").to_list()
+    ^fields: text.split("\t").to_list()
     if fields.len() != 4 { return None }
-    Val(TestMemberKept{kind: fields[0].copy(), output: reuse.text_read(fields[1]), errors: reuse.text_read(fields[2]), report: hex.decode(fields[3]) !! return None})
+    report: hex.decode(fields.pop() ?? "") !! return None
+    errors: reuse.text_read(fields.pop() ?? "")
+    output: reuse.text_read(fields.pop() ?? "")
+    Val(TestMemberKept{kind: fields.pop() ?? "", output: output, errors: errors, report: report})
 }
 
 runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], runs: [shared5.Run3], update: Bool, quiet: Bool, known: [String:String], results: ^[testkit.CaseResult]) -> verbs.VerbOutput Err! {
@@ -321,7 +324,9 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
     reusing: test_settings.settings_on(settings, "reuse") && !update && !listing
     ^store: if !reusing { reuse.store_off() } else { reuse.store_open(kit.state_dir(root) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't open the kept results: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}, "suites-{profile}") }
     ^wholes: [String]{}
-    ^kept: [TestMemberKept?]{}
+    // How each run ended: the kept ones now, the others once they ran.
+    ^finished: [TestMemberEnd]{}
+    ^waiting: [Int]{}
     loop (index, run) in runs {
         whole: reusing && !TEST_SUITES_OF_RUNS.contains(run.suite) && !TEST_SUITES_MEASURED.contains(run.suite)
         if whole {
@@ -329,7 +334,6 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
         }
         // Where this run's child writes its report or its rows.
         place: if whole { "{index}/out" } else { "{index}" }
-        labels.push(run.label.copy())
         handoff: if run.suite != "" {
             evidence_io.handoff_encode([evidence_io.HandoffEntry]{
                 evidence_io.HandoffEntry{key: test_settings.KEY, value: "{inherited}"},
@@ -346,14 +350,24 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
         // The scratch folder is new in every run; nothing else is left out.
         id: "{run.suite} {run.label}"
         settled: "{argv.join("\n")}\n{root}\n{profile}\n{filter ?? ""}\n{test_settings.settings_number(settings, "memory")}\n{run.suite}\n{executable}".replace(scratch.path, "@")
-        wholes.push(if whole { settled.copy() } else { "" })
-        ^stands: TestMemberKept?{None}
+        ^end: TestMemberEnd{done: false, code: verbs.EXIT_OK2, output: "", errors: ""}
         if whole {
             found: reuse.store_find(^store, id, settled)
-            if found.output == .Val(text) { stands = test_member_kept(text) }
+            if found.stands {
+                unit: store.units.get(id) ?? return Err("the kept result of `{run.label}` is gone")
+                if test_member_kept(unit.output) == .Val(result) {
+                    cli_files.write_bytes(shared5.rooted_join(scratch.path, "{index}/out.{result.kind}"), result.report) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't restore a kept result: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
+                    end = TestMemberEnd{done: true, code: verbs.EXIT_OK2, output: result.output.move(), errors: result.errors.move()}
+                }
+            }
             if !quiet { shared5.write_notice("jet test: profile `{profile}`, `{run.label}`: {found.note}\n") }
         }
-        kept.push(stands)
+        wholes.push(if whole { settled } else { "" })
+        stands: end.done
+        finished.push(end)
+        if stands { skip }
+        waiting.push(index)
+        labels.push(run.label.copy())
         argvs.push(if whole { reuse.recorded_argv(cli_sys.executable(), argv, shared5.rooted_join(scratch.path, "{index}.inputs"), root, [String]{shared5.rooted_join(scratch.path, "{index}")}) } else { argv })
         if run.suite != "" {
             ^env: [String]{shared5.ENV, profile, shared5.TEST_SUITE_ENV, run.suite.copy(), TEST_SUITE_ROWS_ENV, shared5.rooted_join(scratch.path, "{place}.rows"), shared5.TEST_SUITE_JET_ENV, executable.copy()}
@@ -376,18 +390,11 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
         envs.push([String]{shared5.ENV, profile, shared5.TEST_SUITE_JET_ENV, executable.copy()})
     }
     width: if test_settings.settings_on(settings, "serial") || test_settings.settings_on(settings, "measure") { 1 } else { shared5.native_test_width(cli_sys.cpu_count(), shared5.memory_available2(), shared5.JET_TEST_MEMBER_MEMORY) }
-    waiting: [loop index in 0..<runs.len() if kept[index] == None { index }]
-    ran: shared5.test_members_run("test: profile `{profile}`, run", [loop index in waiting { labels[index].copy() }], [loop index in waiting { argvs[index].copy() }], [loop index in waiting { envs[index].copy() }], width, quiet)!
-    ^finished: [loop _ in runs { TestMemberEnd{done: true, code: verbs.EXIT_OK2, output: "", errors: ""} }]
-    loop (at, index) in waiting {
-        finished[index] = TestMemberEnd{done: ran[at].done, code: ran[at].code, output: ran[at].output.copy(), errors: ran[at].errors.copy()}
-    }
-    loop index in 0..<runs.len() {
-        if kept[index] == .Val(result) {
-            finished[index].output = result.output.copy()
-            finished[index].errors = result.errors.copy()
-            cli_files.write_bytes(shared5.rooted_join(scratch.path, "{index}/out.{result.kind}"), result.report) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't restore a kept result: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
-        }
+    ^ran: shared5.test_members_run("test: profile `{profile}`, run", labels, argvs, envs, width, quiet)!
+    // Last first, as pop takes them.
+    loop ran.len() > 0 {
+        one: ran.pop() ?? break
+        finished[waiting[ran.len()]] = TestMemberEnd{done: one.done, code: one.code, output: one.output.move(), errors: one.errors.move()}
     }
     ^exit_code: verbs.EXIT_OK2
     ^summary: ""
@@ -455,13 +462,13 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
                 }
             }
         }
-        if wholes[index] != "" && kept[index] == None {
+        if wholes[index] != "" && waiting.contains(index) {
             id: "{run.suite} {run.label}"
             // A failed row reruns the whole, and so does a skipped one.
             if status == verbs.EXIT_OK2 && rows.len() > 0 && !rows.any(fn(row) { test_row_state(row) != TEST_ROW_PASSED }) {
                 kind: if run.suite == "" { "bin" } else { "rows" }
                 report: cli_files.read_bytes(shared5.rooted_join(scratch.path, "{place}.{kind}")) !! [U8]{}
-                ^_: reuse.store_keep(^store, id, wholes[index], shared5.rooted_join(scratch.path, "{index}.inputs"), [kind, reuse.text_line(child.output), reuse.text_line(child.errors), hex.encode(report)].join("\t"))
+                reuse.store_keep(^store, id, wholes[index], shared5.rooted_join(scratch.path, "{index}.inputs"), [kind, reuse.text_line(child.output), reuse.text_line(child.errors), hex.encode(report)].join("\t"))
             } else {
                 reuse.store_forget(^store, id)
             }
