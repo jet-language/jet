@@ -30,6 +30,36 @@ priv Document: Grammar{
         WS          : [ \t\r\n]+ -> skip ;
 }
 
+// The numbers the grammar hands its sink, as constants: `DocumentToken.from_int`
+// would allocate its answer for every token.
+priv MEMBER_RULE: DocumentRule.Member.to_int()
+
+priv WS_KIND: DocumentToken.Ws.to_int()
+
+priv EOF_KIND: DocumentToken.Eof.to_int()
+
+priv COMMA_KIND: DocumentToken.Comma.to_int()
+
+priv LEFTBRACE_KIND: DocumentToken.LeftBrace.to_int()
+
+priv RIGHTBRACE_KIND: DocumentToken.RightBrace.to_int()
+
+priv LEFTBRACKET_KIND: DocumentToken.LeftBracket.to_int()
+
+priv RIGHTBRACKET_KIND: DocumentToken.RightBracket.to_int()
+
+priv COLON_KIND: DocumentToken.Colon.to_int()
+
+priv STR_KIND: DocumentToken.Str.to_int()
+
+priv NUM_KIND: DocumentToken.Num.to_int()
+
+priv TRUE_KIND: DocumentToken.True.to_int()
+
+priv FALSE_KIND: DocumentToken.False.to_int()
+
+priv NULL_KIND: DocumentToken.Null.to_int()
+
 priv JSON_SEEN_SCAN: 16
 
 priv byte_place: fn(bytes: [U8], at: Int) -> {line: Int, column: Int} {
@@ -224,7 +254,7 @@ priv JSONDynSink: struct {
 
     finish_value: fn(^self, val: ^^Dyn) {
         if self.frames.len() == 0 {
-            self.root = val
+            self.root = val.move()
             self.has_root = true
             return
         }
@@ -236,14 +266,14 @@ priv JSONDynSink: struct {
             self.frames[top].has_pending_key = false
             self.frames[top].saw_colon = false
             self.frames[top].pending_dup_pos = -1
-            if dup_pos >= 0 { self.frames[top].entries[dup_pos].value = val } else {
+            if dup_pos >= 0 { self.frames[top].entries[dup_pos].value = val.move() } else {
                 if self.frames[top].positions.len() > 0 {
                     _: self.frames[top].positions.add(name.copy(), self.frames[top].entries.len())
                 }
-                self.frames[top].entries.push({key: name, value: val})
+                self.frames[top].entries.push({key: name, value: val.move()})
                 self.frames[top].first_offsets.push(key_start)
             }
-        } else { self.frames[top].items.push(val) }
+        } else { self.frames[top].items.push(^^val) }
     }
 
     // The string token at `start` decoded to `text`: a Limit error when it
@@ -293,8 +323,7 @@ priv JSONDynSink: struct {
             if self.error != None {
                 return
             }
-            r: DocumentRule.from_int(rule) !! return
-            if r == .Member { self.expect_member_key = true }
+            if rule == MEMBER_RULE { self.expect_member_key = true }
         }
 
         close: fn(^self, _rule: Int) {}
@@ -303,37 +332,36 @@ priv JSONDynSink: struct {
             if self.error != None {
                 return
             }
-            tok: DocumentToken.from_int(kind) !! return
-            if tok == .Ws || tok == .Eof {
+            if kind == WS_KIND || kind == EOF_KIND {
                 return
             }
-            if tok == .Comma {
+            if kind == COMMA_KIND {
                 self.after_comma = true
                 self.last_num_end = -1
                 self.last_num_is_zero = false
                 return
             }
             self.after_comma = false
-            if tok != .Num {
+            if kind != NUM_KIND {
                 self.last_num_end = -1
                 self.last_num_is_zero = false
             }
-            if tok == {
-                .LeftBrace -> { self.open_container(true, start) }
-                .RightBrace -> {
+            if {
+                kind == LEFTBRACE_KIND -> { self.open_container(true, start) }
+                kind == RIGHTBRACE_KIND -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
                     if frame.pushed_path { ^_: self.path.pop() }
-                    self.finish_value(stream.object_from_entries(frame.entries.copy()))
+                    self.finish_value(stream.object_from_entries(frame.entries.move()))
                 }
-                .LeftBracket -> { self.open_container(false, start) }
-                .RightBracket -> {
+                kind == LEFTBRACKET_KIND -> { self.open_container(false, start) }
+                kind == RIGHTBRACKET_KIND -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
                     if frame.pushed_path { ^_: self.path.pop() }
-                    self.finish_value(Dyn.Array(frame.items))
+                    self.finish_value(Dyn.Array(frame.items.move()))
                 }
-                .Colon -> {
+                kind == COLON_KIND -> {
                     top: self.frames.len() - 1
                     if top < 0 {
                         return
@@ -366,7 +394,7 @@ priv JSONDynSink: struct {
                     self.frames[top].saw_colon = true
                     self.path.push(key)
                 }
-                .Str -> {
+                kind == STR_KIND -> {
                     if self.expect_member_key {
                         self.expect_member_key = false
                         key: unescape_json_span(self.bytes, start, end, self.path) !! {
@@ -383,6 +411,13 @@ priv JSONDynSink: struct {
                         self.frames[top].has_pending_key = true
                         self.frames[top].saw_colon = false
                         return
+                    }
+                    // Only an error names the element, so a plain string skips it.
+                    if stream.plain_quoted(self.bytes, start) == .Val(plain) {
+                        if self.max_item_bytes == 0 || plain.count_bytes() <= self.max_item_bytes {
+                            self.finish_value(Dyn.Text(plain))
+                            return
+                        }
                     }
                     ^pushed_elem: false
                     if self.frames.len() > 0 {
@@ -404,16 +439,16 @@ priv JSONDynSink: struct {
                     if pushed_elem { ^_: self.path.pop() }
                     self.finish_value(Dyn.Text(text))
                 }
-                .Num -> {
+                kind == NUM_KIND -> {
                     raw_num: stream.text_from_bytes(self.bytes[start..end - 1]) !! panic("core.encoding.syntax.json.token: Core-built text is not UTF-8: {err:Debug}")
                     self.last_num_end = end
                     self.last_num_is_zero = (end - start == 1 && self.bytes[start] == (U8{48})) || (end - start == 2 && self.bytes[start] == (U8{45}) && self.bytes[start + 1] == (U8{48}))
                     self.finish_value(stream.typed_number(raw_num))
                 }
-                .True -> { self.finish_value(Dyn.Bool(true)) }
-                .False -> { self.finish_value(Dyn.Bool(false)) }
-                .Null -> self.finish_value(Dyn.Null)
-                .Ws | .Comma | .Eof -> {}
+                kind == TRUE_KIND -> { self.finish_value(Dyn.Bool(true)) }
+                kind == FALSE_KIND -> { self.finish_value(Dyn.Bool(false)) }
+                kind == NULL_KIND -> self.finish_value(Dyn.Null)
+                else -> {}
             }
         }
     }
@@ -551,9 +586,8 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
 /// `max_item_bytes` per decoded string or key (0 is no bound), duplicate-key
 /// policy, and UTF-16 surrogate validity.
 json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int, typed_rail: Bool) -> Dyn EncodingError! {
-    bytes: text.bytes()
     ^sink: JSONDynSink{
-        bytes: bytes.copy(),
+        bytes: text.bytes(),
         allow_duplicates: allow_duplicates,
         max_depth: max_depth,
         max_item_bytes: max_item_bytes,
@@ -571,12 +605,12 @@ json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_it
     if Document.parse_into(text, ^sink) == {
         .Ok(_) -> {
             if sink.error == .Val(err) { return Err(err) }
-            if !sink.has_root { return Err(truncated_at(bytes, bytes.len(), sink.path)) }
-            Ok(sink.root.copy())
+            if !sink.has_root { return Err(truncated_at(sink.bytes, sink.bytes.len(), sink.path)) }
+            Ok(sink.root.move())
         }
         .Err(gerr) -> {
             if sink.error == .Val(err) { return Err(err) }
-            Err(classify_grammar_error(bytes, gerr, sink, typed_rail))
+            Err(classify_grammar_error(sink.bytes, gerr, sink, typed_rail))
         }
     }
 }
