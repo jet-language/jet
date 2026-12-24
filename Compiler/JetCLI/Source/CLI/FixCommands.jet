@@ -537,15 +537,15 @@ fix_chain: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fi
                 if round == FIX_CHAIN_ROUNDS { return false }
                 ^usable: [Int]{}
                 loop (at, repair) in repairs {
-                    if fix_in_file(repair, canonical) && !fix_rewrites(repairs, at, written) {
+                    if fix_in_file(repair, canonical) && !fix_rewrites(source, repairs, at, written) {
                         usable.push(at)
                     }
                 }
                 step: lsp_fixes.fix_apply_non_overlapping(source, files, repairs, usable)
                 if step.applied == 0 || step.source == source { return false }
+                written = fix_moved(source, repairs, step.fixes, written)
                 source = step.source.move()
                 applied += step.applied
-                written = fix_moved(repairs, step.fixes, written)
             }
         }
         round += 1
@@ -603,15 +603,54 @@ fix_written: fn(fixes: [lsp_fixes.Fix], applied: [Int], index: Int) -> [foundati
     written
 }
 
-// The spans `written` after the fixes at `applied`, none of which edits
-// inside them, apply to the fixed file.
-fix_moved: fn(fixes: [lsp_fixes.Fix], applied: [Int], written: [foundation.Span]) -> [foundation.Span] {
+// The spans `written` of `source` after the fixes at `applied`, none of which
+// changes their text (fix_rewrites), apply to it.
+fix_moved: fn(source: String, fixes: [lsp_fixes.Fix], applied: [Int], written: [foundation.Span]) -> [foundation.Span] {
     ^moved: [foundation.Span]{}
     loop span in written {
-        shift: fix_shift(fixes, applied, span.start)
-        moved.push(foundation.Span{start: span.start + shift, end: span.end + shift})
+        ^start: span.start + fix_shift(fixes, applied, span.start)
+        loop index in applied {
+            loop part in -1..<fixes[index].edits.len() {
+                edit: lsp_fixes.FixEditRef{fix: index, at: part}
+                if lsp_fixes.fix_edit_row(fixes, edit) != -1 { skip }
+                if fix_keeps(source, fixes, edit, span) == .Val(offset) {
+                    from: lsp_fixes.fix_edit_span(fixes, edit).start
+                    start = from + fix_shift(fixes, applied, from) + offset
+                }
+            }
+        }
+        moved.push(foundation.Span{start: start, end: start + span.end - span.start})
     }
     moved
+}
+
+// Where in the text `edit` writes the text of `source` at `span` stands again,
+// when `edit` replaces all of it and more: the same one of its like, counted
+// from the edit's start. An edit that lays out a whole table anew, to name the
+// cases its `else` stands for, keeps the arm beside it so.
+fix_keeps: fn(source: String, fixes: [lsp_fixes.Fix], edit: lsp_fixes.FixEditRef, span: foundation.Span) -> Int? {
+    whole: lsp_fixes.fix_edit_span(fixes, edit)
+    old: source.bytes()
+    if whole.start > span.start || span.end > whole.end || span.start >= span.end || whole.end > old.len() { return None }
+    new: if edit.at < 0 { fixes[edit.fix].edit.new_text.bytes() } else { fixes[edit.fix].edits[edit.at].new_text.bytes() }
+    ^before: 0
+    loop at in whole.start..<span.start {
+        if fix_same_bytes(old, at, old, span) { before += 1 }
+    }
+    loop at in 0..=(new.len() - (span.end - span.start)) {
+        if !fix_same_bytes(new, at, old, span) { skip }
+        if before == 0 { return Val(at) }
+        before -= 1
+    }
+    None
+}
+
+// Whether `text` holds the bytes of `of` at `span` from `at` on.
+fix_same_bytes: fn(text: [U8], at: Int, of: [U8], span: foundation.Span) -> Bool {
+    loop offset in 0..<(span.end - span.start) {
+        if text[at + offset] != of[span.start + offset] { return false }
+    }
+    true
 }
 
 // How far the edits of the fixes at `applied` that change the fixed file
@@ -635,12 +674,14 @@ fix_edit_length: fn(fixes: [lsp_fixes.Fix], edit: lsp_fixes.FixEditRef) -> Int {
     fixes[edit.fix].edits[edit.at].new_text.len()
 }
 
-// Whether an edit of fix `index` changes text of the spans `written`.
-fix_rewrites: fn(fixes: [lsp_fixes.Fix], index: Int, written: [foundation.Span]) -> Bool {
+// Whether an edit of fix `index` changes text of `source` at the spans
+// `written`. One that writes the same text again (fix_keeps) doesn't.
+fix_rewrites: fn(source: String, fixes: [lsp_fixes.Fix], index: Int, written: [foundation.Span]) -> Bool {
     loop part in -1..<fixes[index].edits.len() {
-        span: lsp_fixes.fix_edit_span(fixes, lsp_fixes.FixEditRef{fix: index, at: part})
+        edit: lsp_fixes.FixEditRef{fix: index, at: part}
+        span: lsp_fixes.fix_edit_span(fixes, edit)
         loop text in written {
-            if span.start < text.end && text.start < span.end { return true }
+            if span.start < text.end && text.start < span.end && fix_keeps(source, fixes, edit, text) == None { return true }
         }
     }
     false
