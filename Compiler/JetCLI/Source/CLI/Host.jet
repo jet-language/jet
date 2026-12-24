@@ -789,17 +789,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         .Refused(_, what, _) -> return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
         .Planned(_, is_dynamic) -> is_dynamic
     }
-    ^inc_pkg_active: harness == None && !initial_dynamic && !shared5.link_hooked(options) && shared5.dir2(root) != "" && shared5.compiler_id2() != "" && shared5.native_level(options) <= 0 && options.profile != "release" && options.profile != "hardened" && !result.harden && !fenced
-    if inc_pkg_active && decided {
-        if shared5.link_plan(foreign_link, sources, options) == {
-            .Refused(_, _, _) -> inc_pkg_active = false
-            .Planned(_, full_dynamic) -> if full_dynamic { inc_pkg_active = false }
-        }
-    }
-    if inc_pkg_active && !shared5.inc_pkg_has_candidates(result, checked) {
-        inc_pkg_active = false
-    }
-    bind: base == backend.LINK_RUN_BASE && !initial_dynamic && !inc_pkg_active
+    bind: base == backend.LINK_RUN_BASE && !initial_dynamic
     // A run or dev/O0 build whose Core is the Core built into this jet binds
     // its Core calls to the Core library's code, which was built from that
     // Core: the image's when the program binds to the image, else jet_core.o's,
@@ -828,7 +818,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         bind && !shared5.native_c_linked(first_facts) && first_facts.inline_c.len() == 0 && sources.libs.len() == 0 && sources.link_args.len() == 0 -> {
             realizing: native_foreign_realize(first_facts, sources, runtime_dir, runtime_key, bind, initial_dynamic)
             closures.push(realizing)
-            object: native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, fenced, allow_pkg_cache: inc_pkg_active)
+            object: native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, fenced)
             if object.failure == None && trace_sink == .Val(sink) {
                 sink.begin("native.foreign", "", -1, -1)
             }
@@ -839,7 +829,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
                 realizing: #Task native_foreign_realize(first_facts, sources.copy(), runtime_dir.copy(), runtime_key, bind, initial_dynamic)
                 // Binds, low-base retries and external linkers need object bytes.
                 direct: base == backend.LINK_BASE && !bind && !initial_dynamic && !shared5.link_hooked(options)
-                object: native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, fenced, direct, allow_pkg_cache: inc_pkg_active)
+                object: native_object(result, checked, harness, options, runtime_exports, ^census, file, root, hot, recorded, fenced, direct)
                 if object.failure == None && trace_sink == .Val(sink) {
                     sink.begin("native.foreign", "", -1, -1)
                 }
@@ -861,8 +851,6 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     realized: closures.pop() ?? panic("the native route lost its C closure")
     ^object: built.bytes.move()
     ^sections: built.sections.move()
-    pkg_names: built.extra_names.move()
-    ^pkg_bytes: built.extra_bytes.move()
     if trace_sink == .Val(sink) {
         sink.end("native.foreign", if realized.inputs == .Val(found) { found.names.len() } else { 0 })
     }
@@ -890,7 +878,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
     }
     ^core_obj_bytes: [U8]?{None}
     if decided {
-        ^needs_live_query: foreign_link.inline_c.len() > 0 || built.imports.len() == 0 || (pkg_bytes.len() > 0 && foreign_link.declarations.len() > 0)
+        ^needs_live_query: foreign_link.inline_c.len() > 0 || built.imports.len() == 0
         if !needs_live_query {
             ^declared_syms: names_mod.name_table_sized(64)
             loop decl in foreign_link.declarations { ^_: names_mod.name_intern(^declared_syms, decl.symbol) }
@@ -913,16 +901,9 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
                 q_names.push(shared5.runtime_label(runtime_dir, shared5.CORE_OBJECT_FILE))
                 q_bufs.push(shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
             }
-            pkg_count: pkg_bytes.len()
-            loop pname in pkg_names { q_names.push("{pname}") }
-            loop pbuf in pkg_bytes.move() { q_bufs.push(pbuf) }
             query: static_link.x64_link_live_undefined(q_names, q_bufs, sections)
             sections = query.sections.move()
             ^queried: query.bufs.move()
-            ^pkg_back: [[U8]]{}
-            loop _ in 0..<pkg_count { pkg_back.push(queried.pop() ?? panic("the live symbol query lost a cached package object")) }
-            pkg_back.reverse()
-            pkg_bytes = pkg_back.move()
             if core_in_query {
                 core_obj_bytes = Val(queried.pop() ?? panic("the live symbol query lost the Core library object"))
             }
@@ -966,9 +947,6 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         core_bytes: core_obj_bytes.move() ?? (shared5.runtime_bytes(runtime_dir, shared5.CORE_OBJECT_FILE) !! return NativeLinked.Failed{failure: shared5.NativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}})
         bytes.push(core_bytes)
     }
-    // Sealed CGU objects loaded or emitted under `--incremental`.
-    loop pkg_name in pkg_names.move() { names.push(pkg_name) }
-    loop pkg_obj in pkg_bytes.move() { bytes.push(pkg_obj) }
     has_closure: closure.names.len() > 0
     loop name in closure.names.move() { names.push(name) }
     loop input in closure.bytes.move() { bytes.push(input) }
@@ -1277,8 +1255,6 @@ NativeObject: struct {
     failure: shared5.NativeFailure?,
     imports: [String]{[String]{}},
     sections: [backend.X64ObjectSection]{[backend.X64ObjectSection]{}},
-    extra_names: [String]{[String]{}},
-    extra_bytes: [[U8]]{[[U8]]{}},
 }
 
 native_object_failure: fn(failure: shared5.NativeFailure) -> NativeObject {
@@ -1328,8 +1304,6 @@ NativeProgram: struct {
     // The expanded companions the program's line rows name
     // (jet_cli_companions_place), which its object writes and records.
     companions: [expand_source.Companion]{[expand_source.Companion]{}},
-    extra_names: [String]{[String]{}},
-    extra_bytes: [[U8]]{[[U8]]{}},
 }
 
 // The entry package's `authority.needs`, which bounds every literal plugin
@@ -1401,14 +1375,14 @@ emit_log_report: fn(lines: [String]) -[FS, Env]> String {
 // first (ir_x64_hot_order); `--trace` counts the names that name none
 // (`ir.object.hot_missing`). Its debug info records the sources `recorded`
 // (`.debug_jetsource`).
-native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: shared5.RuntimeExports, census: ^[shared4.Row], file: String, root: String, hot: [String], recorded: [emission.X64DebugSource], fenced: Bool, direct: Bool{false}, allow_pkg_cache: Bool{false}) -[FS, Env, Time, Exec.Args, State]> NativeObject {
+native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: shared5.RuntimeExports, census: ^[shared4.Row], file: String, root: String, hot: [String], recorded: [emission.X64DebugSource], fenced: Bool, direct: Bool{false}) -[FS, Env, Time, Exec.Args, State]> NativeObject {
     trace_sink: result.trace_sink
     log_names: emit_log_names()
     // The incremental cache owns a complete row-indexed selection. Only
     // the closed, uncached executable can discard bodies before selection.
     config: shared5.x64_incremental(root, options)
     closed: config.cache_dir == "" || config.compiler_identity == ""
-    ^built: shared5.native_program(result, inputs, harness, options, runtime, ^census, file, root, allow_pkg_cache: allow_pkg_cache, fenced: fenced, program_only: closed && log_names.len() == 0)
+    ^built: shared5.native_program(result, inputs, harness, options, runtime, ^census, file, root, fenced: fenced, program_only: closed && log_names.len() == 0)
     if built.failure == .Val(failure) { return native_object_failure(failure) }
     ^program: built.program.move()
     built.program = shared3.module_new()
@@ -1450,7 +1424,7 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     if object.errors.len() > 0 && object.bytes.len() == 0 {
         return native_object_failure(shared5.NativeFailure.Faulted)
     }
-    NativeObject{bytes: object.bytes.move(), plugin_sources: built.plugin_sources.move(), failure: None, imports: object.imports.move(), sections: object.sections.move(), extra_names: built.extra_names.move(), extra_bytes: built.extra_bytes.move()}
+    NativeObject{bytes: object.bytes.move(), plugin_sources: built.plugin_sources.move(), failure: None, imports: object.imports.move(), sections: object.sections.move()}
 }
 
 // The body of a function the IR builder can't build: one Unreachable. Its
@@ -5836,7 +5810,7 @@ runtime_exports_mark: fn(bytes: [U8], wanted: ^[String:Bool]) {
 // `jet debug`'s evaluated expression (DebugCompile.jet). Without `own` the
 // program keeps its process root even where its stops need none, as the
 // image an evaluation is placed in does when its `main` doesn't own it.
-native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, allow_pkg_cache: Bool{false}, fenced: Bool{false}, program_only: Bool{false}) -[FS, Env, Time, Exec.Args, State]> NativeProgram {
+native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs, harness: build_tests.TestHarness?, options: build_options.BuildOptions, runtime: RuntimeExports, census: ^[shared4.Row], file: String, root: String, roots: [String]{[String]{}}, own: Bool{true}, fenced: Bool{false}, program_only: Bool{false}) -[FS, Env, Time, Exec.Args, State]> NativeProgram {
     trace_sink: result.trace_sink
     level: native_level(options)
     ^checked: inputs.move()
@@ -5844,7 +5818,7 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
     if fenced { checks.harden = true }
     checks.drop_lists = true
     checks.roots = [loop key in roots { "{key}" }]
-    ^declarations: shared4.checked_declarations(^checked)
+    declarations: shared4.checked_declarations(^checked)
     // The program's C closure defines its foreign functions' symbols.
     ^closure_symbols: [String:Bool]{}
     loop row in declarations.foreign {
@@ -5878,26 +5852,9 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
             }
         }
     }
-    pkg_prepared: if allow_pkg_cache && harness == None {
-        inc_pkg_prepare(result, ^checked, ^declarations, checks, options, runtime, closure_symbols, file, root, entry_source)
-    } else {
-        IncPkgPrepared{}
-    }
-    loop bound_sym in pkg_prepared.bound_symbols {
-        closure_symbols[bound_sym] = true
-    }
-    ^built: if pkg_prepared.built.move() == .Val(pre_built) {
-        pre_built
-    } else {
-        if pkg_prepared.extra_held_symbols.len() > 0 {
-            checks.extra_held_symbols = pkg_prepared.extra_held_symbols.move()
-        }
-        if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
-        res: if harness == .Val(plan) { build_tests.build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks, result.compiler_threads) } else { build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink) }
-        if trace_sink == .Val(sink) { sink.end("ir.build", res.program.functions.len()) }
-        // A plain `res` here copies the whole module.
-        res.move()
-    }
+    if trace_sink == .Val(sink) { sink.begin("ir.build", "", -1, -1) }
+    ^built: if harness == .Val(plan) { build_tests.build_tests(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), plan, checks, result.compiler_threads) } else { build_mod.program2(checked.functions.move(), checked.decls, checked.symbols.move(), checked.interner.move(), declarations.type_defs.move(), declarations.impls.move(), checked.sources.move(), declarations.constants.move(), declarations.foreign.move(), checked.entry_key ?? "", checks, result.compiler_threads, trace_sink) }
+    if trace_sink == .Val(sink) { sink.end("ir.build", built.program.functions.len()) }
     loop failure in built.failures {
         message: "{failure.message} at {failure.source_file}:{failure.span.start}..{failure.span.end}"
         ice_trap(^census, ^built.program, failure.key, "ir.build", "unlowered", message)
@@ -6005,7 +5962,7 @@ native_program: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInpu
     // (ir_x64_object frees them beside the object write).
     program: built.program.move()
     built.program = shared3.module_new()
-    NativeProgram{program: program.move(), plugin_sources: plugin_sources.move(), failure: None, companions: checked.companions.move(), extra_names: pkg_prepared.extra_names.move(), extra_bytes: pkg_prepared.extra_bytes.move()}
+    NativeProgram{program: program.move(), plugin_sources: plugin_sources.move(), failure: None, companions: checked.companions.move()}
 }
 
 // The runtime checks a native build keeps (jet_cli_ir_checks) with its
