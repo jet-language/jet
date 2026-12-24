@@ -1,0 +1,66 @@
+Pair: struct { x: Int, y: Int }
+#Error
+Why: enum { Odd, Big }
+Trio: struct { a: Int, b: Float, c: Bool }
+
+pick: fn(i: Int) -> Pair? {
+    if i % 3 == 0 { return None }
+    Val(Pair{x: i, y: i * 2})
+}
+
+make: fn(i: Int) -> Trio Why! {
+    if i % 1000 == 999 { return Err(.Big) }
+    if i % 2 == 1 { return Err(.Odd) }
+    Trio{a: i, b: 1.5, c: i % 4 == 0}
+}
+
+// Each round makes an Option box and drops it.
+options: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        if pick(i) == .Val(p) { sum += p.x + p.y }
+    }
+    sum
+}
+
+// Each round makes a Result box of either kind and drops it.
+results: fn(n: Int) -> Int {
+    ^sum: 0
+    loop i in 0..<n {
+        if make(i) == {
+            .Ok(t) -> { if t.c { sum += t.a } }
+            .Err(_) -> { sum += 1 }
+        }
+    }
+    sum
+}
+
+// binparse's loop: every field read makes a Result box, every name a slice.
+records: fn(data: ^^[U8]) -> Int Err! {
+    r: Reader.over(data)
+    n: Int{r.read_u32_le()!}
+    ^sum: 0
+    loop _ in 0..<n {
+        l: r.read_u16_le()!
+        name: r.take(l)!
+        loop b in name { sum += Int{b} }
+    }
+    sum
+}
+
+// A box that leaves its function stays on the heap and stays right.
+kept: fn(n: Int) -> [Pair?] {
+    ^all: [Pair?]{}
+    loop i in 0..<n { all.push(pick(i)) }
+    all
+}
+
+run: fn() Err! {
+    print("{options(10)} {results(2000)}")
+    print("{records([U8]{2, 0, 0, 0, 3, 0, 1, 2, 3, 1, 0, 9})!}")
+    // The second name is longer than the data left.
+    if records([U8]{2, 0, 0, 0, 1, 0, 5, 9, 0, 1}) == .Err(_) { print("short") }
+    ^sum: 0
+    loop p in kept(10) { if p == .Val(q) { sum += q.y } }
+    print("{sum}")
+}
