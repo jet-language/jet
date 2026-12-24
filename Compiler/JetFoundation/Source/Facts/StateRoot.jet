@@ -9,22 +9,23 @@ use {
 // `root` itself. Only the user's home folder without a `package.jet`, where a
 // loose program was built, keeps it in `<user cache>/jet/home`, since `~/.jet`
 // is no home of Jet's.
-state_root: fn(root: String) -[FS, Env]> String {
-    home: cli_sys.home_dir() ?? return root.copy()
-    if root != home && root != (cli_files.realpath(home) !! home) { return root.copy() }
-    if cli_files.exists("{root}/package.jet") { return root.copy() }
+state_root: fn(root: String) -[FS, Env]> String { state_home(root) ?? root }
+
+// That cache folder, when `root` is such a home folder.
+priv state_home: fn(root: String) -[FS, Env]> String? {
+    home: cli_sys.home_dir() ?? return None
+    if root != home && root != (cli_files.realpath(home) !! home) { return None }
+    if cli_files.exists("{root}/package.jet") { return None }
     if cli_sys.get("XDG_CACHE_HOME") == .Val(cache) {
-        if cache.starts_with("/") { return "{cache}/jet/home" }
+        if cache.starts_with("/") { return Val("{cache}/jet/home") }
     }
-    "{home}/.cache/jet/home"
+    Val("{home}/.cache/jet/home")
 }
 
 // The canonical root of the store `parts` name below `root`: a `.jet` store's
 // is its `state_root`, made when `create`.
 rooted_store_root: fn(root: String, parts: [String], create: Bool) -[FS, Env]> String {
-    if parts.len() == 0 || parts[0] != ".jet" { return root.copy() }
-    kept: state_root(root)
-    if kept == root { return kept }
+    kept: (if parts.len() > 0 && parts[0] == ".jet" { state_home(root) } else { None }) ?? return root
     if create { cli_files.create_dir_all(kept).drop("opening it below reports the reason") }
     cli_files.realpath(kept) !! kept
 }

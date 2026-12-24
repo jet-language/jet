@@ -49,9 +49,9 @@ FixRound: struct {
     held: Bool,
 }
 
-fix_round: fn(fixes: [lsp_fixes.Fix], repairs: [lsp_fixes.Fix], all: Bool) -> FixRound {
-    usable: if all { fixes.copy() } else { lsp_fixes.safe_fixes(fixes) }
-    usable_repairs: if all { repairs.copy() } else { lsp_fixes.safe_fixes(repairs) }
+fix_round: fn(fixes: ^^[lsp_fixes.Fix], repairs: ^^[lsp_fixes.Fix], all: Bool) -> FixRound {
+    usable: if all { fixes } else { lsp_fixes.safe_fixes(fixes) }
+    usable_repairs: if all { repairs } else { lsp_fixes.safe_fixes(repairs) }
     if usable_repairs.len() == 0 || usable_repairs.len() == usable.len() {
         return FixRound{fixes: usable, held: false}
     }
@@ -566,8 +566,10 @@ fix_marks: fn(skips: [lsp_fixes.FixSkip]) -> [String:Bool] {
 }
 
 // The fixes of `fixes` whose mark isn't in `waiting`.
-fix_due: fn(fixes: [lsp_fixes.Fix], waiting: [String:Bool]) -> [lsp_fixes.Fix] {
-    [loop fix in fixes if !waiting.has_key(fix_mark(fix.edit)) { fix.copy() }]
+fix_due: fn(fixes: ^^[lsp_fixes.Fix], waiting: [String:Bool]) -> [lsp_fixes.Fix] {
+    ^due: fixes
+    due.retain(fn(fix) { !waiting.has_key(fix_mark(fix.edit)) })
+    due
 }
 
 // Whether every edit of `fix` changes the fixed file, `canonical`: its
@@ -969,11 +971,10 @@ fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: Fix
             loop round < 16 && (applied.deferred > 0 || held || (progressed && !retrying && waiting.len() > 0)) {
                 next: if fix_collect(file, applied.source, files, [String?]{}, all, scope, rules: rules)! == {
                     .Fixes(found, _, repairs, _, _) -> {
-                        due: fix_due(found, waiting)
-                        if due.len() == 0 { retrying = true }
+                        if !found.any(fn(fix) { !waiting.has_key(fix_mark(fix.edit)) }) { retrying = true }
                         if {
                             retrying -> fix_round(found, if stalled { [lsp_fixes.Fix]{} } else { repairs }, true)
-                            else -> fix_round(due, if stalled { [lsp_fixes.Fix]{} } else { fix_due(repairs, waiting) }, true)
+                            else -> fix_round(fix_due(found, waiting), if stalled { [lsp_fixes.Fix]{} } else { fix_due(repairs, waiting) }, true)
                         }
                     }
                     .Refused(output) -> {
