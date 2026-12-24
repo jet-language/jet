@@ -294,8 +294,6 @@ priv AppState: struct {
     // The render mode the next registered route takes.
     mode: String,
     explicit_mode: Bool,
-    // The one route table every row of the graph registers in.
-    table: HTTPMux,
     // The images pages placed (`web.image`), the bytes of each variant
     // answered so far by URL path, and how variants are made.
     images: [ImageNode],
@@ -542,6 +540,10 @@ priv __web_form: fn(_model: String, _action: String) {}
 #[RouteTable, WebHTTP.StaticRoutes(runtime_methods: true)]
 App: struct {
     __state: Shared<AppState>,
+    // The one route table every row of the graph registers in. Its handlers
+    // hold the graph and only name the table (`AppLink`), so an app and its
+    // table end with the last copy of the app or the server over the table.
+    __table: HTTPMux,
 
     /// Registers an operator-side error sink on this app's HTTP mux.
     ///
@@ -579,9 +581,9 @@ App: struct {
     // `route`, `page` and `layout` land here with the handler's adapter, its
     // name and its typed input binding; the page answers GET `path`.
     __route: fn(self, path: String, handler: ^^fn(__AppCall) -[Net, FS.Read]> __AppReply Err!, identity: String, binding: String, at: SourceLocation{#caller}) -> App {
-        target: self.copy()
+        target: app_link(self)
         page_path: path.copy()
-        http_server.route_add(app_table(self), "GET", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_page_response(target, page_path, request)) }), "", at)
+        http_server.route_add(app_table(self), "GET", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_page_response(app_linked(target), page_path, request)) }), "", at)
         ^guard: self.__state.guard_edit()
         if guard.value.image_handler == None {
             guard.value.image_handler = Val(app_image_handler(self))
@@ -639,8 +641,8 @@ App: struct {
         reply: app_handler(handler)
         served: reply.copy()
         table: app_table(self)
-        action_table: table.copy()
-        http_server.route_add(table, "POST", "/actions/{name}", http_server.__handler(fn(request: HTTPRequest) { Ok(app_action_response(action_table, served, request)) }), "", at)
+        action_table: http_server.mux_link(table)
+        http_server.route_add(table, "POST", "/actions/{name}", http_server.__handler(fn(request: HTTPRequest) { Ok(app_action_response(http_server.mux_linked(action_table), served, request)) }), "", at)
         ^guard: self.__state.guard_edit()
         last: guard.value.routes.len() - 1
         if last >= 0 && (kind == "action" || kind == "form") && guard.value.routes[last].form == "" {
@@ -1015,7 +1017,7 @@ App: struct {
     assets: fn(self, path: String, at: SourceLocation{#caller}) -> App {
         ^guard: self.__state.guard_edit()
         if guard.value.assets.len() == 0 {
-            http_server.mount_static_files(guard.value.table, "/assets", path, None, None, None, at)
+            http_server.mount_static_files(self.__table, "/assets", path, None, None, None, at)
         }
         guard.value.assets.push(path.copy())
         self.copy()
@@ -1290,7 +1292,6 @@ app: fn() -> App {
             hydration: "dev-overlay",
             mode: "csr",
             explicit_mode: false,
-            table: table,
             images: [ImageNode]{},
             image_bytes: [String:[U8]]{},
             image_settings: default_image_settings(),
@@ -1301,6 +1302,7 @@ app: fn() -> App {
             services: Shared{[AppService]{}},
             navigation: AppNavigation{path: "", request: None, route: None, screen: None, loaded: None, shown: "", settled: ""},
         }},
+        __table: table,
     }
 }
 
@@ -1449,9 +1451,20 @@ priv app_state: fn(web_app: App) -> AppState {
     guard.value.copy()
 }
 
-priv app_table: fn(web_app: App) -> HTTPMux {
-    guard: web_app.__state.guard_read()
-    guard.value.table.copy()
+priv app_table: fn(web_app: App) -> HTTPMux { web_app.__table.copy() }
+
+// The app for a handler in its own table.
+priv AppLink: struct {
+    state: Shared<AppState>,
+    table: http_server.HTTPMuxLink,
+}
+
+priv app_link: fn(web_app: App) -> AppLink {
+    AppLink{state: web_app.__state.copy(), table: http_server.mux_link(web_app.__table)}
+}
+
+priv app_linked: fn(link: AppLink) -> App {
+    App{__state: link.state.copy(), __table: http_server.mux_linked(link.table)}
 }
 
 // Holds `service` until the app serves, which adds its rows
@@ -1516,10 +1529,10 @@ priv app_service_routes: fn(web_app: App) -> [Shared<AppUploadEndpoint>] {
         } else if service.mounted == .Val(mounted) {
             reads: mounted.copy()
             writes: mounted.copy()
-            read_table: table.copy()
-            write_table: table.copy()
-            http_server.route_add(table, "GET", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(read_table, reads, request)) }), "", at)
-            http_server.route_add(table, "POST", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(write_table, writes, request)) }), "", at)
+            read_table: http_server.mux_link(table)
+            write_table: http_server.mux_link(table)
+            http_server.route_add(table, "GET", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(http_server.mux_linked(read_table), reads, request)) }), "", at)
+            http_server.route_add(table, "POST", "{path}/*jet_app_mount_path", http_server.__handler(fn(request: HTTPRequest) { Ok(app_mount_response(http_server.mux_linked(write_table), writes, request)) }), "", at)
         }
     }
 }
@@ -1585,8 +1598,8 @@ priv app_serve: fn(web_app: App, chosen: AppPort, at: SourceLocation) -[Env, IO,
     app_uploads_clean(app_service_routes(web_app))
     app_screen_routes(web_app)
     if !app_has_root_catch_all(table) {
-        fallback: web_app.copy()
-        http_server.route_add(table, "GET", "/*jet_app_unmatched", http_server.__handler(fn(request: HTTPRequest) { Ok(app_not_found_response(fallback, request)) }), "", #here)
+        fallback: app_link(web_app)
+        http_server.route_add(table, "GET", "/*jet_app_unmatched", http_server.__handler(fn(request: HTTPRequest) { Ok(app_not_found_response(app_linked(fallback), request)) }), "", #here)
     }
     trace: app_trace_start(web_app, platform.trace)
     core.term.eprint("web app port {chosen.port}: {chosen.source}")
@@ -2011,9 +2024,9 @@ priv app_screen_routes: fn(web_app: App) {
     loop screen in calls.App.__graph().__screens() {
         if taken.contains(screen.path) { skip }
         taken.push(screen.path.copy())
-        served: web_app.copy()
+        served: app_link(web_app)
         opened: screen.copy()
-        http_server.route_add(table, "GET", screen.path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_screen_response(served, opened, request)) }), "", #here)
+        http_server.route_add(table, "GET", screen.path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_screen_response(app_linked(served), opened, request)) }), "", #here)
     }
 }
 
@@ -2187,12 +2200,12 @@ priv app_install_routes: fn(web_app: App) -[Net, FS.Read, State]> {
     }
     icons: "{C_APP_ICONS}:icon"
     if !taken.contains(icons) {
-        served: web_app.copy()
-        http_server.route_add(table, "GET", icons, http_server.__handler(fn(request: HTTPRequest) { Ok(app_icon_response(served, request)) }), "", #here)
+        served: app_link(web_app)
+        http_server.route_add(table, "GET", icons, http_server.__handler(fn(request: HTTPRequest) { Ok(app_icon_response(app_linked(served), request)) }), "", #here)
     }
     if !taken.contains(C_APP_WORKER) {
-        worked: web_app.copy()
-        http_server.route_add(table, "GET", C_APP_WORKER, http_server.__handler(fn(request: HTTPRequest) { Ok(app_worker_response(worked)) }), "", #here)
+        worked: app_link(web_app)
+        http_server.route_add(table, "GET", C_APP_WORKER, http_server.__handler(fn(request: HTTPRequest) { Ok(app_worker_response(app_linked(worked))) }), "", #here)
     }
 }
 
@@ -2736,10 +2749,15 @@ priv app_push_register: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
 }
 
 // The handler app_image_route adds. Only a page places an image, so
-// `__route` makes it with the app's first page.
+// `__route` makes it with the app's first page. The app's state holds this
+// handler, so the handler only names the state; the pages' rows keep it.
 priv app_image_handler: fn(web_app: App) -> HTTPHandler {
-    target: web_app.copy()
-    http_server.__handler(fn(request: HTTPRequest) { Ok(app_image_response(target, request)) })
+    state: web_app.__state.downgrade()
+    table: http_server.mux_link(web_app.__table)
+    http_server.__handler(fn(request: HTTPRequest) {
+        held: state.upgrade() ?? return Ok(app_html(404, WebPage{title: "Not found", body: "no web route matches `{request.path}`"}, ""))
+        Ok(app_image_response(App{__state: held, __table: http_server.mux_linked(table)}, request))
+    })
 }
 
 // The image at `request`'s address, else the app's not-found page.
@@ -3515,8 +3533,8 @@ priv app_upload_routes: fn(table: HTTPMux, path: String, held: Shared<AppUploadE
     admits: held.copy()
     answers: held.copy()
     spools: app_upload_spool(held.copy())
-    upload_table: table.copy()
-    http_server.__route_add_admitted(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_upload_response(upload_table, answers, request)) }), fn(request: HTTPRequest) { app_upload_admit(admits, request) }, spools, at)
+    upload_table: http_server.mux_link(table)
+    http_server.__route_add_admitted(table, "POST", path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_upload_response(http_server.mux_linked(upload_table), answers, request)) }), fn(request: HTTPRequest) { app_upload_admit(admits, request) }, spools, at)
     blob: "{calls.BLOB_PATH}/:id"
     loop route in http_server.mux_routes(table) {
         if route.method == "GET" && route.pattern == blob {
