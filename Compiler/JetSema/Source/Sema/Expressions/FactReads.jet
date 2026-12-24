@@ -1465,6 +1465,17 @@ enum_case_renamed: fn(old: String) -> RenamedEnumCase? {
     }
 }
 
+// The current name of the case `variant` was renamed to, or None. Checking goes
+// on with it after the report, so one old name raises no error elsewhere and
+// one check finds every old name.
+enum_current_case: fn(display_type_name: String, variant: String, variants: [String]) -> String? {
+    loop row in RENAMED_ENUM_CASES {
+        if row.old != variant || !variants.contains(row.current) { skip }
+        if display_type_name == row.owner || display_type_name.ends_with(".{row.owner}") { return Val(row.current.copy()) }
+    }
+    None
+}
+
 // The report of a renamed case, for a value and a pattern alike. None when
 // `variant` is no old name of a case that `variants` still declares.
 enum_renamed_case: fn(display_type_name: String, variant: String, variants: [String], span: foundation.Span, variant_span: foundation.Span?) -> foundation.Diagnostic? {
@@ -1476,11 +1487,26 @@ enum_renamed_case: fn(display_type_name: String, variant: String, variants: [Str
     Val(diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: edit_span, new_text: row.current.move()}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
 
-// A pattern names a case the enum lacks. `name_start` is where the arm writes
-// the case's name, past its leading `.` or its type's name.
-pattern_unknown_variant: fn(owner_name: String, variant: String, variants: [String], span: foundation.Span, name_start: Int) -> foundation.Diagnostic {
-    name_span: foundation.Span{start: name_start, end: name_start + variant.count_bytes()}
-    enum_renamed_case(owner_name, variant, variants, span, Val(name_span)) ?? error2("E0305", span, "pattern `{variant}` doesn't belong to `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling")
+// Where the arm at `span` writes the case `variant`: at `name_start`, past its
+// leading `.` or its type's name, or, when a space, a comment or `()` stands
+// in the arm, where the source last holds the name. None when it doesn't.
+pattern_case_span: fn(variant: String, span: foundation.Span, name_start: Int, environment: ScopeEnvironment, program: ProgramTables) -> foundation.Span? {
+    length: variant.count_bytes()
+    if name_start + length == span.end { return Val(foundation.Span{start: name_start, end: span.end}) }
+    caller: scope_caller_index(environment, program.registration_graph) ?? return None
+    raw: program.registration_graph.modules[caller].source_bytes
+    ^at: span.end - length
+    loop at >= span.start {
+        found: foundation.Span{start: at, end: at + length}
+        if (stmt_source_text(raw, found) ?? "") == variant { return Val(found) }
+        at -= 1
+    }
+    None
+}
+
+// A pattern names a case the enum lacks, written at `name_span`.
+pattern_unknown_variant: fn(owner_name: String, variant: String, variants: [String], span: foundation.Span, name_span: foundation.Span?) -> foundation.Diagnostic {
+    enum_renamed_case(owner_name, variant, variants, span, name_span) ?? error2("E0305", span, "pattern `{variant}` doesn't belong to `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling")
 }
 
 // An enum literal names a variant the enum lacks.

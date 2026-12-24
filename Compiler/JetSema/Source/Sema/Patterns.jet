@@ -42,7 +42,8 @@ PatternPayload: struct {
     group: Bool,
     range_forbidden: Bool,
     // The tag of the union member a union arm names, which the checked tree
-    // carries in place of the arm's written name.
+    // carries in place of the arm's written name; for an arm that writes a
+    // renamed case, the current name.
     tag: String?,
     // The declared enum case the arm names, which the arm reads as a
     // reference to it.
@@ -233,7 +234,7 @@ pattern_dyn_payload: fn(type_table: foundation.Interner, type_delta: ^[foundatio
 // source declares (`IOError`, `PreparedValue`) or a declared one its module
 // does not load (a bare `Key`). The variant's payload comes from the Core
 // enum rows.
-pattern_core_enum_payload: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], owner_name: String, variant: String, span: foundation.Span, name_start: Int, diagnostics: ^[foundation.Diagnostic]) -> PatternPayload {
+pattern_core_enum_payload: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], owner_name: String, variant: String, span: foundation.Span, name_span: foundation.Span?, diagnostics: ^[foundation.Diagnostic]) -> PatternPayload {
     ^result: PatternPayload{types: [foundation.TypeID]{}, owner: None, payload: None, known: false, group: false, range_forbidden: false, tag: None}
     if core_modules.core_enum_payload_variants(owner_name) == None && core_modules.core_enum_cases(owner_name) == None {
         diagnostics.push(shared3.error2("E0305", span, "pattern `{variant}` doesn't match `{owner_name}`", "pattern tests must name a variant on the value's enum type", "check the variant spelling"))
@@ -241,8 +242,12 @@ pattern_core_enum_payload: fn(type_table: foundation.Interner, type_delta: ^[fou
     }
     result.range_forbidden = true
     payload: core_modules.core_enum_variant_payload(owner_name, variant) ?? {
-        diagnostics.push(shared3.pattern_unknown_variant(owner_name, variant, core_modules.core_enum_cases(owner_name) ?? [String]{}, span, name_start))
-        return result
+        cases: core_modules.core_enum_cases(owner_name) ?? [String]{}
+        diagnostics.push(shared3.pattern_unknown_variant(owner_name, variant, cases, span, name_span))
+        current: shared3.enum_current_case(owner_name, variant, cases) ?? return result
+        ^renamed: pattern_core_enum_payload(type_table, ^type_delta, owner_name, current, span, name_span, ^diagnostics)
+        renamed.tag = Val(current)
+        return renamed
     }
     result.types = [loop each_type in payload { foundation.types_intern_syntax(type_table, ^type_delta, each_type) }]
     result.known = true
@@ -1550,7 +1555,7 @@ pattern_payload: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundat
     ^found_row: pattern_nominal_row(^type_delta, graph, env.module_identity, normalized)
     if found_row == None { found_row = registration_compiler_builtin_row(graph, owner_name) }
     nominal_row: found_row ?? {
-        return pattern_core_enum_payload(program.registration_graph.interner, ^type_delta, owner_name, variant, span, name_start, ^diagnostics)
+        return pattern_core_enum_payload(program.registration_graph.interner, ^type_delta, owner_name, variant, span, pattern_case_span(variant, span, name_start, env, program), ^diagnostics)
     }
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     result.owner = Val(nominal.symbol.id)
@@ -1589,8 +1594,12 @@ pattern_payload: fn(type_delta: ^[foundation.InternerDelta], subject_ty: foundat
             return result
         }
     }
-    diagnostics.push(pattern_unknown_variant(owner_name, variant, [loop row in nominal.variants { row.symbol.name.copy() }], span, name_start))
-    result
+    cases: [loop row in nominal.variants { row.symbol.name.copy() }]
+    diagnostics.push(pattern_unknown_variant(owner_name, variant, cases, span, pattern_case_span(variant, span, name_start, env, program)))
+    current: enum_current_case(owner_name, variant, cases) ?? return result
+    ^renamed: pattern_payload(^type_delta, subject_ty, current, env, program, span, name_start, ^diagnostics)
+    renamed.tag = Val(current)
+    renamed
 }
 
 // A bare name `light == Red` compares against: when no binding has that name

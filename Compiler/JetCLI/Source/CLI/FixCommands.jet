@@ -553,6 +553,23 @@ fix_chain: fn(trial: ^FixTrial, files: [lsp_fixes.FixFile], fixes: [lsp_fixes.Fi
     false
 }
 
+// What a fix is known by from round to round, whose edits move its span.
+fix_mark: fn(edit: foundation.TextEdit) -> String {
+    "{edit.span.end - edit.span.start} {edit.new_text}"
+}
+
+// The marks of the fixes at `skips`.
+fix_marks: fn(skips: [lsp_fixes.FixSkip]) -> [String:Bool] {
+    ^marks: [String:Bool]{}
+    loop row in skips { marks[fix_mark(row.edit)] = true }
+    marks
+}
+
+// The fixes of `fixes` whose mark isn't in `waiting`.
+fix_due: fn(fixes: [lsp_fixes.Fix], waiting: [String:Bool]) -> [lsp_fixes.Fix] {
+    [loop fix in fixes if !waiting.has_key(fix_mark(fix.edit)) { fix.copy() }]
+}
+
 // Whether every edit of `fix` changes the fixed file, `canonical`: its
 // diagnostic's file and each edit's path, where they name one, are it.
 fix_in_file: fn(fix: lsp_fixes.Fix, canonical: String) -> Bool {
@@ -944,9 +961,21 @@ fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: Fix
             ^stalled: held && !fix_changes(applied, before, files)
             fix_settle(^files, applied.texts.move())
             ^round: 1
-            loop round < 16 && (applied.deferred > 0 || held) {
+            // The fixes rolled back so far wait for a round that has no
+            // other: trying one costs several checks, in every round.
+            ^waiting: fix_marks(rejected)
+            ^retrying: false
+            ^progressed: false
+            loop round < 16 && (applied.deferred > 0 || held || (progressed && !retrying && waiting.len() > 0)) {
                 next: if fix_collect(file, applied.source, files, [String?]{}, all, scope, rules: rules)! == {
-                    .Fixes(found, _, repairs, _, _) -> fix_round(found, if stalled { [lsp_fixes.Fix]{} } else { repairs }, true)
+                    .Fixes(found, _, repairs, _, _) -> {
+                        due: fix_due(found, waiting)
+                        if due.len() == 0 { retrying = true }
+                        if {
+                            retrying -> fix_round(found, if stalled { [lsp_fixes.Fix]{} } else { repairs }, true)
+                            else -> fix_round(due, if stalled { [lsp_fixes.Fix]{} } else { fix_due(repairs, waiting) }, true)
+                        }
+                    }
                     .Refused(output) -> {
                         return output
                     }
@@ -954,12 +983,18 @@ fix_run: fn(target: String, dry_run: Bool, all: Bool, markers: String, mode: Fix
                 held = next.held
                 more: fix_resolve(^files, canonical, next.fixes.move())
                 next_applied: fix_checked(file, applied.source, files, more, baseline, ^rejected, ^refused, scope, rules: rules)!
+                waiting = fix_marks(rejected)
                 if {
                     !fix_changes(next_applied, applied.source, files) -> {
-                        if !held { break }
-                        stalled = true
+                        if {
+                            held -> stalled = true
+                            !retrying && waiting.len() > 0 -> retrying = true
+                            else -> break
+                        }
                     }
                     else -> {
+                        retrying = false
+                        progressed = true
                         count += next_applied.applied
                         fix_tally(^tally, more, next_applied.fixes)
                         fix_settle(^files, next_applied.texts.move())

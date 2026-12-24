@@ -1212,7 +1212,8 @@ expression_enum_constructor_taken: fn(type_table: foundation.Interner, type_delt
 expression_core_enum_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, enum_name: String, display_name: String, variants: [String], variant: String, args: [foundation.EnumLitArg], variant_span: foundation.Span?, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     payload_types: core_modules.core_enum_variant_payload(enum_name, variant) ?? {
         check.diagnostics.push(shared3.enum_unknown_variant(enum_name, variant, variants, span, variant_span))
-        return None
+        current: shared3.enum_current_case(enum_name, variant, variants) ?? return None
+        return expression_core_enum_literal(^type_delta, tables, enum_name, display_name, variants, current, args, variant_span, span, expected, program, environment, ^check)
     }
     if payload_types.len() == 0 && args.len() != 0 {
         check.diagnostics.push(shared3.enum_unit_payload(enum_name, variant, span))
@@ -3590,9 +3591,10 @@ expression_enum_literal: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             check.diagnostics.push(error2("E0332", variant_span ?? span, "`{variant}` is a group, not a value", "a group names its whole subtree in patterns; an actual value is always a leaf variant", "pick a leaf: {leaves.join(", ")}"))
             return None
         }
-        variant_names: [loop candidate in enum_def.variants { candidate.name.copy() }]
-        check.diagnostics.push(enum_unknown_variant(resolved_name, variant, [loop _n in variant_names { name_text2(program, check.context, _n) }], span, variant_span))
-        return None
+        variant_names: [loop candidate in enum_def.variants { name_text2(program, check.context, candidate.name) }]
+        check.diagnostics.push(enum_unknown_variant(resolved_name, variant, variant_names, span, variant_span))
+        current: enum_current_case(resolved_name, variant, variant_names) ?? return None
+        return expression_enum_literal(^type_delta, tables, type_name_value, type_args, current, args, leading_dot, variant_span, span, expected, program, environment, ^check)
     }
     owner_key: program_symbol_key(program, owner.id)
     variant_id: symbol_id2(program, ^check.context, types_mod.SymbolKind.Variant, scope_module_text(environment, program, owner.module_identity), owner_key, variant)

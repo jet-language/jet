@@ -1,0 +1,59 @@
+// The old name of a renamed case is reported once wherever a case is named,
+// and checking goes on with the current one.
+use {
+    entry: jet_parser.entry
+    shared3: jet_sema.shared3
+}
+
+RenamedCaseReports: struct {
+    texts: [String],
+    fixed: String,
+}
+
+// The reports of `body` in a program whose enum renamed `Capability` to
+// `Authority`: each one's text, and the program with every edit applied.
+renamed_case_check: fn(body: String) -> RenamedCaseReports {
+    source: "DataInvalidationCause: enum {{ Authority, Manual }}\n{body}"
+    parsed: entry.parse_generated_source(source.bytes())
+    if parsed.diagnostics.len() != 0 { panic("the fixture did not parse") }
+    checked: shared3.check_program(parsed.names, parsed.program.move(), "user/fixture", "user/fixture/renamed.jet", [shared3.SourceSegment]{})
+    ^texts: [String]{}
+    ^fixed: source.copy()
+    // The last edit goes first: each makes the text after it shorter.
+    ^starts: [Int]{}
+    loop diagnostic in checked.diagnostics {
+        if !diagnostic.code.starts_with("E") { skip }
+        texts.push("{diagnostic.code} {diagnostic.what}")
+        if diagnostic.edit == .Val(edit) {
+            if !starts.contains(edit.span.start) { starts.push(edit.span.start) }
+        }
+    }
+    starts.sort()
+    starts.reverse()
+    loop start in starts {
+        bytes: fixed.bytes()
+        fixed = "{String.from_bytes(bytes.slice(0, start)) !! ""}Authority{String.from_bytes(bytes.slice(start + 10, bytes.len())) !! ""}"
+    }
+    RenamedCaseReports{texts: texts, fixed: fixed}
+}
+
+renamed_case_expect: fn(body: String, count: Int) {
+    found: renamed_case_check(body)
+    loop text in found.texts {
+        assert(text.starts_with("E0304 `Capability` was renamed"), "only the rename is reported, not: {text}")
+    }
+    assert_eq(found.texts.len(), count)
+    assert(!found.fixed.contains("Capability"), "every old name has its edit:\n{found.fixed}")
+}
+
+#Test("an old case name in an or-pattern raises no report beside the rename") {
+    renamed_case_expect("run: fn() {{\n    h: DataInvalidationCause.Capability\n    if h == {{\n        .Manual | .Capability -> print(\"or\")\n    }}\n}}", 2)
+}
+
+#Test("one check reports every old case name of a list") {
+    renamed_case_expect("run: fn() {{\n    xs: [DataInvalidationCause]{{.Capability, .Capability, DataInvalidationCause.Capability}}\n    print(xs.len())\n}}", 3)
+}
+
+#Test("one check reports an old case name in a value and in the arms that test it") {
+    renamed_case_expect("make: fn() -> DataInvalidationCause? {{ Val(.Capability) }}\nrun: fn() {{\n    h: DataInvalidationCause.Capability\n    if h == .Capability {{ print(\"eq\") }}\n    if make() == {{\n        .Val(.Capability) -> print(\"some\")\n        .Val(.Manual) | .None -> print(\"other\")\n    }}\n}}", 4)
+}
