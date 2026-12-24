@@ -811,28 +811,16 @@ priv JetDriverDirtyOwners: struct {
 
 // Read the original checked bodies on workers. No site can be removed
 // until all of its owner's other sites have been classified.
-priv jet_driver_dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, end: Int, function_modules: [U32:Bool], new_functions: shared3.ComptimeKeySet, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, earlier_functions: [shared3.ComptimeFunctionResult], prior: shared3.ComptimeFunctionRows, current: shared3.ComptimeFunctionRows, functions: [shared3.ComptimeFunctionResult], compare_helpers: Bool) -> [JetDriverDirtyOwners] {
+priv jet_driver_dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, end: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet) -> [JetDriverDirtyOwners] {
     ^rows: [JetDriverDirtyOwners]{}
     loop at in first..<end {
         m: ordered[at]
         identity: bodies.modules[m].module_identity
         ^keys: [String]{}
         ^dirty_keys: names_mod.name_table_sized(16)
-        capturing: local_splice.landed_capturing(graph, m)
-        if function_modules.has_key(identity.id) {
-            // Deferred bodies replay the result on demand.
-            loop func in bodies.modules[m].functions {
-                if !func.stand_in && shared3.comptime_key_set_has(new_functions, identity, func.key) && names_mod.name_find(dirty_keys, func.key) == None {
-                    if compare_helpers && !capturing && local_splice.landed_helper_unchanged(m, bodies.modules[m], func, functions, current) { skip }
-                    ^_: names_mod.name_intern(^dirty_keys, func.key)
-                    keys.push(func.key.copy())
-                }
-            }
-        }
         ^accepted: false
         loop source in bodies.modules[m].comptime_body_sources {
             if !shared3.comptime_key_set_has(landed, source.module_identity, source.key) { skip }
-            if !capturing && !shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) && local_splice.unchanged(bodies.modules[m], source, earlier_functions, prior, current) { skip }
             if source.rule == None || source.rule_held || shared3.comptime_key_set_has(changed_rules, source.module_identity, source.key) {
                 if names_mod.name_find(dirty_keys, source.function_key) == None {
                     ^_: names_mod.name_intern(^dirty_keys, source.function_key)
@@ -849,15 +837,15 @@ priv jet_driver_dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3
     rows
 }
 
-priv jet_driver_dirty_parts: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, ways: Int, function_modules: [U32:Bool], new_functions: shared3.ComptimeKeySet, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, earlier_functions: [shared3.ComptimeFunctionResult], prior: shared3.ComptimeFunctionRows, current: shared3.ComptimeFunctionRows, functions: [shared3.ComptimeFunctionResult], compare_helpers: Bool, parts: ^[[JetDriverDirtyOwners]]) Err! {
+priv jet_driver_dirty_parts: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, ways: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, parts: ^[[JetDriverDirtyOwners]]) Err! {
     end: first + (ordered.len() - first + ways - 1) /% ways
     if end >= ordered.len() {
-        parts.push(jet_driver_dirty_scan(graph, bodies, ordered, first, end, function_modules, new_functions, landed, host_sites, changed_rules, earlier_functions, prior, current, functions, compare_helpers))
+        parts.push(jet_driver_dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules))
         return
     }
     dirty_group: #Task(.Group) {
-        head: #Task jet_driver_dirty_scan(graph, bodies, ordered, first, end, function_modules, new_functions, landed, host_sites, changed_rules, earlier_functions, prior, current, functions, compare_helpers)
-        jet_driver_dirty_parts(graph, bodies, ordered, end, ways - 1, function_modules, new_functions, landed, host_sites, changed_rules, earlier_functions, prior, current, functions, compare_helpers, ^parts)!
+        head: #Task jet_driver_dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules)
+        jet_driver_dirty_parts(graph, bodies, ordered, end, ways - 1, landed, host_sites, changed_rules, ^parts)!
         parts.push(threads.compiler_threads_joined(^^head))
     }
 }
@@ -872,14 +860,11 @@ priv jet_driver_recheck_landed: fn(
     post_demand: Bool,
     earlier_count: Int,
     values: [shared3.ComptimeItemValue],
-    earlier_functions: [shared3.ComptimeFunctionResult],
     functions: [shared3.ComptimeFunctionResult],
     request: shared4.CompileRequest,
     host_hooks: shared3.RegistrationHostHooks,
     core_cache: ^shared3.CoreBodiesCache,
     dirtied: ^Bool,
-    landing: ^shared4.Landing,
-    replaced_prefix: Bool{false},
 ) -> shared3.RegistrationGraph Err! {
     ^landed: shared3.ComptimeKeySet{}
     ^changed_rules: shared3.ComptimeKeySet{}
@@ -906,41 +891,6 @@ priv jet_driver_recheck_landed: fn(
         }
     }
     earlier_values: values[0..<earlier_count]
-    // A DSL replacement saves the original prefix, so the last published
-    // index still describes 'earlier'. Never use it for the new snapshot:
-    // a newly landed nonlocal site can invalidate even an unchanged row.
-    ^snapshots: [shared3.ComptimeFunctionRows]{}
-    if landing.dirty_functions == earlier_functions.len() && landing.dirty_values == earlier_count && landing.dirty_rows.len() == 1 {
-        snapshots.push(shared3.comptime_landed_function_rows(functions, values))
-        snapshots.push(landing.dirty_rows.pop() ?? panic("missing cached landed rows"))
-    } else if threads.compiler_threads_admit(request.compiler_threads, 2, earlier_functions.len(), 1, 0, 0) > 1 {
-        snapshot_group: #Task(.Group) {
-            before: #Task shared3.comptime_landed_function_rows(earlier_functions, earlier_values)
-            snapshots.push(shared3.comptime_landed_function_rows(functions, values))
-            snapshots.push(threads.compiler_threads_joined(^^before))
-        }
-    } else {
-        snapshots.push(shared3.comptime_landed_function_rows(functions, values))
-        snapshots.push(shared3.comptime_landed_function_rows(earlier_functions, earlier_values))
-    }
-    prior: snapshots.pop() ?? panic("missing prior landed rows")
-    current: snapshots.pop() ?? panic("missing current landed rows")
-    ^new_functions: shared3.ComptimeKeySet{}
-    ^function_modules: [U32:Bool]{}
-    first: if replaced_prefix { 0 } else { earlier_functions.len() }
-    loop fi in first..<functions.len() {
-        // The body pass uses the first eligible check, not the last
-        // append. A stale check or a shadowed duplicate changes nothing.
-        if shared3.comptime_function_row(current, functions[fi].module_identity, functions[fi].function_key) != Val(fi) { skip }
-        if fi < earlier_functions.len() {
-            has_dsl: loop call in earlier_functions[fi].calls {
-                if call.dsl != None { break true }
-            } ?? false
-            if !has_dsl || (earlier_functions[fi].function == functions[fi].function && shared3.comptime_requests_equal(earlier_functions[fi].calls, functions[fi].calls)) { skip }
-        }
-        function_modules[functions[fi].module_identity.id] = true
-        ^_: shared3.comptime_key_set_add(^new_functions, functions[fi].module_identity, functions[fi].function_key)
-    }
     // Evaluation deduplicates keys, not owners. Visit every checked row
     // that shares the answer, even when its evaluation module differs.
     ^declaration_modules: [Int]{}
@@ -950,22 +900,14 @@ priv jet_driver_recheck_landed: fn(
         if !index.modules.has_key(id) { skip }
         loop m in index.modules[id] { declaration_modules.push(m) }
     }
-    loop (id, _) in function_modules {
-        if !index.modules.has_key(id) { skip }
-        loop m in index.modules[id] { candidates[m] = true }
-    }
     ^ordered: [loop (m, _) in candidates { m }]
     ordered.sort()
     ^parts: [[JetDriverDirtyOwners]]{}
     tracing: if request.trace_sink == .Val(sink) { sink.functions() } else { false }
     if ordered.len() > 0 {
         ways: threads.compiler_threads_admit(request.compiler_threads, ordered.len(), ordered.len(), 1, 0, 0)
-        compare_helpers: !tracing && declarations.len() == 0 && !post_demand
-        jet_driver_dirty_parts(graph, bodies, ordered, 0, ways, function_modules, new_functions, landed, host_sites, changed_rules, earlier_functions, prior, current, functions, compare_helpers, ^parts)!
+        jet_driver_dirty_parts(graph, bodies, ordered, 0, ways, landed, host_sites, changed_rules, ^parts)!
     }
-    landing.dirty_rows = [shared3.ComptimeFunctionRows]{current.move()}
-    landing.dirty_functions = functions.len()
-    landing.dirty_values = values.len()
     failures: if declarations.len() == 0 && !tracing {
         shared3.landed_local_failures(values, earlier_count, landed)
     } else { [Int:Int]{} }
@@ -987,7 +929,7 @@ priv jet_driver_recheck_landed: fn(
                 }
             }
             if failures.len() > 0 && row.keys.len() > 0 && !local_splice.landed_capturing(graph, m) {
-                local_splice.landed_splice_reasons(^bodies.modules[m], ^row.keys, failures, values, landed, host_sites, prior, landing.dirty_rows[0])
+                local_splice.landed_splice_reasons(^bodies.modules[m], ^row.keys, failures, values, landed, host_sites)
             }
             if row.keys.len() > 0 {
                 dirty_modules.push(m)
@@ -999,7 +941,7 @@ priv jet_driver_recheck_landed: fn(
     declaration_modules.sort()
     ^td_dirty: [foundation.InternerDelta]{}
     dirtied = true
-    local_splice.recheck_landed_owners(^td_dirty, ^^graph, declaration_modules, ^^dirty_modules, ^^owners, host_sites, post_demand, earlier_values, values, earlier_functions, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
+    local_splice.recheck_landed_owners(^td_dirty, ^^graph, declaration_modules, ^^dirty_modules, ^^owners, host_sites, post_demand, earlier_values, values, functions, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
 }
 
 // A finalization's pass facts (its one carried row) lent to a comptime run
@@ -1291,9 +1233,6 @@ Landing: struct {
     // module ordinals belong to the current splice index, never this cache.
     closed_values: Int{0},
     closed: shared3.ComptimeKeySet{shared3.ComptimeKeySet{}},
-    dirty_rows: [shared3.ComptimeFunctionRows]{[shared3.ComptimeFunctionRows]{}},
-    dirty_functions: Int{-1},
-    dirty_values: Int{-1},
 }
 
 // Settle user, generated and demanded sites on the same unstamped bodies.
@@ -1319,12 +1258,14 @@ land_body_comptime: fn(
     ^registration: graph.move()
     if landing.stopped { return registration }
     trace_step_begin(request.trace_sink, "comptime.land.body.open")
-    is_open: finalize.body_comptime_open(bodies, stage, functions)
+    is_open: finalize.body_comptime_open(bodies, stage, functions, registration.keep_going)
     trace_step_end(request.trace_sink, "comptime.land.body.open", if is_open { 1 } else { 0 })
     if !is_open { return registration }
     ^tried: shared3.ComptimeKeySet{}
     index: local_splice.index4(bodies.modules)
     // Only a recheck can change declarations, and it ends this wave.
+    // An error already reported explains a value that never arrives.
+    body_failed: loop checked in bodies.modules { if shared3.local_values_blocked(checked.diagnostics) { break true } } ?? false
     ^body_types: 0
     ^body_impls: 0
     loop checked in bodies.modules {
@@ -1397,7 +1338,7 @@ land_body_comptime: fn(
                 values = landed.move()
                 break
             }
-            registration = jet_driver_recheck_landed(registration, ^bodies, index, post_demand, old_values_len, landed, functions, functions, request, host_hooks, ^core_cache, ^dirtied, ^landing)!
+            registration = jet_driver_recheck_landed(registration, ^bodies, index, post_demand, old_values_len, landed, functions, request, host_hooks, ^core_cache, ^dirtied)!
             values = landed.move()
             if dirtied { break }
             skip
@@ -1424,6 +1365,7 @@ land_body_comptime: fn(
             ^landing.staging,
             ^core_cache,
             body_wave: true,
+            prior_failed: body_failed,
         )!
         trace_step_end(request.trace_sink, "comptime.body.run", run_source_count)
         ^run: returned.run.move()
@@ -1444,9 +1386,6 @@ land_body_comptime: fn(
         declarations_changed: loop vi in old_values_len..<run.values.len() {
             if run.values[vi].kind != shared3.ComptimeItemKind.BodyExpression { break true }
         } ?? false
-        // An in-place DSL replacement has a saved prefix. Compare that
-        // prefix at the same boundary as newly appended helper checks.
-        replaced_prefix: functions.len() > 0
         trace_step_begin(request.trace_sink, "comptime.body.answers")
         comptime_precheck.graph_trail_undo(^registration, ^run.trail)
         // The speculative graph edits were undone. Publish any new
@@ -1464,8 +1403,7 @@ land_body_comptime: fn(
         }
         trace_step_end(request.trace_sink, "comptime.body.answers", next_values.len() - old_values_len)
         trace_step_begin(request.trace_sink, "comptime.body.dirty")
-        prior_checks: jet_driver_prior_functions(functions, next_functions, old_fn_len)
-        registration = jet_driver_recheck_landed(registration, ^bodies, index, post_demand, old_values_len, next_values, prior_checks, next_functions, request, host_hooks, ^core_cache, ^dirtied, ^landing, replaced_prefix)!
+        registration = jet_driver_recheck_landed(registration, ^bodies, index, post_demand, old_values_len, next_values, next_functions, request, host_hooks, ^core_cache, ^dirtied)!
         trace_step_end(request.trace_sink, "comptime.body.dirty", next_values.len() - old_values_len)
         values = next_values.move()
         functions = next_functions.move()

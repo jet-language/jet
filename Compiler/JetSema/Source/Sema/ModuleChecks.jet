@@ -83,139 +83,102 @@ check_module_tests: fn(graph: shared3.RegistrationGraph, module_index_value: Int
     graph.check_root_tests && graph.modules[module_index_value].package_identity == graph.package_identity
 }
 
-check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, declaration: foundation.Func, module_index_value: Int, item_index: Int, memory_plan: shared3.Plan, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, return_view_rows: ^[U32:Int], ready: ^[shared3.ParallelBody], ready_deltas: ^[foundation.InternerDelta?], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, comptime_functions: [shared3.ComptimeFunctionResult], comptime_rows: shared3.ComptimeFunctionRows, result: ^shared3.GraphModuleResult, prelude_demands: ^[Int:[shared3.PreludeConversionDemand]], scopes_changed: ^Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: trace.CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
+check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, declaration: foundation.Func, module_index_value: Int, item_index: Int, memory_plan: shared3.Plan, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, return_view_rows: ^[U32:Int], ready: ^[shared3.ParallelBody], ready_deltas: ^[foundation.InternerDelta?], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, result: ^shared3.GraphModuleResult, prelude_demands: ^[Int:[shared3.PreludeConversionDemand]], scopes_changed: ^Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: trace.CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
     job: shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index}
     function_name: declaration.name
     owner_id: shared3.check_registered_function_id(job, declaration, module_index_value, environment, program)
-    // The Core library's check captures every Core function check it makes
-    // (CoreBodies.jet), so it checks a Core function its comptime already
-    // checked again here rather than reuse that check, which no capture saw.
-    cached: if shared3.core_body_capturing(program, module_index_value) { shared3.ComptimeFunctionResult?{None} } else { shared3.comptime_find_checked_function(comptime_functions, comptime_rows, environment.module_identity, shared3.program_symbol_key(program, owner_id)) }
-    if cached == {
-        .Val(checked_function) -> {
-            if checked_function.function == .Val(function) {
-                if shared3.function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id) {
-                    scopes_changed = true
-                }
+    ^function_call_facts: [shared3.CallSiteFact]{}
+    ^function_comptime_requests: [shared3.ComptimeRequest]{}
+    ^function_name_references: [shared3.NameReferenceFact]{}
+    function_diagnostic_start: result.diagnostics.len()
+    memory_position: shared3.check_ready_memory_position(ready, item_index, job, declaration, module_index_value, memory_plan, environment, program)
+    if memory_position == {
+        .Val(position) -> {
+            loop diagnostic in memory_plan.functions[position].diagnostics {
+                result.diagnostics.push(diagnostic.copy())
             }
-            result.exact_int_reachable = result.exact_int_reachable || checked_function.exact_int_reachable
-            loop event in checked_function.copy_events { result.copy_events.push(event) }
-            loop answer in checked_function.eval_answers { result.eval_answers.push(answer) }
-            if !shared3.comptime_append_checked_function(checked_function, ^result.functions, ^result.call_facts, ^result.comptime_requests, ^result.name_references) {
+            if !memory_plan.functions[position].complete {
                 result.complete = false
-                scopes.type_delta = [foundation.InternerDelta]{}
-                ^stub: shared3.registered_stub(^type_delta, tables, declaration, memory_plan, None, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks))
-                if stub.in_place() == .Val(trapped) {
-                    shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
-                } else { scopes.type_delta = [foundation.InternerDelta]{} }
-                shared3.push_stub(stub, "function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`", "comptime-checked body is incomplete", ^result.functions, ^result.incomplete_reasons)
+                result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: memory plan is incomplete")
             }
-            loop source in checked_function.comptime_body_sources {
-                result.comptime_body_sources.push(source)
-            }
-            result.generic_crossing_facts.push(checked_function.generic_crossing_facts.copy())
-            // #3708: the reused body joins the bundle solve like one checked
-            // here: its failure row, and the obligations the solve settles.
-            if checked_function.failure == .Val(facts) { result.failure_facts.push(facts) }
-            loop call in checked_function.recorded_calls { result.recorded_calls.push(call) }
-            shared3.comptime_push_obligations(checked_function, ^result.diagnostics)
-            shared3.comptime_replay_demand(checked_function, program)
         }
         .None -> {
-            ^function_call_facts: [shared3.CallSiteFact]{}
-            ^function_comptime_requests: [shared3.ComptimeRequest]{}
-            ^function_name_references: [shared3.NameReferenceFact]{}
-            function_diagnostic_start: result.diagnostics.len()
-            memory_position: shared3.check_ready_memory_position(ready, item_index, job, declaration, module_index_value, memory_plan, environment, program)
-            if memory_position == {
-                .Val(position) -> {
-                    loop diagnostic in memory_plan.functions[position].diagnostics {
-                        result.diagnostics.push(diagnostic.copy())
-                    }
-                    if !memory_plan.functions[position].complete {
-                        result.complete = false
-                        result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: memory plan is incomplete")
-                    }
-                }
-                .None -> {
-                    result.complete = false
-                    result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: no memory plan row")
-                }
-            }
-            if trace_functions {
-                if trace_sink == .Val(sink) {
-                    sink.begin("sema.function", shared3.program_name_text(program, function_name), item_index, item_count)
-                }
-            }
-            check_diagnostic_start: result.diagnostics.len()
-            capturing: shared3.core_body_capturing(program, module_index_value)
-            capture_prior: if capturing { shared3.core_body_capture_open(program) } else { shared3.DemandMark{} }
-            scopes.type_delta = [foundation.InternerDelta]{}
-            ^checked: shared3.core_body_loaded(program, host_hooks, ^core_cache, module_index_value, owner_id, ^scopes.type_delta, ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references) ?? shared3.check_module_function(^type_delta, tables, ^ready, ^ready_deltas, item_index, scopes_changed, job, declaration, module_index_value, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks), ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references, count_work, ^functions_checked)
-            if trace_functions {
-                if trace_sink == .Val(sink) { sink.end("sema.function", 1) }
-            }
-            shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^checked, ^function_comptime_requests, 0)
-            if capturing {
-                if !program.registration_graph.core_seal && (function_comptime_requests.len() > 0 || checked.comptime_body_sources.len() > 0) {
-                    ^_: shared3.demand_capture_close(program.registration_graph, capture_prior)
-                } else {
-                    checked = shared3.core_body_capture(program, owner_id, checked, result.type_delta, ^result.diagnostics, check_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, capture_prior, ^result.core_bodies)
-                }
-            }
-            result.comptime_body_sources.extend(replace(^checked.comptime_body_sources, [shared3.ComptimeBodySource]{}))
-            result.generic_crossing_facts.push(checked.generic_crossing_facts.copy())
-            result.recorded_calls.extend(replace(^checked.recorded_calls, [shared3.RecordedCall]{}))
-            if checked.value == .Val(function) {
-                if shared3.function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id) {
-                    scopes_changed = true
-                }
-            }
-            result.exact_int_reachable = result.exact_int_reachable || checked.exact_int_reachable
-            result.copy_events.extend(replace(^checked.copy_events, [shared3.Event]{}))
-            result.eval_answers.extend(replace(^checked.eval_answers, [shared3.Answer]{}))
-            result.call_facts.extend(function_call_facts)
-            result.comptime_requests.extend(function_comptime_requests)
-            // A failed check lowers as its typed trap in either mode (or
-            // records why the trap could not be built), never as the failed
-            // body; a trapped function's references are keyed in its trap
-            // before they join the module's (sema_keep_going_trap_references).
-            if !checked.complete {
-                result.complete = false
-                if checked.fault == .Val(fault) { result.faults.push(fault.copy()) }
-                cause: shared3.cause2(checked.incomplete_reasons, result.diagnostics, function_diagnostic_start)
-                scopes.type_delta = [foundation.InternerDelta]{}
-                ^trap: shared3.trap_references(^function_name_references, 0, checked, shared3.registered_stub(^type_delta, tables, declaration, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks)))
-                if trap.in_place() == .Val(trapped) {
-                    shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
-                } else { scopes.type_delta = [foundation.InternerDelta]{} }
-                result.name_references.extend(function_name_references)
-                shared3.push_stub(trap, "function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
-            } else if shared3.check_function_failed(result.diagnostics, function_diagnostic_start, pending_obligations) {
-                cause: shared3.cause2([String]{}, result.diagnostics, function_diagnostic_start)
-                scopes.type_delta = [foundation.InternerDelta]{}
-                ^trap: shared3.trap_references(^function_name_references, 0, checked, shared3.registered_stub(^type_delta, tables, declaration, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks)))
-                if trap.in_place() == .Val(trapped) {
-                    shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
-                } else { scopes.type_delta = [foundation.InternerDelta]{} }
-                result.name_references.extend(function_name_references)
-                shared3.push_stub(trap, "function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
-                result.complete = false
-            } else {
-                result.name_references.extend(function_name_references)
-                position: result.functions.len()
-                if shared3.append_function(^result.functions, checked.value.move()) {
-                    if checked.prelude_demands == .Val(demands) {
-                        prelude_demands[position] = demands
-                    }
-                } else {
-                    result.complete = false
-                    result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: checked function could not be recorded")
-                }
-            }
-            sema_check_push_failure(^result.failure_facts, checked.failure.move())
+            result.complete = false
+            result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: no memory plan row")
         }
     }
+    if trace_functions {
+        if trace_sink == .Val(sink) {
+            sink.begin("sema.function", shared3.program_name_text(program, function_name), item_index, item_count)
+        }
+    }
+    check_diagnostic_start: result.diagnostics.len()
+    capturing: shared3.core_body_capturing(program, module_index_value)
+    capture_prior: if capturing { shared3.core_body_capture_open(program) } else { shared3.DemandMark{} }
+    scopes.type_delta = [foundation.InternerDelta]{}
+    ^checked: shared3.core_body_loaded(program, host_hooks, ^core_cache, module_index_value, owner_id, ^scopes.type_delta, ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references) ?? shared3.check_module_function(^type_delta, tables, ^ready, ^ready_deltas, item_index, scopes_changed, job, declaration, module_index_value, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks), ^result.diagnostics, ^function_call_facts, ^function_comptime_requests, ^function_name_references, count_work, ^functions_checked)
+    if trace_functions {
+        if trace_sink == .Val(sink) { sink.end("sema.function", 1) }
+    }
+    shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^checked, ^function_comptime_requests, 0)
+    if capturing {
+        if !program.registration_graph.core_seal && (function_comptime_requests.len() > 0 || checked.comptime_body_sources.len() > 0) {
+            ^_: shared3.demand_capture_close(program.registration_graph, capture_prior)
+        } else {
+            checked = shared3.core_body_capture(program, owner_id, checked, result.type_delta, ^result.diagnostics, check_diagnostic_start, ^function_call_facts, ^function_comptime_requests, ^function_name_references, capture_prior, ^result.core_bodies)
+        }
+    }
+    result.comptime_body_sources.extend(replace(^checked.comptime_body_sources, [shared3.ComptimeBodySource]{}))
+    result.generic_crossing_facts.push(checked.generic_crossing_facts.copy())
+    result.recorded_calls.extend(replace(^checked.recorded_calls, [shared3.RecordedCall]{}))
+    if checked.value == .Val(function) {
+        if shared3.function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id) {
+            scopes_changed = true
+        }
+    }
+    result.exact_int_reachable = result.exact_int_reachable || checked.exact_int_reachable
+    result.copy_events.extend(replace(^checked.copy_events, [shared3.Event]{}))
+    result.eval_answers.extend(replace(^checked.eval_answers, [shared3.Answer]{}))
+    result.call_facts.extend(function_call_facts)
+    result.comptime_requests.extend(function_comptime_requests)
+    // A failed check lowers as its typed trap in either mode (or
+    // records why the trap could not be built), never as the failed
+    // body; a trapped function's references are keyed in its trap
+    // before they join the module's (sema_keep_going_trap_references).
+    if !checked.complete {
+        result.complete = false
+        if checked.fault == .Val(fault) { result.faults.push(fault.copy()) }
+        cause: shared3.cause2(checked.incomplete_reasons, result.diagnostics, function_diagnostic_start)
+        scopes.type_delta = [foundation.InternerDelta]{}
+        ^trap: shared3.trap_references(^function_name_references, 0, checked, shared3.registered_stub(^type_delta, tables, declaration, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks)))
+        if trap.in_place() == .Val(trapped) {
+            shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
+        } else { scopes.type_delta = [foundation.InternerDelta]{} }
+        result.name_references.extend(function_name_references)
+        shared3.push_stub(trap, "function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
+    } else if shared3.check_function_failed(result.diagnostics, function_diagnostic_start, pending_obligations) {
+        cause: shared3.cause2([String]{}, result.diagnostics, function_diagnostic_start)
+        scopes.type_delta = [foundation.InternerDelta]{}
+        ^trap: shared3.trap_references(^function_name_references, 0, checked, shared3.registered_stub(^type_delta, tables, declaration, memory_plan, memory_position, owner_id, foundation.TFuncKind.TopLevel, false, ^environment, program, ^scopes, shared3.host_services(host_hooks)))
+        if trap.in_place() == .Val(trapped) {
+            shared3.drain_scope_delta(program, ^result.type_delta, ^scopes, ^trapped, ^result.comptime_requests, result.comptime_requests.len())
+        } else { scopes.type_delta = [foundation.InternerDelta]{} }
+        result.name_references.extend(function_name_references)
+        shared3.push_stub(trap, "function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`", cause, ^result.functions, ^result.incomplete_reasons)
+        result.complete = false
+    } else {
+        result.name_references.extend(function_name_references)
+        position: result.functions.len()
+        if shared3.append_function(^result.functions, checked.value.move()) {
+            if checked.prelude_demands == .Val(demands) {
+                prelude_demands[position] = demands
+            }
+        } else {
+            result.complete = false
+            result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: checked function could not be recorded")
+        }
+    }
+    sema_check_push_failure(^result.failure_facts, checked.failure.move())
 }
 
 priv sema_check_push_failure: fn(target: ^[shared3.FunctionFailureFacts], failure: ^^shared3.FunctionFailureFacts?) {
@@ -864,9 +827,9 @@ check_registered_method_jobs: fn(type_delta: ^[foundation.InternerDelta], enviro
     check_method_jobs(^type_delta, graph, graph.modules[module_index_value], ^impl_rows_scanned, count_work)
 }
 
-check_registered_parallel_method_jobs: fn(environment: ScopeEnvironment, program: ProgramTables, module_index_value: Int, memory_plan: Plan, all_method_jobs: [MethodJob], comptime_rows: ComptimeFunctionRows, weights: ^[Int]) -> [BodyJob] {
+check_registered_parallel_method_jobs: fn(environment: ScopeEnvironment, program: ProgramTables, module_index_value: Int, memory_plan: Plan, all_method_jobs: [MethodJob], weights: ^[Int]) -> [BodyJob] {
     graph: program.registration_graph
-    check_parallel_method_jobs(graph, graph.modules[module_index_value], memory_plan, environment.generic_params, all_method_jobs, comptime_rows, ^weights)
+    check_parallel_method_jobs(graph, graph.modules[module_index_value], memory_plan, environment.generic_params, all_method_jobs, ^weights)
 }
 
 // The caller selects ordinary Jet functions in source order. All graph and
@@ -874,9 +837,9 @@ check_registered_parallel_method_jobs: fn(environment: ScopeEnvironment, program
 // The item is read once here (`graph` is `program`'s registration graph, a
 // read parameter so the function is borrowed, not copied); one that is not a
 // function leaves the module incomplete with that reason, never a stop.
-check_registration_top_level: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_index_value: Int, item_index: Int, memory_plan: Plan, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, return_view_rows: ^[U32:Int], ready: ^[ParallelBody], ready_deltas: ^[foundation.InternerDelta?], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, comptime_functions: [ComptimeFunctionResult], comptime_rows: ComptimeFunctionRows, result: ^GraphModuleResult, prelude_demands: ^[Int:[PreludeConversionDemand]], scopes_changed: ^Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: trace.CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
+check_registration_top_level: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_index_value: Int, item_index: Int, memory_plan: Plan, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, return_view_rows: ^[U32:Int], ready: ^[ParallelBody], ready_deltas: ^[foundation.InternerDelta?], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, result: ^GraphModuleResult, prelude_demands: ^[Int:[PreludeConversionDemand]], scopes_changed: ^Bool, pending_obligations: Bool, trace_functions: Bool, trace_sink: trace.CompilerTraceSink?, item_count: Int, count_work: Bool, functions_checked: ^Int) {
     if graph.modules[module_index_value].program.items[item_index] == .Func(declaration) {
-        check_registration_top_level_declared(^type_delta, graph.modules[module_index_value].program.tables, declaration, module_index_value, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^result, ^prelude_demands, ^scopes_changed, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
+        check_registration_top_level_declared(^type_delta, graph.modules[module_index_value].program.tables, declaration, module_index_value, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, ^result, ^prelude_demands, ^scopes_changed, pending_obligations, trace_functions, trace_sink, item_count, count_work, ^functions_checked)
         return
     }
     result.complete = false
@@ -885,42 +848,11 @@ check_registration_top_level: fn(type_delta: ^[foundation.InternerDelta], graph:
 
 // `declaration`: the method row's declaration, which `method` names
 // (sema_check_apply_method_job).
-check_registration_method: fn(tables: foundation.ASTTables, method: MethodJob, declaration: foundation.Func, module_index_value: Int, memory_plan: Plan, ready: ^[ParallelBody], ready_deltas: ^[foundation.InternerDelta?], ordinal: Int, scopes: ^ScopeTable, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, comptime_functions: [ComptimeFunctionResult], comptime_rows: ComptimeFunctionRows, diagnostics: ^[foundation.Diagnostic], functions: ^[foundation.FnBody], prelude_demands: ^[Int:[PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], comptime_body_sources: ^[ComptimeBodySource], generic_crossing_facts: ^[GenericCrossingFacts], failure_facts: ^[FunctionFailureFacts], recorded_calls: ^[RecordedCall], exact_int_reachable: ^Bool, copy_events: ^[Event], eval_answers: ^[Answer], core_bodies: ^[CoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
+check_registration_method: fn(tables: foundation.ASTTables, method: MethodJob, declaration: foundation.Func, module_index_value: Int, memory_plan: Plan, ready: ^[ParallelBody], ready_deltas: ^[foundation.InternerDelta?], ordinal: Int, scopes: ^ScopeTable, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, diagnostics: ^[foundation.Diagnostic], functions: ^[foundation.FnBody], prelude_demands: ^[Int:[PreludeConversionDemand]], type_delta: ^[foundation.InternerDelta], call_facts: ^[CallSiteFact], comptime_requests: ^[ComptimeRequest], name_references: ^[NameReferenceFact], comptime_body_sources: ^[ComptimeBodySource], generic_crossing_facts: ^[GenericCrossingFacts], failure_facts: ^[FunctionFailureFacts], recorded_calls: ^[RecordedCall], exact_int_reachable: ^Bool, copy_events: ^[Event], eval_answers: ^[Answer], core_bodies: ^[CoreBody], reasons: ^[String], faults: ^[String], pending_obligations: Bool) -> Bool {
     job: method_body_job(method)
     label: check_registered_method_label(method, module_index_value, environment, program)
     owner_id: check_registered_function_id(job, declaration, module_index_value, environment, program)
     raw_protocol_return: check_registered_raw_protocol_return(method, module_index_value, environment, program)
-    // As a top-level function's (sema_check_registration_top_level).
-    cached: if core_body_capturing(program, module_index_value) { ComptimeFunctionResult?{None} } else { comptime_find_checked_function(comptime_functions, comptime_rows, environment.module_identity, program_symbol_key(program, owner_id)) }
-    if cached == {
-        .Val(checked_function) -> {
-            exact_int_reachable = exact_int_reachable || checked_function.exact_int_reachable
-            loop event in checked_function.copy_events { copy_events.push(event) }
-            loop answer in checked_function.eval_answers { eval_answers.push(answer) }
-            loop source in checked_function.comptime_body_sources {
-                comptime_body_sources.push(source)
-            }
-            generic_crossing_facts.push(checked_function.generic_crossing_facts.copy())
-            // The reused method body joins the bundle failure solve like one
-            // checked here, as a reused top-level body does.
-            if checked_function.failure == .Val(facts) { failure_facts.push(facts) }
-            loop call in checked_function.recorded_calls { recorded_calls.push(call) }
-            comptime_push_obligations(checked_function, ^diagnostics)
-            comptime_replay_demand(checked_function, program)
-            if comptime_append_checked_function(checked_function, ^functions, ^call_facts, ^comptime_requests, ^name_references) {
-                return true
-            }
-            original_kind: check_registered_original_method_kind(method, module_index_value, environment, program)
-            scopes.type_delta = [foundation.InternerDelta]{}
-            ^stub: check_registered_method_stub(^type_delta, tables, declaration, memory_plan, owner_id, original_kind, raw_protocol_return, ^environment, program, ^scopes, host_services(host_hooks))
-            if stub.in_place() == .Val(trapped) {
-                drain_scope_delta(program, ^type_delta, ^scopes, ^trapped, ^comptime_requests, comptime_requests.len())
-            } else { scopes.type_delta = [foundation.InternerDelta]{} }
-            push_stub(stub, label, "comptime-checked body is incomplete", ^functions, ^reasons)
-            return false
-        }
-        .None -> {}
-    }
     function_diagnostic_start: diagnostics.len()
     capturing: core_body_capturing(program, module_index_value)
     capture_prior: if capturing { core_body_capture_open(program) } else { DemandMark{} }

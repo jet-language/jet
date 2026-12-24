@@ -160,7 +160,7 @@ registration_graph: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3
 graph2: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, build_names: Bool, trace_sink: trace.CompilerTraceSink?) -> shared3.Finalized Err! {
     ^bodies: bodies_empty()
     bodies.build_names = build_names
-    body_graph: bodies2(^type_delta, ^^resolved, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
+    body_graph: bodies2(^type_delta, ^^resolved, ^trail, stage, values, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
     demand_graph: demand2(^type_delta, ^^body_graph, ^trail, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
     program3(^type_delta, ^^demand_graph, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^^bodies)!
 }
@@ -173,7 +173,7 @@ bodies_empty: fn() -> shared3.Bodies {
 // The user-body pass of sema_finalize_bodies: checks every module's bodies
 // once into unstamped `bodies.modules`, before generated codec/derive waves
 // and Core demand waves run.
-user_bodies: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
+user_bodies: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
     ^resolved_graph: resolved.move()
     // #4319 lookup counters are traced through `sema.check` only; counting
     // here would serialize the body-check threads on the shared counters.
@@ -207,20 +207,20 @@ user_bodies: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.Reg
     if !timed { shared3.ahead2(resolved_graph, ^^upfront, host_hooks, ^core_cache, threads, inc_held_count == 1)! }
     // The body pass's facts serve the codec and derive waves after it while
     // the graph rows they read stay unchanged (sema_finalize_check_modules).
-    body_graph: shared3.check_modules(^type_delta, ^^resolved_graph, values, comptime_functions, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
+    body_graph: shared3.check_modules(^type_delta, ^^resolved_graph, values, bodies.checked_types, checked_modules, true, host_hooks, ^core_cache, threads, "sema.bodies", trace_sink, ^bodies.carried, ^bodies.modules)!
     shared3.sema_take_wave_state(^bodies)
     shared3.ahead_drop(^core_cache)
     body_graph.move()
 }
 
 // The generated codec and derive waves of sema_finalize_bodies over `bodies`.
-generated_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
+generated_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, values: [shared3.ComptimeItemValue], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
     // Demand: only the generated codecs a requirement reached
     // get bodies, checked into their modules' results before the failure solve,
     // and only the derived methods of compiler-owned modules a check reached.
     shared3.sema_lend_wave_state(^bodies)
-    after_codec_graph: shared3.codec_waves(^type_delta, ^^owned, ^trail, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
-    graph: shared3.derive_waves(^type_delta, ^^after_codec_graph, values, comptime_functions, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
+    after_codec_graph: shared3.codec_waves(^type_delta, ^^owned, ^trail, values, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
+    graph: shared3.derive_waves(^type_delta, ^^after_codec_graph, values, bodies.checked_types, host_hooks, ^core_cache, threads, trace_sink, ^bodies.carried, ^bodies.modules)!
     shared3.sema_take_wave_state(^bodies)
     graph.move()
 }
@@ -228,11 +228,14 @@ generated_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Re
 // A pending default or lower rule can leave a typed trap until its
 // answer lands. Neither module completeness nor the wording of a trap is
 // a readiness test. Incomplete rows survive until their module is replaced.
-body_comptime_open: fn(bodies: shared3.Bodies, stage: shared3.ComptimeDeclarationStage, functions: [shared3.ComptimeFunctionResult]) -> Bool {
+// Under `keep_going` neither is a module's own error: the bodies without one
+// take their answers here, where only their owners are checked again, and a
+// body with one reports it again from its owner's check.
+body_comptime_open: fn(bodies: shared3.Bodies, stage: shared3.ComptimeDeclarationStage, functions: [shared3.ComptimeFunctionResult], keep_going: Bool) -> Bool {
     if !bodies.complete || shared3.local_values_blocked(stage.diagnostics) { return false }
     loop checked in bodies.modules {
         if checked.faults.len() > 0 { return false }
-        if !shared3.local_values_blocked(checked.diagnostics) { skip }
+        if keep_going || !shared3.local_values_blocked(checked.diagnostics) { skip }
         // Value reads in other modules can still discharge E0518. Keep
         // the reports for sema_ownership_drop_unwritten_marks_of_values.
         blocking: [loop diagnostic in checked.diagnostics if diagnostic.code != "E0518" { diagnostic.copy() }]
@@ -294,9 +297,9 @@ priv sema_module_signature_changed: fn(prior: shared3.GraphModuleResult, checked
 // The body half of sema_finalize_graph: the body pass over every module, and the
 // codec and derive waves it demands, into `bodies`. The graph moves in and
 // comes back with its edits on `trail`.
-bodies2: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
-    body_graph: user_bodies(^type_delta, ^^resolved, ^trail, stage, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
-    generated_waves(^type_delta, ^^body_graph, ^trail, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
+bodies2: fn(type_delta: ^[foundation.InternerDelta], resolved: ^^shared3.RegistrationGraph, trail: ^shared3.GraphTrail, stage: shared3.ComptimeDeclarationStage, values: [shared3.ComptimeItemValue], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, bodies: ^shared3.Bodies) -> shared3.RegistrationGraph Err! {
+    body_graph: user_bodies(^type_delta, ^^resolved, ^trail, stage, values, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
+    generated_waves(^type_delta, ^^body_graph, ^trail, values, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
 }
 
 // The rounds of the Core demand of a finalization over the `bodies` of
@@ -412,17 +415,18 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
                 recheck_seed.has_computed_fields = prev.has_computed_fields
                 recheck_facts.push(^^recheck_seed)
             }
-            // A body checked for compile-time execution was checked against
-            // the contract its function had before the solve: one whose
-            // contract a union projection changed is checked again with its
-            // callers, which read the projected one.
-            recheck_functions: if unions.keys.len() == 0 { comptime_functions.copy() } else { shared3.without(comptime_functions, unions.keys) }
-            after_recheck_graph: shared3.check_modules(^type_delta, ^^after_body_graph, values, recheck_functions, checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
+            seal: after_body_graph.core_seal
+            after_recheck_graph: shared3.check_modules(^type_delta, ^^after_body_graph, values, checked_types, recheck, false, host_hooks, ^core_cache, threads, "sema.recheck", trace_sink, ^recheck_facts, ^rechecked)!
             carried_for_recheck = recheck_facts.move()
             // One rechecked result per `recheck` row, in order: each moves
             // into its module's slot with zero copies.
             loop row in 0..<rechecked.len() {
-                checked: replace(^rechecked[row], shared3.graph_module_result_empty())
+                ^checked: replace(^rechecked[row], shared3.graph_module_result_empty())
+                // The incremental store keeps the checks of the first pass:
+                // these read contracts the solve above projected from the
+                // whole program, which no module's key holds, and would hide
+                // from that solve the failures it infers them from.
+                if !seal { checked.core_bodies = foundation.compiler_take_rows<shared3.CoreBody>(^modules[recheck[row]].core_bodies) }
                 ^_: replace(^modules[recheck[row]], ^^checked)
             }
             rechecked.clear()
@@ -434,7 +438,7 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
                 if r < demand_tally.read_functions.len() { demand_tally.read_functions[r] = 0 }
                 if r < demand_tally.read_facts.len() { demand_tally.read_facts[r] = 0 }
             }
-            demanded_graph: shared3.waves2(^type_delta, ^^after_recheck_graph, ^trail, values, recheck_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^demand_tally, ^carried_for_recheck, ^modules)!
+            demanded_graph: shared3.waves2(^type_delta, ^^after_recheck_graph, ^trail, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^demand_tally, ^carried_for_recheck, ^modules)!
             stood_in = demand_tally.names.stood_in.len()
             if rerun == "" { rerun = replace(^demand_tally.names.rerun, "") }
             demanded_graph.move()
@@ -2168,7 +2172,7 @@ shared3: module {
 // pass, its one row, when none of the graph rows they read changed since (a
 // derive wave only selects demanded methods), else empty; the pass leaves
 // its facts there for the next one.
-check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, values: [ComptimeItemValue], comptime_functions: [ComptimeFunctionResult], checked_types: [foundation.TTypeDef], selected: [Int], pending_obligations: Bool, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, phase: String, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
+check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGraph, values: [ComptimeItemValue], checked_types: [foundation.TTypeDef], selected: [Int], pending_obligations: Bool, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, phase: String, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
     if trace_sink == .Val(sink) { sink.begin(phase, "", -1, -1) }
     // A codec wave (sema_codec_waves) checks only the generated codecs it
     // filled, a derive wave (sema_derive_waves) only the derived methods
@@ -2182,8 +2186,7 @@ check_modules: fn(type_delta: ^[foundation.InternerDelta], graph: ^^Registration
     }
     pass_graph: graph.move()
     ^pass: pass_open(^type_delta, pass_graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
-    comptime_rows: comptime_landed_function_rows(comptime_functions, values)
-    checked_functions: pass_modules(^type_delta, ^pass, values, comptime_functions, comptime_rows, selected, kind, pending_obligations, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
+    checked_functions: pass_modules(^type_delta, ^pass, values, selected, kind, pending_obligations, host_hooks, ^core_cache, threads, phase, trace_sink, ^modules)!
     if trace_sink == .Val(sink) { sink.end(phase, checked_functions) }
     ^out_graph: pass_close(pass, phase, trace_sink, ^carried)
     merge_module_type_deltas(^out_graph, ^modules, threads, trace_sink: trace_sink)
@@ -2472,7 +2475,7 @@ pass_open: fn(type_delta: ^[foundation.InternerDelta], graph: ^^RegistrationGrap
 
 // Checks the registered modules `selected` in an open pass
 // (sema_finalize_pass_open); returns how many functions they checked.
-pass_modules: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass, values: [ComptimeItemValue], comptime_functions: [ComptimeFunctionResult], comptime_rows: ComptimeFunctionRows, selected: [Int], kind: WaveKind, pending_obligations: Bool, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, phase: String, trace_sink: trace.CompilerTraceSink?, modules: ^[GraphModuleResult]) -> Int Err! {
+pass_modules: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass, values: [ComptimeItemValue], selected: [Int], kind: WaveKind, pending_obligations: Bool, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, phase: String, trace_sink: trace.CompilerTraceSink?, modules: ^[GraphModuleResult]) -> Int Err! {
     // Invalidate before either a replacement or an append, including
     // single-threaded and traced checks. A stream can publish the new
     // complete index; otherwise effect preparation builds it as before.
@@ -2496,18 +2499,18 @@ pass_modules: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass, valu
     // (sema_check_body_stream with their `kind`); in single passes they
     // check module by module.
     if !trace_functions {
-        return check_body_stream(^type_delta, ^pass, host_hooks, ^core_cache, selected, values, comptime_functions, comptime_rows, pending_obligations, threads, phase, trace_sink, kind, ^starts, ^modules)!
+        return check_body_stream(^type_delta, ^pass, host_hooks, ^core_cache, selected, values, pending_obligations, threads, phase, trace_sink, kind, ^starts, ^modules)!
     }
     ^start: 0
     loop start < selected.len() {
         module_index_value: selected[start]
         if kind != WaveKind.Modules {
-            checked_functions += check_demand_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, module_index_value, kind, comptime_functions, comptime_rows, pending_obligations, phase, trace_sink, ^modules[module_index_value])
+            checked_functions += check_demand_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, module_index_value, kind, pending_obligations, phase, trace_sink, ^modules[module_index_value])
             start += 1
             skip
         }
         ^weights: [Int]{}
-        jobs: check_parallel_jobs_traced(pass.program, module_index_value, comptime_rows, ^weights, phase, trace_sink)
+        jobs: check_parallel_jobs_traced(pass.program, module_index_value, ^weights, phase, trace_sink)
         scope_rows: check_registered_module_scope_rows(pass.environment, pass.program, module_index_value).rows
         ^body_work: 0
         loop weight in weights { body_work += weight }
@@ -2515,8 +2518,8 @@ pass_modules: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass, valu
         if !trace_functions {
             workers = threads_mod.compiler_threads_admit(threads, jobs.len(), body_work, BODY_MIN_BYTES_PER_THREAD, scope_rows * BODY_SCOPE_BYTES_PER_BINDING, 0)
         }
-        prepared: check_prepare_module(^type_delta, ^pass, host_services(host_hooks), module_index_value, values, comptime_functions, comptime_rows, jobs, weights, workers, phase, trace_sink)!
-        checked: check_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, module_index_value, values, comptime_functions, comptime_rows, pending_obligations, prepared, threads, phase, trace_sink)!
+        prepared: check_prepare_module(^type_delta, ^pass, host_services(host_hooks), module_index_value, values, jobs, weights, workers, phase, trace_sink)!
+        checked: check_module_in_pass(^type_delta, ^pass, host_hooks, ^core_cache, module_index_value, values, pending_obligations, prepared, threads, phase, trace_sink)!
         if trace_sink == .Val(sink) { sink.end("sema.module", checked.functions.len()) }
         checked_functions += checked.functions.len()
         modules.push(checked)
@@ -2571,7 +2574,7 @@ pass_close: fn(pass: ^^CheckPass, phase: String, trace_sink: trace.CompilerTrace
 // codecs, so waves repeat until no requirement is new; a program that reaches
 // no generated codec runs none. The counters compare the generated codec
 // impls registered (candidates) with those that got a body.
-codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, trail: ^GraphTrail, values: [ComptimeItemValue], comptime_functions: [ComptimeFunctionResult], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
+codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, trail: ^GraphTrail, values: [ComptimeItemValue], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
     ^graph: owned.move()
     candidates: graph.codec_method_rows.len()
     ^generated: 0
@@ -2585,7 +2588,7 @@ codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGr
         if affected.len() == 0 { break }
         generated += graph.codec_wave_rows.len()
         waves += 1
-        checked: check_modules(^type_delta, ^^graph, values, comptime_functions, checked_types, affected, true, host_hooks, ^core_cache, threads, "sema.codecs", trace_sink, ^carried, ^modules)!
+        checked: check_modules(^type_delta, ^^graph, values, checked_types, affected, true, host_hooks, ^core_cache, threads, "sema.codecs", trace_sink, ^carried, ^modules)!
         graph = checked.move()
         graph.codec_wave_rows = [Int:Bool]{}
         codec_demand_flush(^graph.codec_demand[0])
@@ -2604,7 +2607,7 @@ codec_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGr
 // bodies compare their fields, so they may demand more; waves repeat until
 // none is new. Derived `equal`/`compare` bodies call no codec, so no codec
 // wave follows. A program that compares no compiler-owned type runs none.
-derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, values: [ComptimeItemValue], comptime_functions: [ComptimeFunctionResult], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
+derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, values: [ComptimeItemValue], checked_types: [foundation.TTypeDef], host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, carried: ^[PassFacts], modules: ^[GraphModuleResult]) -> RegistrationGraph Err! {
     ^graph: owned.move()
     ^checked: 0
     ^waves: 0
@@ -2619,7 +2622,6 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
         if !affected.contains(row.module_index) { affected.push(row.module_index) }
     }
     if wave.len() > 0 {
-        comptime_rows: comptime_landed_function_rows(comptime_functions, values)
         ^size: wave.len()
         graph.derive_wave_rows = wave.move()
         ^pass: pass_open(^type_delta, ^^graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
@@ -2628,7 +2630,7 @@ derive_waves: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationG
             checked += size
             waves += 1
             if trace_sink == .Val(sink) { sink.begin("sema.derives", "", -1, -1) }
-            checked_functions: pass_modules(^type_delta, ^pass, values, comptime_functions, comptime_rows, affected, WaveKind.Derive, true, host_hooks, ^core_cache, threads, "sema.derives", trace_sink, ^modules)!
+            checked_functions: pass_modules(^type_delta, ^pass, values, affected, WaveKind.Derive, true, host_hooks, ^core_cache, threads, "sema.derives", trace_sink, ^modules)!
             if trace_sink == .Val(sink) { sink.end("sema.derives", checked_functions) }
             ^pass_graph: pass.program.registration_graph.move()
             merge_module_type_deltas(^pass_graph, ^modules, threads, trace_sink: trace_sink)
@@ -2786,7 +2788,6 @@ dirty_modules2: fn(
     post_demand: Bool,
     earlier_values: [ComptimeItemValue],
     values: [ComptimeItemValue],
-    earlier_functions: [ComptimeFunctionResult],
     comptime_functions: [ComptimeFunctionResult],
     host_hooks: RegistrationHostHooks,
     core_cache: ^CoreBodiesCache,
@@ -2860,10 +2861,10 @@ dirty_modules2: fn(
         graph.core_wave_rows = wave.move()
         held: module_body_rows_take(^bodies.modules, exact)
         demand: demand_swap(^graph, demand_empty())
-        graph = check_modules(^type_delta, ^^graph, earlier_values, earlier_functions, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
+        graph = check_modules(^type_delta, ^^graph, earlier_values, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
         before: module_body_rows_take(^bodies.modules, exact)
         ^_: demand_swap(^graph, ^^demand)
-        graph = check_modules(^type_delta, ^^graph, values, comptime_functions, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules)!
+        graph = check_modules(^type_delta, ^^graph, values, bodies.checked_types, exact, true, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules)!
         ^after: module_body_rows_take(^bodies.modules, exact)
         graph.core_wave_rows = names_mod.name_table_sized(4)
         module_body_rows_put(^bodies.modules, ^^held)
@@ -2876,14 +2877,14 @@ dirty_modules2: fn(
     replace_modules: [loop m in selected if !merged.has_key(m) { m }]
     if replace_modules.len() > 0 {
         ^rechecked: [GraphModuleResult]{}
-        graph = check_modules(^type_delta, ^^graph, values, comptime_functions, bodies.checked_types, replace_modules, true, host_hooks, ^core_cache, threads, "sema.bodies.dirty", trace_sink, ^bodies.carried, ^rechecked)!
+        graph = check_modules(^type_delta, ^^graph, values, bodies.checked_types, replace_modules, true, host_hooks, ^core_cache, threads, "sema.bodies.dirty", trace_sink, ^bodies.carried, ^rechecked)!
         loop row in 0..<rechecked.len() {
             checked: replace(^rechecked[row], graph_module_result_empty())
             // Confirm a signature difference in the full module scope
             // before escalating. A declaration wave never retries.
             if !declarations_changed && sema_module_signature_changed(bodies.modules[replace_modules[row]], checked) {
                 sema_take_wave_state(^bodies)
-                return dirty_modules2(^type_delta, ^^graph, dirty_modules, owners, true, post_demand, earlier_values, values, earlier_functions, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
+                return dirty_modules2(^type_delta, ^^graph, dirty_modules, owners, true, post_demand, earlier_values, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
             }
             ^_: replace(^bodies.modules[replace_modules[row]], ^^checked)
         }

@@ -10,43 +10,6 @@ use {
     types: jet_foundation.types
 }
 
-// Whether `checked` captured a body site other than a local value's.
-priv sema_comptime_function_holds_open_site: fn(checked: shared3.ComptimeFunctionResult) -> Bool {
-    loop captured in checked.comptime_body_sources {
-        if !captured.local_value { return true }
-    }
-    false
-}
-
-// Whether a body site `checked` captured, other than a local value's, has
-// its value in `landed`.
-priv sema_comptime_function_site_landed: fn(checked: shared3.ComptimeFunctionResult, landed: shared3.ComptimeKeySet) -> Bool {
-    loop captured in checked.comptime_body_sources {
-        if !captured.local_value && shared3.comptime_key_set_has(landed, captured.module_identity, captured.key) { return true }
-    }
-    false
-}
-
-// The rows of `functions` but those `left_out` marks; a row past its end is
-// kept.
-priv sema_comptime_function_rows_but: fn(functions: [shared3.ComptimeFunctionResult], left_out: [Bool]) -> shared3.ComptimeFunctionRows {
-    ^rows: shared3.ComptimeFunctionRows{keys: names.name_table_sized(functions.len() * 2 + 2), first: [Int]{-1}, next: [Int]{}, modules: [U32]{}}
-    ^last: [Int]{-1}
-    loop (row, checked) in functions {
-        rows.next.push(-1)
-        rows.modules.push(checked.module_identity.id)
-        if row < left_out.len() && left_out[row] { skip }
-        id: names.name_index(names.name_intern(^rows.keys, checked.function_key))
-        if id == rows.first.len() {
-            rows.first.push(-1)
-            last.push(-1)
-        }
-        if rows.first[id] < 0 { rows.first[id] = row } else { rows.next[last[id]] = row }
-        last[id] = row
-    }
-    rows
-}
-
 // sema_comptime_append_checked_function into one module result in place,
 // carrying the function's exact-int, copy and probe facts as well.
 comptime_append_checked_function_to_module: fn(result: shared3.ComptimeFunctionResult, module_row: ^shared3.GraphModuleResult) -> Bool {
@@ -612,77 +575,6 @@ ComptimeFunctionResult: struct {
     // Checked only for local values the build then left to run time: nothing
     // runs this function while compiling.
     declined: Bool{false},
-}
-
-// `rows` is sema_comptime_checked_function_rows(functions) or
-// sema_comptime_landed_function_rows(functions, values).
-comptime_find_checked_function: fn(functions: [ComptimeFunctionResult], rows: ComptimeFunctionRows, module_identity: names.ModuleID, function_key: String) -> ComptimeFunctionResult? {
-    row: comptime_function_row(rows, module_identity, function_key) ?? return None
-    Val(functions[row].copy())
-}
-
-// The functions of `functions` but those whose keys `keys` holds.
-without: fn(functions: [ComptimeFunctionResult], keys: [String]) -> [ComptimeFunctionResult] {
-    ^dropped: names.name_table_sized(keys.len() + 1)
-    loop key in keys { ^_: names.name_intern(^dropped, key) }
-    kept: [loop function in functions if names.name_find(dropped, function.function_key) == None { function.copy() }]
-    kept
-}
-
-// Each checked comptime function's first row in its list by module and key,
-// built once per check pass rather than rescanning the list for every
-// checked function. `first` holds the first row of each key at its id in
-// `keys` (-1: none), `next[row]` the key's next row, and `modules[row]` the
-// row's module, so a lookup walks only its key's rows.
-ComptimeFunctionRows: struct {
-    keys: names.NameTable,
-    first: [Int],
-    next: [Int],
-    modules: [U32],
-}
-
-comptime_checked_function_rows: fn(functions: [ComptimeFunctionResult]) -> ComptimeFunctionRows {
-    sema_comptime_function_rows_but(functions, [Bool]{})
-}
-
-// The rows (sema_comptime_checked_function_rows) of the checked functions a
-// body pass may take as bodies once `values` have landed. A check that
-// captured a body site with no value holds that site's stand-in, which
-// nothing lowers (sema_call_run_default_finish): a run lands a `#run`
-// default it shares between modules under the declaring module and gives
-// each call site its value only after the run (sema_run_default_aliases_land),
-// so a closure in that run checks the caller with the site still open. Once
-// `values` holds the site's value, that check is left out and the body pass
-// checks the function again, reading the value. A local value's site is
-// never one: its stand-in is the run-time initializer.
-comptime_landed_function_rows: fn(functions: [ComptimeFunctionResult], values: [ComptimeItemValue]) -> ComptimeFunctionRows {
-    ^open: false
-    loop checked in functions {
-        if sema_comptime_function_holds_open_site(checked) {
-            open = true
-            break
-        }
-    }
-    if !open { return sema_comptime_function_rows_but(functions, [Bool]{}) }
-    ^landed: ComptimeKeySet{}
-    loop value in values {
-        if value.kind == ComptimeItemKind.BodyExpression {
-            ^_: comptime_key_set_add(^landed, value.module_identity, value.key)
-        }
-    }
-    stale: [loop checked in functions { sema_comptime_function_site_landed(checked, landed) }]
-    sema_comptime_function_rows_but(functions, stale)
-}
-
-// The first row of `module_identity`'s function `function_key`, if any.
-comptime_function_row: fn(rows: ComptimeFunctionRows, module_identity: names.ModuleID, function_key: String) -> Int? {
-    id: names.name_find(rows.keys, function_key) ?? return None
-    ^row: rows.first[names.name_index(id)]
-    loop row >= 0 {
-        if rows.modules[row] == module_identity.id { return Val(row) }
-        row = rows.next[row]
-    }
-    None
 }
 
 // A result whose only errors are failure obligations is appended too: the

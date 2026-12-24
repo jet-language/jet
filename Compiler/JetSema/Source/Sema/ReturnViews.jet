@@ -323,7 +323,7 @@ check_view_rounds_equal: fn(left: [foundation.ViewProvenanceMap?], right: [found
     true
 }
 
-priv sema_check_view_summaries_with: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, module_index_value: Int, host_hooks: shared3.HostServices, memory_plan: shared3.Plan, comptime_functions: [shared3.ComptimeFunctionResult], comptime_rows: shared3.ComptimeFunctionRows, summary_jobs: [Int], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> Int {
+priv sema_check_view_summaries_with: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, module_index_value: Int, host_hooks: shared3.HostServices, memory_plan: shared3.Plan, summary_jobs: [Int], counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> Int {
     method_jobs: check_view_summary_method_jobs(^type_delta, program, module_index_value)
     job_count: summary_jobs.len() + method_jobs.len()
     ^summary_functions_checked: 0
@@ -333,7 +333,7 @@ priv sema_check_view_summaries_with: fn(type_delta: ^[foundation.InternerDelta],
     loop job_count > 0 && summary_round <= job_count {
         ^round: [foundation.ViewProvenanceMap?]{}
         loop item_index in summary_jobs {
-            round.push(check_view_summary_function(^type_delta, tables, program.registration_graph, item_index, module_index_value, memory_plan, ^environment, program, ^scopes, host_hooks, comptime_functions, comptime_rows, ^return_view_rows, ^summary_functions_checked))
+            round.push(check_view_summary_function(^type_delta, tables, program.registration_graph, item_index, module_index_value, memory_plan, ^environment, program, ^scopes, host_hooks, ^return_view_rows, ^summary_functions_checked))
         }
         graph: program.registration_graph
         loop job in method_jobs {
@@ -363,19 +363,11 @@ priv sema_check_view_summaries_with: fn(type_delta: ^[foundation.InternerDelta],
 // registration graph, a read parameter so the function is borrowed. An item
 // that is not a function has no summary; the module's body check reports it
 // (sema_check_registration_top_level).
-check_view_summary_function: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, graph: shared3.RegistrationGraph, item_index: Int, module_index_value: Int, memory_plan: shared3.Plan, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, host_hooks: shared3.HostServices, comptime_functions: [shared3.ComptimeFunctionResult], comptime_rows: shared3.ComptimeFunctionRows, return_view_rows: ^[U32:Int], summary_functions_checked: ^Int) -> foundation.ViewProvenanceMap? {
+check_view_summary_function: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, graph: shared3.RegistrationGraph, item_index: Int, module_index_value: Int, memory_plan: shared3.Plan, environment: ^shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable, host_hooks: shared3.HostServices, return_view_rows: ^[U32:Int], summary_functions_checked: ^Int) -> foundation.ViewProvenanceMap? {
     if graph.modules[module_index_value].program.items[item_index] == .Func(declaration) {
         if !shared3.check_top_level_function_registered(graph, module_index_value, shared3.program_name_text(program, declaration.name)) { return None }
         job: shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: item_index}
         owner_id: shared3.check_registered_function_id(job, declaration, module_index_value, environment, program)
-        cached: shared3.comptime_find_checked_function(comptime_functions, comptime_rows, environment.module_identity, shared3.program_symbol_key(program, owner_id))
-        if cached == .Val(checked_function) {
-            if checked_function.function == .Val(function) {
-                ^_: shared3.function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id)
-                return function.return_view_provenance.copy()
-            }
-            return None
-        }
         ^summary_diagnostics: [foundation.Diagnostic]{}
         ^summary_calls: [shared3.CallSiteFact]{}
         ^summary_comptime_requests: [shared3.ComptimeRequest]{}
@@ -837,12 +829,12 @@ check_sorted_view_summary_jobs: fn(type_delta: ^[foundation.InternerDelta], envi
 // summary checks. `view_jobs`: the jobs a declaration check found ahead
 // (SemaDeclarationCheck), else None. Returns how many function jobs it checked,
 // which the trace counter `summary_functions_checked` reports.
-check_view_summaries: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, module_index_value: Int, host_hooks: HostServices, memory_plan: Plan, comptime_functions: [ComptimeFunctionResult], comptime_rows: ComptimeFunctionRows, view_jobs: [Int]?, counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> Int {
+check_view_summaries: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^ScopeEnvironment, program: ProgramTables, scopes: ^ScopeTable, module_index_value: Int, host_hooks: HostServices, memory_plan: Plan, view_jobs: [Int]?, counter_phase: String, trace_sink: trace.CompilerTraceSink?) -> Int {
     if view_jobs == .Val(found) {
-        return sema_check_view_summaries_with(^type_delta, tables, ^environment, program, ^scopes, module_index_value, host_hooks, memory_plan, comptime_functions, comptime_rows, found, counter_phase, trace_sink)
+        return sema_check_view_summaries_with(^type_delta, tables, ^environment, program, ^scopes, module_index_value, host_hooks, memory_plan, found, counter_phase, trace_sink)
     }
     computed: check_sorted_view_summary_jobs(^type_delta, environment, program, module_index_value)
-    sema_check_view_summaries_with(^type_delta, tables, ^environment, program, ^scopes, module_index_value, host_hooks, memory_plan, comptime_functions, comptime_rows, computed, counter_phase, trace_sink)
+    sema_check_view_summaries_with(^type_delta, tables, ^environment, program, ^scopes, module_index_value, host_hooks, memory_plan, computed, counter_phase, trace_sink)
 }
 
 // E2309: a `from` clause lends a value from the owners it names. A value with

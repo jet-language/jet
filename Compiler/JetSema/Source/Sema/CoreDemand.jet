@@ -333,11 +333,10 @@ core_text_count: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphMod
 // wave is the graph's core_wave_rows, in the modules `first_affected`; each
 // later one is what the bodies before it name (sema_core_demand_named). The
 // pass ends when a wave names nothing new, with core_wave_rows empty.
-pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, first_affected: ^^[Int], values: [shared3.ComptimeItemValue], comptime_functions: [shared3.ComptimeFunctionResult], checked_types: [foundation.TTypeDef], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, tally: ^shared3.Tally2, carried: ^[shared3.PassFacts], modules: ^[shared3.GraphModuleResult]) -> shared3.RegistrationGraph Err! {
+pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.RegistrationGraph, first_affected: ^^[Int], values: [shared3.ComptimeItemValue], checked_types: [foundation.TTypeDef], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, trace_sink: trace.CompilerTraceSink?, tally: ^shared3.Tally2, carried: ^[shared3.PassFacts], modules: ^[shared3.GraphModuleResult]) -> shared3.RegistrationGraph Err! {
     graph: owned.move()
     ^size: shared3.core_wave_size(graph.core_wave_rows)
     ^pass: shared3.pass_open(^type_delta, graph, values, checked_types, threads, trace_sink, ^carried, values_unchanged: true)
-    comptime_rows: shared3.comptime_landed_function_rows(comptime_functions, values)
     ^affected: first_affected.move()
     pass.program.registration_graph.core_demand.active = [loop _ in pass.program.registration_graph.modules { shared3.Batch{} }]
     // Core waves append to results but never publish a replacement caller
@@ -357,7 +356,7 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
         affected.sort()
         loop index in affected { changed[index] = true }
         tally.checked += shared3.core_wave_size(pass.program.registration_graph.core_wave_rows)
-        checked_functions: sema_core_demand_dispatch(^type_delta, ^pass, affected, comptime_functions, comptime_rows, host_hooks, ^core_cache, threads, timed, trace_sink, ^modules)
+        checked_functions: sema_core_demand_dispatch(^type_delta, ^pass, affected, host_hooks, ^core_cache, threads, timed, trace_sink, ^modules)
         shared3.ahead_drop(^core_cache)
         if trace_sink == .Val(sink) { sink.end("sema.core_demand", checked_functions) }
         // The next wave, named on the pass's own graph.
@@ -495,7 +494,7 @@ Work: struct {
     demand: shared3.DemandCapture{shared3.DemandCapture{codecs: [shared3.CodecWant]{}, derived: [String]{}}},
 }
 
-priv sema_core_demand_worker: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, functions: [shared3.ComptimeFunctionResult], landed: shared3.ComptimeFunctionRows, batch: ^^[Work]) -> [Work] {
+priv sema_core_demand_worker: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batch: ^^[Work]) -> [Work] {
     ^done: [Work]{}
     hooks: shared3.RegistrationHostHooks{unit_conversion: services.unit_conversion}
     // Summary scope creation re-enters each module, as in the serial pass.
@@ -506,8 +505,8 @@ priv sema_core_demand_worker: fn(environment: shared3.ScopeEnvironment, program:
         index: work.module_index
         ^scratch: [foundation.InternerDelta]{}
         #Context(thread_demand: Val(shared3.thread_demand_new())) {
-            scopes: shared3.check_module_summary_scopes(^scratch, ^entered, program, services, memory_plan, index, functions, landed, None, "", None, ^work.summary)
-            work.checked = shared3.check_demand_module_lent(^scratch, program.registration_graph.modules[entered.module_row].program.tables, ^entered, program, hooks, ^work.cache, memory_plan, index, shared3.WaveKind.Core, ^^scopes, shared3.check_prepared_none(), functions, landed, true, None, ^work.result)
+            scopes: shared3.check_module_summary_scopes(^scratch, ^entered, program, services, memory_plan, index, None, "", None, ^work.summary)
+            work.checked = shared3.check_demand_module_lent(^scratch, program.registration_graph.modules[entered.module_row].program.tables, ^entered, program, hooks, ^work.cache, memory_plan, index, shared3.WaveKind.Core, ^^scopes, shared3.check_prepared_none(), true, None, ^work.result)
             work.demand = shared3.demand_drain(program.registration_graph)
         }
         done.push(^^work)
@@ -515,15 +514,15 @@ priv sema_core_demand_worker: fn(environment: shared3.ScopeEnvironment, program:
     done
 }
 
-priv sema_core_demand_workers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, functions: [shared3.ComptimeFunctionResult], landed: shared3.ComptimeFunctionRows, batches: ^[[Work]], placed: ^[Work?]) {
+priv sema_core_demand_workers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batches: ^[[Work]], placed: ^[Work?]) {
     batch: batches.pop() ?? return
     ^done: [Work]{}
     if batches.len() == 0 {
-        done = sema_core_demand_worker(environment, program, memory_plan, services, functions, landed, ^^batch)
+        done = sema_core_demand_worker(environment, program, memory_plan, services, ^^batch)
     } else {
         sema_core_demand_module_threads: #Task(.Group) {
-            head: #Task sema_core_demand_worker(environment, program, memory_plan, services, functions, landed, ^^batch)
-            sema_core_demand_workers(environment, program, memory_plan, services, functions, landed, ^batches, ^placed)
+            head: #Task sema_core_demand_worker(environment, program, memory_plan, services, ^^batch)
+            sema_core_demand_workers(environment, program, memory_plan, services, ^batches, ^placed)
             done = threads_mod.compiler_threads_joined(head)
         }
     }
@@ -533,7 +532,7 @@ priv sema_core_demand_workers: fn(environment: shared3.ScopeEnvironment, program
     }
 }
 
-priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^shared3.CheckPass, affected: [Int], functions: [shared3.ComptimeFunctionResult], landed: shared3.ComptimeFunctionRows, hooks: shared3.RegistrationHostHooks, cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, timed: Bool, trace_sink: trace.CompilerTraceSink?, modules: ^[shared3.GraphModuleResult]) -> Int {
+priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^shared3.CheckPass, affected: [Int], hooks: shared3.RegistrationHostHooks, cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, timed: Bool, trace_sink: trace.CompilerTraceSink?, modules: ^[shared3.GraphModuleResult]) -> Int {
     sema_core_demand_plan(^pass.program.registration_graph, affected)
     stand_ins: pass.program.registration_graph.core_stand_in_wave
     // Without a bodies file every body is checked from its text, which needs
@@ -579,14 +578,14 @@ priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass
             prior: replace(^modules[index], shared3.graph_module_result_empty())
             batches[lane].push(Work{slot: slot, module_index: index, result: prior.move(), cache: packets.move()})
         }
-        sema_core_demand_workers(pass.environment, pass.program, pass.memory_plan, shared3.host_services(hooks), functions, landed, ^batches, ^placed)
+        sema_core_demand_workers(pass.environment, pass.program, pass.memory_plan, shared3.host_services(hooks), ^batches, ^placed)
     }
     ^checked: 0
     loop (slot, index) in affected {
         // `work` is a variable, not a matched payload, so its result moves
         // into `modules`: a field moved out of a payload is copied whole.
         work: replace(^placed[slot], None) ?? {
-            checked += shared3.check_demand_module_in_pass(^type_delta, ^pass, hooks, ^cache, index, shared3.WaveKind.Core, functions, landed, true, "sema.core_demand", trace_sink, ^modules[index])
+            checked += shared3.check_demand_module_in_pass(^type_delta, ^pass, hooks, ^cache, index, shared3.WaveKind.Core, true, "sema.core_demand", trace_sink, ^modules[index])
             skip
         }
         shared3.demand_capture_replay(pass.program.registration_graph, work.demand.codecs, work.demand.derived)
@@ -2169,10 +2168,10 @@ waves2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, 
         if trace_sink == .Val(sink) { sink.end("sema.core_demand.name", core_wave_size(wave)) }
         if core_wave_size(wave) == 0 { break }
         graph.core_wave_rows = wave.move()
-        checked_graph: pass2(^type_delta, graph, affected, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^tally, ^carried, ^modules)!
+        checked_graph: pass2(^type_delta, graph, affected, values, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^tally, ^carried, ^modules)!
         if type_delta.len() > 0 { ^_: type_delta.pop() }
-        after_codec_graph: codec_waves(^type_delta, checked_graph, ^trail, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
-        graph = derive_waves(^type_delta, after_codec_graph, values, comptime_functions, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
+        after_codec_graph: codec_waves(^type_delta, checked_graph, ^trail, values, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
+        graph = derive_waves(^type_delta, after_codec_graph, values, checked_types, host_hooks, ^core_cache, threads, trace_sink, ^carried, ^modules)!
     }
     graph.move()
 }
@@ -2237,10 +2236,10 @@ core_text_counters: fn(graph: RegistrationGraph, modules: [GraphModuleResult], h
 // prepared (sema_check_demand_module_lent): the serial pass a per-function
 // trace keeps, and a wave too small for threads. Returns how many checked
 // functions it appended.
-check_demand_module_in_pass: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, module_index: Int, kind: WaveKind, comptime_functions: [ComptimeFunctionResult], comptime_rows: ComptimeFunctionRows, pending_obligations: Bool, counter_phase: String, trace_sink: trace.CompilerTraceSink?, result: ^GraphModuleResult) -> Int {
+check_demand_module_in_pass: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, module_index: Int, kind: WaveKind, pending_obligations: Bool, counter_phase: String, trace_sink: trace.CompilerTraceSink?, result: ^GraphModuleResult) -> Int {
     ^summary_checked: 0
-    scopes: check_module_summary_scopes(^type_delta, ^pass.environment, pass.program, host_services(host_hooks), pass.memory_plan, module_index, comptime_functions, comptime_rows, None, counter_phase, trace_sink, ^summary_checked)
-    check_demand_module_lent(^type_delta, pass.program.registration_graph.modules[pass.environment.module_row].program.tables, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, module_index, kind, scopes, check_prepared_none(), comptime_functions, comptime_rows, pending_obligations, trace_sink, ^result)
+    scopes: check_module_summary_scopes(^type_delta, ^pass.environment, pass.program, host_services(host_hooks), pass.memory_plan, module_index, None, counter_phase, trace_sink, ^summary_checked)
+    check_demand_module_lent(^type_delta, pass.program.registration_graph.modules[pass.environment.module_row].program.tables, ^pass.environment, pass.program, host_hooks, ^core_cache, pass.memory_plan, module_index, kind, scopes, check_prepared_none(), pending_obligations, trace_sink, ^result)
 }
 
 // One demand wave's part of module `module_index`: the bodies the wave
@@ -2257,7 +2256,7 @@ check_demand_module_in_pass: fn(type_delta: ^[foundation.InternerDelta], pass: ^
 // taken as it is, its methods only while the top-level checks leave the
 // module scope as it was, as the module check takes them; the rest are
 // checked here. Returns how many checked functions it appended.
-check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index: Int, kind: WaveKind, owned_scopes: ^^ScopeTable, prepared: ^^PreparedBodies, comptime_functions: [ComptimeFunctionResult], comptime_rows: ComptimeFunctionRows, pending_obligations: Bool, trace_sink: trace.CompilerTraceSink?, result: ^GraphModuleResult) -> Int {
+check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, environment: ^ScopeEnvironment, program: ProgramTables, host_hooks: RegistrationHostHooks, core_cache: ^CoreBodiesCache, memory_plan: Plan, module_index: Int, kind: WaveKind, owned_scopes: ^^ScopeTable, prepared: ^^PreparedBodies, pending_obligations: Bool, trace_sink: trace.CompilerTraceSink?, result: ^GraphModuleResult) -> Int {
     ^scopes: owned_scopes.move()
     bodies: prepared.move()
     core: kind == WaveKind.Core
@@ -2286,7 +2285,7 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             }
             started: if timed { core_bound_clock(trace_sink) } else { 0 }
             count: result.functions.len()
-            check_registration_top_level(^type_delta, program.registration_graph, module_index, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^result, ^prelude_demands, ^scopes_changed, pending_obligations, false, trace_sink, item_count, false, ^functions_checked)
+            check_registration_top_level(^type_delta, program.registration_graph, module_index, item_index, memory_plan, ^environment, program, ^scopes, ^return_view_rows, ^ready, ^ready_deltas, host_hooks, ^core_cache, ^result, ^prelude_demands, ^scopes_changed, pending_obligations, false, trace_sink, item_count, false, ^functions_checked)
             if timed { core_bound_charge(trace_sink, started, count, ^result) }
         }
     }
@@ -2307,7 +2306,7 @@ check_demand_module_lent: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     loop job in jobs {
         started: if timed { core_bound_clock(trace_sink) } else { 0 }
         count: result.functions.len()
-        if !check_apply_method_job(tables, module_index, memory_plan, job, ^method_ready, ^method_deltas, ^scopes, ^environment, program, host_hooks, ^core_cache, comptime_functions, comptime_rows, ^result.diagnostics, ^result.functions, ^prelude_demands, ^result.type_delta, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.comptime_body_sources, ^result.generic_crossing_facts, ^result.failure_facts, ^result.recorded_calls, ^result.exact_int_reachable, ^result.copy_events, ^result.eval_answers, ^result.core_bodies, ^result.incomplete_reasons, ^result.faults, pending_obligations) {
+        if !check_apply_method_job(tables, module_index, memory_plan, job, ^method_ready, ^method_deltas, ^scopes, ^environment, program, host_hooks, ^core_cache, ^result.diagnostics, ^result.functions, ^prelude_demands, ^result.type_delta, ^result.call_facts, ^result.comptime_requests, ^result.name_references, ^result.comptime_body_sources, ^result.generic_crossing_facts, ^result.failure_facts, ^result.recorded_calls, ^result.exact_int_reachable, ^result.copy_events, ^result.eval_answers, ^result.core_bodies, ^result.incomplete_reasons, ^result.faults, pending_obligations) {
             result.complete = false
         }
         if timed { core_bound_charge(trace_sink, started, count, ^result) }
