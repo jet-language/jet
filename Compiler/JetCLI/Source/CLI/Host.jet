@@ -1029,7 +1029,7 @@ native_with_plugin_parts: fn(executable: ^^backend.X64Executable, has_plugin_loa
 
 // The symbol store of the package at `root`, where a split link's side
 // debug file is filed under its build id (jet_cli_symbols_file).
-symbols_store: fn(root: String) -> String { "{root}/.jet/symbols/.build-id" }
+symbols_store: fn(root: String) -> String { "{shared5.state_root(root)}/.jet/symbols/.build-id" }
 
 // File the side debug file of the split image written at `path` in the
 // package at `root`'s symbol store, `<store>/<first two hex digits of the
@@ -1043,7 +1043,7 @@ symbols_store: fn(root: String) -> String { "{root}/.jet/symbols/.build-id" }
 // is never written through it. Across file systems (an output directory on
 // another disk) the store gets the bytes and the side file keeps them, and
 // a file system with no hard links gets the bytes in both.
-symbols_file: fn(root: String, executable: backend.X64Executable, path: String) -[FS]> shared5.NativeFailure? {
+symbols_file: fn(root: String, executable: backend.X64Executable, path: String) -[FS, Env]> shared5.NativeFailure? {
     if executable.build_id.len() == 0 { return None }
     id: sha256.hex_bytes(executable.build_id)
     dir: "{symbols_store(root)}/{id.slice(0, 2)}"
@@ -1547,7 +1547,7 @@ build_option_policy: fn(root: String, key: statements.PolicyKey, choice: build_o
 // The source root's `.jet/build` directory, where builds and runs that can't
 // run from memory write their binaries.
 build_dir_path: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> String {
-    "{snapshot.roots[0].canonical_path}/.jet/build"
+    "{shared5.state_root(snapshot.roots[0].canonical_path)}/.jet/build"
 }
 
 // The diagnostics jet_driver_report_problems shows (all but the advisory
@@ -2145,7 +2145,7 @@ threads_reason: fn(joined: Bool, threads: Int) -> String {
 native_source: fn(file: String, level: Int, run: Bool, program_args: [String], color: Bool) -> verbs.VerbOutput {
     path: cli_files.absolute(file) !! file.copy()
     directory: shared5.parent2(path) ?? "."
-    build_dir: "{shared5.manifest_root(directory) ?? directory}/.jet/build"
+    build_dir: "{shared5.state_root(shared5.manifest_root(directory) ?? directory)}/.jet/build"
     if shared5.build_dir2(build_dir, color) == .Val(refused) { return refused }
     stem: native_source_stem(path)
     binary: "{build_dir}/{stem}"
@@ -2386,7 +2386,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
             .Err(error) -> return shared5.diagnostics_output(file, source, error.diagnostic, color, options.json, "")
         }
     }
-    build_dir: "{root}/.jet/build"
+    build_dir: "{shared5.state_root(root)}/.jet/build"
     cli_files.create_dir_all(build_dir) !! return shared5.build_failed("couldn't create the build directory {build_dir}: {err:Debug}", shared5.why3("E2105"), "check that the project directory is writable", color)
     // A run killed before its own cleanup leaves its harness and records
     // behind; every one whose process is gone goes before this run adds its
@@ -3263,7 +3263,7 @@ doc_result: fn(file: String, source: String, color: Bool, json: Bool, request: s
     if json {
         return verbs.VerbOutput{stdout: "{shared5.doc_status_json(graph)}\n", stderr: "", exit_code: verbs.EXIT_OK2}
     }
-    output_dir: request.out.copy() ?? "{snapshot.roots[0].canonical_path}/.jet/doc"
+    output_dir: request.out.copy() ?? "{shared5.state_root(snapshot.roots[0].canonical_path)}/.jet/doc"
     unwritable: "correct the named problem, then run the command again"
     pages: [String]{"index.html", "index.md"}
     loop page in pages {
@@ -6231,6 +6231,14 @@ output_dir_path: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_o
     "{snapshot.roots[0].canonical_path}/{written}"
 }
 
+// Where a program of the home folder itself was built, which no `.jet` beside
+// it shows (state_root); "" for every other program.
+home_build_note: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions) -> String {
+    root: snapshot.roots[0].canonical_path.copy()
+    if state_root(root) == root { return "" }
+    "note: built in {output_dir_path(snapshot, options)}, because a program in the home folder keeps its files in Jet's cache\n"
+}
+
 // Create the build directory, or the report of why it can't be.
 build_dir2: fn(build_dir: String, color: Bool) -[FS]> verbs.VerbOutput? {
     cli_files.create_dir_all(build_dir) !! return Val(build_failed("couldn't create the build directory {build_dir}: {err:Debug}", why3("E2105"), "check that the project directory is writable", color))
@@ -6256,8 +6264,8 @@ authority_report: fn(file: String, source: String, color: Bool, json: Bool, auth
 
 // Persist resolved build options under `<root>/.jet/build/options.json` so
 // `jet inspect build --options` shows the chosen values of the last build.
-record_build_options: fn(root: String, profile: String, values: [build_options.BuildOptionChoice]) -[FS]> {
-    directory: join(root, ".jet/build")
+record_build_options: fn(root: String, profile: String, values: [build_options.BuildOptionChoice]) -[FS, Env]> {
+    directory: join(state_root(root), ".jet/build")
     if cli_files.create_dir_all(directory) == .Err(_) { return }
     path: cli_files.join(directory, "options.json")
     cli_files.write(path, build_reports.build_options_json(profile, values)) !! return
@@ -6324,7 +6332,7 @@ build_result: fn(file: String, name: String, source: String, color: Bool, option
     if moment_hooks_run(file, hooks, result.events, color) == .Val(stopped) {
         return stopped
     }
-    summary: if use_json || quiet { "" } else { "{effect_projection_line(effect_projection(authority))}\n" }
+    summary: if use_json || quiet { "" } else { "{effect_projection_line(effect_projection(authority))}\n{home_build_note(snapshot, options)}" }
     stripped_jobs: if use_json || quiet { "" } else { release_job_summary(inputs, options) }
     ^built: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     ^log: ""

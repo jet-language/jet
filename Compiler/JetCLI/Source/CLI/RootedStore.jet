@@ -8,6 +8,7 @@
 use {
     cli_files: core.files
     cli_process: core.process
+    state_home: jet_foundation.state_root
 }
 use status_read
 
@@ -57,6 +58,11 @@ rooted_open_root: fn(root: String) -[FS]> cli_files.Directory status_read.ReadEr
 }
 
 shared5: module {
+// The folder that keeps a project's `.jet`, as JetFoundation's StateRoot decides it.
+state_root: fn(root: String) -[FS, Env]> String { state_home.state_root(root) }
+
+rooted_store_root: fn(root: String, parts: [String], create: Bool) -[FS, Env]> String { state_home.rooted_store_root(root, parts, create) }
+
 // One directory held below a canonical store root. `path` is display text;
 // every operation goes through the held handle. `durable` is the store's
 // class: a durable store (`open`) flushes every staged file before its rename
@@ -76,12 +82,12 @@ RootedDirectory: struct {
     // non-directory part is an error, never a fallback. Bind the result with
     // `??`: a held handle moved out of a match on the temporary result is not
     // guaranteed to survive.
-    open: fn(root: String, parts: [String], create: Bool) -[FS]> RootedDirectory status_read.ReadError! {
+    open: fn(root: String, parts: [String], create: Bool) -[FS, Env]> RootedDirectory status_read.ReadError! {
         if !root.starts_with("/") {
             return Err(status_read.read_error("store root must be absolute: {root}"))
         }
-        ^handle: rooted_open_root(root)!
-        ^path: root
+        ^path: shared5.rooted_store_root(root, parts, create)
+        ^handle: rooted_open_root(path)!
         loop part in parts {
             shared5.rooted_validate_name(part)!
             shown: shared5.rooted_join(path, part)
@@ -126,7 +132,7 @@ RootedDirectory: struct {
 
     // `open` for a per-machine cache store: the same held walk, publications
     // without flushes.
-    open_cache: fn(root: String, parts: [String], create: Bool) -[FS]> RootedDirectory status_read.ReadError! {
+    open_cache: fn(root: String, parts: [String], create: Bool) -[FS, Env]> RootedDirectory status_read.ReadError! {
         ^held: RootedDirectory.open(root, parts, create) !! return Err(err)
         held.durable = false
         Ok(held)
@@ -134,12 +140,13 @@ RootedDirectory: struct {
 
     // Whether every part below `root` exists as a real directory; a link or a
     // non-directory part is an error, exactly as `open` reports it.
-    present: fn(root: String, parts: [String]) -[FS]> Bool status_read.ReadError! {
+    present: fn(root: String, parts: [String]) -[FS, Env]> Bool status_read.ReadError! {
         if !root.starts_with("/") {
             return Err(status_read.read_error("store root must be absolute: {root}"))
         }
-        ^handle: rooted_open_root(root)!
-        ^path: root
+        ^path: shared5.rooted_store_root(root, parts, false)
+        if path != root && !cli_files.exists(path) { return Ok(false) }
+        ^handle: rooted_open_root(path)!
         loop part in parts {
             shared5.rooted_validate_name(part)!
             shown: shared5.rooted_join(path, part)

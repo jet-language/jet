@@ -91,7 +91,8 @@ ToolLiveInstall: struct {
 
 // Copy every tool's executables into `generation_dir/bin`, record each
 // projection digest on the tool, and sync the directory. A live install
-// supplies its own lease; any other tool re-leases its checked StoreEntry.
+// supplies its own lease; any other tool re-leases its checked StoreEntry,
+// or keeps its published copies when the cache no longer holds the package.
 cli_materialize_generation_bins: fn(verification: seal_record.StoreVerification, generation_dir: String, tools: ^[InstalledUserTool], live: ^^ToolLiveInstall?) -[FS, Env, Exec, Time, Rand, State]> cli_error.CLIError! {
     bin_dir: files.join(generation_dir, "bin")
     files.create_dir_all(bin_dir)!
@@ -110,7 +111,10 @@ cli_materialize_generation_bins: fn(verification: seal_record.StoreVerification,
             }
         }
         roots: store_model.HangarRoots{root: tool.store_root.copy(), dev_mode: true}
-        entry: cli_tool_store_entry(verification, roots, tool)!
+        entry: cli_tool_store_entry(verification, roots, tool)! ?? {
+            cli_tool_keep_bins(bin_dir, tool, ^projected)!
+            skip
+        }
         ^fallback: verified_reuse.store_snapshot_lease(verification, roots, entry) !! return Err(cli_error.CLIError.Store(err))
         if cli_tool_project_bins(bin_dir, tool, ^fallback, ^projected) == {
             .Ok(digests) -> {
@@ -126,14 +130,41 @@ cli_materialize_generation_bins: fn(verification: seal_record.StoreVerification,
     durable_sync.store_sync_store_directory(bin_dir) !! return Err(cli_error.CLIError.Store(err))
 }
 
-// The checked StoreEntry that authorizes a recorded tool.
-cli_tool_store_entry: fn(verification: seal_record.StoreVerification, roots: store_model.HangarRoots, tool: InstalledUserTool) -> hangar_roots.StoreEntry cli_error.CLIError! {
+// The checked StoreEntry a recorded tool came from; None once the cache that
+// held it is gone. The generation's own copies, proven by their recorded
+// digests, stay valid without it.
+cli_tool_store_entry: fn(verification: seal_record.StoreVerification, roots: store_model.HangarRoots, tool: InstalledUserTool) -> hangar_roots.StoreEntry? cli_error.CLIError! {
     loop entry in (hangar_listing.store_list_checked(verification, roots) !! return Err(cli_error.CLIError.Store(err))) {
         if entry.reference == tool.reference && entry.envelope.output_hash == tool.output_hash {
-            return Ok(entry)
+            return Ok(Val(entry))
         }
     }
-    Err(cli_error.CLIError.Other("profile StoreEntry authority is unavailable"))
+    Ok(None)
+}
+
+// Carry a recorded tool into a new generation from its published copies.
+cli_tool_keep_bins: fn(bin_dir: String, tool: InstalledUserTool, projected: ^[String]) -[FS, Env]> cli_error.CLIError! {
+    if tool.bins.len() != tool.member_digests.len() {
+        return Err(cli_error.CLIError.Other("profile projection proof count mismatch"))
+    }
+    loop index in 0..<tool.bins.len() {
+        physical: cli_claim_projection_name(tool.bins[index], ^projected)!
+        destination: files.join(bin_dir, physical)
+        cli_copy_projection(files.join(cli_user_bin_dir(), physical), destination)!
+        if profile_projection.store_profile_file_proof(destination)!.digest != tool.member_digests[index] {
+            return Err(cli_error.CLIError.Other("profile projection proof mismatch for `{tool.bins[index]}`"))
+        }
+    }
+}
+
+// The file name of `bin`, refused when another tool of the generation has it.
+cli_claim_projection_name: fn(bin: String, projected: ^[String]) -> String cli_error.CLIError! {
+    generation_metadata.cli_validate_bin_name(bin)!
+    physical: generation_metadata.cli_physical_bin_name(bin)
+    folded: byte_text.pkg_ascii_lower(physical)
+    if projected.contains(folded) { return Err(cli_error.CLIError.Other("duplicate profile bin `{bin}`")) }
+    projected.push(folded)
+    Ok(physical)
 }
 
 // Project one tool's bin/member pairs through `lease`; the projection digests
@@ -141,14 +172,9 @@ cli_tool_store_entry: fn(verification: seal_record.StoreVerification, roots: sto
 cli_tool_project_bins: fn(bin_dir: String, tool: InstalledUserTool, lease: ^cache_lease.CacheLease, projected: ^[String]) -[FS, Env, Rand, State]> [String] cli_error.CLIError! {
     ^digests: [String]{}
     loop index in 0..<tool.bins.len() {
-        bin: tool.bins[index]
         member: tool.members[index]
-        generation_metadata.cli_validate_bin_name(bin)!
         generation_metadata.cli_validate_bin_name(member)!
-        physical: generation_metadata.cli_physical_bin_name(bin)
-        folded: byte_text.pkg_ascii_lower(physical)
-        if projected.contains(folded) { return Err(cli_error.CLIError.Other("duplicate profile bin `{bin}`")) }
-        projected.push(folded)
+        physical: cli_claim_projection_name(tool.bins[index], ^projected)!
         destination: files.join(bin_dir, physical)
         proof: lease.copy_profile_executable(member, destination)!
         if sys.is_unix() && ((proof.mode) & TOOL_PROFILE_EXEC_BITS) == 0 {
@@ -160,19 +186,21 @@ cli_tool_project_bins: fn(bin_dir: String, tool: InstalledUserTool, lease: ^cach
     Ok(digests)
 }
 
-// The member's no-follow source file inside the tool's checked StoreEntry.
-cli_validated_store_member: fn(verification: seal_record.StoreVerification, tool: InstalledUserTool, member: String) -[FS, Env, Time, State]> String cli_error.CLIError! {
-    entry: cli_tool_store_entry(verification, store_model.HangarRoots{root: tool.store_root.copy(), dev_mode: true}, tool)!
-    source: files.join(entry.bin, member)
-    info: files.stat(source)!
-    if !info.is_file || info.is_symlink {
-        return Err(cli_error.CLIError.Other("profile executable member is not a no-follow file"))
+// Every member is a no-follow file inside the tool's checked StoreEntry, when
+// the cache still holds that entry.
+cli_validate_store_members: fn(verification: seal_record.StoreVerification, tool: InstalledUserTool) -[FS, Env, Time, State]> cli_error.CLIError! {
+    entry: cli_tool_store_entry(verification, store_model.HangarRoots{root: tool.store_root.copy(), dev_mode: true}, tool)! ?? return
+    loop member in tool.members {
+        info: files.stat(files.join(entry.bin, member))!
+        if !info.is_file || info.is_symlink {
+            return Err(cli_error.CLIError.Other("profile executable member is not a no-follow file"))
+        }
     }
-    Ok(source)
 }
 
 // The generation's `bin` directory holds exactly the tools' physical names,
-// every member still resolves inside its checked StoreEntry, and every
+// every member resolves inside its checked StoreEntry while the cache holds
+// it, and every
 // projection matches its recorded digest (and is executable on Unix).
 cli_validate_generation_bins: fn(verification: seal_record.StoreVerification, generation: Int, tools: [InstalledUserTool]) -[FS, Env, Time, State]> cli_error.CLIError! {
     bin_dir: files.join(files.join(cli_tool_generations_dir(), "{generation}"), "bin")
@@ -189,7 +217,7 @@ cli_validate_generation_bins: fn(verification: seal_record.StoreVerification, ge
         if tool.bins.len() != tool.member_digests.len() {
             return Err(cli_error.CLIError.Other("profile projection proof count mismatch"))
         }
-        loop member in tool.members { cli_validated_store_member(verification, tool, member)! }
+        cli_validate_store_members(verification, tool)!
         loop index in 0..<tool.bins.len() {
             bin: tool.bins[index]
             proof: profile_projection.store_profile_file_proof(files.join(bin_dir, generation_metadata.cli_physical_bin_name(bin)))!
@@ -231,9 +259,19 @@ cli_install_profile_projection: fn(generation: Int, bin: String) -[FS, Env]> cli
     }
     if files.hard_link(source, partial) == .Err(error) {
         if cli_error.cli_io_error_is_permission_denied(error) { return Err(cli_error.CLIError.IO(error)) }
-        files.copy2(source, partial)!
+        cli_copy_projection(source, partial)!
     }
     cli_finalize_profile_pointer(partial, destination)!
+    // Renaming a hard link onto the same file does nothing & leaves both names.
+    if cli_stat_optional(partial)! != None { files.remove(partial)! }
+}
+
+// Copy the published executable `source`: read-only, and executable as it is.
+// `files.copy2` alone gives the copy the default mode.
+cli_copy_projection: fn(source: String, destination: String) -[FS]> cli_error.CLIError! {
+    mode: (files.stat(source)!.mode) & TOOL_PROFILE_PERMISSION_BITS
+    files.copy2(source, destination)!
+    files.set_mode(destination, mode - ((mode) & TOOL_PROFILE_WRITE_BITS))!
 }
 
 // Drop every write bit so the projected bytes stay read-only (Windows maps

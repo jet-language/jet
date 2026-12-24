@@ -218,12 +218,19 @@ store_unregister_external_root_at: fn(verification: StoreVerification, roots: Ha
 
 // Prepare the immutable root of one profile generation; None when it is already
 // committed, otherwise the exact incarnation and witness the caller must
-// commit.
+// commit. The witness names the generation's packages, so a recorded root with
+// that identity stands even if `targets`, the packages the cache holds now,
+// are fewer or more than when it was recorded.
 store_reconcile_profile_generation_root: fn(verification: StoreVerification, roots: HangarRoots, owner: String, profile: String, generation: Int, witness: String, targets: [String], at: Int) -[FS, Env, Time, State]> PreparedProfileGenerationRoot? StoreError! {
     id: RootID.new("profile-generation:{owner}:{profile}:{generation}")!
     incarnation: Incarnation.new(1)!
     root_witness: RootWitness.new(witness)!
     identity: RootIdentity.new(RootKind.ProfileGeneration, id, ProducerID.new("jetpack-profile-generation")!, incarnation, root_witness)
+    recorded: store_lifecycle_snapshot(verification, roots)!
+    if recorded.roots.get(id.as_str()) == .Val(root) && root.identity == identity && root.phase != RootPhase.Tombstoned {
+        if root.phase == RootPhase.Committed { return Ok(None) }
+        return Ok(Val(PreparedProfileGenerationRoot{id: id, incarnation: incarnation, witness: root_witness}))
+    }
     snapshot: store_lifecycle_prepare_if_absent(verification, roots, identity, store_lifecycle_sorted_set(targets), LifecycleTimestamp.from_unix_seconds(at))!
     root: snapshot.roots.get(id.as_str()) ?? return Err(StoreError.Other("generation root disappeared after prepare"))
     if root.phase == RootPhase.Committed { return Ok(None) }

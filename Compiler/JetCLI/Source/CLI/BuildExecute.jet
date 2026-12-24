@@ -444,12 +444,12 @@ build_node_kind: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution) -> Str
 // the module (`jet self lsp`), then `settings`, each package's resolved
 // settings and their writers; and `times.json`, its BuildTimes. A record
 // that can't be written is the failure returned.
-build_record: fn(root: String, receipt: BuildGraph, made: [shared3.BuildSessionGeneratedModule], settings: [build_reports.BuildPackageSettings], finished_steps: [Int], kept: [build_reports.BuildKept], times: [build_reports.BuildTime], options: build_options.BuildOptions, color: Bool) -[FS]> verbs.VerbOutput? {
+build_record: fn(root: String, receipt: BuildGraph, made: [shared3.BuildSessionGeneratedModule], settings: [build_reports.BuildPackageSettings], finished_steps: [Int], kept: [build_reports.BuildKept], times: [build_reports.BuildTime], options: build_options.BuildOptions, color: Bool) -[FS, Env]> verbs.VerbOutput? {
     ^graph: receipt
     loop index in 0..<graph.actions.len() {
         if finished_steps.contains(graph.actions[index].id) { graph.actions[index].cache_hit = Val(false) }
     }
-    directory: shared5.join(root, ".jet/build")
+    directory: shared5.join(shared5.state_root(root), ".jet/build")
     fix: "make `{directory}` writable"
     cli_files.create_dir_all(directory) !! return Val(shared5.build_failed("couldn't create `{directory}` for the build's records: {err:Debug}", shared5.why3("E2105"), fix, color))
     receipt_path: cli_files.join(directory, "receipt.json")
@@ -668,7 +668,7 @@ build_target_image: fn(source_path: String, name: String, options: build_options
     }
     written: build_options.options_value(options, "output_dir")
     image_dir: if {
-        written == "" -> "{source_root}/.jet/build"
+        written == "" -> "{shared5.state_root(source_root)}/.jet/build"
         written.starts_with("/") -> written
         else -> "{source_root}/{written}"
     }
@@ -1259,9 +1259,9 @@ build_steps_granted: fn(plan: jetpack_build_mod.HermeticBuildPlan, graph: graph_
     BuildGranted.Granted{grants: grants, probes: probes}
 }
 
-build_last: fn(root: String) -[FS]> BuildLast {
+build_last: fn(root: String) -[FS, Env]> BuildLast {
     ^last: BuildLast{made: [String]{}, kept: [String:String]{}}
-    receipt_text: cli_files.read(join(root, ".jet/build/receipt.json")) !! ""
+    receipt_text: cli_files.read(join(state_root(root), ".jet/build/receipt.json")) !! ""
     if status_value_parse(receipt_text) == .Ok(receipt) {
         actions: status_read.status_list(status_read.status_get(receipt, "actions")) ?? [status.Value2]{}
         loop action in actions {

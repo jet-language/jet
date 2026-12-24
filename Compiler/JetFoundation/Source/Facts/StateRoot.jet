@@ -1,0 +1,46 @@
+// Where Jet keeps what belongs to a project: one answer for every command.
+use {
+    cli_files: core.files
+    cli_process: core.process
+    cli_sys: core.sys
+}
+
+// The folder whose `.jet` holds what Jet keeps for the project at `root`:
+// `root` itself. Only the user's home folder without a `package.jet`, where a
+// loose program was built, keeps it in `<user cache>/jet/home`, since `~/.jet`
+// is no home of Jet's.
+state_root: fn(root: String) -[FS, Env]> String {
+    home: cli_sys.home_dir() ?? return root.copy()
+    if root != home && root != (cli_files.realpath(home) !! home) { return root.copy() }
+    if cli_files.exists("{root}/package.jet") { return root.copy() }
+    if cli_sys.get("XDG_CACHE_HOME") == .Val(cache) {
+        if cache.starts_with("/") { return "{cache}/jet/home" }
+    }
+    "{home}/.cache/jet/home"
+}
+
+// The canonical root of the store `parts` name below `root`: a `.jet` store's
+// is its `state_root`, made when `create`.
+rooted_store_root: fn(root: String, parts: [String], create: Bool) -[FS, Env]> String {
+    if parts.len() == 0 || parts[0] != ".jet" { return root.copy() }
+    kept: state_root(root)
+    if kept == root { return kept }
+    if create { cli_files.create_dir_all(kept).drop("opening it below reports the reason") }
+    cli_files.realpath(kept) !! kept
+}
+
+#Test("the home folder keeps its .jet store in the user cache") {
+    // Reads only: the home of whoever runs the tests stays as it is.
+    root: "{cli_sys.temp_dir()}/jet-state-{cli_process.current_pid()}"
+    assert_eq(state_root(root), root)
+    home: cli_sys.home_dir() ?? panic("no home folder")
+    assert_eq(state_root("{home}/project"), "{home}/project")
+    assert_eq(rooted_store_root(home, [String]{"other"}, false), home)
+    kept: state_root(home)
+    if cli_files.exists("{home}/package.jet") {
+        assert_eq(kept, home)
+    } else {
+        assert(kept != home && kept.ends_with("/jet/home"))
+        assert(rooted_store_root(home, [String]{".jet", "records"}, false).ends_with("/jet/home"))
+    }
+}
