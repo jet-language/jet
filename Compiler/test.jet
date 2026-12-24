@@ -453,7 +453,7 @@ pool_runs: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [Process
     if recorder != "" && state != "" && commands.len() == specs.len() {
         return pool_reuse(setup, suite, paths, specs, commands, state, recorder)!
     }
-    pool_start(suite, paths, specs, state)!
+    pool_start(suite, paths, specs, state)
 }
 
 // pool_runs' runs, all started.
@@ -488,7 +488,7 @@ pool_reuse: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [Proces
         settings.push("{setup.jet}\n{setup.checkout}\n{commands[index].join("\n")}")
         found: if recorded { reuse.store_find(^store, path, settings[index]) } else { reuse.Found{} }
         stands: found.stands
-        results.push(kit.PoolRun{index: index, receipt: None, error: "", wall_ms: 0, kept: if store.units.get(path) == .Val(unit) && stands { Val(unit.output.copy()) } else { None }, note: found.note})
+        results.push(kit.PoolRun{index: index, receipt: None, error: "", wall_ms: 0, kept: if store.units.get(path) == .Val(unit) && stands { Val(unit.output.copy()) } else { None }, note: found.note.move()})
         if stands { skip }
         places.push(index)
         names.push(path.copy())
@@ -502,20 +502,22 @@ pool_reuse: fn(setup: SuiteSetup, suite: String, paths: [String], specs: [Proces
         words: reuse.recorded_words(argv, files.join(scratch.path, "{index}.inputs"), setup.checkout, [String]{files.join(scratch.path, "{index}")})
         starting.push(jet_command(setup, recorder, words).env(environment_names.ENV_JET_BIN, setup.jet))
     }
-    ^ran: pool_start(suite, names, starting, state)!
-    loop at in 0..<ran.len() {
+    ran: pool_start(suite, names, starting, state)
+    ^at: 0
+    loop run in ran.move() {
         index: places[at]
-        results[index].receipt = ran[at].receipt.move()
-        results[index].error = ran[at].error.move()
-        results[index].wall_ms = ran[at].wall_ms
-        if commands[index].len() == 0 { skip }
-        if results[index].receipt == .Val(receipt) {
-            if receipt.success && reuse.all_passed(receipt.output) {
-                reuse.store_keep(^store, paths[index], settings[index], files.join(scratch.path, "{index}.inputs"), receipt.output)
-                skip
+        at += 1
+        if commands[index].len() > 0 {
+            passed: if run.receipt == .Val(receipt) { receipt.success && reuse.all_passed(receipt.output) } else { false }
+            if passed && run.receipt == .Val(receipt) {
+                reuse.store_keep(^store, paths[index].copy(), settings[index], files.join(scratch.path, "{index}.inputs"), receipt.output.copy())
+            } else {
+                reuse.store_forget(^store, paths[index])
             }
         }
-        reuse.store_forget(^store, paths[index])
+        results[index].receipt = run.receipt.move()
+        results[index].error = run.error.move()
+        results[index].wall_ms = run.wall_ms
     }
     reuse.store_save(^store)
     loop (index, run) in results {
@@ -540,10 +542,10 @@ PackageRun: struct {
 
 // It takes the output out of `run`, whose error stays.
 package_run: fn(run: ^kit.PoolRun) -> PackageRun? {
-    if run.kept.move() == .Val(output) {
-        return Val(PackageRun{output: output, errors: "", code: 0, success: true, ended: true, note: run.note.move()})
+    if replace(^run.kept, None) == .Val(output) {
+        return Val(PackageRun{output: output, errors: "", code: 0, success: true, ended: true, note: replace(^run.note, "")})
     }
-    receipt: run.receipt.move() ?? return None
+    receipt: replace(^run.receipt, None) ?? return None
     ended: process.exited(receipt)
     Val(PackageRun{output: receipt.output.move(), errors: receipt.errors.move(), code: receipt.code, success: receipt.success, ended: ended, note: ""})
 }
