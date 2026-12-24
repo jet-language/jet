@@ -4467,13 +4467,13 @@ priv client_exchange: fn(wire: ^BuildWire, method: String, url: ClientURL, field
     }
     read_bound: build_remaining(wire)
     if !bodyless && connected && wire.prove == 0 && read_bound > 0 {
-        framing: if {
+        ends_by: if {
             transfer.len() > 0 -> C_LIVE_CHUNKED
             length == None -> C_LIVE_EOF
             else -> C_LIVE_LENGTH
         }
-        live_pool_key: if keep_alive && framing != C_LIVE_EOF { pool_key.copy() } else { "" }
-        live: LiveBody{tcp: [TCPStream]{}, tls: None, buffer: wire.buffer.copy(), at: wire.at, read_ns: read_bound, framing: framing, left: length ?? 0, total: 0, done: false, failure: None, kept: [U8]{}, streamed: false, pool_key: live_pool_key, inflater: inflater}
+        live_pool_key: if keep_alive && ends_by != C_LIVE_EOF { pool_key.copy() } else { "" }
+        live: LiveBody{tcp: [TCPStream]{}, tls: None, buffer: wire.buffer.copy(), at: wire.at, read_ns: read_bound, framing: ends_by, left: length ?? 0, total: 0, done: false, failure: None, kept: [U8]{}, streamed: false, pool_key: live_pool_key, inflater: inflater}
         return Ok(ClientReply{status: reply.status, headers: fields_out.copy(), body: [U8]{}, body_error: None, raw_encoding: raw_encoding.copy(), live: Val(live), keep_alive: keep_alive, protocol: reply.protocol.copy()})
     }
     body_at: rt.clock_mono_ns()
@@ -5209,13 +5209,13 @@ priv client_test_head_end: fn(input: [U8]) -> Int {
 // The framing the request head `input[..end]` names: "chunked", its
 // content-length, or "" for neither.
 priv client_test_framing: fn(input: [U8], end: Int) -> String {
-    ^framing: ""
+    ^ends_by: ""
     loop line in String.from_bytes_lossy(input.slice(0, end)).split("\r\n") {
         lower: line.to_ascii_lower()
-        if lower == "transfer-encoding: chunked" { framing = "chunked" }
-        if lower.starts_with("content-length:") { framing = trim(lower.split(":").to_list()[1]) }
+        if lower == "transfer-encoding: chunked" { ends_by = "chunked" }
+        if lower.starts_with("content-length:") { ends_by = trim(lower.split(":").to_list()[1]) }
     }
-    framing
+    ends_by
 }
 
 // A chunked body's bytes.
@@ -5240,14 +5240,14 @@ priv client_test_dechunk: fn(raw: [U8]) -> [U8] {
 priv client_test_complete: fn(input: [U8]) -> Bool {
     end: client_test_head_end(input)
     if end < 0 { return false }
-    framing: client_test_framing(input, end)
+    ends_by: client_test_framing(input, end)
     body: input.len() - end
-    if framing == "chunked" {
+    if ends_by == "chunked" {
         tail: "\r\n0\r\n\r\n".bytes()
         if body == 5 { return input.slice(end, input.len()) == tail.slice(2, 7) }
         return body > 7 && input.slice(input.len() - 7, input.len()) == tail
     }
-    body >= (client_length(framing) ?? 0)
+    body >= (client_length(ends_by) ?? 0)
 }
 
 // Reads the request on `stream` into `input` until it has all come, or
@@ -5271,11 +5271,11 @@ priv client_test_read: fn(stream: ^TCPStream, input: ^[U8], until_x: Int) -[Net,
 // length and counts of `x` and `y`.
 priv client_test_seen: fn(input: [U8]) -> String {
     end: client_test_head_end(input)
-    framing: client_test_framing(input, end)
+    ends_by: client_test_framing(input, end)
     raw: input.slice(end, input.len())
-    body: if framing == "chunked" { client_test_dechunk(raw) } else { raw }
+    body: if ends_by == "chunked" { client_test_dechunk(raw) } else { raw }
     line: String.from_bytes_lossy(input.slice(0, end)).split("\r\n").to_list()[0].copy()
-    "{line} {framing} {body.len()} x{client_test_count(body, 120)} y{client_test_count(body, 121)}"
+    "{line} {ends_by} {body.len()} x{client_test_count(body, 120)} y{client_test_count(body, 121)}"
 }
 
 // Answers on `stream` and closes it.
