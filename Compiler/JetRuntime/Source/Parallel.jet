@@ -1,17 +1,34 @@
 // A range callback borrows env until every worker has finished. Chunk
-// failures are isolated, all chunks run, and the lowest failing chunk start
-// wins. Each worker is a scheduler job (scheduler_run_job) that runs on a
-// pool fiber, so a worker whose item waits parks and frees its carrier: the
-// carriers bound how many items run at once, and a `.para(limit: n)` bounds
-// how many are in flight.
-// Worker144: job0 (PARALLEL_JOB) len8 chunks16 workers24 index32 env40
-// invoke48 stop56 start64 join72 (the walk's count of unfinished workers)
-// size80 (items per chunk) queue88 (the scheduler FIFO link) save96 (points
-// into the 32-byte control scope at 104) stack136 (the walking task's stack
-// size, which the worker's fiber takes: Fiber.jet fiber_stack_class).
+// failures are isolated: a panic stops only its own chunk, and the lowest
+// failing chunk start wins. Each worker is a scheduler job
+// (scheduler_run_job) that runs on a pool fiber, so a worker whose item waits
+// parks and frees its carrier: the carriers bound how many items run at once,
+// and a `.para(limit: n)` bounds how many are in flight.
+// A chunk runs under its worker's own control, yet it is the walking task's
+// work: it sees that task's context and shield, watches the deadline in
+// force there, and a cancel of that task cancels it (parallel_forwards).
+// Such a stop ends the worker, whose later chunks never start.
+// Worker288: job0 (PARALLEL_JOB) len8 chunks16 stride24 first32 (its lowest
+// chunk) env40 invoke48 stop56 start64 (the item its stopped chunk begins
+// at) join72 (the walk's count of unfinished workers) size80 (items per
+// chunk) queue88 (the scheduler FIFO link) control96 save104 (the 32-byte
+// control scope) stack136 (the walking task's stack size, which the worker's
+// fiber takes: Fiber.jet fiber_stack_class) range144 parent168 (the walking
+// task's control, retained, when its cancels are forwarded) flags176
+// context184 gate232 (Context.jet, Sentry.jet: a pool worker's copies).
+// Range24, what a callback takes beside env: begin0, end8, made16 (the item
+// after the last whose output the callback has stored, when that output
+// needs a drop). An end below zero asks the callback to drop the outputs
+// of begin..<(-1 - end) instead: they are lost to a stop.
 PARALLEL_JOB: I64{-1}
 
-PARALLEL_WORKER_BYTES: I64{144}
+PARALLEL_WORKER_BYTES: I64{288}
+
+// A worker's flags: the walking task is shielded, or has a deadline its
+// chunks watch.
+PARALLEL_SHIELDED: I64{1}
+
+PARALLEL_WATCHES: I64{2}
 
 // BuildParallel's PARA_EVERY_WORKER: a `.para()` without `limit`, more
 // workers than any host has, so it gets the available ones.
@@ -53,59 +70,253 @@ parallel_chunk_size: fn(length: I64, limit: I64, limited: I64, fixed: Bool) -> I
     if size < (I64{64}) { size } else { I64{64} }
 }
 
-// The probe is a real chunk with the same isolated stop scope as any other.
-// Time only its callback, on the task clock so parks and carrier changes
-// do not charge another task's work to this one.
-parallel_chunk_run: fn(invoke: I64, env: I64, start: I64, end: I64, save: I64, probe: Bool) -> {record: I64, cpu: I64} {
-    control: scheduler_control_new()
-    sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
-    scheduler_control_enter(control, save)
-    body: scheduler_body_enter()
-    before: if probe { task_cpu_ns() } else { I64{0} }
-    // A checked System V (env,start,end)->Unit callback; env remains
-    // borrowed and each range has exclusive output slots.
-    coll_call3_unit(invoke, env, start, end)
-    cpu: if probe { task_cpu_ns() - before } else { I64{0} }
-    scheduler_body_leave(body)
-    record: scheduler_control_take_stop(control)
-    scheduler_control_leave(save)
-    scheduler_control_drop(control)
-    {record: record, cpu: cpu}
+// Whether a cancel of the walking task `control` reaches its chunks: as a
+// joiner's reaches its child (Task.jet task_run_joined).
+parallel_forwards: fn(control: I64) -> Bool {
+    control != I64{0} && !scheduler_shielded() && !scheduler_control_is_root(control)
 }
 
-parallel_worker_run: fn(worker: I64) {
-    ^chunk: sync_load(wrapping(worker + I64{32}))
+// What the walking task's chunks take from its stop state. A deadline that
+// one of its waits already reported (scheduler_deadline_reported) is left to
+// the wait points in a chunk too.
+parallel_flags: fn(control: I64) -> I64 {
+    if scheduler_shielded() { return PARALLEL_SHIELDED }
+    if !jet_ctx_deadline_present() { return I64{0} }
+    if (control == I64{0} || deadline_watch_active(control) || deadline_remaining_ns(deadline_target_ns()) != I64{0}) { PARALLEL_WATCHES } else { I64{0} }
+}
+
+// `count` workers behind a join word, the first starting at chunk `first`
+// and each taking every `count`th chunk; 0 when a stop refused the memory.
+parallel_workers_new: fn(count: I64, first: I64, length: I64, chunks: I64, size: I64, env: I64, invoke: I64) -> I64 {
+    bytes: I64{8} + count * PARALLEL_WORKER_BYTES
+    block: jet_rt_alloc(bytes, I64{8})
+    if (block == I64{0} && jet_rt_session_propagate() != I64{0}) { return I64{0} }
+    thread_zero(block, bytes)
+    sync_store(block, count)
+    stack: fiber_stack_current()
+    flags: parallel_flags(scheduler_control_current())
+    ^at: I64{0}
+    loop at < count {
+        worker: wrapping(block + I64{8} + at * PARALLEL_WORKER_BYTES)
+        control: scheduler_control_new()
+        sync_store(wrapping(control + I64{104}), SCHEDULER_SCOPE_TASK)
+        sync_store(worker, PARALLEL_JOB)
+        sync_store(wrapping(worker + I64{8}), length)
+        sync_store(wrapping(worker + I64{16}), chunks)
+        sync_store(wrapping(worker + I64{24}), count)
+        sync_store(wrapping(worker + I64{32}), first + at)
+        sync_store(wrapping(worker + I64{40}), env)
+        sync_store(wrapping(worker + I64{48}), invoke)
+        sync_store(wrapping(worker + I64{72}), block)
+        sync_store(wrapping(worker + I64{80}), size)
+        sync_store(wrapping(worker + I64{96}), control)
+        sync_store(wrapping(worker + I64{136}), stack)
+        sync_store(wrapping(worker + I64{176}), flags)
+        at += I64{1}
+    }
+    block
+}
+
+parallel_workers_drop: fn(block: I64, count: I64) {
+    ^at: I64{0}
+    loop at < count {
+        scheduler_control_drop(sync_load(wrapping(block + I64{104} + at * PARALLEL_WORKER_BYTES)))
+        at += I64{1}
+    }
+    jet_rt_free(block, I64{8} + count * PARALLEL_WORKER_BYTES, I64{8})
+}
+
+// Drops the outputs of the items begin..<end, which no caller will take.
+parallel_outputs_drop: fn(worker: I64, begin: I64, end: I64) {
+    range: wrapping(worker + I64{144})
+    sync_store(range, begin)
+    sync_store(wrapping(range + I64{8}), I64{-1} - end)
+    saved: jet_rt_cleanup_enter()
+    coll_call2_unit(sync_load(wrapping(worker + I64{48})), sync_load(wrapping(worker + I64{40})), range)
+    jet_rt_cleanup_leave(saved)
+}
+
+// Runs one chunk under the worker's control and keeps the worker's first
+// stop. Once it has one, the walk has no result, so what a chunk made is
+// dropped at once. Whether the worker goes on: not after a cancel or a
+// deadline. The probe also times the callback alone, on the task clock so
+// parks and carrier changes do not charge another task's work to this one.
+parallel_chunk_run: fn(worker: I64, chunk: I64, probe: Bool) -> {more: Bool, cpu: I64} {
+    size: sync_load(wrapping(worker + I64{80}))
+    start: chunk * size
+    remaining: sync_load(wrapping(worker + I64{8})) - start
+    range: wrapping(worker + I64{144})
+    sync_store(range, start)
+    sync_store(wrapping(range + I64{8}), start + (if remaining < size { remaining } else { size }))
+    sync_store(wrapping(range + I64{16}), start)
+    control: sync_load(wrapping(worker + I64{96}))
+    save: wrapping(worker + I64{104})
+    flags: sync_load(wrapping(worker + I64{176}))
+    scheduler_control_enter(control, save)
+    if (flags & PARALLEL_SHIELDED != I64{0}) { jet_scheduler_shield_enter() }
+    if (flags & PARALLEL_WATCHES != I64{0}) { scheduler_deadline_attend() }
+    body: scheduler_body_enter()
+    ^cpu: I64{0}
+    // Between chunks is a loop's turn: cheap items never reach one.
+    if (jet_rt_session_turn() == I64{0}) {
+        before: if probe { task_cpu_ns() } else { I64{0} }
+        // A checked System V (env,range)->Unit callback; env remains
+        // borrowed and each range has exclusive output slots.
+        coll_call2_unit(sync_load(wrapping(worker + I64{48})), sync_load(wrapping(worker + I64{40})), range)
+        if probe { cpu = task_cpu_ns() - before }
+    }
+    record: scheduler_control_take_stop(control)
+    stopped: sync_load(wrapping(worker + I64{56})) != I64{0}
+    made: sync_load(wrapping(range + I64{16}))
+    if ((record != I64{0} || stopped) && made > start) { parallel_outputs_drop(worker, start, made) }
+    ^more: true
+    if (record != I64{0}) {
+        more = sync_load(record) > I64{2}
+        // The next chunk starts without this one's failure.
+        scheduler_joined_store(control, I64{0}, I64{0})
+        scheduler_site_store(control, I64{0})
+        // This worker's cyclic chunk indices only increase.
+        if stopped { scheduler_stop_drop(record) } else {
+            sync_store(wrapping(worker + I64{56}), record)
+            sync_store(wrapping(worker + I64{64}), start)
+        }
+    }
+    scheduler_body_leave(body)
+    scheduler_control_leave(save)
+    {more: more, cpu: cpu}
+}
+
+// Runs the worker's chunks from `from` on.
+parallel_worker_run: fn(worker: I64, from: I64) {
     chunks: sync_load(wrapping(worker + I64{16}))
     stride: sync_load(wrapping(worker + I64{24}))
-    length: sync_load(wrapping(worker + I64{8}))
-    save: sync_load(wrapping(worker + I64{96}))
-    size: sync_load(wrapping(worker + I64{80}))
-    invoke: sync_load(wrapping(worker + I64{48}))
-    env: sync_load(wrapping(worker + I64{40}))
+    ^chunk: from
     loop chunk < chunks {
-        start: chunk * size
-        remaining: length - start
-        end: start + (if remaining < size { remaining } else { size })
-        record: parallel_chunk_run(invoke, env, start, end, save, false).record
-        if (record != I64{0}) {
-            // This worker's cyclic chunk indices only increase.
-            if (sync_load(wrapping(worker + I64{56})) == I64{0}) {
-                sync_store(wrapping(worker + I64{56}), record)
-                sync_store(wrapping(worker + I64{64}), start)
-            } else { scheduler_stop_drop(record) }
-        }
+        if !parallel_chunk_run(worker, chunk, false).more { break }
         if stride >= chunks - chunk { break }
         chunk += stride
     }
 }
 
-// A worker job on its pool fiber. The walk may free the worker once the
-// join count reaches zero, so the wake names only the join word's address.
+// A worker job on its pool fiber, in the walking task's context and under
+// its gate, as a spawned task (Task.jet task_run). The walk may free the
+// worker once the join count reaches zero, so the wake names only the join
+// word's address or the walking task's control, which the worker retains.
 parallel_job_run: fn(worker: I64) {
-    parallel_worker_run(worker)
+    context: context_enter(wrapping(worker + I64{184}))
+    sentry_gate_swap(wrapping(worker + I64{232}))
+    parallel_worker_run(worker, sync_load(wrapping(worker + I64{32})))
+    sentry_gate_swap(wrapping(worker + I64{232}))
+    context_leave(context)
     join: sync_load(wrapping(worker + I64{72}))
+    parent: sync_load(wrapping(worker + I64{168}))
     scheduler_job_settled()
-    if (sync_add(join, I64{-1}) == I64{1}) { sync_wake(join, I64{1}) }
+    last: sync_add(join, I64{-1}) == I64{1}
+    if (parent == I64{0}) {
+        if last { sync_wake(join, I64{1}) }
+        return
+    }
+    if last { sync_park_wake(sync_load(wrapping(parent + I64{64}))) }
+    scheduler_control_drop(parent)
+}
+
+// Runs the workers of `block` on pool fibers and waits for every one: they
+// borrow env and the block. The walking task waits on its own park slot when
+// its cancels are forwarded, which a cancel wakes (scheduler_control_cancel).
+parallel_workers_run: fn(block: I64, count: I64) {
+    parent: scheduler_control_current()
+    forwards: parallel_forwards(parent)
+    ^at: I64{0}
+    loop at < count {
+        worker: wrapping(block + I64{8} + at * PARALLEL_WORKER_BYTES)
+        context_inherit(wrapping(worker + I64{184}))
+        sentry_gate_capture(wrapping(worker + I64{232}))
+        if forwards {
+            scheduler_control_retain(parent)
+            sync_store(wrapping(worker + I64{168}), parent)
+        }
+        at += I64{1}
+    }
+    at = I64{0}
+    loop at < count {
+        scheduler_submit(wrapping(block + I64{8} + at * PARALLEL_WORKER_BYTES))
+        at += I64{1}
+    }
+    ^canceled: false
+    loop {
+        left: sync_load(block)
+        if (left == I64{0}) { break }
+        if !forwards {
+            ^_: sync_wait(block, left, I64{-1})
+            skip
+        }
+        if (!canceled && sync_load(wrapping(parent + I64{16})) != I64{0}) {
+            canceled = true
+            at = I64{0}
+            loop at < count {
+                scheduler_control_cancel(sync_load(wrapping(block + I64{104} + at * PARALLEL_WORKER_BYTES)))
+                at += I64{1}
+            }
+        }
+        sync_park(sync_load(wrapping(parent + I64{64})), I64{-1})
+    }
+    at = I64{0}
+    loop at < count {
+        context_release(wrapping(block + I64{192} + at * PARALLEL_WORKER_BYTES))
+        at += I64{1}
+    }
+}
+
+// The stop of the walk so far (`first`, of the chunk at `index`) or this
+// worker's, whichever counts: a panic before a cancel or a deadline, as in
+// one task (scheduler_control_publish), then the lowest chunk.
+parallel_stop_wins: fn(record: I64, start: I64, first: I64, index: I64) -> Bool {
+    if (first == I64{0}) { return true }
+    soft: sync_load(record) <= I64{2}
+    first_soft: sync_load(first) <= I64{2}
+    if soft == first_soft { start < index } else { first_soft }
+}
+
+// Takes the stops of `block`'s workers into the walk's one.
+parallel_stops_take: fn(block: I64, count: I64, prior: {record: I64, start: I64}) -> {record: I64, start: I64} {
+    ^first: prior.record
+    ^index: prior.start
+    ^at: I64{0}
+    loop at < count {
+        worker: wrapping(block + I64{8} + at * PARALLEL_WORKER_BYTES)
+        record: sync_load(wrapping(worker + I64{56}))
+        start: sync_load(wrapping(worker + I64{64}))
+        if (record != I64{0}) {
+            if parallel_stop_wins(record, start, first, index) {
+                scheduler_stop_drop(first)
+                first = record
+                index = start
+            } else { scheduler_stop_drop(record) }
+        }
+        at += I64{1}
+    }
+    {record: first, start: index}
+}
+
+// Drops the outputs of every chunk the workers of `block` completed before
+// their first stop, from chunk `first32` to `past`; the later ones went as
+// they were made (parallel_chunk_run).
+parallel_block_drop_outputs: fn(block: I64, count: I64, past: I64) {
+    ^at: I64{0}
+    loop at < count {
+        worker: wrapping(block + I64{8} + at * PARALLEL_WORKER_BYTES)
+        length: sync_load(wrapping(worker + I64{8}))
+        size: sync_load(wrapping(worker + I64{80}))
+        end: if (sync_load(wrapping(worker + I64{56})) != I64{0}) { sync_load(wrapping(worker + I64{64})) / size } else { past }
+        ^chunk: sync_load(wrapping(worker + I64{32}))
+        loop chunk < end {
+            start: chunk * size
+            remaining: length - start
+            parallel_outputs_drop(worker, start, start + (if remaining < size { remaining } else { size }))
+            chunk += sync_load(wrapping(worker + I64{24}))
+        }
+        at += I64{1}
+    }
 }
 
 parallel_raise: fn(record: I64) {
@@ -151,7 +362,8 @@ parallel_raise: fn(record: I64) {
     if (length == I64{0}) {
         return
     }
-    serial: length < PARALLEL_MIN_ITEMS || comptime_serving()
+    // A controlled clock belongs to this thread: its items stay here.
+    serial: length < PARALLEL_MIN_ITEMS || comptime_serving() || world_current() != I64{0} || rt_time_monotonic_provider_get() != I64{0}
     cap: if serial { I64{1} } else { scheduler_available_parallelism(I64{1}) }
     if (jet_scheduler_native_propagate() != I64{0}) {
         return
@@ -162,85 +374,54 @@ parallel_raise: fn(record: I64) {
     limited: if (serial || every) { parallel_limit(limit, cap) } else { parallel_limit(limit, length) }
     size: parallel_chunk_size(length, limit, limited, fixed)
     chunks: length / size + (if (length % size == I64{0}) { I64{0} } else { I64{1} })
+    // The caller's own worker runs the probe, a real chunk, and, unless the
+    // others are worth dispatching, every chunk.
+    own: parallel_workers_new(I64{1}, I64{0}, length, chunks, size, env, invoke)
+    if (own == I64{0}) { return }
+    worker: wrapping(own + I64{8})
+    parent: scheduler_control_current()
+    forwards: parallel_forwards(parent)
+    if forwards { scheduler_control_inline(parent, sync_load(wrapping(worker + I64{96}))) }
+    ^count: I64{0}
     // Only probe if at least two chunks would remain to run concurrently.
     // Keep the original boundaries even when the caller runs the rest.
-    ^offset: I64{0}
-    ^count: I64{1}
-    ^first: I64{0}
     if (limited > I64{1} && chunks > I64{2}) {
-        save: jet_rt_alloc(I64{32}, I64{8})
-        if (save == I64{0} && jet_rt_session_propagate() != I64{0}) { return }
-        sample: parallel_chunk_run(invoke, env, I64{0}, size, save, true)
-        jet_rt_free(save, I64{32}, I64{8})
-        first = sample.record
-        offset = I64{1}
-        if parallel_worth_dispatch(sample.cpu, size, length - size) {
-            pending: chunks - offset
-            count = if limited < pending { limited } else { pending }
+        sample: parallel_chunk_run(worker, I64{0}, true)
+        if sample.more {
+            if parallel_worth_dispatch(sample.cpu, size, length - size) {
+                pending: chunks - I64{1}
+                count = if limited < pending { limited } else { pending }
+            } else { parallel_worker_run(worker, I64{1}) }
         }
+    } else { parallel_worker_run(worker, I64{0}) }
+    if forwards { scheduler_control_inline(parent, I64{0}) }
+    block: if (count > I64{0}) { parallel_workers_new(count, I64{1}, length, chunks, size, env, invoke) } else { I64{0} }
+    if (block != I64{0}) { parallel_workers_run(block, count) }
+    stop: jet_scheduler_native_propagate()
+    stopped: stop != I64{0} || parallel_stopped(own, I64{1}) || (block != I64{0} && parallel_stopped(block, count))
+    if stopped {
+        parallel_block_drop_outputs(own, I64{1}, if (count > I64{0}) { I64{1} } else { chunks })
+        if (block != I64{0}) { parallel_block_drop_outputs(block, count, chunks) }
     }
-    // Each worker owns its descriptor and its control save slot until it
-    // counts itself out of the join word at the block's head.
-    bytes: I64{8} + count * PARALLEL_WORKER_BYTES
-    block: jet_rt_alloc(bytes, I64{8})
-    if (block == I64{0} && jet_rt_session_propagate() != I64{0}) {
-        scheduler_stop_drop(first)
+    ^first: parallel_stops_take(own, I64{1}, {record: I64{0}, start: length})
+    parallel_workers_drop(own, I64{1})
+    if (block != I64{0}) {
+        first = parallel_stops_take(block, count, first)
+        parallel_workers_drop(block, count)
+    }
+    // The walking task's own stop stands before a chunk's, except a panic.
+    if (stop != I64{0} && first.record != I64{0} && sync_load(first.record) <= I64{2}) {
+        scheduler_stop_drop(first.record)
         return
     }
-    thread_zero(block, bytes)
-    workers: wrapping(block + I64{8})
-    sync_store(block, count)
-    stack: fiber_stack_current()
+    parallel_raise(first.record)
+}
+
+parallel_stopped: fn(block: I64, count: I64) -> Bool {
     ^at: I64{0}
     loop at < count {
-        worker: workers + at * PARALLEL_WORKER_BYTES
-        sync_store(worker, PARALLEL_JOB)
-        sync_store(wrapping(worker + I64{8}), length)
-        sync_store(wrapping(worker + I64{16}), chunks)
-        sync_store(wrapping(worker + I64{24}), count)
-        sync_store(wrapping(worker + I64{32}), offset + at)
-        sync_store(wrapping(worker + I64{40}), env)
-        sync_store(wrapping(worker + I64{48}), invoke)
-        sync_store(wrapping(worker + I64{72}), block)
-        sync_store(wrapping(worker + I64{80}), size)
-        sync_store(wrapping(worker + I64{96}), worker + I64{104})
-        sync_store(wrapping(worker + I64{136}), stack)
+        if (sync_load(wrapping(block + I64{64} + at * PARALLEL_WORKER_BYTES)) != I64{0}) { return true }
         at += I64{1}
     }
-    if (count == I64{1}) { parallel_worker_run(workers) } else {
-        at = I64{0}
-        loop at < count {
-            scheduler_submit(workers + at * PARALLEL_WORKER_BYTES)
-            at += I64{1}
-        }
-        // The workers borrow env and the block: the walk waits for every
-        // one, whatever stop it is asked to deliver meanwhile.
-        loop {
-            left: sync_load(block)
-            if (left == I64{0}) { break }
-            ^_: sync_wait(block, left, I64{-1})
-        }
-    }
-    // A failure in the probe precedes every worker's first failure.
-    ^index: if (first == I64{0}) { length } else { I64{0} }
-    at = I64{0}
-    loop at < count {
-        worker: workers + at * PARALLEL_WORKER_BYTES
-        record: sync_load(wrapping(worker + I64{56}))
-        start: sync_load(wrapping(worker + I64{64}))
-        if (record != I64{0}) {
-            if start < index {
-                scheduler_stop_drop(first)
-                first = record
-                index = start
-            } else { scheduler_stop_drop(record) }
-        }
-        at += I64{1}
-    }
-    jet_rt_free(block, bytes, I64{8})
-    if (jet_scheduler_native_propagate() != I64{0}) {
-        scheduler_stop_drop(first)
-        return
-    }
-    parallel_raise(first)
+    false
 }

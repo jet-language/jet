@@ -1,15 +1,25 @@
 // Raw joined-walk witnesses: callbacks are Jet, C transports addresses only.
 // Env: length0 calls8 fails16 size24, then one 24-byte slot per chunk at 32
-// (start, end, owner thread). PARALLEL_TEST_ENV holds 193 one-item chunks.
+// (start, end, owner thread; -1 as end once the walk dropped what the chunk
+// made). PARALLEL_TEST_ENV holds 193 one-item chunks.
 PARALLEL_TEST_ENV: I64{4664}
 
 parallel_test_require: fn(ok: Bool) {
     if !ok { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-#Export(c) jet_rt_parallel_fixture_invoke: fn(env: I64, start: I64, end: I64) -> I64 {
+#Export(c) jet_rt_parallel_fixture_invoke: fn(env: I64, range: I64) {
     length: sync_load(env)
     size: sync_load(env + I64{24})
+    start: sync_load(range)
+    end: sync_load(range + I64{8})
+    if (end < I64{0}) {
+        // What a completed chunk made is dropped once, and all of it.
+        slot: env + I64{32} + start / size * I64{24}
+        parallel_test_require(sync_load(slot) == start && sync_load(slot + I64{8}) == I64{-1} - end)
+        sync_store(slot + I64{8}, I64{-1})
+        return
+    }
     parallel_test_require(start % size == I64{0} && start < end && end <= length && end - start <= size)
     // The production callback contract gives each chunk exclusive output slots.
     slot: env + I64{32} + start / size * I64{24}
@@ -24,8 +34,9 @@ parallel_test_require: fn(ok: Bool) {
         record: scheduler_stop_new(I64{5}, message)
         sync_store(record + I64{48}, I64{1})
         ^_: scheduler_native_publish(record)
+        return
     }
-    I64{0}
+    sync_store(range + I64{16}, end)
 }
 
 // Live payloads of the class across every arena, net of every thread's
@@ -73,7 +84,9 @@ parallel_test_walk: fn(env: I64, invoke: I64, length: I64, limit: I64, size: I64
         start: sync_load(env + I64{32} + at * I64{24})
         end: sync_load(env + I64{40} + at * I64{24})
         remaining: length - start
-        parallel_test_require(start == at * size && end == start + (if remaining < size { remaining } else { size }))
+        made: start + (if remaining < size { remaining } else { size })
+        dropped: fails && start != I64{0} && start != I64{128}
+        parallel_test_require(start == at * size && end == (if dropped { I64{-1} } else { made }))
         if (limit == I64{1} || limit == I64{0}) {
             parallel_test_require(sync_load(env + I64{48} + at * I64{24}) == sync_load(thread_base() + I64{8}))
         }
@@ -107,7 +120,82 @@ parallel_test_pass: fn(env: I64, invoke: I64) {
     jet_rt_int_drop(wide)
 }
 
-#Export(c) jet_rt_parallel_fixture_run: fn(invoke: I64) -> I64 {
+// A walk whose items only compute, under a stop of the walking task.
+// Env: mode0 (1 a deadline, 2 a cancel, 3 a deadline already reported),
+// parent8, begun16, dropped24, made32, long40 (enough items for workers).
+parallel_test_spin: fn() {
+    start: sync_now_ns()
+    loop sync_now_ns() - start < (I64{200000}) { }
+}
+
+#Export(c) jet_rt_parallel_fixture_stopped: fn(env: I64, range: I64) {
+    start: sync_load(range)
+    end: sync_load(range + I64{8})
+    if (end < I64{0}) {
+        ^_: sync_add(env + I64{24}, I64{-1} - end - start)
+        return
+    }
+    ^_: sync_add(env + I64{16}, I64{1})
+    // Every chunk, on a pool fiber too, sees the walking task's deadline.
+    parallel_test_require(jet_ctx_deadline_present() == (sync_load(env) != I64{2}))
+    parallel_test_spin()
+    // Half the chunk is stored when the stop comes; the probe completes, so
+    // a long walk goes on to its workers.
+    made: if (start == I64{0} && sync_load(env + I64{40}) != I64{0}) { end } else { start + (end - start) / I64{2} }
+    sync_store(range + I64{16}, made)
+    ^_: sync_add(env + I64{32}, made - start)
+    if (made == end) { return }
+    if (sync_load(env) == I64{2}) { scheduler_control_cancel(sync_load(env + I64{8})) }
+    if (sync_load(env) == I64{3}) {
+        ^_: sync_add(env + I64{32}, end - made)
+        sync_store(range + I64{16}, end)
+        ^turns: I64{0}
+        loop turns < (I64{1000}) {
+            parallel_test_require(jet_rt_session_turn() == I64{0})
+            turns += I64{1}
+        }
+        return
+    }
+    loop jet_rt_session_turn() == (I64{0}) { }
+}
+
+parallel_test_stopped: fn(invoke: I64, mode: I64, length: I64) {
+    env: jet_rt_alloc(I64{48}, I64{8})
+    thread_zero(env, I64{48})
+    parent: scheduler_control_new()
+    sync_store(parent + I64{104}, SCHEDULER_SCOPE_TASK)
+    save: jet_rt_alloc(I64{32}, I64{8})
+    frame: jet_rt_alloc(I64{24}, I64{8})
+    scheduler_control_enter(parent, save)
+    body: scheduler_body_enter()
+    sync_store(env, mode)
+    sync_store(env + I64{8}, parent)
+    sync_store(env + I64{40}, if (length > I64{16}) { I64{1} } else { I64{0} })
+    if (mode != I64{2}) { jet_ctx_push_deadline_after_ns(if (mode == I64{3}) { I64{0} } else { I64{20000000} }, frame) }
+    if (mode == I64{3}) { scheduler_deadline_reported() }
+    jet_rt_native_para_walk(length, I64{-1}, env, invoke)
+    status: jet_scheduler_native_status()
+    if (mode != I64{2}) {
+        // The stop is the block's own: its boundary takes it.
+        parallel_test_require(jet_ctx_deadline_owns_stop(frame) == (mode == I64{1}))
+        jet_ctx_pop_deadline(frame)
+        parallel_test_require(jet_ctx_deadline_catch(frame) == (mode == I64{1}))
+    }
+    parallel_test_require(status == (if (mode == I64{1}) { I64{2} } else if (mode == I64{2}) { I64{1} } else { I64{0} }))
+    // On a busy machine a deadline can pass before the first chunk begins.
+    parallel_test_require(mode == I64{1} || sync_load(env + I64{16}) != I64{0})
+    // What was made before the stop is dropped, each item once.
+    parallel_test_require(sync_load(env + I64{24}) == (if (mode == I64{3}) { I64{0} } else { sync_load(env + I64{32}) }))
+    scheduler_control_discard_stop(parent)
+    scheduler_body_leave(body)
+    scheduler_control_leave(save)
+    scheduler_control_drop(parent)
+    jet_rt_free(frame, I64{24}, I64{8})
+    jet_rt_free(save, I64{32}, I64{8})
+    jet_rt_free(env, I64{48}, I64{8})
+}
+
+#Export(c) jet_rt_parallel_fixture_run: fn(invoke: I64, stopped: I64) -> I64 {
     env: jet_rt_alloc(PARALLEL_TEST_ENV, I64{8})
     previous: jet_rt_alloc(I64{64}, I64{8})
     current: jet_rt_alloc(I64{64}, I64{8})
@@ -119,6 +207,12 @@ parallel_test_pass: fn(env: I64, invoke: I64) {
     ^passes: I64{0}
     loop {
         parallel_test_pass(env, invoke)
+        ^mode: I64{1}
+        loop mode <= (I64{3}) {
+            parallel_test_stopped(stopped, mode, I64{4})
+            parallel_test_stopped(stopped, mode, I64{640})
+            mode += I64{1}
+        }
         parallel_test_census(current)
         ^same: true
         ^at: I64{0}

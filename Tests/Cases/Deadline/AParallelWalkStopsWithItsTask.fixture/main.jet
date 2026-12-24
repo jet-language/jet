@@ -1,0 +1,168 @@
+use time: core.time
+
+// What stops the task around an `xs.para()` call stops its callbacks, few
+// items (all on the task's own thread) or many (on the workers), and what
+// they made by then is freed.
+#ContextKey scale: 1
+
+endless: fn(x: Int) -> Int {
+    ^n: x
+    loop n >= 0 { n += 1 }
+    n
+}
+
+busy: fn(x: Int) -> Int {
+    ^n: 0
+    loop _ in 0..<20_000 { n = (n * 31 + x) % 1_000_003 }
+    n
+}
+
+items: fn(count: Int) -> [Int] { [loop i in 0..<count { i }] }
+
+// Every item but the last ones makes a value before the deadline.
+texts: fn(count: Int) -> String TimeoutError! {
+    xs: items(count)
+    #Deadline(100ms) {
+        ys: xs.para().map(fn(x) {
+            if x >= count - 1 { _: endless(x) }
+            "a text that needs its own memory {busy(x)}"
+        })
+        print("wrong {ys.len()}")
+    }
+    "finished"
+}
+
+filters: fn(count: Int) -> String TimeoutError! {
+    xs: items(count)
+    #Deadline(100ms) {
+        ys: xs.para().filter(fn(x) { endless(busy(x)) > 0 })
+        print("wrong {ys.len()}")
+    }
+    "finished"
+}
+
+folds: fn(count: Int) -> String TimeoutError! {
+    xs: items(count)
+    #Deadline(100ms) {
+        total: xs.para().fold(fn() { [Int]{} }, fn(kept, x) {
+            if x == count - 1 { _: endless(x) }
+            [...kept, busy(x)]
+        }, fn(a, b) { [...a, ...b] })
+        print("wrong {total.len()}")
+    }
+    "finished"
+}
+
+// The callbacks are done; the merge of their lists is what never ends.
+merges: fn() -> String TimeoutError! {
+    xs: items(300)
+    #Deadline(200ms) {
+        total: xs.para().fold(fn() { [Int]{} }, fn(kept, x) { [...kept, x] }, fn(a, b) {
+            if a.len() == 128 { _: endless(1) }
+            [...a, ...b]
+        })
+        print("wrong {total.len()}")
+    }
+    "finished"
+}
+
+chains: fn(count: Int) -> String TimeoutError! {
+    xs: items(count)
+    #Deadline(100ms) {
+        ys: xs.lazy().para().map(fn(x) { "a text that needs its own memory {busy(x)}" }).filter(fn(text) {
+            if text.len() > 0 { _: endless(1) }
+            true
+        }).to_list()
+        print("wrong {ys.len()}")
+    }
+    "finished"
+}
+
+changes: fn(count: Int) -> String TimeoutError! {
+    ^xs: items(count)
+    #Deadline(100ms) { xs.para().each(fn(^x) { x = endless(x) }) }
+    "finished"
+}
+
+// Cheap items never reach a check of their own; the walk checks between them.
+many: fn() -> String TimeoutError! {
+    xs: items(400_000)
+    #Deadline(20ms) {
+        ^rounds: 0
+        loop rounds < 100_000 {
+            ys: xs.para().map(fn(x) { busy(x) % 7 })
+            rounds += ys.len()
+        }
+    }
+    "finished"
+}
+
+// The deadline of the caller, not of this block.
+outer: fn(count: Int) -> String TimeoutError! {
+    xs: items(count)
+    #Deadline(50ms) {
+        (#Deadline(60s) { _: xs.para().map(endless) }) !! print("wrong: the inner block took its caller's deadline")
+    }
+    "finished"
+}
+
+in_time: fn(count: Int) -> String TimeoutError! {
+    xs: items(count)
+    #Deadline(60s) {
+        ys: xs.para().map(fn(x) { (#Deadline(1ms) { endless(x) }) !! x })
+        print("their own deadlines: {ys == xs}")
+    }
+    "finished"
+}
+
+canceled: fn(count: Int) -> String {
+    work: #Task {
+        xs: items(count)
+        ys: xs.para().map(fn(x) { "{endless(x)}" })
+        ys.len()
+    }
+    time.sleep(50ms)
+    work.cancel()
+    if work.join() == {
+        .Ok(_) -> "wrong: finished"
+        .Err(.Canceled) -> "canceled"
+        .Err(_) -> "wrong: another failure"
+    }
+}
+
+// A merge that panics leaves results no merge has taken: they end, then the
+// room they lay in.
+merge_panics: fn() -> String {
+    work: #Task {
+        total: items(300).para().fold(fn() { [String]{} }, fn(kept, x) { [...kept, "item number {x} of the list"] }, fn(a, b) {
+            if a.len() == 128 { panic("merge stops") }
+            [...a, ...b]
+        })
+        total.len()
+    }
+    if work.join() == {
+        .Ok(_) -> "wrong: finished"
+        .Err(_) -> "stopped"
+    }
+}
+
+run: fn() {
+    loop count in [3, 1000] {
+        print("{count} items")
+        print("map: {texts(count) !! "timed out"}")
+        print("filter: {filters(count) !! "timed out"}")
+        print("fold: {folds(count) !! "timed out"}")
+        print("chain: {chains(count) !! "timed out"}")
+        print("each: {changes(count) !! "timed out"}")
+        print("outer: {outer(count) !! "timed out"}")
+        print("in time: {in_time(count) !! "timed out"}")
+        print("cancel: {canceled(count)}")
+        #Context(scale: 3) {
+            ys: items(count).para().map(fn(x) { busy(x) * 0 + context.get(scale) })
+            print("context: {ys.fold(0, fn(a, b) { a + b }) == count * 3}")
+        }
+    }
+    print("merge: {merges() !! "timed out"}")
+    print("merge panic: {merge_panics()}")
+    print("many cheap items: {many() !! "timed out"}")
+}

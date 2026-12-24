@@ -1,0 +1,52 @@
+# The Parallel runtime test fragment (Compiler/JetRuntime/Tests/Fragments.fixture/ParallelTests.jet)
+# runs as a program under its own C host, Compiler/JetRuntime/Tests/parallel-fixture.c, with the
+# steps of the_scheduler_fragment_runs_as_a_program.case. Its checks: every chunk runs once at any
+# limit, the lowest failing chunk is the walk's failure, a deadline or a cancel of the walking task
+# stops callbacks that only compute, on its own thread and on the workers, and the outputs a stopped
+# walk made are dropped once each. A failed check exits 1.
+requires: os-name:linux
+requires: tool:cc
+requires: tool:as
+mkdir: native/Source
+step unit: jet {root}/Compiler/Toolchain/RuntimePack.jet --root {root}/Compiler unit raw --test Parallel
+timeout: 600s
+exit: 0
+copy: raw/unit.jet native/Source/Fixture.jet
+copy: raw/package.jet native/package.jet
+copy: {root}/Compiler/JetRuntime/lifecycle.list lifecycle.full
+capture: lifecycle = text file.filter(!^= "jet_rt_alloc_check_init ") lifecycle.full
+write: native/lifecycle.list = "{cap:lifecycle}\n"
+# The runtime ships at O1; the fragment holds at every optimizer level.
+write: levels = "O0\nO1\nO2\n"
+for line file levels as level
+write: library.handoff = "front.library_object_output={work}/native/{level}\nfront.library_lifecycle={work}/native/lifecycle.list\nfront.library_optimize={level}\n"
+step library: jet --handoff @{work}/library.handoff doc {work}/native/Source/Fixture.jet
+cwd: native/Source
+timeout: 1800s
+exit: 0
+file: native/{level}.issues absent # the front lowered every function of the unit
+file: native/{level}.o exists
+write: fault-report.S = "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{root}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n"
+step: as --64 -o fault-report.o fault-report.S
+exit: 0
+step: cc -std=c11 -Wall -Wextra -Werror {root}/Compiler/JetRuntime/Tests/parallel-fixture.c native/{level}.o fault-report.o -lpthread -ldl -lm -o fragment
+exit: 0
+step: {work}/fragment
+env: JET_SCHEDULER_THREADS=1
+timeout: 120s
+exit: 0 # every check passes on one carrier
+stdout: empty
+stderr: empty
+step: {work}/fragment
+env: JET_SCHEDULER_THREADS=2
+timeout: 120s
+exit: 0 # on two
+stdout: empty
+stderr: empty
+step: {work}/fragment
+env: JET_SCHEDULER_THREADS=8
+timeout: 120s
+exit: 0 # and on eight
+stdout: empty
+stderr: empty
+end for
