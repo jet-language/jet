@@ -112,21 +112,25 @@ jfmt_methods_end: fn(tables: foundation.ASTTables, own: foundation.ASTTables, me
     Val(jfmt_body_end(tables, own, last.body, last.name_span.end))
 }
 
-// The control character a formatted literal spells as `\u{…}` that starts at
-// byte `at` of `bytes`: C0, DEL or C1 (U+0080-U+009F, the UTF-8 bytes C2 80
-// to C2 9F), whose raw bytes would be invisible or unreadable in source. -1
-// for anything else; callers spell `\n`, `\t` and `\r` first.
+// The character a formatted literal spells as `\u{…}` that starts at byte `at`
+// of `bytes`: C0, DEL or C1 (U+0080-U+009F, the UTF-8 bytes C2 80 to C2 9F),
+// whose raw bytes would be invisible or unreadable in source, and every
+// character the lexer refuses raw (E0088). -1 for anything else; callers
+// spell `\n`, `\t` and `\r` first.
 jfmt_control_at: fn(bytes: [U8], at: Int) -> Int {
     byte: Int{bytes[at]}
     if byte < 32 || byte == 127 { return byte }
+    if payload.bidi_control_at(bytes, at) { return payload.scalar_codepoint(bytes, at, 3) }
     following: if at + 1 < bytes.len() { Int{bytes[at + 1]} } else { 0 }
     if byte == 194 && following >= 128 && following < 160 { following } else { -1 }
 }
 
 // Appends `\u{H}` for `code`: lowercase hexadecimal without leading zeros,
-// the one spelling formatted code gives a scalar escape.
-jfmt_push_scalar_escape: fn(out: ^[U8], code: Int) {
+// the one spelling formatted code gives a scalar escape. Returns how many
+// UTF-8 bytes follow the scalar's first.
+jfmt_push_scalar_escape: fn(out: ^[U8], code: Int) -> Int {
     loop byte in "\\u{{{code.to_radix(16)}}}".bytes() { out.push(byte) }
+    if code < 128 { 0 } else if code < 2048 { 1 } else { 2 }
 }
 
 jfmt_write_name: fn(f: ^shared.JetFmt, name: names_mod.Name) { shared.jfmt_write(^f, names_mod.ast_name_text(f.names, name)) }
@@ -2369,8 +2373,7 @@ jfmt_escape_str_multiline: fn(text: String) -> String {
                 out.push(byte)
             }
             control >= 0 -> {
-                jfmt_push_scalar_escape(^out, control)
-                if control >= 128 { at += 1 }
+                at += jfmt_push_scalar_escape(^out, control)
             }
             else -> out.push(byte)
         }
@@ -2393,8 +2396,7 @@ jfmt_escape_str_lit: fn(text: String) -> String {
                 out.push(byte)
             }
             control >= 0 -> {
-                jfmt_push_scalar_escape(^out, control)
-                if control >= 128 { at += 1 }
+                at += jfmt_push_scalar_escape(^out, control)
             }
             else -> out.push(byte)
         }
