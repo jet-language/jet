@@ -25,6 +25,43 @@ ExpressionFormArm: struct {
     value: foundation.ExprNode,
 }
 
+// The token index of the `}` that closes a typed literal in an `if` header
+// whose `{` is token `open` (`if n < I64{0} {`), or -1 when that `{` opens the
+// body. One reading with the header parser (header_typed_literal_ahead): the
+// `{` touches its PascalCase head, or a collection head standing straight
+// after a comparison, `in`, `!`, `if`, `&&` or `||`.
+header_literal_close: fn(state: shared.State, open: Int) -> Int {
+    if open < 1 || state.tokens[open - 1].span.end != state.tokens[open].span.start { return -1 }
+    ^head: open - 1
+    if state.tokens[head].kind == lexer.TOKEN_QUESTION { head -= 1 }
+    // Back over the head's `[…]` or `<…>`.
+    ^nested: 0
+    loop head > 0 {
+        kind: state.tokens[head].kind
+        if kind == lexer.TOKEN_RBRACKET || kind == lexer.TOKEN_GT { nested += 1 }
+        if kind == lexer.TOKEN_SHR { nested += 2 }
+        if kind == lexer.TOKEN_LBRACKET || kind == lexer.TOKEN_LT { nested -= 1 }
+        if nested <= 0 { break }
+        if kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_LBRACE || kind == lexer.TOKEN_KW_IF { return -1 }
+        head -= 1
+    }
+    if state.tokens[head].kind == lexer.TOKEN_LT { head -= 1 }
+    if head < 1 { return -1 }
+    if state.tokens[head].kind == lexer.TOKEN_LBRACKET {
+        if !shared.header_collection_head_after(state.tokens[head - 1].kind) { return -1 }
+    } else if state.tokens[head].kind != lexer.TOKEN_IDENT || !shared.pascal_name(shared.value2(state, state.tokens[head])) { return -1 }
+    ^braces: 0
+    loop index in open..<state.tokens.len() {
+        kind: state.tokens[index].kind
+        if kind == lexer.TOKEN_LBRACE { braces += 1 }
+        if kind == lexer.TOKEN_RBRACE {
+            braces -= 1
+            if braces == 0 { return index }
+        }
+    }
+    -1
+}
+
 // The token index of a hole table's `{` (`if n % <> == 0 {`), scanning the
 // header from `start`: the first `{` outside parentheses and brackets, once
 // the header has held a `<>` (or a `_`, refused as the hole's old spelling);
@@ -39,6 +76,13 @@ hole_table_open: fn(state: shared.State, start: Int) -> Int {
         if kind == lexer.TOKEN_EOF { return -1 }
         if kind == lexer.TOKEN_LT_GT || (kind == lexer.TOKEN_IDENT && shared.token_name(state, state.tokens[index]) == DISPATCH_UNDERSCORE) {
             hole = true
+        }
+        if kind == lexer.TOKEN_LBRACE && parens == 0 && brackets == 0 {
+            close: header_literal_close(state, index)
+            if close >= 0 {
+                index = close + 1
+                skip
+            }
         }
         if parens == 0 && brackets == 0 {
             if kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_RBRACE || kind == lexer.TOKEN_UNIFIED_ARROW {
@@ -76,6 +120,13 @@ dispatch_table_open: fn(state: shared.State, start: Int) -> Int {
     loop index < state.tokens.len() {
         kind: state.tokens[index].kind
         if kind == lexer.TOKEN_EOF { return -1 }
+        if kind == lexer.TOKEN_LBRACE && parens == 0 && brackets == 0 {
+            close: header_literal_close(state, index)
+            if close >= 0 {
+                index = close + 1
+                skip
+            }
+        }
         if parens == 0 && brackets == 0 {
             if kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_RBRACE || kind == lexer.TOKEN_LBRACE || kind == lexer.TOKEN_UNIFIED_ARROW {
                 return -1
@@ -991,6 +1042,11 @@ if_braced_else_ahead: fn(state: shared.State) -> Bool {
         kind: state.tokens[index].kind
         if kind == lexer.TOKEN_EOF || kind == lexer.TOKEN_SEMI { return false }
         if kind == lexer.TOKEN_LBRACE && parens == 0 && brackets == 0 {
+            close: header_literal_close(state, index)
+            if close >= 0 {
+                index = close + 1
+                skip
+            }
             return braced_if_else_follows(state, index)
         }
         if kind == lexer.TOKEN_LPAREN { parens += 1 }
@@ -1080,12 +1136,12 @@ if_table_has_statement_arm: fn(state: State) -> Bool {
 expression_form_if_ahead: fn(state: ^State) -> Bool {
     if current_kind(^state) != lexer.TOKEN_KW_IF { return false }
     if kind_at(^state, 1) == lexer.TOKEN_LBRACE { return !if_table_has_statement_arm(state) }
-    ^offset: 1
+    ^index: next_code_index(state, next_code_index(state, state.position) + 1)
     ^parens: 0
     ^brackets: 0
     ^braces: 0
-    loop {
-        kind: kind_at(^state, offset)
+    loop index >= 0 {
+        kind: state.tokens[index].kind
         if kind == lexer.TOKEN_EOF { return false }
         if (kind == lexer.TOKEN_SEMI || kind == lexer.TOKEN_RBRACE) && parens == 0 && brackets == 0 && braces == 0 {
             return false
@@ -1096,6 +1152,11 @@ expression_form_if_ahead: fn(state: ^State) -> Bool {
         if kind == lexer.TOKEN_RBRACKET && brackets > 0 { brackets -= 1 }
         if kind == lexer.TOKEN_LBRACE {
             if parens == 0 && brackets == 0 && braces == 0 {
+                close: header_literal_close(state, index)
+                if close >= 0 {
+                    index = next_code_index(state, close + 1)
+                    skip
+                }
                 return if_hole_table_ahead(state) || if_braced_else_ahead(state)
             }
             braces += 1
@@ -1104,13 +1165,15 @@ expression_form_if_ahead: fn(state: ^State) -> Bool {
         if parens == 0 && brackets == 0 && braces == 0 {
             if kind == lexer.TOKEN_UNIFIED_ARROW { return true }
             if kind == lexer.TOKEN_EQ_EQ || kind == lexer.TOKEN_NOT_EQ || kind == lexer.TOKEN_LT || kind == lexer.TOKEN_LE || kind == lexer.TOKEN_GT || kind == lexer.TOKEN_GE {
-                if kind_at(^state, offset + 1) == lexer.TOKEN_LBRACE {
+                following: next_code_index(state, index + 1)
+                if following >= 0 && state.tokens[following].kind == lexer.TOKEN_LBRACE {
                     return !if_table_has_statement_arm(state)
                 }
             }
         }
-        offset += 1
+        index = next_code_index(state, index + 1)
     }
+    false
 }
 
 // `if` and `loop` reach `parser_parse_expression_form` from the prefix parser.

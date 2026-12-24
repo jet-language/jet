@@ -1,0 +1,34 @@
+// A typed literal in the header of an `if` whose value ends a body: the
+// literal's `{` is never taken for the branch's, so the `if` reads as with
+// the same literal in parentheses, where no such question arises.
+use {
+    parser: jet_parser.shared
+    structure: jet_parser.structure
+}
+
+header_tail: fn(header: String) -> String {
+    parsed: parser.parse_source("pick: fn(n: I64, xs: [Int]) -> Int {{\n    if {header} {{ 1 }} else {{ 2 }}\n}}\n".bytes())
+    loop diagnostic in parsed.diagnostics {
+        assert(diagnostic.severity != 1, "`if {header} {{ 1 }} else {{ 2 }}` parses without errors")
+    }
+    structure.jfmt_structure(parsed)
+}
+
+// The header `plain` reads as `wrapped`, which has its literal in parentheses.
+same_header: fn(plain: String, wrapped: String) {
+    assert_eq(header_tail(plain), header_tail(wrapped))
+}
+
+#Test("a literal in a header leaves the if a value") {
+    same_header("n < I64{{0}}", "n < (I64{{0}})")
+    same_header("I64{{0}} < n", "(I64{{0}}) < n")
+    same_header("n == Limit<Int>{{top: 3}}.top", "n == (Limit<Int>{{top: 3}}).top")
+    same_header("xs == [Int]{{1, 2}}", "xs == ([Int]{{1, 2}})")
+    same_header("n > I64{{0}} && n < I64{{9}}", "n > (I64{{0}}) && n < (I64{{9}})")
+}
+
+#Test("a brace after an index opens the branch") {
+    touching: parser.parse_source("pick: fn(on: [Bool]) -> Int {{\n    if on[0]{{ 1 }} else {{ 2 }}\n}}\n".bytes())
+    spaced: parser.parse_source("pick: fn(on: [Bool]) -> Int {{\n    if on[0] {{ 1 }} else {{ 2 }}\n}}\n".bytes())
+    assert_eq(structure.jfmt_structure(touching), structure.jfmt_structure(spaced))
+}
