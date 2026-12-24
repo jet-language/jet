@@ -41,17 +41,16 @@ enclosing `#Raw` region.
 
 `use core.mem` is the import gate for the low-level memory names. It does not
 replace the audit gate: raw-pointer formation, dereference, address-based
-pointer construction, and volatile access also require `#Raw`. The sema
-obligation pass can require `assert valid_ptr, aligned, no_alias` immediately
-after a tracked operation. Those assertions are meaningful only inside the
-gate and are removed before the IR is built.
+pointer construction, and volatile access also require `#Raw`. A function that
+leaves the proof to its caller writes `-[Raw]>` in its row instead, and the
+caller settles that duty at its own `#Raw("reason")` gate, as
+[`UnsafeObligations.jet`](../../Examples/LowLevel/UnsafeObligations.jet) shows.
 
 Inline `#FFI(c)`, `#FFI(cpp)`, and `#FFI(asm)` bodies require an enclosing
 `#Raw("reason")` gate. The same boundary covers foreign calls whose
 signature transfers ownership or exposes raw memory. A package or
 organization policy may forbid unsafe code; a lexical gate cannot raise that
-safety floor. Under a per-site policy, the gate chooses
-`obligations: .Track` or `.Skip` according to the governing policy.
+safety floor.
 
 Generated code may contain unsafe operations only for an approved audited Jet gate or
 inside vetted runtime, standard-library, and memory-internal implementations.
@@ -6454,7 +6453,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Examples",
       "file": "Examples/LowLevel/UnsafeObligations.jet",
-      "line": 9,
+      "line": 12,
       "column": 5,
       "reason": "cell stays live and the pointer remains local"
     },
@@ -12789,7 +12788,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/LowLevel/MMIOBoardWrite.jet | 9:5 | "stand-in MMIO cell stays on this stack frame" |
 | Examples | Examples/LowLevel/PointerCastDeref.jet | 11:5 | "flag is live on this stack frame and the pointer never escapes" |
 | Examples | Examples/LowLevel/RawPointerTools.jet | 7:5 | "the block is used only through pointers derived from it, every index stays inside its four Ints, and it is released once" |
-| Examples | Examples/LowLevel/UnsafeObligations.jet | 9:5 | "cell stays live and the pointer remains local" |
+| Examples | Examples/LowLevel/UnsafeObligations.jet | 12:5 | "cell stays live and the pointer remains local" |
 | Examples | Examples/Memory/Allocation/ContextAllocator.jet | 57:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
 | Examples | Examples/Memory/Allocation/ContextAllocatorRead.jet | 56:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
 | Examples | Examples/Memory/Allocation/Uninit.jet | 12:5 | "uninitialized plain-data storage is filled before every read" |

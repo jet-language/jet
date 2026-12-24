@@ -910,6 +910,12 @@ ProcessSandbox: struct {
 
     /// Change the guest spelling, not the grant. An invalid projection
     /// refuses both path translation and launch, even if used much later.
+    ///
+    /// ```jet
+    /// grant: Authority.from_rights(["FS.Read(\"/srv/app\")"])
+    /// view: sandbox(grant).remap("/srv/app", as: "/app")
+    /// view.guest_path("/srv/app/data.txt") !! "refused" // => /app/data.txt
+    /// ```
     remap: fn(^^self, host_path: String, *, as: String) -> ProcessSandbox {
         ^out: self.move()
         out.hosts.push(host_path.copy())
@@ -918,6 +924,13 @@ ProcessSandbox: struct {
     }
 
     /// Translate before constructing argv, including not-yet-created files.
+    ///
+    /// ```jet
+    /// grant: Authority.from_rights(["FS.Read(\"/srv/app\")"])
+    /// view: sandbox(grant)
+    /// view.guest_path("/srv/app/data.txt") !! "refused" // => /srv/app/data.txt
+    /// view.guest_path("/etc/passwd") !! "refused" // => refused
+    /// ```
     guest_path: fn(self, host_path: String) -> String IOError! {
         ^best: ""
         ^translated: host_path.copy()
@@ -941,6 +954,12 @@ ProcessSandbox: struct {
     }
 }
 
+/// A sandbox whose program sees only the paths `authority` grants.
+///
+/// ```jet
+/// view: sandbox(Authority.from_rights(["FS.Read(\"/srv/app\")"]))
+/// view.guest_path("/srv/other") !! "refused" // => refused
+/// ```
 sandbox: fn(authority: Authority) -> ProcessSandbox {
     ProcessSandbox{authority: authority.copy(), hosts: [], guests: []}
 }
@@ -951,6 +970,12 @@ ProcessSandboxStatus: struct {
     policy: String,
     reason: String,
 
+    /// The Linux sandbox's rules as one line: its files, processes, network, environment and limits.
+    ///
+    /// ```jet
+    /// policy: ProcessSandboxStatus.linux_policy(false, false)
+    /// policy.contains("network=isolated") // => true
+    /// ```
     linux_policy: fn(separate_output: Bool, share_network: Bool) -> String {
         filesystem: if separate_output { "source-readonly,output-private-copy" } else { "private-workspace-readwrite" }
         network: if share_network { "declared-shared" } else { "isolated" }
@@ -959,6 +984,11 @@ ProcessSandboxStatus: struct {
 }
 
 /// Planning exercises the kernel boundary without executing a user program.
+///
+/// ```jet
+/// status: sandbox_status()
+/// status.available == (status.backend == "linux-namespaces") // => true
+/// ```
 sandbox_status: fn() -[Exec]> ProcessSandboxStatus {
     probe: sandbox(Authority.from_rights(["Exec"]))
     plan: cmd(["/proc/self/exe"]).under(probe).plan() !! {

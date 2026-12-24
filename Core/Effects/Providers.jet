@@ -8,6 +8,7 @@
 // a concrete fake substitutes its own effects for the service's: a fixed
 // clock is pure, while a database backed by `Shared` still accesses state.
 use {
+    core
     core.collections.map.[Map]
     mem: core.mem
     jet_builtins.[ResolveError]
@@ -388,14 +389,42 @@ HostFS: struct {
             rt_files.append_bytes_os(path, content.bytes())!
         }
 
+        /// Opens the file at `path` for reading; `links` is how symbolic links in it are treated (0 follows them).
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-open")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! ()
+        /// ^file: HostFS{}.open(path, 0) !! panic("{err}")
+        /// (file.read(8) !! [U8]{}) == "hi".bytes() // => true
+        /// ```
         open: fn(self, path: String, links: Int) -[FS.Read]> FileReader IOError! {
             rt_files.open_reader(-1, path, links)!
         }
 
+        /// Opens `path` for writing from empty, with the permission bits `mode` for a new file; `links` is as for `open`.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-create")
+        /// path: "{dir}/note.txt"
+        /// ^file: HostFS{}.create(path, None, 0) !! panic("{err}")
+        /// file.write_all("hi".bytes()) !! panic("{err}")
+        /// file.finish() !! panic("{err}")
+        /// HostFS{}.read_text(path) !! "" // => hi
+        /// ```
         create: fn(self, path: String, mode: Int?, links: Int) -[FS.Replace]> FileWriter IOError! {
             rt_files.open_writer(-1, path, false, 0, mode ?? -1, links)!
         }
 
+        /// Removes the file at `path`.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("hostfs-remove")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! ()
+        /// HostFS{}.remove(path) !! panic("{err}")
+        /// HostFS{}.exists(path) // => false
+        /// ```
         remove: fn(self, path: String) -[FS.Replace]> IOError! {
             rt_files.remove_raw(path)!
         }
@@ -523,6 +552,14 @@ MemoryFS: struct {
             binary.value.has_key(path)
         }
 
+        /// Opens the stored file at `path` for reading, or `NotFound`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new().with_file("a.txt", "hi")
+        /// ^file: fs.open("a.txt", 0) !! panic("{err}")
+        /// (file.read(8) !! [U8]{}) == "hi".bytes() // => true
+        /// fs.open("b.txt", 0) == .Err(_) // => true
+        /// ```
         open: fn(self, path: String, links: Int) -> FileReader IOError! {
             texts: self.entries.guard_read()
             if texts.value.get(path) == .Val(text) { return Ok(memory_reader(path, Shared{text.bytes()})!) }
@@ -531,6 +568,15 @@ MemoryFS: struct {
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
+        /// Stores an empty file at `path` and opens it for writing.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new()
+        /// ^file: fs.create("a.txt", None, 0) !! panic("{err}")
+        /// file.write_all("hi".bytes()) !! panic("{err}")
+        /// file.finish() !! panic("{err}")
+        /// (fs.read_bytes("a.txt") !! [U8]{}) == "hi".bytes() // => true
+        /// ```
         create: fn(self, path: String, mode: Int?, links: Int) -> FileWriter IOError! {
             file: Shared{[U8]{}}
             cell: #Raw("file owns the byte cell until the writer retains its own reference") {
@@ -541,6 +587,14 @@ MemoryFS: struct {
             Ok(writer)
         }
 
+        /// Removes the stored file at `path`, or `NotFound`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new().with_file("a.txt", "hi")
+        /// fs.remove("a.txt") !! panic("{err}")
+        /// fs.exists("a.txt") // => false
+        /// fs.remove("a.txt") == .Err(_) // => true
+        /// ```
         remove: fn(self, path: String) IOError! {
             ^texts: self.entries.guard_edit()
             ^binary: self.blobs.guard_edit()
@@ -716,6 +770,15 @@ FaultingFS: struct {
             HostFS{}.append_text(path, content)!
         }
 
+        /// Opens the host file at `path` for reading, or returns an injected `FS.Read` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-open")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! ()
+        /// ^file: FaultingFS{}.open(path, 0) !! panic("{err}")
+        /// (file.read(8) !! [U8]{}) == "hi".bytes() // => true
+        /// ```
         open: fn(self, path: String, links: Int) -[FS.Read]> FileReader IOError! {
             if self.check_read() {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Read")}))
@@ -723,6 +786,16 @@ FaultingFS: struct {
             HostFS{}.open(path, links)!
         }
 
+        /// Opens the host file at `path` for writing from empty, or returns an injected `FS.Replace` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-create")
+        /// path: "{dir}/note.txt"
+        /// ^file: FaultingFS{}.create(path, None, 0) !! panic("{err}")
+        /// file.write_all("hi".bytes()) !! panic("{err}")
+        /// file.finish() !! panic("{err}")
+        /// FaultingFS{}.read_text(path) !! "" // => hi
+        /// ```
         create: fn(self, path: String, mode: Int?, links: Int) -[FS.Replace]> FileWriter IOError! {
             if self.check_replace() {
                 return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
@@ -730,6 +803,15 @@ FaultingFS: struct {
             HostFS{}.create(path, mode, links)!
         }
 
+        /// Removes the host file at `path`, or returns an injected `FS.Replace` error.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("faultingfs-remove")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! ()
+        /// FaultingFS{}.remove(path) !! panic("{err}")
+        /// FaultingFS{}.exists(path) // => false
+        /// ```
         remove: fn(self, path: String) -[FS.Replace]> IOError! {
             if self.check_replace() {
                 return Err(IOError.Other(IOContext{operation: .Write, resource: Val(path.copy()), os_code: None, cause: Val("fault injected: FS.Replace")}))
@@ -1325,18 +1407,43 @@ HostEnvironment: struct {
         }
 
         // A non-Unicode value is present even though get cannot decode it.
+        /// Whether `name` is set, also to a value that isn't text.
+        ///
+        /// ```jet
+        /// HostEnvironment{}.present("JET_DOC_EXAMPLE_UNSET") // => false
+        /// ```
         present: fn(self, name: String) -[Env.Read]> Bool { rt_sys.env_value(name) != None }
 
+        /// Sets `name` to `value` for this process; false when the system refuses it.
+        ///
+        /// ```jet
+        /// HostEnvironment{}.set("JET_DOC_EXAMPLE_SET", "on") // => true
+        /// HostEnvironment{}.get("JET_DOC_EXAMPLE_SET") ?? "unset" // => on
+        /// ```
         set: fn(self, name: String, value: String) -[Env.Replace]> Bool {
             rt_sys.env_set(name, value) !! return false
             true
         }
 
+        /// Unsets `name`; whether it was set, or `None` when the system refuses it.
+        ///
+        /// ```jet
+        /// _: HostEnvironment{}.set("JET_DOC_EXAMPLE_REMOVE", "on")
+        /// HostEnvironment{}.remove("JET_DOC_EXAMPLE_REMOVE") ?? false // => true
+        /// HostEnvironment{}.remove("JET_DOC_EXAMPLE_REMOVE") ?? false // => false
+        /// ```
         remove: fn(self, name: String) -[Env.Replace]> Bool? {
             removed: rt_sys.env_remove(name) !! return None
             Val(removed)
         }
 
+        /// Every variable of this process, as the bytes of its name and value.
+        ///
+        /// ```jet
+        /// _: HostEnvironment{}.set("JET_DOC_EXAMPLE_ENTRIES", "on")
+        /// found: HostEnvironment{}.entries().filter(fn(entry) { entry.name == "JET_DOC_EXAMPLE_ENTRIES".bytes() })
+        /// found.len() // => 1
+        /// ```
         entries: fn(self) -[Env.Read]> [{name: [U8], value: [U8]}] {
             env_columns(rt_sys.env_columns())
         }
@@ -1370,6 +1477,13 @@ MemoryEnvironment: struct {
             self.vars.get(name)
         }
 
+        /// Sets `name` to `value` in this provider only.
+        ///
+        /// ```jet
+        /// environment: MemoryEnvironment{vars: [String:String]{}}
+        /// environment.set("HOME", "/home/ada") // => true
+        /// environment.get("HOME") ?? "" // => /home/ada
+        /// ```
         set: fn(self, name: String, value: String) -> Bool {
             ^guard: self.changes.try_guard_edit() ?? return false
             if guard.value == None { guard.value = Val(self.vars.copy()) }
@@ -1377,6 +1491,13 @@ MemoryEnvironment: struct {
             true
         }
 
+        /// Unsets `name` in this provider only; whether it was set.
+        ///
+        /// ```jet
+        /// environment: MemoryEnvironment{vars: ["HOME": "/home/ada"]}
+        /// environment.remove("HOME") ?? false // => true
+        /// environment.get("HOME") ?? "unset" // => unset
+        /// ```
         remove: fn(self, name: String) -> Bool? {
             ^guard: self.changes.try_guard_edit() ?? return None
             if guard.value == None { guard.value = Val(self.vars.copy()) }
@@ -1384,6 +1505,13 @@ MemoryEnvironment: struct {
             Val(false)
         }
 
+        /// Every variable of this provider, as the bytes of its name and value.
+        ///
+        /// ```jet
+        /// environment: MemoryEnvironment{vars: ["HOME": "/home/ada"]}
+        /// environment.entries().len() // => 1
+        /// environment.entries()[0].name == "HOME".bytes() // => true
+        /// ```
         entries: fn(self) -> [{name: [U8], value: [U8]}] {
             ^result: [{name: [U8], value: [U8]}]{}
             current: self.changes.capture().value() ?? self.vars.copy()
@@ -1399,6 +1527,11 @@ MemoryEnvironment: struct {
 // by the trait's read-only defaults.
 FaultingEnv: struct {
     impl Env {
+        /// Always `None`: no name is visible.
+        ///
+        /// ```jet
+        /// FaultingEnv{}.get("HOME") ?? "unset" // => unset
+        /// ```
         get: fn(self, name: String) -> String? { None }
     }
 }
@@ -1584,22 +1717,57 @@ priv DB_PROVIDER_ROWS: Shared{[String:String]{}}
 
 HostDatabase: struct {
     impl DB {
+        /// Calls `connect` with `path` itself.
+        ///
+        /// ```jet
+        /// opened: Shared{""}
+        /// HostDatabase{}.open("notes.db", fn(path: String) { opened.guard_edit().value = path.copy() })
+        /// opened.guard_read().value // => notes.db
+        /// ```
         open: fn(self, path: String, connect: fn(String)) -[DB.Read, State]> {
             connect(path)
         }
 
+        /// Runs `read`, on a file or in memory.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// HostDatabase{}.query(false, "SELECT 1", fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         query: fn(self, memory: Bool, sql: String, read: fn()) -[DB.Read, State]> {
             read()
         }
 
+        /// Runs `write`, on a file or in memory.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// HostDatabase{}.execute(false, "DELETE FROM notes", fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         execute: fn(self, memory: Bool, sql: String, write: fn()) -[DB.Replace, State]> {
             write()
         }
 
+        /// Runs `apply`, the migration `name`, on a file or in memory.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// HostDatabase{}.migrate(false, "notes-v1", fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         migrate: fn(self, memory: Bool, name: String, apply: fn()) -[DB.Read, DB.Add, DB.Replace, DB.Schema, State]> {
             apply()
         }
 
+        /// Runs `shutdown`, which closes the connection.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// HostDatabase{}.close(false, fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         close: fn(self, memory: Bool, shutdown: fn()) -[DB.Read, State.Replace]> {
             shutdown()
         }
@@ -1653,22 +1821,61 @@ MemoryDatabase: struct {
 
     impl DB {
         // Never open a file or accept a file-backed scope from the caller.
+        /// Calls `connect` with `:memory:`, whatever file `path` names.
+        ///
+        /// ```jet
+        /// opened: Shared{""}
+        /// MemoryDatabase.new().open("notes.db", fn(path: String) { opened.guard_edit().value = path.copy() })
+        /// opened.guard_read().value // => :memory:
+        /// ```
         open: fn(self, path: String, connect: fn(String)) {
             connect(":memory:")
         }
 
+        /// Runs `read` when the connection is in memory, and nothing on a file.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// MemoryDatabase.new().query(true, "SELECT 1", fn() { runs.guard_edit().value += 1 })
+        /// MemoryDatabase.new().query(false, "SELECT 1", fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         query: fn(self, memory: Bool, sql: String, read: fn()) {
             if memory { read() }
         }
 
+        /// Runs `write` when the connection is in memory, and nothing on a file.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// MemoryDatabase.new().execute(true, "DELETE FROM notes", fn() { runs.guard_edit().value += 1 })
+        /// MemoryDatabase.new().execute(false, "DELETE FROM notes", fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         execute: fn(self, memory: Bool, sql: String, write: fn()) {
             if memory { write() }
         }
 
+        /// Runs `apply` when the connection is in memory, and nothing on a file.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// MemoryDatabase.new().migrate(true, "notes-v1", fn() { runs.guard_edit().value += 1 })
+        /// MemoryDatabase.new().migrate(false, "notes-v1", fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         migrate: fn(self, memory: Bool, name: String, apply: fn()) {
             if memory { apply() }
         }
 
+        /// Runs `shutdown` when the connection is in memory, and nothing on a file.
+        ///
+        /// ```jet
+        /// runs: Shared{0}
+        /// MemoryDatabase.new().close(true, fn() { runs.guard_edit().value += 1 })
+        /// MemoryDatabase.new().close(false, fn() { runs.guard_edit().value += 1 })
+        /// runs.guard_read().value // => 1
+        /// ```
         close: fn(self, memory: Bool, shutdown: fn()) {
             if memory { shutdown() }
         }

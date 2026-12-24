@@ -62,6 +62,9 @@ LITERAL_KINDS: [String]{"core.regex.Regex", "core.process.Sh", "core.db.SQL", "c
 // The built-in scalar types. A user names each unqualified, and a Core module's
 // `impl Float.Roundable` gives it methods in that module (core.math.Float). A
 // scalar that several modules give methods has them all (with_scalar_owners).
+// The type of a `[key: value]` literal.
+MAP: "core.collections.map.Map"
+
 BUILTIN_SCALARS: [String]{"Int", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "Float", "F32", "Bool", "String", "Char"}
 
 // The compiler's handle types that a Core module gives methods: a user names
@@ -205,6 +208,17 @@ Table: struct {
     // Each number size a family's methods reach (`I8`), and its owner type in
     // the module of those methods (`core.math.I8`): with_family_sizes.
     sizes: [String:String],
+    // Each struct field's type as declared, by `unit.Struct.field`.
+    fields: [String:String],
+}
+
+// The type of the value an expression makes: its owner type ("" when the
+// census cannot tell), that type as declared, type arguments included, and
+// the token after the expression.
+Value: struct {
+    type: String,
+    spelled: String,
+    end: Int,
 }
 
 Call: struct {
@@ -740,10 +754,11 @@ is_compiler_hook_impl: fn(tokens: [Token], at: Int) -> Bool {
 }
 
 // Whether the declaration at `name` carries a kernel-only mapping builtin role
-// (`#[Builtin.Role(.InlineMapped)]` or `.InlineUnmapping`), refused to all
-// user callers outside the kernel mapping keepers.
+// (`#[Builtin.Role(.InlineMapped)]`, `.InlineUnmapping`, or either without the
+// brackets), refused to all user callers outside the kernel mapping keepers.
 declared_kernel_mapping: fn(tokens: [Token], name: Int) -> Bool {
     ^at: name - 1
+    if token(tokens, name - 8) == "#" && token(tokens, name - 1) == ")" && kernel_mapping_role(tokens, name - 7) { return true }
     loop token(tokens, at) == "]" {
         ^depth: 1
         ^open: at - 1
@@ -754,14 +769,19 @@ declared_kernel_mapping: fn(tokens: [Token], name: Int) -> Bool {
         }
         if open < 1 || token(tokens, open - 1) != "#" { return false }
         loop k in open..<at {
-            if token(tokens, k) == "Builtin" && token(tokens, k + 1) == "." && token(tokens, k + 2) == "Role" && token(tokens, k + 3) == "(" && token(tokens, k + 4) == "." {
-                role: token(tokens, k + 5)
-                if role == "InlineMapped" || role == "InlineUnmapping" { return true }
-            }
+            if kernel_mapping_role(tokens, k) { return true }
         }
         at = open - 2
     }
     false
+}
+
+// Whether `Builtin.Role(.InlineMapped` or `.InlineUnmapping` starts at `at`.
+kernel_mapping_role: fn(tokens: [Token], at: Int) -> Bool {
+    if token(tokens, at) != "Builtin" || token(tokens, at + 1) != "." || token(tokens, at + 2) != "Role" { return false }
+    if token(tokens, at + 3) != "(" || token(tokens, at + 4) != "." { return false }
+    role: token(tokens, at + 5)
+    role == "InlineMapped" || role == "InlineUnmapping"
 }
 
 is_owner_kind: fn(value: String) -> Bool {
@@ -820,7 +840,10 @@ public_functions_in: fn(unit: String, path: String, source_text: String) -> [Fun
                 ^owner: token(tokens, i + 1)
                 if scopes.len() > 0 {
                     enclosing: scopes[scopes.len() - 1]
-                    if token(tokens, i + 2) != "." && (enclosing.kind == "struct" || enclosing.kind == "enum") {
+                    // `impl effects.Time {` in a type's body names the trait by
+                    // its module: lower case, so no type.
+                    by_module: owner.lower() == owner
+                    if (by_module || token(tokens, i + 2) != ".") && (enclosing.kind == "struct" || enclosing.kind == "enum") {
                         owner = if owner.starts_with("__") { "{enclosing.name}.{owner}" } else { enclosing.name.copy() }
                     }
                 }
@@ -917,7 +940,7 @@ public_functions_in: fn(unit: String, path: String, source_text: String) -> [Fun
 
 // Call resolution's view of the inventory.
 table_of: fn(functions: [Function]) -> Table {
-    ^table: Table{ids: [String]{}, by_id: [String:Int]{}, returns: [String]{}, types: [String:Bool]{}, tails: [String:String]{}, units: [String]{}, names: [String]{}, lowered: [String:Bool]{}, sizes: [String:String]{}}
+    ^table: Table{ids: [String]{}, by_id: [String:Int]{}, returns: [String]{}, types: [String:Bool]{}, tails: [String:String]{}, units: [String]{}, names: [String]{}, lowered: [String:Bool]{}, sizes: [String:String]{}, fields: [String:String]{}}
     loop index in 0..<functions.len() {
         row: functions[index]
         table.ids.push(row.id.copy())
@@ -1091,15 +1114,156 @@ variant_owner: fn(table: Table, target: String) -> String {
 // one module that declares a type of that name (a result type the declaring
 // module imports). Otherwise the result as declared.
 bound_type: fn(table: Table, row: Int) -> String {
-    spelled: table.returns[row]
+    named: named_type(table, table.units[row], table.returns[row])
+    if named != "" { named } else { table.returns[row].copy() }
+}
+
+// The type with methods that `spelled` names in module `unit`, without its
+// type arguments or `?`; "" for any other type.
+named_type: fn(table: Table, unit: String, spelled: String) -> String {
     head: spelled.partition("<").head
     base: if head.ends_with("?") { head.slice(0..<head.len() - 1) } else { head.copy() }
+    if base.starts_with("[") && base.contains(":") && table.types.has_key(MAP) { return MAP }
     if table.types.has_key(base) { return base }
-    qualified: "{table.units[row]}.{base}"
+    qualified: "{unit}.{base}"
     if table.types.has_key(qualified) { return qualified }
-    unique: table.tails.get(base) ?? ""
-    if unique != "" { return unique }
-    spelled.copy()
+    table.tails.get(base) ?? ""
+}
+
+// Adds to `fields` the declared type of each stored field of each struct in
+// `source`, a source of module `unit`.
+struct_fields: fn(unit: String, source: String, fields: ^[String:String]) {
+    raw: source.bytes()
+    tokens: lex(raw)
+    ^scopes: [String]{}
+    ^pending: ""
+    ^parens: 0
+    loop at in 0..<tokens.len() {
+        value: tokens[at].value
+        parens += paren_step(value)
+        if value == {
+            "struct" -> if token(tokens, at - 1) == ":" { pending = "{unit}.{token(tokens, at - 2)}" }
+            "{{" -> {
+                scopes.push(pending.copy())
+                pending = ""
+            }
+            "}}" -> {
+                if scopes.len() > 0 { ^_: scopes.pop() }
+            }
+            else -> {}
+        }
+        if parens != 0 || scopes.len() == 0 || !is_identifier(value) || token(tokens, at + 1) != ":" || token(tokens, at - 1) == "." { skip }
+        owner: scopes[scopes.len() - 1]
+        kind: token(tokens, at + 2)
+        if owner == "" || kind == "fn" || is_owner_kind(kind) || kind == "module" { skip }
+        spelled: result_type(raw, tokens, at + 2, unit, [String:Bool]{})
+        if spelled != "" { fields["{owner}.{value}"] = spelled }
+    }
+}
+
+// The value of the expression at `start`, followed through every field, call,
+// group, block marker (`#Raw("…") {{ … }}`) and `!!` or `??` fallback by the
+// types Core declares, never by a method's spelling. Each method called on a
+// value of a known type joins `calls`.
+value_of: fn(tokens: [Token], start: Int, table: Table, aliases: [String:String], receivers: [String:String], calls: ^[Call]) -> Value {
+    ^at: start
+    loop token(tokens, at) == "^" || token(tokens, at) == "~" { at += 1 }
+    first: token(tokens, at)
+    unknown: Value{type: "", spelled: "", end: at + 1}
+    ^type: ""
+    ^spelled: ""
+    if {
+        first == "(" -> {
+            inner: value_of(tokens, at + 1, table, aliases, receivers, ^calls)
+            close: compound_end(tokens, at)
+            // `(value !! fallback)` is the value; an operator makes another one.
+            after: token(tokens, inner.end)
+            if inner.end == close - 1 || ((after == "!" || after == "?") && token(tokens, inner.end + 1) == after) {
+                type = inner.type.copy()
+                spelled = inner.spelled.copy()
+            }
+            at = close
+        }
+        first == "[" -> {
+            close: compound_end(tokens, at)
+            // `[key: value]`, not the type `[Int:String]` of a typed literal.
+            if token(tokens, close) == "{{" || !maps_keys(tokens, at, close) { return unknown }
+            type = MAP
+            at = close
+        }
+        first == "#" -> {
+            open: compound_end(tokens, at + 2)
+            if token(tokens, at + 2) != "(" || token(tokens, open) != "{{" { return unknown }
+            inner: value_of(tokens, open + 1, table, aliases, receivers, ^calls)
+            if token(tokens, inner.end) != "}}" { return unknown }
+            type = inner.type.copy()
+            spelled = inner.spelled.copy()
+            at = inner.end + 1
+        }
+        is_identifier(first) -> {
+            held: receivers.get(first) ?? ""
+            head: chain(tokens, at)
+            target: expand(head.parts, aliases)
+            open: after_generics(tokens, head.end)
+            row: table.by_id.get(target) ?? -1
+            if {
+                held != "" -> {
+                    type = held.copy()
+                    at += 1
+                }
+                token(tokens, open) == "(" && row >= 0 -> {
+                    type = bound_type(table, row)
+                    spelled = table.returns[row].copy()
+                    at = compound_end(tokens, open)
+                }
+                token(tokens, head.end) == "{{" && table.types.has_key(target) -> {
+                    type = target
+                    at = compound_end(tokens, head.end)
+                }
+                else -> return unknown
+            }
+        }
+        else -> return unknown
+    }
+    loop type != "" && token(tokens, at) == "." && is_identifier(token(tokens, at + 1)) {
+        name: token(tokens, at + 1)
+        open: after_generics(tokens, at + 2)
+        member: "{type}.{name}"
+        if token(tokens, open) != "(" {
+            declared: table.fields.get(member) ?? return unknown
+            type = named_type(table, type.rpartition(".").head, declared)
+            spelled = declared
+            at += 2
+            skip
+        }
+        row: table.by_id.get(member) ?? -1
+        if row < 0 && !table.lowered.has_key(member) { return unknown }
+        at = compound_end(tokens, open)
+        if row < 0 { skip }
+        calls.push(Call{index: row, offset: tokens[open - 1].offset})
+        unit: type.rpartition(".").head
+        spelled = table.returns[row].copy()
+        type = bound_type(table, row)
+        // `join()` of a task started here gives the task's value.
+        if spelled.starts_with("Task<") && token(tokens, at) == "." && token(tokens, at + 1) == "join" && token(tokens, at + 2) == "(" {
+            spelled = spelled.slice("Task<".len()..<spelled.len() - 1).copy()
+            type = named_type(table, unit, spelled)
+            at = compound_end(tokens, at + 2)
+        }
+    }
+    Value{type: type, spelled: spelled, end: at}
+}
+
+// Whether the `[…]` from `open` to before `close` pairs keys with values.
+maps_keys: fn(tokens: [Token], open: Int, close: Int) -> Bool {
+    ^depth: 0
+    loop at in open..<close {
+        value: tokens[at].value
+        if value == "[" || value == "(" || value == "{{" { depth += 1 }
+        if value == "]" || value == ")" || value == "}}" { depth -= 1 }
+        if depth == 1 && value == ":" { return true }
+    }
+    false
 }
 
 // The type of a value built by the call whose `(` is at `open` and then by each
@@ -1193,6 +1357,8 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
     ^undo: [Undo]{}
     ^marks: [Int]{}
     ^calls: [Call]{}
+    // The calls value_of finds by following declared types.
+    ^followed: [Call]{}
     // Each call's closing paren and the type it returns, in first-seen order.
     ^return_at: [Int:Int]{}
     ^return_closes: [Int]{}
@@ -1269,12 +1435,12 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
                 at += 1
             }
             rhs: chain(tokens, at)
+            ^typed: ""
             if rhs.found {
                 // A method of a typed receiver (`^first: region.claim(…)`) is
                 // resolved through the receiver's type, as a call is below.
                 owner: receivers.get(rhs.parts[0]) ?? ""
                 target: if owner != "" && rhs.parts.len() > 1 { with_head(owner, rhs.parts) } else { expand(rhs.parts, aliases) }
-                ^typed: ""
                 open: after_generics(tokens, rhs.end)
                 called: token(tokens, open) == "("
                 // A function the program declares, called, holds its declared
@@ -1299,8 +1465,22 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
                         typed = bound_type(table, row)
                     }
                 }
-                if typed != "" { bind(^receivers, ^undo, .Receiver, value, typed) }
             }
+            if typed == "" && !listed_param {
+                ^unused: [Call]{}
+                typed = value_of(tokens, at, table, aliases, receivers, ^unused).type
+            }
+            // A name bound to a value of unknown type hides the typed one;
+            // `{name:Debug}` binds nothing.
+            formats: token(tokens, i + 3) == INTERPOLATION_END
+            if typed != "" || (!listed_param && !formats && (receivers.get(value) ?? "") != "") { bind(^receivers, ^undo, .Receiver, value, typed) }
+        }
+        if token(tokens, i - 1) != "." && token(tokens, i - 1) != "fn" {
+            ^_: value_of(tokens, i, table, aliases, receivers, ^followed)
+        }
+        // `.decode<T>()` names the type it calls, whatever it is called on.
+        if value == "decode" && token(tokens, i - 1) == "." {
+            credit_typed_decode(tokens, i + 1, tokens[i].offset, table, aliases, ^followed)
         }
         previous: token(tokens, i - 1)
         if previous == "." || previous == "fn" {
@@ -1432,6 +1612,16 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             }
         }
     }
+    // One spelled call is one call, whichever way found it.
+    lines: newlines(source_text.bytes())
+    ^known: [String:Bool]{}
+    loop call in calls { known["{call.index} {line_of(lines, call.offset)}"] = true }
+    loop call in followed {
+        key: "{call.index} {line_of(lines, call.offset)}"
+        if known.has_key(key) { skip }
+        known[key] = true
+        calls.push(call.copy())
+    }
     calls
 }
 
@@ -1510,7 +1700,40 @@ helper_spans: fn(code: String) -> [HelperSpan] {
         parens += paren_step(value)
     }
     if helper >= 0 { spans.push(HelperSpan{first: helper, last: raw.len()}) }
-    spans
+    without_called_methods(tokens, spans)
+}
+
+// `spans` without the methods that code outside them calls on a value it
+// built itself: `board: Board{{ … }}`, then `board.add(7)`, runs Board's `add`.
+without_called_methods: fn(tokens: [Token], spans: [HelperSpan]) -> [HelperSpan] {
+    ^types: [String:String]{}
+    ^called: [String:Bool]{}
+    loop at in 1..<tokens.len() {
+        name: tokens[at].value
+        if !is_identifier(name) || token(tokens, at - 1) == "." || in_spans(spans, tokens[at].offset) { skip }
+        next: token(tokens, at + 1)
+        if next == ":" && token(tokens, at + 3) == "{{" { types[name.copy()] = token(tokens, at + 2) }
+        if next == "." && token(tokens, at + 3) == "(" && types.has_key(name) { called["{types[name]}.{token(tokens, at + 2)}"] = true }
+    }
+    ^kept: [HelperSpan]{}
+    loop held in spans {
+        ^owner: ""
+        ^first: held.first
+        loop at in 0..<tokens.len() {
+            offset: tokens[at].offset
+            if offset < first || offset > held.last { skip }
+            if offset == held.first { owner = tokens[at].value.copy() }
+            if token(tokens, at + 1) != ":" || token(tokens, at + 2) != "fn" || !called.has_key("{owner}.{tokens[at].value}") { skip }
+            ^open: at + 3
+            loop open < tokens.len() && tokens[open].value != "{{" { open += 1 }
+            close: compound_end(tokens, open) - 1
+            if close >= tokens.len() { skip }
+            kept.push(HelperSpan{first: first, last: offset - 1})
+            first = tokens[close].offset
+        }
+        kept.push(HelperSpan{first: first, last: held.last})
+    }
+    kept
 }
 
 // Whether only spaces stand before `offset` on its line.
@@ -1876,6 +2099,7 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     }
     ^inventory: table_of(functions)
     inventory.lowered = lowered_builders(excluded)
+    loop index in 0..<paths.len() { struct_fields(path_units[index], sources[index], ^inventory.fields) }
     ^unique: 0
     loop _ in inventory.by_id { unique += 1 }
     if functions.len() == 0 || unique != functions.len() {
@@ -2398,6 +2622,28 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
     assert_eq(found, [String]{"core.math.Signed.rounded"})
 }
 
+#Test("a method of an example's own type counts as run only when the example calls it") {
+    code: "Board: struct {{\n    add: fn(self) {{ used() }}\n    drop: fn(self) {{ unused() }}\n}}\nOther: struct {{\n    add: fn(self) {{ other() }}\n}}\nrun: fn() {{\n    board: Board{{}}\n    board.add()\n}}\n"
+    spans: helper_spans(code)
+    raw: code.bytes()
+    assert(!in_spans(spans, find_at(raw, 0, raw.len(), "used()")))
+    assert(in_spans(spans, find_at(raw, 0, raw.len(), "unused()")))
+    assert(in_spans(spans, find_at(raw, 0, raw.len(), "other()")))
+}
+
+#Test("a method call counts only on a value whose type is known") {
+    root: fixture_tree()
+    put(root, "Core/Collections/Map.jet", "Map: struct<K, V> {{\n    get: fn(self, key: K) -> V? {{ None }}\n}}\n")
+    put(root, "Core/Demo/Demo.jet", "Bag: struct {{\n    lid: Lid,\n    /// ```jet\n    /// xs: [1, 2, 3]\n    /// xs.len() // => 3\n    /// ```\n    len: fn(self) -> Int {{ 0 }}\n    /// ```jet\n    /// text: \"a b\"\n    /// text.split(\" \")\n    /// ```\n    split: fn(self, at: String) -> Int {{ 0 }}\n    /// ```jet\n    /// if never {{ bag.drop_all() }}\n    /// ```\n    drop_all: fn(self) {{}}\n    /// ```jet\n    /// ages: [\"ann\": 31]\n    /// ages.get(\"ann\") // => 31\n    /// ```\n    get: fn(self, key: String) -> Int {{ 0 }}\n    twin: fn(self) -> Bag {{ self }}\n}}\nLid: struct {{\n    /// ```jet\n    /// bag: Bag{{}}\n    /// bag.lid.lift()\n    /// ```\n    lift: fn(self) {{}}\n    /// ```jet\n    /// (Bag{{}}.twin() !! panic(\"no\")).lid.shut()\n    /// ```\n    shut: fn(self) {{}}\n    /// ```jet\n    /// lid: #Raw(\"why\") {{ Bag{{}}.twin().lid }}\n    /// lid.turn()\n    /// ```\n    turn: fn(self) {{}}\n    /// ```jet\n    /// lid: Lid{{}}\n    /// lid: \"text\"\n    /// lid.hidden()\n    /// ```\n    hidden: fn(self) {{}}\n}}\n")
+    report: census(root) !! panic(err.message)
+    owed: without_doc_example(report)
+    loop name in [String]{"Bag.len", "Bag.split", "Bag.drop_all", "Bag.get", "Lid.hidden"} { assert(owed.contains("core.demo.{name}"), "{name} has no example") }
+    loop name in [String]{"Lid.lift", "Lid.shut", "Lid.turn"} { assert(!owed.contains("core.demo.{name}"), "{name} has one") }
+    // The map's own row holds the call, though only its own file's example counts for it.
+    loop row in report.functions { if row.id == "core.collections.map.Map.get" { assert_eq(row.doctests.len(), 1) } }
+    files.remove_all(root) !! ()
+}
+
 #Test("a doc example counts only for functions of its own file") {
     ^rows: public_functions("Core/Text/Text.jet", "trim: fn(x: String) -> String {{ x }}\n    pad: fn(x: String) -> String {{ x }}\n    unused: fn() {{}}")
     loop at in 0..<rows.len() {
@@ -2463,8 +2709,8 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
 }
 
 #Test("compiler-only hook impls and kernel mapping builtins are no user surface") {
-    found: public_functions("Core/Demo/Demo.jet", "Patchable: struct {{\n      impl Marker {{\n        expand: fn(self, target: Target) {{\n          #{{patch_name}}: struct {{\n            merge: fn(self) -> Int {{ 0 }}\n          }}\n        }}\n      }}\n    }}\n    DB: struct {{\n      impl Effect {{\n        access: fn(self) -> Int {{ 0 }}\n      }}\n    }}\n    impl Encode.Derive {{ expand: fn(target: Target) {{}} }}\n    impl Decode.Marker {{ check: fn(self) {{}} }}\n    impl Log.Effect {{ expert: fn(self) -> Bool {{ false }} }}\n    HeaderName: struct {{\n      parse: fn(text: String) -> HeaderName {{ HeaderName{{}} }}\n      impl Literal.Text {{\n        #run from_literal: fn(value: String) -> HeaderName {{ HeaderName{{}} }}\n      }}\n    }}\n    #[Builtin.Role(.InlineMapped), Unsafe(\"kernel\")]\n    mapped: fn(address: Int, bytes: Int) {{}}\n    #[Builtin.Role(.InlineUnmapping), Unsafe(\"kernel\")]\n    unmapping: fn(address: Int, bytes: Int) {{}}\n    keep: fn() -> Int {{ 1 }}\n  ")
-    assert_eq(function_ids(found), [String]{"core.demo.HeaderName.parse", "core.demo.keep"})
+    found: public_functions("Core/Demo/Demo.jet", "Patchable: struct {{\n      impl Marker {{\n        expand: fn(self, target: Target) {{\n          #{{patch_name}}: struct {{\n            merge: fn(self) -> Int {{ 0 }}\n          }}\n        }}\n      }}\n    }}\n    DB: struct {{\n      impl Effect {{\n        access: fn(self) -> Int {{ 0 }}\n      }}\n    }}\n    impl Encode.Derive {{ expand: fn(target: Target) {{}} }}\n    impl Decode.Marker {{ check: fn(self) {{}} }}\n    impl Log.Effect {{ expert: fn(self) -> Bool {{ false }} }}\n    HeaderName: struct {{\n      parse: fn(text: String) -> HeaderName {{ HeaderName{{}} }}\n      impl Literal.Text {{\n        #run from_literal: fn(value: String) -> HeaderName {{ HeaderName{{}} }}\n      }}\n    }}\n    #[Builtin.Role(.InlineMapped), Unsafe(\"kernel\")]\n    mapped: fn(address: Int, bytes: Int) {{}}\n    #[Builtin.Role(.InlineUnmapping), Unsafe(\"kernel\")]\n    unmapping: fn(address: Int, bytes: Int) {{}}\n    #Builtin.Role(.InlineMapped) bare: fn(address: Int, bytes: Int) {{}}\n    #Builtin.Role(.InlineFreeRaw) free_raw: fn(address: Int) {{}}\n    keep: fn() -> Int {{ 1 }}\n  ")
+    assert_eq(function_ids(found), [String]{"core.demo.HeaderName.parse", "core.demo.free_raw", "core.demo.keep"})
 }
 
 #Test("typed decode<T>() and Err! propagation credit their impl methods") {

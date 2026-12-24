@@ -414,17 +414,37 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
     priv table: HashSetTable<T>,
 
     /// An empty set.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.new()
+    /// seen.is_empty() // => true
+    /// ```
     new: fn() -> Set<T> {
         if word_backed<T>() { set_with_word<T>(U64{0}) } else { Set<T>{table: HashSetTable<T>.new()} }
     }
 
     /// A set containing each distinct item of `items`.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{1, 2, 1})
+    /// seen.len() // => 2
+    /// ```
     from: fn(items: [T]) -> Set<T> {
         __set_from<T>(items)
     }
 
     /// Builds a bit-backed enum `Set<E>` from its U64 bit pattern.
     /// Reject bits that name no case, including gaps in specified flags.
+    ///
+    /// ```jet module
+    /// Side: enum { Left, Middle, Right }
+    ///
+    /// run: fn() {
+    ///     ends: Set<Side>.from_bits(U64{5}) ?? panic("unknown bits")
+    ///     assert(ends.has(.Right))
+    ///     assert_eq(Set<Side>.from_bits(U64{8}), None)
+    /// }
+    /// ```
     #Builtin.Role(.SetDecodeBits) from_bits: fn(_bits: U64) -> Set<T>? {
         shifts: case_shifts<T>()
         if shifts.is_empty() {
@@ -443,23 +463,64 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         Val(set_with_word<T>(word))
     }
 
+    /// How many items the set holds.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.len() // => 3
+    /// ```
     len: fn(self) -> Int {
         if word_backed<T>() { set_word<T>(self).count_ones() } else { self.table.len() }
     }
+
+    /// Whether the set holds no items.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.is_empty() // => false
+    /// ```
     is_empty: fn(self) -> Bool {
         if word_backed<T>() { set_word<T>(self) == U64{0} } else { self.table.is_empty() }
     }
+
+    /// How many items fit before the set grows.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.capacity() >= seen.len() // => true
+    /// ```
     capacity: fn(self) -> Int {
         if word_backed<T>() { enum_cardinality<T>() } else { self.table.capacity() }
     }
 
+    /// Whether `value` is in the set.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.has(2) // => true
+    /// seen.has(9) // => false
+    /// ```
     has: fn(self, value: T) -> Bool {
         if word_backed<T>() {
             (set_word<T>(self) & (U64{1} << case_index<T>(value))) != U64{0}
         } else { self.table.has(value) }
     }
+
+    /// `has` under another name.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.contains(2) // => true
+    /// ```
     contains: fn(self, value: T) -> Bool { self.has(value) }
 
+    /// Adds `value`; whether it was missing.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.add(4) // => true
+    /// seen.add(4) // => false
+    /// ```
     add: fn(^self, value: ^^T) -> Bool {
         if word_backed<T>() {
             word: set_word<T>(self)
@@ -468,16 +529,54 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
             (word & bit) == U64{0}
         } else { self.table.add(^^value) }
     }
+
+    /// `add` under another name.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.insert(4) // => true
+    /// seen.len() // => 4
+    /// ```
     insert: fn(^self, value: ^^T) -> Bool { self.add(^^value) }
 
+    /// Removes `value` when present.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.remove(2)
+    /// seen.has(2) // => false
+    /// ```
     remove: fn(^self, value: T) {
         if word_backed<T>() {
             self = set_with_word<T>(set_word<T>(self) & ~(U64{1} << case_index<T>(value)))
         } else { _: self.table.remove(value) }
     }
+
+    /// `remove` under Python's name.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.discard(2)
+    /// seen.has(2) // => false
+    /// ```
     discard: fn(^self, value: T) { self.remove(value) }
 
+    /// `take` under another name.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.pop(2) == Val(2) // => true
+    /// seen.has(2) // => false
+    /// ```
     pop: fn(^self, value: T) -> T? { self.take(value) }
+
+    /// Removes `value` and returns the stored item, or `None` when it is missing.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.take(2) == Val(2) // => true
+    /// seen.take(2) == None // => true
+    /// ```
     take: fn(^self, value: T) -> T? {
         if word_backed<T>() {
             if !self.has(value) { return None }
@@ -485,6 +584,14 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
             Val(value.copy())
         } else { self.table.take(value) }
     }
+
+    /// Stores `value` in place of an equal item; the item it replaced, if any.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.replace(2) == Val(2) // => true
+    /// seen.replace(9) == None // => true
+    /// ```
     replace: fn(^self, value: ^^T) -> T? {
         if word_backed<T>() {
             if self.has(value) { return Val(value) }
@@ -492,13 +599,36 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
             None
         } else { self.table.replace(^^value) }
     }
+
+    /// Removes every item.
+    ///
+    /// ```jet
+    /// ^seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.clear()
+    /// seen.is_empty() // => true
+    /// ```
     clear: fn(^self) {
         if word_backed<T>() { self = set_with_word<T>(U64{0}) } else { self.table.clear() }
     }
 
+    /// A copy of the set.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.to_set() == seen // => true
+    /// ```
     to_set: fn(self) -> Set<T> { self.copy() }
 
     /// External U64 bit pattern, in declaration order or specified flag order.
+    ///
+    /// ```jet module
+    /// Side: enum { Left, Middle, Right }
+    ///
+    /// run: fn() {
+    ///     ends: Set<Side>.from([Side]{.Left, .Right})
+    ///     assert_eq(ends.bits(), U64{5})
+    /// }
+    /// ```
     #Builtin.Role(.SetEncodeBits) bits: fn(self) -> U64 {
         word: set_word<T>(self)
         shifts: case_shifts<T>()
@@ -510,57 +640,153 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         flags
     }
 
+    /// The items in either set.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.union(b).to_list() == [Int]{1, 2, 3} // => true
+    /// ```
     union: fn(self, other: Set<T>) -> Set<T> {
         if word_backed<T>() {
             set_with_word<T>(set_word<T>(self) | set_word<T>(other))
         } else { Set<T>{table: self.table.union(other.table)} }
     }
 
+    /// The items in both sets.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.intersection(b).to_list() == [Int]{2} // => true
+    /// ```
     intersection: fn(self, other: Set<T>) -> Set<T> {
         if word_backed<T>() {
             set_with_word<T>(set_word<T>(self) & set_word<T>(other))
         } else { Set<T>{table: self.table.intersection(other.table)} }
     }
 
+    /// The items of this set that are not in `other`.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.difference(b).to_list() == [Int]{1} // => true
+    /// ```
     difference: fn(self, other: Set<T>) -> Set<T> {
         if word_backed<T>() {
             set_with_word<T>(set_word<T>(self) & ~set_word<T>(other))
         } else { Set<T>{table: self.table.difference(other.table)} }
     }
 
+    /// The items in exactly one of the two sets.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.symmetric_difference(b).to_list() == [Int]{1, 3} // => true
+    /// ```
     symmetric_difference: fn(self, other: Set<T>) -> Set<T> {
         if word_backed<T>() {
             set_with_word<T>(set_word<T>(self) ~ set_word<T>(other))
         } else { Set<T>{table: self.table.symmetric_difference(other.table)} }
     }
 
+    /// Whether every item is also in `other`.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// Set<Int>.from([Int]{1}).is_subset(a) // => true
+    /// a.is_subset(Set<Int>.from([Int]{1})) // => false
+    /// ```
     is_subset: fn(self, other: Set<T>) -> Bool {
         if word_backed<T>() {
             (set_word<T>(self) & ~set_word<T>(other)) == U64{0}
         } else { self.table.is_subset(other.table) }
     }
+
+    /// `is_subset` under Python's name.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// one: Set<Int>.from([Int]{1})
+    /// one.issubset(a) // => true
+    /// ```
     issubset: fn(self, other: Set<T>) -> Bool { self.is_subset(other) }
+
+    /// Whether the set holds every item of `other`.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// a.is_superset(Set<Int>.from([Int]{1})) // => true
+    /// ```
     is_superset: fn(self, other: Set<T>) -> Bool { other.is_subset(self) }
+
+    /// `is_superset` under Python's name.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// a.issuperset(Set<Int>.from([Int]{1})) // => true
+    /// ```
     issuperset: fn(self, other: Set<T>) -> Bool { self.is_superset(other) }
+
+    /// Whether the two sets share no item.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.is_disjoint(b) // => false
+    /// ```
     is_disjoint: fn(self, other: Set<T>) -> Bool {
         if word_backed<T>() {
             (set_word<T>(self) & set_word<T>(other)) == U64{0}
         } else { self.table.is_disjoint(other.table) }
     }
+
+    /// `is_disjoint` under Python's name.
+    ///
+    /// ```jet
+    /// a: Set<Int>.from([Int]{1, 2})
+    /// a.isdisjoint(Set<Int>.from([Int]{9})) // => true
+    /// ```
     isdisjoint: fn(self, other: Set<T>) -> Bool { self.is_disjoint(other) }
 
+    /// Adds every item of `other`.
+    ///
+    /// ```jet
+    /// ^a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.update(b)
+    /// a.to_list() == [Int]{1, 2, 3} // => true
+    /// ```
     update: fn(^self, other: Set<T>) {
         if word_backed<T>() { self = self.union(other) } else {
             loop item in other.table.to_list() { _: self.table.add(item.copy()) }
         }
     }
 
+    /// Removes every item of `other`.
+    ///
+    /// ```jet
+    /// ^a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.difference_update(b)
+    /// a.to_list() == [Int]{1} // => true
+    /// ```
     difference_update: fn(^self, other: Set<T>) {
         if word_backed<T>() { self = self.difference(other) } else {
             loop item in other.table.to_list() { _: self.table.remove(item) }
         }
     }
 
+    /// Keeps only the items that are also in `other`.
+    ///
+    /// ```jet
+    /// ^a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.intersection_update(b)
+    /// a.to_list() == [Int]{2} // => true
+    /// ```
     intersection_update: fn(^self, other: Set<T>) {
         if word_backed<T>() { self = self.intersection(other) } else {
             ^drop: [T]{}
@@ -571,6 +797,14 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         }
     }
 
+    /// Keeps the items in exactly one of the two sets.
+    ///
+    /// ```jet
+    /// ^a: Set<Int>.from([Int]{1, 2})
+    /// b: Set<Int>.from([Int]{2, 3})
+    /// a.symmetric_difference_update(b)
+    /// a.to_list() == [Int]{1, 3} // => true
+    /// ```
     symmetric_difference_update: fn(^self, other: Set<T>) {
         if word_backed<T>() { self = self.symmetric_difference(other) } else {
             loop item in other.table.to_list() {
@@ -583,6 +817,12 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         }
     }
 
+    /// The items in ascending order; an enum's in declaration order.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.to_list() == [Int]{1, 2, 3} // => true
+    /// ```
     to_list: fn(self) -> [T] {
         if word_backed<T>() {
             ^out: [T]{}
@@ -594,16 +834,50 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
             out
         } else { self.table.items_sorted() }
     }
+
+    /// `to_list` under another name.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.sort() == [Int]{1, 2, 3} // => true
+    /// ```
     sort: fn(self) -> [T] { self.to_list() }
+
+    /// The items in `to_list` order, one at a time.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.values().to_list() == [Int]{1, 2, 3} // => true
+    /// ```
     values: fn(self) -> Iter<T> { self.to_list().lazy() }
 
+    /// The least item; `None` when empty.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.first() == Val(1) // => true
+    /// ```
     first: fn(self) -> T? {
         if word_backed<T>() {
             word: set_word<T>(self)
             if word == (U64{0}) { None } else { Val(case_at<T>(word.trailing_zeros())) }
         } else { self.table.least_item() }
     }
+
+    /// The least item; `None` when empty.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.min() == Val(1) // => true
+    /// ```
     min: fn(self) -> T? { self.first() }
+
+    /// The greatest item; `None` when empty.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.max() == Val(3) // => true
+    /// ```
     max: fn(self) -> T? {
         if word_backed<T>() {
             word: set_word<T>(self)
@@ -611,12 +885,24 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         } else { self.table.greatest_item() }
     }
 
+    /// `transform(item)` for each item, in `to_list` order.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.map(fn(n: Int) -> Int { n * 10 }) == [Int]{10, 20, 30} // => true
+    /// ```
     map: fn<U>(self, transform: fn(T) -> U) -> [U] {
         ^out: [U]{}
         loop item in self.to_list() { out.push(transform(item)) }
         out
     }
 
+    /// The items `keep(item)` accepts, in `to_list` order.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.filter(fn(n: Int) -> Bool { n > 1 }) == [Int]{2, 3} // => true
+    /// ```
     filter: fn(self, keep: fn(T) -> Bool) -> [T] {
         ^out: [T]{}
         loop item in self.to_list() {
@@ -625,10 +911,24 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         out
     }
 
+    /// Calls `visit(item)` for each item, in `to_list` order.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// ^total: 0
+    /// seen.each(fn(^total, n: Int) { total += n })
+    /// total // => 6
+    /// ```
     each: fn(self, visit: fn(T)) {
         loop item in self.to_list() { visit(item) }
     }
 
+    /// Whether `test(item)` accepts every item; true when empty.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.all(fn(n: Int) -> Bool { n > 0 }) // => true
+    /// ```
     all: fn(self, test: fn(T) -> Bool) -> Bool {
         loop item in self.to_list() {
             if !test(item) { return false }
@@ -636,6 +936,12 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         true
     }
 
+    /// Whether `test(item)` accepts at least one item.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.any(fn(n: Int) -> Bool { n > 2 }) // => true
+    /// ```
     any: fn(self, test: fn(T) -> Bool) -> Bool {
         loop item in self.to_list() {
             if test(item) { return true }
@@ -643,6 +949,12 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         false
     }
 
+    /// The items of every list `expand(item)` gives, in order.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{1, 2})
+    /// seen.flat_map(fn(n: Int) -> [Int] { [n, n * 10] }).to_list() == [Int]{1, 10, 2, 20} // => true
+    /// ```
     flat_map: fn<U>(self, expand: fn(T) -> [U]) -> Iter<U> {
         ^out: [U]{}
         loop item in self.to_list() {
@@ -651,6 +963,12 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
         out.lazy()
     }
 
+    /// `step(total, item)` over the items in `to_list` order, starting from `seed`.
+    ///
+    /// ```jet
+    /// seen: Set<Int>.from([Int]{3, 1, 2})
+    /// seen.fold(0, fn(total: Int, n: Int) -> Int { total + n }) // => 6
+    /// ```
     fold: fn<A>(self, seed: A, step: fn(A, T) -> A) -> A {
         ^total: seed.copy()
         loop item in self.to_list() { total = step(total, item) }
@@ -658,6 +976,12 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
     }
 
     impl Equatable {
+        /// Whether both sets hold the same items.
+        ///
+        /// ```jet
+        /// a: Set<Int>.from([Int]{1, 2})
+        /// a.equal(Set<Int>.from([Int]{2, 1})) // => true
+        /// ```
         equal: fn(self, rhs: Set<T>) -> Bool {
             if word_backed<T>() { set_word<T>(self) == set_word<T>(rhs) } else { self.table.equal(rhs.table) }
         }
@@ -1206,12 +1530,28 @@ Rank: struct<T> {
     }
 
     /// How many elements the set holds.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.len() // => 3
+    /// ```
     len: fn(self) -> Int { self.count }
 
     /// Whether the set holds no elements.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.new()
+    /// ranks.is_empty() // => true
+    /// ```
     is_empty: fn(self) -> Bool { self.count == 0 }
 
     /// Removes every element from the set.
+    ///
+    /// ```jet
+    /// ^ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.clear()
+    /// ranks.is_empty() // => true
+    /// ```
     clear: fn(^self) {
         self.vals.clear()
         self.left.clear()
@@ -1224,6 +1564,13 @@ Rank: struct<T> {
     }
 
     /// Inserts `item`, returning `true` when it was not already present.
+    ///
+    /// ```jet
+    /// ^ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.add(0) // => true
+    /// ranks.add(3) // => false
+    /// ranks.to_list() == [Int]{0, 1, 2, 3} // => true
+    /// ```
     add: fn(^self, item: ^^T) -> Bool {
         ^inserted: false
         self.root = self.insert_node(self.root, item, ^inserted)
@@ -1232,6 +1579,12 @@ Rank: struct<T> {
     }
 
     /// Removes and returns `item` if present, or `None`.
+    ///
+    /// ```jet
+    /// ^ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.take(2) == Val(2) // => true
+    /// ranks.take(2) == None // => true
+    /// ```
     take: fn(^self, item: T) -> T? {
         ^removed: -1
         self.root = self.remove_node(self.root, item, ^removed)
@@ -1243,11 +1596,23 @@ Rank: struct<T> {
     }
 
     /// Removes `item` when present.
+    ///
+    /// ```jet
+    /// ^ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.remove(2)
+    /// ranks.to_list() == [Int]{1, 3} // => true
+    /// ```
     remove: fn(^self, item: T) {
         _: self.take(item)
     }
 
     /// Whether `item` is held by this set.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.has(2) // => true
+    /// ranks.has(9) // => false
+    /// ```
     has: fn(self, item: T) -> Bool {
         ^cur: self.root
         loop cur >= 0 {
@@ -1278,6 +1643,11 @@ Rank: struct<T> {
     }
 
     /// Returns a copy of the first element in order, or `None` when empty.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.first() == Val(1) // => true
+    /// ```
     first: fn(self) -> T? {
         if self.root < 0 { return None }
         ^cur: self.root
@@ -1286,6 +1656,11 @@ Rank: struct<T> {
     }
 
     /// Returns a copy of the last element in order, or `None` when empty.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.last() == Val(3) // => true
+    /// ```
     last: fn(self) -> T? {
         if self.root < 0 { return None }
         ^cur: self.root
@@ -1295,6 +1670,11 @@ Rank: struct<T> {
     }
 
     /// Returns a list of all elements in canonical order.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.to_list() == [Int]{1, 2, 3} // => true
+    /// ```
     to_list: fn(self) -> [T] {
         ^out: [T]{}
         if self.root < 0 { return out }
@@ -1319,6 +1699,12 @@ Rank: struct<T> {
     }
 
     /// Elements in either set, keeping the receiver's order.
+    ///
+    /// ```jet
+    /// a: Rank<Int>.from([Int]{1, 2})
+    /// b: Rank<Int>.from([Int]{2, 3})
+    /// a.union(b).to_list() == [Int]{1, 2, 3} // => true
+    /// ```
     union: fn(self, other: Rank<T>) -> Rank<T> {
         ^out: self.copy()
         loop item in other.to_list() {
@@ -1328,6 +1714,12 @@ Rank: struct<T> {
     }
 
     /// Elements held by both sets, keeping the receiver's order.
+    ///
+    /// ```jet
+    /// a: Rank<Int>.from([Int]{1, 2})
+    /// b: Rank<Int>.from([Int]{2, 3})
+    /// a.intersection(b).to_list() == [Int]{2} // => true
+    /// ```
     intersection: fn(self, other: Rank<T>) -> Rank<T> {
         ^out: Rank<T>.empty_with(self.before, self.same, self.keyed)
         loop item in self.to_list() {
@@ -1337,6 +1729,12 @@ Rank: struct<T> {
     }
 
     /// Elements held by the receiver and absent from `other`, keeping the receiver's order.
+    ///
+    /// ```jet
+    /// a: Rank<Int>.from([Int]{1, 2})
+    /// b: Rank<Int>.from([Int]{2, 3})
+    /// a.difference(b).to_list() == [Int]{1} // => true
+    /// ```
     difference: fn(self, other: Rank<T>) -> Rank<T> {
         ^out: Rank<T>.empty_with(self.before, self.same, self.keyed)
         loop item in self.to_list() {
@@ -1346,6 +1744,12 @@ Rank: struct<T> {
     }
 
     /// Elements held by exactly one of the two sets, keeping the receiver's order.
+    ///
+    /// ```jet
+    /// a: Rank<Int>.from([Int]{1, 2})
+    /// b: Rank<Int>.from([Int]{2, 3})
+    /// a.symmetric_difference(b).to_list() == [Int]{1, 3} // => true
+    /// ```
     symmetric_difference: fn(self, other: Rank<T>) -> Rank<T> {
         ^out: self.difference(other)
         loop item in other.to_list() {
@@ -1355,6 +1759,13 @@ Rank: struct<T> {
     }
 
     /// Whether every element of this set is held by `other`.
+    ///
+    /// ```jet
+    /// a: Rank<Int>.from([Int]{1, 2})
+    /// b: Rank<Int>.from([Int]{2, 3})
+    /// a.is_subset(b) // => false
+    /// a.is_subset(a) // => true
+    /// ```
     is_subset: fn(self, other: Rank<T>) -> Bool {
         if self.count > other.count { return false }
         loop item in self.to_list() {
@@ -1364,9 +1775,20 @@ Rank: struct<T> {
     }
 
     /// Whether this set holds every element of `other`.
+    ///
+    /// ```jet
+    /// a: Rank<Int>.from([Int]{1, 2})
+    /// a.is_superset(Rank<Int>.from([Int]{1})) // => true
+    /// ```
     is_superset: fn(self, other: Rank<T>) -> Bool { other.is_subset(self) }
 
     /// Whether the two sets share no elements.
+    ///
+    /// ```jet
+    /// a: Rank<Int>.from([Int]{1, 2})
+    /// b: Rank<Int>.from([Int]{2, 3})
+    /// a.is_disjoint(b) // => false
+    /// ```
     is_disjoint: fn(self, other: Rank<T>) -> Bool {
         loop item in self.to_list() {
             if other.has(item) { return false }
@@ -1377,6 +1799,12 @@ Rank: struct<T> {
 
 impl Rank<T: Comparable> {
     /// An empty set ordered by `T`'s ascending natural order.
+    ///
+    /// ```jet
+    /// ^ranks: Rank<Int>.new()
+    /// _: ranks.add(2)
+    /// ranks.len() // => 1
+    /// ```
     new: fn() -> Rank<T> {
         Rank<T>.empty_with(
             fn(a: T, b: T) -[]> Bool { (a <=> b) == Ordering.Less },
@@ -1386,6 +1814,11 @@ impl Rank<T: Comparable> {
     }
 
     /// A set initialized from `items` in ascending natural order.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.first() == Val(1) // => true
+    /// ```
     from: fn(items: [T]) -> Rank<T> {
         ^out: Rank<T>.new()
         loop item in items { _: out.add(item.copy()) }
@@ -1395,6 +1828,13 @@ impl Rank<T: Comparable> {
 
 impl Rank<T: Equatable> {
     /// An empty set ordered by ascending `key(item)`; equal keys keep insertion order.
+    ///
+    /// ```jet
+    /// ^words: Rank<String>.by(fn(word: String) -> Int { word.len() })
+    /// _: words.add("three")
+    /// _: words.add("on")
+    /// words.first() == Val("on") // => true
+    /// ```
     by: fn<K: Comparable>(key: fn(T) -[]> K) -> Rank<T> {
         Rank<T>.empty_with(
             fn(a: T, b: T) -[]> Bool { (key(a) <=> key(b)) == Ordering.Less },
@@ -1404,6 +1844,13 @@ impl Rank<T: Equatable> {
     }
 
     /// An empty set ordered by descending `key(item)`; equal keys keep insertion order.
+    ///
+    /// ```jet
+    /// ^words: Rank<String>.by_desc(fn(word: String) -> Int { word.len() })
+    /// _: words.add("on")
+    /// _: words.add("three")
+    /// words.first() == Val("three") // => true
+    /// ```
     by_desc: fn<K: Comparable>(key: fn(T) -[]> K) -> Rank<T> {
         Rank<T>.empty_with(
             fn(a: T, b: T) -[]> Bool { (key(b) <=> key(a)) == Ordering.Less },
@@ -1413,6 +1860,11 @@ impl Rank<T: Equatable> {
     }
 
     /// A set initialized from `items` ordered by ascending `key(item)`.
+    ///
+    /// ```jet
+    /// words: Rank<String>.from_by([String]{"three", "on"}, fn(word: String) -> Int { word.len() })
+    /// words.to_list() == [String]{"on", "three"} // => true
+    /// ```
     from_by: fn<K: Comparable>(items: [T], key: fn(T) -[]> K) -> Rank<T> {
         ^out: Rank<T>.by<K>(key)
         loop item in items { _: out.add(item.copy()) }
@@ -1420,6 +1872,11 @@ impl Rank<T: Equatable> {
     }
 
     /// A set initialized from `items` ordered by descending `key(item)`.
+    ///
+    /// ```jet
+    /// words: Rank<String>.from_by_desc([String]{"on", "three"}, fn(word: String) -> Int { word.len() })
+    /// words.to_list() == [String]{"three", "on"} // => true
+    /// ```
     from_by_desc: fn<K: Comparable>(items: [T], key: fn(T) -[]> K) -> Rank<T> {
         ^out: Rank<T>.by_desc<K>(key)
         loop item in items { _: out.add(item.copy()) }
@@ -1428,10 +1885,22 @@ impl Rank<T: Equatable> {
 }
 
 impl Rank<T: Display>.Display {
+    /// The elements in order, as a list displays.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.display() // => [1, 2, 3]
+    /// ```
     display: fn(self) -> String { "{self.to_list()}" }
 }
 
 impl Rank<T: Debug>.Debug {
+    /// The elements in order, in debug form.
+    ///
+    /// ```jet
+    /// ranks: Rank<Int>.from([Int]{3, 1, 2})
+    /// ranks.debug() // => [1, 2, 3]
+    /// ```
     debug: fn(self) -> String { "{self.to_list():Debug}" }
 }
 
@@ -1440,11 +1909,23 @@ impl Rank<T: Debug>.Debug {
     priv counts: [T: Int],
 
     /// An empty frequency bag.
+    ///
+    /// ```jet
+    /// votes: Tally<String>.new()
+    /// votes.is_empty() // => true
+    /// ```
     new: fn() -> Tally<T> {
         Tally<T>{counts: [T: Int]{}}
     }
 
     /// Increments the count of `item` by one.
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// votes.add("yes") // => true
+    /// votes.add("yes") // => true
+    /// votes.count("yes") // => 2
+    /// ```
     add: fn(^self, item: T) -> Bool {
         prev: self.counts.get(item) ?? 0
         self.counts[item.copy()] = prev + 1
@@ -1452,6 +1933,13 @@ impl Rank<T: Debug>.Debug {
     }
 
     /// Decrements the count of `item` by one, removing it at zero.
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// _: votes.add("yes")
+    /// votes.remove("yes")
+    /// votes.has("yes") // => false
+    /// ```
     remove: fn(^self, item: T) {
         if self.counts.get(item) == .Val(n) {
             if n <= 1 {
@@ -1463,12 +1951,32 @@ impl Rank<T: Debug>.Debug {
     }
 
     /// Whether `item` has a positive count.
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// _: votes.add("yes")
+    /// votes.has("yes") // => true
+    /// votes.has("no") // => false
+    /// ```
     has: fn(self, item: T) -> Bool { self.counts.has_key(item) }
 
     /// How many times `item` has been tallied (`0` when absent).
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// _: votes.add("yes")
+    /// votes.count("yes") // => 1
+    /// votes.count("no") // => 0
+    /// ```
     count: fn(self, item: T) -> Int { self.counts.get(item) ?? 0 }
 
     /// Whether any distinct tallied element satisfies `pred`.
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// _: votes.add("yes")
+    /// votes.any(fn(word: String) -> Bool { word.len() == 3 }) // => true
+    /// ```
     any: fn(self, pred: fn(T) -> Bool) -> Bool {
         loop (k, _v) in self.counts {
             if pred(k) { return true }
@@ -1477,11 +1985,32 @@ impl Rank<T: Debug>.Debug {
     }
 
     /// How many distinct elements have positive counts.
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// _: votes.add("yes")
+    /// _: votes.add("yes")
+    /// _: votes.add("no")
+    /// votes.len() // => 2
+    /// ```
     len: fn(self) -> Int { self.counts.len() }
 
     /// Whether no elements are tallied.
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// _: votes.add("yes")
+    /// votes.is_empty() // => false
+    /// ```
     is_empty: fn(self) -> Bool { self.counts.is_empty() }
 
     /// Removes every tallied element.
+    ///
+    /// ```jet
+    /// ^votes: Tally<String>.new()
+    /// _: votes.add("yes")
+    /// votes.clear()
+    /// votes.is_empty() // => true
+    /// ```
     clear: fn(^self) { self.counts.clear() }
 }

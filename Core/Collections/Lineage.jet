@@ -52,12 +52,29 @@ priv id_text: fn<T>(id: ID<T>) -> String {
 }
 
 impl ID.Equatable {
+    /// Whether both ids name the same entry of the same store.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// first: slots.add("a")
+    /// second: slots.add("b")
+    /// first.equal(first) // => true
+    /// first.equal(second) // => false
+    /// ```
     equal: fn(self, rhs: ID<T>) -> Bool {
         self.__index == rhs.__index && self.__stamp == rhs.__stamp
     }
 }
 
 impl ID.Comparable {
+    /// Orders ids by slot, then by generation.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// first: slots.add("a")
+    /// second: slots.add("b")
+    /// first.compare(second) == Ordering.Less // => true
+    /// ```
     compare: fn(self, rhs: ID<T>) -> Ordering {
         if self.__index < rhs.__index { return Ordering.Less }
         if self.__index > rhs.__index { return Ordering.Greater }
@@ -70,10 +87,24 @@ impl ID.Comparable {
 }
 
 impl ID.Display {
+    /// The slot and its generation.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// first: slots.add("a")
+    /// first.display().starts_with("(index") // => true
+    /// ```
     display: fn(self) -> String { id_text<T>(self) }
 }
 
 impl ID.Debug {
+    /// The slot and its generation, in debug form.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// first: slots.add("a")
+    /// first.debug() == first.display() // => true
+    /// ```
     debug: fn(self) -> String { id_text<T>(self) }
 }
 
@@ -94,11 +125,22 @@ Slots: struct<T> {
     priv __entries: [SlotEntry<T>],
 
     /// An empty store with no lineage minted yet.
+    ///
+    /// ```jet
+    /// slots: Slots<String>.new()
+    /// slots.len() // => 0
+    /// ```
     new: fn() -> Slots<T> {
         Slots<T>{__lineage: Lineage<T>.new(), __live: 0, __entries: [SlotEntry<T>]{}}
     }
 
     /// How many live values the store holds.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// _: slots.add("a")
+    /// slots.len() // => 1
+    /// ```
     len: fn(self) -> Int { self.__live }
 
     // A tombstone still belongs to this store. Indexing uses this distinction
@@ -110,6 +152,14 @@ Slots: struct<T> {
     }
 
     /// Whether `id` still names a live entry of this store.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// id: slots.add("a")
+    /// slots.has(id) // => true
+    /// slots.remove(id) == Val("a") // => true
+    /// slots.has(id) // => false
+    /// ```
     has: fn(self, id: ID<T>) -> Bool {
         if !self.owns_id(id) { return false }
         if add_only<T>() { return true }
@@ -117,15 +167,33 @@ Slots: struct<T> {
     }
 
     /// A copy of the live value `id` names, or `None` when removed or foreign.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// id: slots.add("a")
+    /// slots.get(id) == Val("a") // => true
+    /// ```
     get: fn(self, id: ID<T>) -> T? {
         if !self.has(id) { return None }
         if self.__entries[id.__index].__value == .Val(found) { Val(found.copy()) } else { None }
     }
 
     /// An untracked read of the live value `id` names, or `None` when absent.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// id: slots.add("a")
+    /// slots.peek(id) == Val("a") // => true
+    /// ```
     peek: fn(self, id: ID<T>) -> T? { self.get(id) }
 
     /// Appends `value` to an unbounded store and returns its `ID<T>`.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// id: slots.add("a")
+    /// slots.get(id) == Val("a") // => true
+    /// ```
     add: fn(^self, value: ^^T) -> ID<T> {
         stamp: self.__lineage.value()
         index: self.__entries.len()
@@ -137,6 +205,12 @@ Slots: struct<T> {
     /// Appends `value` to a store bounded by `limit`, returning `Refused<T>`
     /// with `value` untouched when full or when the element type's index width
     /// is spent.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// id: slots.add_bounded("a", 8) !! panic("full")
+    /// slots.has(id) // => true
+    /// ```
     add_bounded: fn(^self, value: ^^T, limit: Int) -> ID<T> Refused<T>! {
         if self.__live >= limit {
             return Err(Refused<T>{value: value, reason: RefusedReason.Full})
@@ -150,6 +224,13 @@ Slots: struct<T> {
 
     /// Removes and returns the live value `id` names, or `None` when removed or
     /// foreign. Uses a tombstone swap so non-copy payloads move out in place.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// id: slots.add("a")
+    /// slots.remove(id) == Val("a") // => true
+    /// slots.remove(id) == None // => true
+    /// ```
     remove: fn(^self, id: ID<T>) -> T? {
         if !self.has(id) { return None }
         index: id.__index
@@ -163,6 +244,13 @@ Slots: struct<T> {
     }
 
     /// The `ID<T>` of every live entry, in slot order.
+    ///
+    /// ```jet
+    /// ^slots: Slots<String>.new()
+    /// _: slots.add("a")
+    /// _: slots.add("b")
+    /// slots.ids().len() // => 2
+    /// ```
     ids: fn(self) -> [ID<T>] {
         ^out: [ID<T>]{}
         loop i in 0..<self.__entries.len() {

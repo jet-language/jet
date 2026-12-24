@@ -97,6 +97,14 @@ EventScope: struct {
     priv state: Shared<ScopeState>,
 
     /// Ends subscriptions in registration order, then cancels the queues once.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// clicks: new<Int>()
+    /// _: clicks.on(app, fn(n: Int) { assert(n > 0) })
+    /// app.cancel()
+    /// clicks.listener_count() // => 0
+    /// ```
     cancel: fn(self) { scope_end(scope_take(self.state)) }
 
     /// The subscriptions this scope still tracks as active.
@@ -158,9 +166,24 @@ Subscription: struct {
     }
 
     /// Ends this listener and runs its cleanup once.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// clicks: new<Int>()
+    /// sub: clicks.on(app, fn(n: Int) { assert(n > 0) })
+    /// sub.unsubscribe()
+    /// clicks.listener_count() // => 0
+    /// ```
     unsubscribe: fn(self) { _: self.remove(0) }
 
     /// Whether this listener is still registered.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// clicks: new<Int>()
+    /// sub: clicks.on(app, fn(n: Int) { assert(n > 0) })
+    /// sub.is_active() // => true
+    /// ```
     is_active: fn(self) -> Bool {
         guard: self.state.guard_read()
         if guard.value.cleanup == .Val(_) { return true }
@@ -321,6 +344,17 @@ Event: struct<T> {
         self.core.listen(listener_scope, 0, true, 0, EventHandler<T>{callback: handler.copy()})
     }
 
+    /// Registers `handler` at `priority` (higher runs first) under `scope`.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// order: Shared{""}
+    /// clicks: new<Int>()
+    /// _: clicks.on(app, fn(_n: Int) { order.guard_edit().value += "b" })
+    /// _: clicks.on_priority(app, 10, fn(_n: Int) { order.guard_edit().value += "a" })
+    /// _: clicks.emit(1)
+    /// order.guard_read().value // => ab
+    /// ```
     on_priority: fn(self, scope listener_scope: EventScope, priority: Int, handler: fn(T)) -> Subscription {
         self.core.listen(listener_scope, priority, false, 0, EventHandler<T>{callback: handler.copy()})
     }
@@ -357,6 +391,12 @@ Event: struct<T> {
         self.core.count()
     }
 
+    /// The listeners registered now, and what is queued or dropped.
+    ///
+    /// ```jet
+    /// clicks: new<Int>()
+    /// clicks.trace() // => listeners=0 queued=0 dropped=0
+    /// ```
     trace: fn(self) -> String {
         "listeners={self.listener_count()} queued=0 dropped=0"
     }
@@ -376,6 +416,15 @@ Hook: struct<T, R> {
         self.core.listen(listener_scope, 0, false, 0, HookHandler<T, R>{callback: handler.copy()})
     }
 
+    /// Registers `handler` for the next run only, under `scope`.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// before_save: hook<Int, String>("allow")
+    /// _: before_save.once(app, fn(n: Int) { "seen {n}" })
+    /// before_save.run(5, "fallback") // => seen 5
+    /// before_save.run(5, "fallback") // => fallback
+    /// ```
     once: fn(self, scope listener_scope: EventScope, handler: fn(T) -> R) -> Subscription {
         self.core.listen(listener_scope, 0, true, 0, HookHandler<T, R>{callback: handler.copy()})
     }
@@ -401,10 +450,22 @@ Hook: struct<T, R> {
         result
     }
 
+    /// The active listeners registered on this hook.
+    ///
+    /// ```jet
+    /// before_save: hook<Int, String>("allow")
+    /// before_save.listener_count() // => 0
+    /// ```
     listener_count: fn(self) -> Int {
         self.core.count()
     }
 
+    /// The listeners registered now.
+    ///
+    /// ```jet
+    /// before_save: hook<Int, String>("allow")
+    /// before_save.trace() // => hook listeners=0
+    /// ```
     trace: fn(self) -> String {
         "hook listeners={self.listener_count()}"
     }
@@ -423,10 +484,32 @@ DecisionHook: struct<T, E> {
         self.core.listen(listener_scope, 0, false, 0, DecisionHandler<T, E>{callback: handler.copy()})
     }
 
+    /// Registers `handler` for the next run only, under `scope`.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// before_publish: decision_hook<Int, String>(HookPolicy.FirstCancelElseTransform)
+    /// _: before_publish.once(app, fn(_n: Int) { HookDecision.Cancel })
+    /// _: before_publish.run(7)
+    /// before_publish.listener_count() // => 0
+    /// ```
     once: fn(self, scope listener_scope: EventScope, handler: fn(T) -> HookDecision<T, E>) -> Subscription {
         self.core.listen(listener_scope, 0, true, 0, DecisionHandler<T, E>{callback: handler.copy()})
     }
 
+    /// Registers `handler` at `priority` (higher runs first) under `scope`.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// before_publish: decision_hook<Int, String>(HookPolicy.FirstCancelElseTransform)
+    /// _: before_publish.on(app, fn(n: Int) { HookDecision.Transform(n * 10) })
+    /// _: before_publish.on_priority(app, 10, fn(n: Int) { HookDecision.Transform(n + 1) })
+    /// value: if before_publish.run(1) == {
+    ///     .Continue(n) -> n
+    ///     .Cancel | .Fail(_) -> 0
+    /// }
+    /// value // => 20
+    /// ```
     on_priority: fn(self, scope listener_scope: EventScope, priority: Int, handler: fn(T) -> HookDecision<T, E>) -> Subscription {
         self.core.listen(listener_scope, priority, false, 0, DecisionHandler<T, E>{callback: handler.copy()})
     }
@@ -488,6 +571,12 @@ DecisionHook: struct<T, E> {
         HookOutcome<T, E>.Continue(current)
     }
 
+    /// The active listeners registered on this hook.
+    ///
+    /// ```jet
+    /// before_publish: decision_hook<Int, String>(HookPolicy.FirstCancelElseTransform)
+    /// before_publish.listener_count() // => 0
+    /// ```
     listener_count: fn(self) -> Int {
         self.core.count()
     }
@@ -529,11 +618,30 @@ AsyncEvent: struct<T, E> {
     }
 
     /// Registers a one-shot asynchronous handler on this event under `scope`.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// _: jobs.once(app, fn(n: Int) { assert(n > 0) })
+    /// _: jobs.emit_async(1).join() !! panic("join failed")
+    /// again: jobs.emit_async(2).join() !! panic("join failed")
+    /// again.delivered_handlers() // => 0
+    /// ```
     once: fn(self, scope listener_scope: EventScope, handler: fn(T) E!) -> Subscription {
         self.listen(listener_scope, 0, true, handler)
     }
 
     /// Registers an asynchronous handler at `priority` (higher runs first) under `scope`.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// order: Shared{""}
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// _: jobs.on(app, fn(_n: Int) { order.guard_edit().value += "b" })
+    /// _: jobs.on_priority(app, 10, fn(_n: Int) { order.guard_edit().value += "a" })
+    /// _: jobs.emit_async(1).join() !! panic("join failed")
+    /// order.guard_read().value // => ab
+    /// ```
     on_priority: fn(self, scope listener_scope: EventScope, priority: Int, handler: fn(T) E!) -> Subscription {
         self.listen(listener_scope, priority, false, handler)
     }
@@ -559,23 +667,43 @@ AsyncEvent: struct<T, E> {
     }
 
     /// The active listeners registered on this event.
+    ///
+    /// ```jet
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// jobs.listener_count() // => 0
+    /// ```
     listener_count: fn(self) -> Int {
         self.listeners.count()
     }
 
     /// The dispatches currently queued on this event.
+    ///
+    /// ```jet
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// jobs.queued_count() // => 0
+    /// ```
     queued_count: fn(self) -> Int {
         handle: #Raw("self remains live for this queued_count call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
         rt.async_queued_count(handle)
     }
 
     /// The dispatches currently running on this event.
+    ///
+    /// ```jet
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// jobs.running_count() // => 0
+    /// ```
     running_count: fn(self) -> Int {
         handle: #Raw("self remains live for this running_count call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
         rt.async_running_count(handle)
     }
 
     /// The dispatches currently blocked on backpressure.
+    ///
+    /// ```jet
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// jobs.blocked_count() // => 0
+    /// ```
     blocked_count: fn(self) -> Int {
         handle: #Raw("self remains live for this blocked_count call") { mem.__handle_raw<AsyncEventHandle>(self.raw) }
         rt.async_blocked_count(handle)
@@ -624,6 +752,12 @@ DispatchReport: struct<E> {
     priv raw: DispatchReportHandle,
 
     /// The terminal state of this dispatch.
+    ///
+    /// ```jet
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// report: jobs.emit_async(7).join() !! panic("join failed")
+    /// report.state() == DispatchState.Delivered // => true
+    /// ```
     state: fn(self) -> DispatchState {
         handle: #Raw("self remains live for this state call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
         code: rt.report_state(handle)
@@ -639,18 +773,40 @@ DispatchReport: struct<E> {
     }
 
     /// Whether this dispatch was accepted into the queue.
+    ///
+    /// ```jet
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// report: jobs.emit_async(7).join() !! panic("join failed")
+    /// report.accepted() // => true
+    /// ```
     accepted: fn(self) -> Bool {
         handle: #Raw("self remains live for this accepted call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
         rt.report_accepted(handle)
     }
 
     /// The number of handlers delivered during this dispatch.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// _: jobs.on(app, fn(n: Int) { assert(n == 7) })
+    /// report: jobs.emit_async(7).join() !! panic("join failed")
+    /// report.delivered_handlers() // => 1
+    /// ```
     delivered_handlers: fn(self) -> Int {
         handle: #Raw("self remains live for this delivered_handlers call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
         rt.report_delivered_handlers(handle)
     }
 
     /// The handler failures and panics recorded by this dispatch.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// _: jobs.on(app, fn(n: Int) { Err("no room for {n}") })
+    /// report: jobs.emit_async(7).join() !! panic("join failed")
+    /// report.failures().len() // => 1
+    /// ```
     failures: fn(self) -> [DispatchFailure<E>] {
         handle: #Raw("self remains live for this failures call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
         count: rt.report_failure_count(handle)
@@ -668,6 +824,12 @@ DispatchReport: struct<E> {
     }
 
     /// The delivery trace of this dispatch.
+    ///
+    /// ```jet
+    /// jobs: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+    /// report: jobs.emit_async(7).join() !! panic("join failed")
+    /// report.trace().dropped() // => 0
+    /// ```
     trace: fn(self) -> EventTrace {
         handle: #Raw("self remains live for this trace call") { mem.__handle_raw<DispatchReportHandle>(self.raw) }
         dropped: if self.state() == {
@@ -693,12 +855,32 @@ EventTrace: struct {
     }
 
     /// The handlers the dispatch delivered to.
+    ///
+    /// ```jet
+    /// app: scope()
+    /// clicks: new<Int>()
+    /// _: clicks.on(app, fn(n: Int) { assert(n > 0) })
+    /// sent: clicks.emit(1)
+    /// sent.delivered() // => 1
+    /// ```
     delivered: fn(self) -> Int { self.deliveries }
 
     /// The deliveries the dispatch left queued.
+    ///
+    /// ```jet
+    /// clicks: new<Int>()
+    /// sent: clicks.emit(1)
+    /// sent.queued() // => 0
+    /// ```
     queued: fn(self) -> Int { self.queued_count }
 
     /// The deliveries the dispatch dropped.
+    ///
+    /// ```jet
+    /// clicks: new<Int>()
+    /// sent: clicks.emit(1)
+    /// sent.dropped() // => 0
+    /// ```
     dropped: fn(self) -> Int { self.dropped_count }
 }
 

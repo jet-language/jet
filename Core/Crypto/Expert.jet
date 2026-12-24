@@ -18,47 +18,238 @@ use {
 }
 
 /// AES-256-GCM: `plain` sealed under a 32-byte `key` and 12-byte `nonce`, authenticating `aad`; the result is the ciphertext then a 16-byte tag. A `nonce` must never seal twice under one key.
+///
+/// ```jet module
+/// use core.crypto.expert
+///
+/// run: fn() -[Secret.Expert]> {
+///     key: "0123456789abcdef0123456789abcdef".bytes()
+///     nonce: "unique nonce".bytes()
+///     box: expert.aes256gcm_seal(key, nonce, "hi".bytes(), "note 1".bytes()) !! panic("{err}")
+///     assert_eq(box.len(), 18)
+/// }
+/// ```
 aes256gcm_seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -[Secret.Expert]> [U8] CryptoError! { engine.aes256gcm_seal(key, nonce, plain, aad)! }
 
 /// The plaintext of an `aes256gcm_seal` result; a wrong key, nonce, `aad` or a changed byte is `CryptoError.OpenFailed`.
+///
+/// ```jet module
+/// use core.crypto.expert
+///
+/// run: fn() -[Secret.Expert]> {
+///     key: "0123456789abcdef0123456789abcdef".bytes()
+///     nonce: "unique nonce".bytes()
+///     box: expert.aes256gcm_seal(key, nonce, "hi".bytes(), "note 1".bytes()) !! panic("{err}")
+///     assert_eq(expert.aes256gcm_open(key, nonce, box, "note 1".bytes()) !! panic("{err}"), "hi".bytes())
+///     assert(expert.aes256gcm_open(key, nonce, box, "note 2".bytes()) == .Err(.OpenFailed))
+/// }
+/// ```
 aes256gcm_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -[Secret.Expert]> [U8] CryptoError! { engine.aes256gcm_open(key, nonce, cipher, aad)! }
 
 /// XChaCha20-Poly1305: `plain` sealed under a 32-byte `key` and 24-byte `nonce`, authenticating `aad`; the result is the ciphertext then a 16-byte tag.
+///
+/// ```jet module
+/// use core.crypto.expert
+///
+/// run: fn() -[Secret.Expert]> {
+///     key: "0123456789abcdef0123456789abcdef".bytes()
+///     nonce: "a nonce of 24 bytes here".bytes()
+///     box: expert.xchacha20poly1305_seal(key, nonce, "hi".bytes(), "note 1".bytes()) !! panic("{err}")
+///     assert_eq(box.len(), 18)
+/// }
+/// ```
 xchacha20poly1305_seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -[Secret.Expert]> [U8] CryptoError! { engine.xchacha20poly1305_seal(key, nonce, plain, aad)! }
 
 /// The plaintext of an `xchacha20poly1305_seal` result; a wrong key, nonce, `aad` or a changed byte is `CryptoError.OpenFailed`.
+///
+/// ```jet module
+/// use core.crypto.expert
+///
+/// run: fn() -[Secret.Expert]> {
+///     key: "0123456789abcdef0123456789abcdef".bytes()
+///     nonce: "a nonce of 24 bytes here".bytes()
+///     box: expert.xchacha20poly1305_seal(key, nonce, "hi".bytes(), "note 1".bytes()) !! panic("{err}")
+///     assert_eq(expert.xchacha20poly1305_open(key, nonce, box, "note 1".bytes()) !! panic("{err}"), "hi".bytes())
+///     assert(expert.xchacha20poly1305_open(key, nonce, box, "note 2".bytes()) == .Err(.OpenFailed))
+/// }
+/// ```
 xchacha20poly1305_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -[Secret.Expert]> [U8] CryptoError! { engine.xchacha20poly1305_open(key, nonce, cipher, aad)! }
 
 /// RFC 9106 Argon2id with bounded portable memory and one to eight lanes.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Secret.Expert]> {
+///     password: crypto.Secret.from_text("correct horse")
+///     derived: expert.argon2id(password, "a fixed salt".bytes(), 8192, 1, 1, 32) !! panic("{err}")
+///     assert_eq(expert.reveal(derived).len(), 32)
+/// }
+/// ```
 argon2id: fn(password: Secret, salt: [U8], memory_kib: Int, iterations: Int, lanes: Int, output_len: Int) -[Secret.Expert]> Secret CryptoError! { engine.argon2id(password, salt, memory_kib, iterations, lanes, output_len)! }
 
 /// The RFC 8032 Ed25519 signature of `bytes` under the 32-byte seed `secret`.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Secret.Expert]> {
+///     // The first test key of RFC 8032.
+///     seed: [U8]{157, 97, 177, 157, 239, 253, 90, 96, 186, 132, 74, 244, 146, 236, 44, 196, 68, 73, 197, 105, 123, 50, 105, 25, 112, 59, 172, 3, 28, 174, 127, 96}
+///     key: crypto.SigningKey.from_bytes(seed) !! panic("{err}")
+///     signature: expert.ed25519_sign(seed, "hi".bytes()) !! panic("{err}")
+///     assert(crypto.verify(key.public_key(), "hi".bytes(), signature) !! panic("{err}"))
+/// }
+/// ```
 ed25519_sign: fn(secret: [U8], bytes: [U8]) -[Secret.Expert]> Signature CryptoError! { engine.ed25519_sign(secret, bytes)! }
 
 /// Whether `signature` is `public`'s strict RFC 8032 signature of `message`; a public key that is not a valid point is `CryptoError.KeyRejected`.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Rand, Secret.Expert]> {
+///     // The first test key of RFC 8032.
+///     seed: [U8]{157, 97, 177, 157, 239, 253, 90, 96, 186, 132, 74, 244, 146, 236, 44, 196, 68, 73, 197, 105, 123, 50, 105, 25, 112, 59, 172, 3, 28, 174, 127, 96}
+///     key: crypto.SigningKey.from_bytes(seed) !! panic("{err}")
+///     signature: crypto.sign(key, "hi".bytes()) !! panic("{err}")
+///     public: key.public_key().bytes
+///     assert(expert.ed25519_verify_strict(public, "hi".bytes(), signature.bytes) !! panic("{err}"))
+///     assert(!(expert.ed25519_verify_strict(public, "ho".bytes(), signature.bytes) !! panic("{err}")))
+/// }
+/// ```
 ed25519_verify_strict: fn(public: [U8], message: [U8], signature: [U8]) -[Secret.Expert]> Bool CryptoError! { engine.ed25519_verify_strict(public, message, signature)! }
 
 /// `crypto.hkdf_sha256`: `len` bytes of RFC 5869 HKDF-SHA256 output, as a Secret.
+///
+/// ```jet module
+/// use core.crypto.expert
+///
+/// run: fn() -[Secret.Expert]> {
+///     derived: expert.hkdf_sha256_raw("shared secret".bytes(), "salt".bytes(), "session key".bytes(), 32) !! panic("{err}")
+///     assert_eq(expert.reveal(derived).len(), 32)
+/// }
+/// ```
 hkdf_sha256_raw: fn(ikm: [U8], salt: [U8], info: [U8], len: Int) -[Secret.Expert]> Secret CryptoError! { engine.hkdf_sha256_raw(ikm, salt, info, len)! }
 
 /// The RFC 7748 X25519 shared secret of the raw 32-byte private key `secret_raw` and peer public key `public_bytes`; an all-zero result is `CryptoError.KeyRejected`.
+///
+/// ```jet module
+/// use core.crypto.expert
+///
+/// run: fn() -[Secret.Expert]> {
+///     // The keys and the shared secret of RFC 7748, section 6.1.
+///     alice: [U8]{0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45, 0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a}
+///     bob: [U8]{0xde, 0x9e, 0xdb, 0x7d, 0x7b, 0x7d, 0xc1, 0xb4, 0xd3, 0x5b, 0x61, 0xc2, 0xec, 0xe4, 0x35, 0x37, 0x3f, 0x83, 0x43, 0xc8, 0x5b, 0x78, 0x67, 0x4d, 0xad, 0xfc, 0x7e, 0x14, 0x6f, 0x88, 0x2b, 0x4f}
+///     shared: expert.x25519_raw(alice, bob) !! panic("{err}")
+///     assert_eq(expert.reveal(shared)[0], 0x4a)
+/// }
+/// ```
 x25519_raw: fn(secret_raw: [U8], public_bytes: [U8]) -[Secret.Expert]> Secret CryptoError! { engine.x25519_raw(secret_raw, public_bytes)! }
 
 /// `secret`'s bytes in a fresh self-wiping `Secret`.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Secret.Expert]> {
+///     exported: expert.secret_bytes(crypto.Secret.from_text("hunter2"))
+///     assert_eq(expert.reveal(exported).len(), 7)
+/// }
+/// ```
 secret_bytes: fn(secret: Secret) -[Secret.Expert]> Secret { Secret.from_bytes(engine.secret_bytes(secret)) }
 
 /// The shared secret's bytes in a self-wiping `Secret`.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Rand, Secret.Expert]> {
+///     alice: crypto.X25519SecretKey.new_random() !! panic("{err}")
+///     bob: crypto.X25519SecretKey.new_random() !! panic("{err}")
+///     ours: crypto.x25519(alice, bob.public_key()) !! panic("{err}")
+///     theirs: crypto.x25519(bob, alice.public_key()) !! panic("{err}")
+///     ours_raw: expert.shared_secret_bytes(ours)
+///     theirs_raw: expert.shared_secret_bytes(theirs)
+///     assert_eq(expert.reveal(ours_raw).len(), 32)
+///     assert_eq(expert.reveal(ours_raw)[0], expert.reveal(theirs_raw)[0])
+/// }
+/// ```
 shared_secret_bytes: fn(secret: SharedSecret) -[Secret.Expert]> Secret { Secret.from_bytes(engine.shared_secret_bytes(secret)) }
 
 /// `key`'s 32-byte seed in a self-wiping `Secret`.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Secret.Expert]> {
+///     // The first test key of RFC 8032.
+///     seed: [U8]{157, 97, 177, 157, 239, 253, 90, 96, 186, 132, 74, 244, 146, 236, 44, 196, 68, 73, 197, 105, 123, 50, 105, 25, 112, 59, 172, 3, 28, 174, 127, 96}
+///     key: crypto.SigningKey.from_bytes(seed) !! panic("{err}")
+///     exported: expert.signing_key_bytes(key)
+///     assert_eq(expert.reveal(exported)[0], 157)
+/// }
+/// ```
 signing_key_bytes: fn(key: SigningKey) -[Secret.Expert]> Secret { Secret.from_bytes(engine.signing_key_bytes(key)) }
 
 /// `key`'s 32 private bytes in a self-wiping `Secret`.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Rand, Secret.Expert]> {
+///     key: crypto.X25519SecretKey.new_random() !! panic("{err}")
+///     exported: expert.x25519_secret_bytes(key)
+///     assert_eq(expert.reveal(exported).len(), 32)
+/// }
+/// ```
 x25519_secret_bytes: fn(key: X25519SecretKey) -[Secret.Expert]> Secret { Secret.from_bytes(engine.x25519_secret_bytes(key)) }
 
 /// `secret`'s bytes, lent as a `#Credential` view that lives no longer than
 /// `secret`. The only way bytes leave an exported key.
+///
+/// ```jet module
+/// use {
+///     crypto: core.crypto
+///     core.crypto.expert
+/// }
+///
+/// run: fn() -[Secret.Expert]> {
+///     password: crypto.Secret.from_text("hunter2")
+///     assert_eq(expert.reveal(password)[0], 104)
+/// }
+/// ```
 reveal: fn(secret: Secret) -[Secret.Expert]> #Credential View<U8> from secret { __secret_view(secret) }
 
 /// The plaintext of a version-1 `JETC` envelope under the 32-byte `key`. Anything else, or a failed tag, is `CryptoError.OpenFailed`.
+///
+/// ```jet module
+/// use core.crypto.expert
+///
+/// run: fn() -[Secret.Expert]> {
+///     key: "0123456789abcdef0123456789abcdef".bytes()
+///     assert(expert.open_v1(key, "not an envelope".bytes()) == .Err(.OpenFailed))
+/// }
+/// ```
 open_v1: fn(key: [U8], envelope: [U8]) -[Secret.Expert]> [U8] CryptoError! { engine.open_v1(key, envelope)! }

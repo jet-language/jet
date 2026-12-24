@@ -119,6 +119,11 @@ AppError: enum {
 
     impl Encode {
         /// Encodes this error by variant name.
+        ///
+        /// ```jet
+        /// tree: fn(error: AppError) -> Dyn { error.encode() }
+        /// tree(AppError.Invalid) == Dyn.Text("Invalid") // => true
+        /// ```
         encode: fn(self) -> Dyn {
             if self == {
                 .Invalid -> Dyn.Text("Invalid")
@@ -129,6 +134,12 @@ AppError: enum {
 
     impl Decode {
         /// Decodes an error from its variant name.
+        ///
+        /// ```jet
+        /// back: AppError.decode(Dyn.Text("Unsupported")) !! AppError.Invalid
+        /// back == AppError.Unsupported // => true
+        /// AppError.decode(Dyn.Text("Other")) == .Err(_) // => true
+        /// ```
         decode: fn(tree: Dyn) -> AppError [FieldError]! {
             if tree == .Text(name) {
                 if name == {
@@ -871,23 +882,102 @@ endpoints: fn<S>() -> [String] {
 }
 
 /// The address of the screen whose state is `view`.
+///
+/// ```jet module
+/// use app
+///
+/// BoardView: struct { project: String }
+///
+/// board: fn(view: BoardView) -> String { "Board {view.project}" }
+///
+/// run: fn() {
+///     _: app.new("Crew").screen("/projects/:project", board)
+///     assert_eq(app.url_of(BoardView{project: "p 1"}), "/projects/p%201")
+/// }
+/// ```
 #AppAddressRule
 url_of: fn<V>(_view: V) -> String { "" }
 
 /// The accounts that currently have the screen state `view` open.
+///
+/// ```jet module
+/// use app
+///
+/// BoardView: struct { project: String }
+///
+/// board: fn(view: BoardView) -> String { "Board {view.project}" }
+///
+/// run: fn() {
+///     _: app.new("Crew").screen("/projects/:project", board)
+///     assert_eq(app.presence(BoardView{project: "p1"}).len(), 0)
+/// }
+/// ```
 #AppAddressRule
 presence: fn<V>(_view: V) -> [auth.AccountID] { [auth.AccountID]{} }
 
 /// Opens the screen whose state is `view`.
+///
+/// ```jet module
+/// use app
+///
+/// BoardView: struct { project: String }
+///
+/// board: fn(view: BoardView) -> String { "Board {view.project}" }
+///
+/// run: fn() {
+///     _: app.new("Crew").screen("/projects/:project", board)
+///     app.go(BoardView{project: "p1"})
+///     open: app.current<BoardView>() ?? panic("no board is open")
+///     assert_eq(open.project, "p1")
+/// }
+/// ```
 #AppAddressRule
 go: fn<V>(_view: V) -[Net, FS.Read, State]> {}
 
 /// Pushes a notification to each registered device of `to` (or shows one on
 /// this device when `to:` is omitted) that opens the screen state `open`.
+///
+/// ```jet module
+/// package: {
+///     name: "crew"
+///     purposes: { notifications: "To tell you what was assigned to you" }
+/// }
+///
+/// use app
+///
+/// TaskView: struct { id: String }
+///
+/// task: fn(view: TaskView) -> String { "Task {view.id}" }
+///
+/// run: fn() {
+///     _: app.new("Crew").screen("/tasks/:id", task)
+///     app.notify(title: "Assigned to you", body: "Hang the bunting", open: TaskView{id: "7"})
+///     assert_eq(app.url_of(TaskView{id: "7"}), "/tasks/7")
+/// }
+/// ```
 #AppAddressRule
 notify: fn<V>(_open: V) -[Env, FS.Read, Net, Time, Rand, State]> {}
 
 /// The state of the currently open screen when it is a `V`, or `None`.
+///
+/// ```jet module
+/// use app
+///
+/// BoardView: struct { project: String }
+///
+/// HelpView: struct { topic: String }
+///
+/// board: fn(view: BoardView) -> String { "Board {view.project}" }
+///
+/// help: fn(view: HelpView) -> String { "Help on {view.topic}" }
+///
+/// run: fn() {
+///     _: app.new("Crew").screen("/projects/:project", board).screen("/help/:topic", help)
+///     app.go(BoardView{project: "p1"})
+///     assert(app.current<BoardView>() != None)
+///     assert(app.current<HelpView>() == None)
+/// }
+/// ```
 #AppCurrentRule
 current: fn<V>() -> V? { None }
 
@@ -2695,22 +2785,112 @@ App: struct {
     title: String,
 
     /// Declares the service `S` that clients reach at `path`.
+    ///
+    /// ```jet module
+    /// use app
+    ///
+    /// Board: struct {
+    ///     owner: String,
+    ///
+    ///     #App.Public title: fn(self, project: String) -> String { "{self.owner}'s {project}" }
+    /// }
+    ///
+    /// BoardView: struct { project: String }
+    ///
+    /// board: fn(remote: app.Remote<Board>, view: BoardView) -> String {
+    ///     remote.title(view.project) !! "unreachable"
+    /// }
+    ///
+    /// run: fn() {
+    ///     _: app.new("Crew").api<Board>("/api").mount(Board{owner: "Ada"}).screen("/projects/:project", board)
+    ///     assert_eq(app.url_of(BoardView{project: "p1"}), "/projects/p1")
+    /// }
+    /// ```
     api: fn<S>(self, _path: String, max_upload: Int{1000000}) -> App { self.copy() }
 
     /// Sets the cache policy for replies of type `V`.
+    ///
+    /// ```jet module
+    /// use app
+    ///
+    /// run: fn() {
+    ///     crew: app.new("Crew").cache<Int>(.Public{max_age: 10min})
+    ///     assert_eq(crew.title, "Crew")
+    /// }
+    /// ```
     cache: fn<V>(self, _policy: CachePolicy) -> App { self.copy() }
 
     /// Registers a screen opening at `path` rendered by `view`.
+    ///
+    /// ```jet module
+    /// use app
+    ///
+    /// BoardView: struct { project: String }
+    ///
+    /// board: fn(view: BoardView) -> String { "Board {view.project}" }
+    ///
+    /// run: fn() {
+    ///     _: app.new("Crew").screen("/projects/:project", board, signed_in: true)
+    ///     assert_eq(app.url_of(BoardView{project: "p1"}), "/projects/p1")
+    /// }
+    /// ```
     screen: fn<F>(self, _path: String, _view: F, signed_in requires_sign_in: Bool{false}) -> App { self.copy() }
 
     /// Registers a sitemap provider function listing public screen states.
+    ///
+    /// ```jet module
+    /// use app
+    ///
+    /// GuideView: struct { slug: String }
+    ///
+    /// guide: fn(view: GuideView) -> String { "Guide {view.slug}" }
+    ///
+    /// guides: fn() -> [GuideView] { [GuideView]{{slug: "faq"}, {slug: "setup"}} }
+    ///
+    /// run: fn() {
+    ///     crew: app.new("Crew").screen("/guides/:slug", guide).sitemap(guides)
+    ///     assert_eq(crew.title, "Crew")
+    /// }
+    /// ```
     sitemap: fn<F>(self, _list: F) -> App { self.copy() }
 
     /// Registers a page metadata function for one screen state type.
+    ///
+    /// ```jet module
+    /// use app
+    ///
+    /// GuideView: struct { slug: String }
+    ///
+    /// guide: fn(view: GuideView) -> String { "Guide {view.slug}" }
+    ///
+    /// guide_head: fn(view: GuideView) -> app.Head { app.Head{title: "Crew help: {view.slug}"} }
+    ///
+    /// run: fn() {
+    ///     crew: app.new("Crew").screen("/guides/:slug", guide).head(guide_head)
+    ///     assert_eq(crew.title, "Crew")
+    /// }
+    /// ```
     head: fn<F>(self, _head_fn: F) -> App { self.copy() }
 
     /// Mounts a service value to answer its marked endpoints and jobs in this
     /// process.
+    ///
+    /// ```jet module
+    /// use app
+    ///
+    /// Board: struct {
+    ///     owner: String,
+    ///
+    ///     #App.Public title: fn(self, project: String) -> String { "{self.owner}'s {project}" }
+    /// }
+    ///
+    /// run: fn() {
+    ///     board: Board{owner: "Ada"}
+    ///     _: app.new("Crew").api<Board>("/api").mount(board.copy())
+    ///     crew: app.remote(board)
+    ///     assert_eq(crew.title("fair") !! "unreachable", "Ada's fair")
+    /// }
+    /// ```
     mount: fn<S>(self, _service: S) -> App { self.copy() }
 
     // `.api<S>(path, max_upload:)` as the compiler lowers it: `service`
@@ -9020,6 +9200,39 @@ priv RemoteArgs: struct {
 
 /// Queues one call of an `#App.Job` method of the current service to run after
 /// the active call commits (or immediately on a task of its own outside one).
+///
+/// ```jet module
+/// use {
+///     app
+///     time: core.time
+/// }
+///
+/// Board: struct {
+///     seen: Shared<[Int]>,
+///
+///     // Adds task `id`, and tells its readers once the call has committed.
+///     #App.Public add: fn(self, id: Int) -> Int {
+///         app.enqueue(fn() { self.tell(id) })
+///         id
+///     }
+///
+///     #App.Job(at_least_once: true) tell: fn(self, id: Int) -> Int {
+///         self.seen.guard_edit().value.push(id)
+///         id
+///     }
+/// }
+///
+/// run: fn() {
+///     seen: Shared{[Int]{}}
+///     board: Board{seen: seen.copy()}
+///     assert_eq(board.add(7), 7)
+///     loop _ in 0..<500 {
+///         if seen.guard_read().value.len() == 1 { break }
+///         time.sleep(10ms)
+///     }
+///     assert_eq(seen.guard_read().value, [Int]{7})
+/// }
+/// ```
 #AppEnqueueRule
 enqueue: fn<R>(_run: fn() -> R) {}
 
@@ -9310,7 +9523,7 @@ priv AppEnqueueRule: struct {
                 if is_result {
                     return Val(#code {
                         #{binds}
-                        __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                        __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args) -> String [FieldError]! {
                             __value: __service.#{method_name}() !! return Ok(__args.__failed(err))
                             Ok(__args.__ran(__value))
                         })
@@ -9318,7 +9531,7 @@ priv AppEnqueueRule: struct {
                 }
                 return Val(#code {
                     #{binds}
-                    __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                    __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args) -> String [FieldError]! {
                         __value: __service.#{method_name}()
                         Ok(__args.__ran(__value))
                     })
@@ -9340,7 +9553,7 @@ priv AppEnqueueRule: struct {
             if is_result {
                 return Val(#code {
                     #{binds}
-                    __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                    __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args) -> String [FieldError]! {
                         #{decodes}
                         __value: __service.#{method_name}(#{decoded_refs}) !! return Ok(__args.__failed(err))
                         Ok(__args.__ran(__value))
@@ -9349,7 +9562,7 @@ priv AppEnqueueRule: struct {
             }
             Val(#code {
                 #{binds}
-                __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args: RemoteArgs) -> String [FieldError]! {
+                __enqueue_strict(#{wire}, __keys, #{retries}, fn(__args) -> String [FieldError]! {
                     #{decodes}
                     __value: __service.#{method_name}(#{decoded_refs})
                     Ok(__args.__ran(__value))

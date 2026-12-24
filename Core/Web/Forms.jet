@@ -941,18 +941,27 @@ action_form_error: fn<Model>(error: WebFormActionError<Model>, message: String) 
 /// for a nested field, the dotted path `at:` and decode name it by), and a
 /// rule over the whole value (path `""`) against the form.
 ///
-/// ```jet
-/// FormCheckedDocSample: struct {
-///     ok: Bool,
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Booking: struct {
+///     seats: Int,
+///
 ///     impl Validate {
-///         validate: fn(self) -[]> ValidationError<FormCheckedDocSample>! {
-///             if self.ok { return Ok() }
-///             Err(ValidationError<FormCheckedDocSample>{fields: [FieldError]{FieldError{path: "ok", reason: "must be true"}}})
+///         validate: fn(self) -[]> ValidationError<Booking>! {
+///             if self.seats > 0 { return Ok() }
+///             Err(ValidationError<Booking>{fields: [FieldError]{FieldError{path: "seats", reason: "must be at least 1"}}})
 ///         }
 ///     }
 /// }
-/// kept: action_checked(FormCheckedDocSample{ok: true}) !! panic("unexpected validation error")
-/// kept.ok // => true
+///
+/// run: fn() {
+///     kept: forms.action_checked(Booking{seats: 2}) !! panic("refused")
+///     assert_eq(kept.seats, 2)
+///     if forms.action_checked(Booking{seats: 0}) == .Err(refused) {
+///         assert_eq(refused.errors_at(.seats)[0], "must be at least 1")
+///     } else { panic("a booking without seats was kept") }
+/// }
 /// ```
 action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError<Model>! {
     if value.validate() == .Err(failed) { return Err(action_validation(failed)) }
@@ -2482,6 +2491,12 @@ priv form_strip_quotes: fn(raw: String) -> String {
 }
 
 /// Maps a scalar model field type name to its form value type and default HTML control.
+///
+/// ```jet
+/// kind: form_field_kind_for_type("Bool") ?? panic("no such kind")
+/// kind.control == WebFormControl.Checkbox // => true
+/// form_field_kind_for_type("[String]") == None // => true
+/// ```
 form_field_kind_for_type: fn(type_name: String) -> {value_type: WebFormValueType, control: WebFormControl}? {
     leaf: form_type_leaf(type_name)
     if leaf == {
@@ -2531,6 +2546,23 @@ priv form_extract_range_fact: fn(facts: [FactInfo]) -> {lo: Int, hi: Int}? {
 
 /// Derives a pure `WebFormModelSchema` from a reflected struct `TypeInfo`
 /// (evaluated at compile time via `#run`).
+///
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Signup: struct {
+///     email: String,
+///     age: Int,
+///     nickname: String?,
+/// }
+///
+/// run: fn() {
+///     schema: #run forms.form_schema_from_type_info(Signup.reflect())
+///     assert_eq(schema.name, "Signup")
+///     assert_eq(schema.fields.len(), 3)
+///     assert(schema.fields[2].is_optional)
+/// }
+/// ```
 form_schema_from_type_info: fn(info: TypeInfo) -> WebFormModelSchema {
     ^fields: [WebFormFieldSchema]{}
     loop model_field in info.fields {
@@ -2578,6 +2610,23 @@ form_schema_from_type_info: fn(info: TypeInfo) -> WebFormModelSchema {
 
 /// Validates a derived `WebFormModelSchema`, reporting missing `#Web.Form`
 /// markers, unsupported field types, and invalid or duplicate field names.
+///
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Signup: struct {
+///     email: String,
+///     age: Int,
+///     nickname: String?,
+/// }
+///
+/// run: fn() {
+///     schema: #run forms.form_schema_from_type_info(Signup.reflect())
+///     assert_eq(forms.form_validate_model_schema(schema, false).len(), 0)
+///     // `Signup` is not marked `#Web.Form`.
+///     assert_eq(forms.form_validate_model_schema(schema, true).len(), 1)
+/// }
+/// ```
 form_validate_model_schema: fn(schema: WebFormModelSchema, require_form_marker: Bool) -> [WebFormDescriptorError] {
     ^errors: [WebFormDescriptorError]{}
     if !valid_name(schema.name) {
@@ -2619,6 +2668,23 @@ priv form_has_range_predicate: fn(rules: [PredicateInfo], field_name: String) ->
 
 /// Builds a `WebFormInput` (field descriptors plus attached `PredicateInfo`
 /// rules) from a validated `WebFormModelSchema`.
+///
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Signup: struct {
+///     email: String,
+///     age: Int,
+///     nickname: String?,
+/// }
+///
+/// run: fn() {
+///     schema: #run forms.form_schema_from_type_info(Signup.reflect())
+///     form_input: forms.form_input_from_schema(schema) !! panic("{err}")
+///     assert_eq(form_input.fields[0].label, "email")
+///     assert(!form_input.fields[2].required)
+/// }
+/// ```
 form_input_from_schema: fn(schema: WebFormModelSchema) -> WebFormInput WebFormError! {
     if form_validate_model_schema(schema, false).len() > 0 {
         return Err(WebFormError.Invalid)
@@ -2663,11 +2729,43 @@ form_input_from_schema: fn(schema: WebFormModelSchema) -> WebFormInput WebFormEr
 }
 
 /// Builds a `WebFormInput` directly from a reflected `TypeInfo` (at `#run`).
+///
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Signup: struct {
+///     email: String,
+///     age: Int,
+///     nickname: String?,
+/// }
+///
+/// run: fn() {
+///     form_input: #run (forms.form_input_from_type_info(Signup.reflect()) !! panic("no form"))
+///     assert_eq(form_input.type_name, "Signup")
+///     assert_eq(form_input.fields.len(), 3)
+/// }
+/// ```
 form_input_from_type_info: fn(info: TypeInfo) -> WebFormInput WebFormError! {
     Ok(form_input_from_schema(form_schema_from_type_info(info))!)
 }
 
 /// Builds a `WebFormTyped<Model>` from a `WebFormModelSchema` and action name.
+///
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Signup: struct {
+///     email: String,
+///     age: Int,
+///     nickname: String?,
+/// }
+///
+/// run: fn() {
+///     schema: #run forms.form_schema_from_type_info(Signup.reflect())
+///     form: forms.form_typed_from_schema<Signup>(schema, "signup") !! panic("{err}")
+///     assert(form.render().contains("action=\"/actions/signup\""))
+/// }
+/// ```
 form_typed_from_schema: fn<Model>(schema: WebFormModelSchema, action: String) -> WebFormTyped<Model> WebFormError! {
     form_input: form_input_from_schema(schema)!
     Ok(typed<Model>(form_input, action)!)
@@ -2676,6 +2774,25 @@ form_typed_from_schema: fn<Model>(schema: WebFormModelSchema, action: String) ->
 /// Validates a map of submitted wire values against `form_input` (field types,
 /// requiredness, and attached `PredicateInfo` rules) and returns a structured
 /// `ValidationError<Model>` whose `fields` list is empty when valid.
+///
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Signup: struct {
+///     email: String,
+///     age: Int,
+///     nickname: String?,
+/// }
+///
+/// run: fn() {
+///     schema: #run forms.form_schema_from_type_info(Signup.reflect())
+///     form_input: forms.form_input_from_schema(schema) !! panic("{err}")
+///     good: forms.form_validate_submission<Signup>(form_input, ["email": "ada@example.com", "age": "36"])
+///     assert_eq(good.fields.len(), 0)
+///     bad: forms.form_validate_submission<Signup>(form_input, ["email": "ada@example.com", "age": "old"])
+///     assert_eq(bad.fields[0].path, "age")
+/// }
+/// ```
 form_validate_submission: fn<Model>(form_input: WebFormInput, submitted: [String:String]) -> ValidationError<Model> {
     ^form: WebForm{
         action: "/actions/{form_input.type_name}",
@@ -2718,6 +2835,22 @@ form_validate_submission: fn<Model>(form_input: WebFormInput, submitted: [String
 
 /// Builds a typed form from `schema`, populates `values`, applies optional
 /// `validation` errors, and renders accessible HTML with derived constraints.
+///
+/// ```jet module
+/// use forms: core.web.forms
+///
+/// Signup: struct {
+///     email: String,
+///     age: Int,
+///     nickname: String?,
+/// }
+///
+/// run: fn() {
+///     schema: #run forms.form_schema_from_type_info(Signup.reflect())
+///     html: forms.form_render_schema<Signup>(schema, "signup", ["email": "ada@example.com"], None) !! panic("{err}")
+///     assert(html.contains("value=\"ada@example.com\""))
+/// }
+/// ```
 form_render_schema: fn<Model>(schema: WebFormModelSchema, action: String, values: [String:String], validation: ValidationError<Model>?) -> String WebFormError! {
     ^form: form_typed_from_schema<Model>(schema, action)!
     loop i in 0..<form.form.fields.len() {

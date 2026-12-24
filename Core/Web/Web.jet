@@ -526,6 +526,24 @@ priv FormActionInputMismatch: struct {
 
 /// Derives a typed form from `#Web.Form` model struct `Model` bound to action
 /// `action`.
+///
+/// ```jet module
+/// use web: core.web
+///
+/// #Web.Form
+/// Person: struct {
+///     id: Int,
+///     name: String,
+/// }
+///
+/// save: fn(input: Person) -> String { "saved {input.name}" }
+///
+/// run: fn() {
+///     ^form: web.form(Person, action: save)
+///     form.set(.name, "Ada") !! panic("{err}")
+///     assert(form.render().contains("value=\"Ada\""))
+/// }
+/// ```
 #WebFormRule
 form: fn<Model, Action>(_model: Model, action: Action) -> WebFormTyped<Model> {
     _: action
@@ -835,7 +853,7 @@ App: struct {
     ///
     /// ```jet
     /// a: app().websocket("/ws", fn(_req: HTTPRequest, _conn: WsConn) -[Net, FS.Read, State]> WsError! { Ok() })
-    /// a.facts_json().contains("csr") // => true
+    /// (openapi(a) !! panic("{err}")).contains("/ws") // => true
     /// ```
     websocket: fn(self, pattern: String, handler: ^^fn(HTTPRequest, WsConn) -[Net, FS.Read, State]> WsError!, origins: [String]{[String]{}}, at: SourceLocation{#caller}) -> App {
         http_server.route_add_websocket(app_table(self), pattern, http_server.__handler(fn(request: HTTPRequest) { ws.route_answer(request, handler, origins) }), at)
@@ -890,7 +908,7 @@ App: struct {
     /// ```jet
     /// dir: "Routes"
     /// a: app().routes(dir)
-    /// a.facts_json().contains("Routes") // => true
+    /// a.facts_json().contains("\"routes\"") // => true
     /// ```
     #Recorded
     routes: fn(self, from: String) -> App {
@@ -926,48 +944,90 @@ App: struct {
 
     /// Selects client-side rendering mode for this app.
     ///
-    /// ```jet
-    /// app().csr().facts_json().contains("csr") // => true
+    /// ```jet module
+    /// use web: core.web
+    ///
+    /// home: fn() -> WebPage { web.page("Home", "hi") }
+    ///
+    /// run: fn() {
+    ///     served: web.app().csr().route("/", home)
+    ///     assert(served.facts_json().contains("\"mode\":\"csr\""))
+    /// }
     /// ```
     #Recorded
     csr: fn(self) -> App { app_mode(self, "csr") }
 
     /// Selects server-side rendering mode for this app.
     ///
-    /// ```jet
-    /// app().ssr().facts_json().contains("ssr") // => true
+    /// ```jet module
+    /// use web: core.web
+    ///
+    /// home: fn() -> WebPage { web.page("Home", "hi") }
+    ///
+    /// run: fn() {
+    ///     served: web.app().ssr().route("/", home)
+    ///     assert(served.facts_json().contains("\"mode\":\"ssr\""))
+    /// }
     /// ```
     #Recorded
     ssr: fn(self) -> App { app_mode(self, "ssr") }
 
     /// Selects static-site generation mode for this app.
     ///
-    /// ```jet
-    /// app().ssg().facts_json().contains("ssg") // => true
+    /// ```jet module
+    /// use web: core.web
+    ///
+    /// home: fn() -> WebPage { web.page("Home", "hi") }
+    ///
+    /// run: fn() {
+    ///     served: web.app().ssg().route("/", home)
+    ///     assert(served.facts_json().contains("\"mode\":\"ssg\""))
+    /// }
     /// ```
     #Recorded
     ssg: fn(self) -> App { app_mode(self, "ssg") }
 
     /// Selects streaming HTML rendering mode for this app.
     ///
-    /// ```jet
-    /// app().stream().facts_json().contains("stream") // => true
+    /// ```jet module
+    /// use web: core.web
+    ///
+    /// home: fn() -> WebPage { web.page("Home", "hi") }
+    ///
+    /// run: fn() {
+    ///     served: web.app().stream().route("/", home)
+    ///     assert(served.facts_json().contains("\"mode\":\"stream\""))
+    /// }
     /// ```
     #Recorded
     stream: fn(self) -> App { app_mode(self, "stream") }
 
     /// Alias for `stream`: selects streaming HTML rendering mode for this app.
     ///
-    /// ```jet
-    /// app().streaming().facts_json().contains("stream") // => true
+    /// ```jet module
+    /// use web: core.web
+    ///
+    /// home: fn() -> WebPage { web.page("Home", "hi") }
+    ///
+    /// run: fn() {
+    ///     served: web.app().streaming().route("/", home)
+    ///     assert(served.facts_json().contains("\"mode\":\"stream\""))
+    /// }
     /// ```
     #Recorded
     streaming: fn(self) -> App { app_mode(self, "stream") }
 
     /// Selects island hydration mode for this app.
     ///
-    /// ```jet
-    /// app().island().facts_json().contains("island") // => true
+    /// ```jet module
+    /// use web: core.web
+    ///
+    /// home: fn() -> WebPage { web.page("Home", "hi") }
+    ///
+    /// run: fn() {
+    ///     served: web.app().island().route("/", home)
+    ///     assert(served.facts_json().contains("\"mode\":\"island\""))
+    /// }
     /// ```
     #Recorded
     island: fn(self) -> App { app_mode(self, "island") }
@@ -1192,8 +1252,15 @@ App: struct {
 
     /// Renders this app's declared routes, mode, policies, and mounts as JSON.
     ///
-    /// ```jet
-    /// app().facts_json().contains("\"mode\":\"csr\"") // => true
+    /// ```jet module
+    /// use web: core.web
+    ///
+    /// home: fn() -> WebPage { web.page("Home", "hi") }
+    ///
+    /// run: fn() {
+    ///     served: web.app().route("/", home)
+    ///     assert(served.facts_json().contains("\"path\": \"/\""))
+    /// }
     /// ```
     facts_json: fn(self) -> String { app_facts_json(self) }
 
@@ -1321,7 +1388,7 @@ requests: core.events.decision_point<HTTPRequest, HTTPResponse>(HookPolicy.First
 ///
 /// ```jet
 /// guard: under("/admin", fn(_r: HTTPRequest) { HookDecision.Cancel })
-/// passed: if guard(web_http.__request("GET", "/public")) == { .Continue(_) -> true, .Transform(_) | .Cancel | .Fail(_) -> false }
+/// passed: if guard(web_http.__request("GET", "/public")) == { .Continue -> true, .Transform(_) | .Cancel | .Fail(_) -> false }
 /// passed // => true
 /// ```
 under: fn(prefix: String, handler: ^^fn(HTTPRequest) -> HookDecision<HTTPRequest, HTTPResponse>) -[]> (fn(HTTPRequest) -> HookDecision<HTTPRequest, HTTPResponse>) {

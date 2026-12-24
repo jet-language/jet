@@ -621,27 +621,60 @@ Signal: struct<T> {
     priv node_id: Int,
     priv state: Shared<ReactiveSignalState<T>>,
 
+    /// The value; an effect or derived value that reads it runs again when it changes.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// count.get() // => 5
+    /// ```
     get: fn(self) -> T {
         reactive_track_read(self.node_id)
         guard: self.state.guard_read()
         guard.value.value.copy()
     }
 
+    /// The value, without making the reader depend on it.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// count.peek() // => 5
+    /// ```
     peek: fn(self) -> T {
         guard: self.state.guard_read()
         guard.value.value.copy()
     }
 
+    /// How many times the signal has been set.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// count.set(6)
+    /// count.version() // => 1
+    /// ```
     version: fn(self) -> Int {
         guard: self.state.guard_read()
         guard.value.version
     }
 
+    /// Stores `value` and runs what depends on the signal.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// count.set(6)
+    /// count.get() // => 6
+    /// ```
     set: fn(self, value: T) {
         _: reactive_signal_swap<T>(self.state, value)
         reactive_notify_source(self.node_id)
     }
 
+    /// Stores `f` of the current value.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// count.update(fn(n: Int) -> Int { n + 1 })
+    /// count.get() // => 6
+    /// ```
     update: fn(self, f: fn(T) -> T) {
         next: f(self.peek())
         self.set(next)
@@ -781,6 +814,14 @@ Computed: struct<T> {
         }
     }
 
+    /// The value, computed again when something it read has changed.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// double: computed(fn() -> Int { count.get() * 2 })
+    /// count.set(6)
+    /// double.get() // => 12
+    /// ```
     get: fn(self) -> T {
         reactive_track_read(self.node_id)
         self.ensure_fresh()
@@ -789,6 +830,13 @@ Computed: struct<T> {
         panic("reactive computed read before initialization")
     }
 
+    /// The value, without making the reader depend on it.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// double: computed(fn() -> Int { count.get() * 2 })
+    /// double.peek() // => 10
+    /// ```
     peek: fn(self) -> T {
         self.ensure_fresh()
         guard: self.state.guard_read()
@@ -796,6 +844,12 @@ Computed: struct<T> {
         panic("reactive computed read before initialization")
     }
 
+    /// How many times the value has been set.
+    ///
+    /// ```jet
+    /// two: computed(fn() -> Int { 2 })
+    /// two.version() // => 0
+    /// ```
     version: fn(self) -> Int {
         self.ensure_fresh()
         guard: self.state.guard_read()
@@ -885,14 +939,41 @@ computed_version: fn<T>(c: Computed<T>) -> Int { c.version() }
 Derived: struct<T> {
     priv inner: Computed<T>,
 
+    /// The value, computed again when something it read has changed.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// double: derived(fn() -> Int { count.get() * 2 })
+    /// count.set(6)
+    /// double.get() // => 12
+    /// ```
     get: fn(self) -> T { self.inner.get() }
 
+    /// The value, without making the reader depend on it.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// double: derived(fn() -> Int { count.get() * 2 })
+    /// double.peek() // => 10
+    /// ```
     peek: fn(self) -> T { self.inner.peek() }
 
+    /// How many times the value has been set.
+    ///
+    /// ```jet
+    /// two: derived(fn() -> Int { 2 })
+    /// two.version() // => 0
+    /// ```
     version: fn(self) -> Int { self.inner.version() }
 }
 
 /// A lazily memoized derived reactive value.
+///
+/// ```jet
+/// count: signal(5)
+/// double: derived(fn() -> Int { count.get() * 2 })
+/// double.get() // => 10
+/// ```
 derived: fn<T>(compute: fn() -> T) -> Derived<T> {
     Derived<T>{inner: computed<T>(compute)}
 }
@@ -923,11 +1004,26 @@ Effect: struct {
     active: Bool{false},
     priv _owner: Shared<ReactiveEffectOwner>?{None},
 
+    /// Whether the effect still runs on changes.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// watch: autorun(fn() { _: count.get() })
+    /// watch.is_active() // => true
+    /// ```
     is_active: fn(self) -> Bool {
         if self._owner == .Val(owner) { return owner.guard_read().value.rt_obs != 0 }
         self.active
     }
 
+    /// Stops the effect for good.
+    ///
+    /// ```jet
+    /// count: signal(5)
+    /// watch: autorun(fn() { _: count.get() })
+    /// watch.unsubscribe()
+    /// watch.is_active() // => false
+    /// ```
     unsubscribe: fn(self) {
         if self._owner == .Val(owner) {
             observer: reactive_effect_take(owner)
@@ -938,6 +1034,15 @@ Effect: struct {
 
 /// Runs `body` now and again whenever a signal, derived value, or reactive
 /// `Shared`/`Cell`/`Slots` field it read changes, until unsubscribed or dropped.
+///
+/// ```jet
+/// count: signal(5)
+/// seen: Shared{0}
+/// watch: autorun(fn() { seen.guard_edit().value = count.get() })
+/// count.set(6)
+/// watch.unsubscribe()
+/// seen.guard_read().value // => 6
+/// ```
 autorun: fn(body: fn()) -> Effect {
     action: body.copy()
     rt_obs: reactive_observer_new(0, fn() { action() })
@@ -1350,6 +1455,12 @@ LiveKeyError: enum {
     NonEncodableCapture(source: String, name: String, type_name: String),
 
     impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: LiveKeyError.EncodeFailed{source: "todos", arg_index: 0, detail: "no text"}
+        /// error.display() // => Could not encode argument 0 for `todos`.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .EncodeFailed(source, arg_index, _) -> "Could not encode argument {arg_index} for `{source}`."
@@ -1360,6 +1471,12 @@ LiveKeyError: enum {
     }
 
     impl Debug {
+        /// The failure in a log's terms.
+        ///
+        /// ```jet
+        /// error: LiveKeyError.EncodeFailed{source: "todos", arg_index: 0, detail: "no text"}
+        /// error.debug() // => LiveKeyError.EncodeFailed(source=todos, arg_index=0, detail=no text)
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .EncodeFailed(source, arg_index, detail) -> "LiveKeyError.EncodeFailed(source={source}, arg_index={arg_index}, detail={detail})"
@@ -1372,6 +1489,10 @@ LiveKeyError: enum {
 
 /// Strictly encodes one live or queued-job argument as JSON. Fails closed with
 /// `LiveKeyError.EncodeFailed` instead of substituting a placeholder key.
+///
+/// ```jet
+/// (live_encode_arg_strict("todos", 0, 7) !! panic("not encodable")) // => 7
+/// ```
 live_encode_arg_strict: fn<A: Encode>(source: String, arg_index: Int, value: A) -> String LiveKeyError! {
     live_json.to_string<A>(value) !! return Err(LiveKeyError.EncodeFailed{
         source: source.copy(),
@@ -1388,6 +1509,12 @@ LiveAuthorityContext: enum {
     Account(String),
     System,
 
+    /// The short name of this kind of caller.
+    ///
+    /// ```jet
+    /// caller: LiveAuthorityContext.Account("ann")
+    /// caller.tag() // => acct
+    /// ```
     tag: fn(self) -> String {
         if self == {
             .Anonymous -> "anon"
@@ -1396,6 +1523,12 @@ LiveAuthorityContext: enum {
         }
     }
 
+    /// The account's id; empty for the other kinds.
+    ///
+    /// ```jet
+    /// caller: LiveAuthorityContext.Account("ann")
+    /// caller.payload() // => ann
+    /// ```
     payload: fn(self) -> String {
         if self == {
             .Anonymous -> ""
@@ -1404,6 +1537,13 @@ LiveAuthorityContext: enum {
         }
     }
 
+    /// Whether both name the same caller.
+    ///
+    /// ```jet
+    /// caller: LiveAuthorityContext.Account("ann")
+    /// caller.same(LiveAuthorityContext.Account("ann")) // => true
+    /// caller.same(LiveAuthorityContext.Anonymous) // => false
+    /// ```
     same: fn(self, other: LiveAuthorityContext) -> Bool {
         if self == {
             .Anonymous -> other == .Anonymous
@@ -1424,16 +1564,42 @@ LiveArgEncoding: struct {
 LiveArgs: struct {
     entries: [LiveArgEncoding],
 
+    /// A record of no arguments.
+    ///
+    /// ```jet
+    /// args: LiveArgs.empty()
+    /// args.arity() // => 0
+    /// ```
     empty: fn() -> LiveArgs { LiveArgs{entries: [LiveArgEncoding]{}} }
 
+    /// How many arguments the record holds.
+    ///
+    /// ```jet
+    /// args: LiveArgs.empty()
+    /// args.arity() // => 0
+    /// ```
     arity: fn(self) -> Int { self.entries.len() }
 
+    /// Encodes `value` as the next argument of `source`.
+    ///
+    /// ```jet
+    /// ^args: LiveArgs.empty()
+    /// args.push("todos", "Int", 7) !! panic("not encodable")
+    /// args.arity() // => 1
+    /// ```
     push: fn<A: Encode>(^self, source: String, type_name: String, value: A) LiveKeyError! {
         index: self.entries.len()
         encoded: live_encode_arg_strict<A>(source, index, value)!
         self.entries.push(LiveArgEncoding{type_name: type_name.copy(), encoded: encoded})
     }
 
+    /// Whether both records hold the same arguments, types included.
+    ///
+    /// ```jet
+    /// ^args: LiveArgs.empty()
+    /// args.push("todos", "Int", 7) !! panic("not encodable")
+    /// args.same(LiveArgs.empty()) // => false
+    /// ```
     same: fn(self, other: LiveArgs) -> Bool {
         if self.entries.len() != other.entries.len() { return false }
         loop index in 0..<self.entries.len() {
@@ -1444,6 +1610,14 @@ LiveArgs: struct {
         true
     }
 
+    /// The arguments as one JSON array.
+    ///
+    /// ```jet
+    /// ^args: LiveArgs.empty()
+    /// args.push("todos", "Int", 7) !! panic("not encodable")
+    /// args.push("todos", "String", "open") !! panic("not encodable")
+    /// args.json_array() // => [7,"open"]
+    /// ```
     json_array: fn(self) -> String {
         ^parts: [String]{}
         loop entry in self.entries { parts.push(entry.encoded.copy()) }
@@ -1458,6 +1632,12 @@ LiveIdentityKey: struct {
     authority: LiveAuthorityContext,
     args: LiveArgs,
 
+    /// The whole identity as one text no other identity shares.
+    ///
+    /// ```jet
+    /// key: LiveIdentityKey{source: "todos", authority: LiveAuthorityContext.System, args: LiveArgs.empty()}
+    /// key.framed() // => v1|src:5:todos|auth:sys:0:|n:0|
+    /// ```
     framed: fn(self) -> String {
         auth_tag: self.authority.tag()
         auth_payload: self.authority.payload()
@@ -1468,6 +1648,12 @@ LiveIdentityKey: struct {
         out
     }
 
+    /// Whether both name the same source, caller and arguments.
+    ///
+    /// ```jet
+    /// key: LiveIdentityKey{source: "todos", authority: LiveAuthorityContext.System, args: LiveArgs.empty()}
+    /// key.same(key) // => true
+    /// ```
     same: fn(self, other: LiveIdentityKey) -> Bool {
         if self.source != other.source { return false }
         if !self.authority.same(other.authority) { return false }
@@ -1488,6 +1674,21 @@ Live: struct<T, E> {
 
     /// Returns the typed key-encoding failure if building this binding's
     /// identity failed closed, or `None` for a registered binding.
+    ///
+    /// ```jet module
+    /// use core.reactive
+    ///
+    /// #Error
+    /// TodoError: enum { Offline }
+    ///
+    /// // How many to-dos are open, at most `limit`.
+    /// todos: fn(limit: Int) -[DB.Read]> Int TodoError! { Ok(limit) }
+    ///
+    /// run: fn() {
+    ///     open: reactive.live(todos, 3)
+    ///     assert(open.key_failure() == None)
+    /// }
+    /// ```
     key_failure: fn(self) -> LiveKeyError? { self.key_error.copy() }
 }
 
@@ -1691,12 +1892,62 @@ live_stats: fn() -> String {
 
 /// Binds a live read-only query source or one remote endpoint call closure to
 /// its encoded argument list.
+///
+/// ```jet module
+/// use {
+///     core.reactive
+///     core.reactive.loadable.[Loadable]
+/// }
+///
+/// #Error
+/// TodoError: enum { Offline }
+///
+/// // How many to-dos are open, at most `limit`.
+/// todos: fn(limit: Int) -[DB.Read]> Int TodoError! { Ok(limit) }
+///
+/// count: fn(state: Loadable<Int, TodoError>) -> Int {
+///     if state == {
+///         .Loaded(found) -> found
+///         .Idle | .Loading | .Failed(_) -> -1
+///     }
+/// }
+///
+/// run: fn() {
+///     open: reactive.live(todos, 3)
+///     assert_eq(count(reactive.state(open)), 3)
+/// }
+/// ```
 #LiveCallRule
 live: fn<T: [Encode, Decode], E: [Encode, Decode]>(run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
     __live_bind<T, E>("", [String LiveKeyError!]{}, run)
 }
 
 /// Binds a subscribed source to one argument list, optionally polled on `every:`.
+///
+/// ```jet module
+/// use {
+///     core.reactive
+///     core.reactive.loadable.[Loadable]
+/// }
+///
+/// #Error
+/// TodoError: enum { Offline }
+///
+/// // How many to-dos are open, at most `limit`.
+/// todos: fn(limit: Int) -[DB.Read]> Int TodoError! { Ok(limit) }
+///
+/// count: fn(state: Loadable<Int, TodoError>) -> Int {
+///     if state == {
+///         .Loaded(found) -> found
+///         .Idle | .Loading | .Failed(_) -> -1
+///     }
+/// }
+///
+/// run: fn() {
+///     open: reactive.subscribe(todos, 3, every: 5s)
+///     assert_eq(count(reactive.state(open)), 3)
+/// }
+/// ```
 #LiveCallRule
 subscribe: fn<T: [Encode, Decode], E: [Encode, Decode]>(run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!, every: Duration?{None}) -> Live<T, E> {
     __live_poll<T, E>("", [String LiveKeyError!]{}, every, run)
@@ -1704,11 +1955,64 @@ subscribe: fn<T: [Encode, Decode], E: [Encode, Decode]>(run: ^^fn() -[DB.Read, N
 
 /// Stores `value:` as the current result of a live source's argument list
 /// without running the source.
+///
+/// ```jet module
+/// use {
+///     core.reactive
+///     core.reactive.loadable.[Loadable]
+/// }
+///
+/// #Error
+/// TodoError: enum { Offline }
+///
+/// // How many to-dos are open, at most `limit`.
+/// todos: fn(limit: Int) -[DB.Read]> Int TodoError! { Ok(limit) }
+///
+/// count: fn(state: Loadable<Int, TodoError>) -> Int {
+///     if state == {
+///         .Loaded(found) -> found
+///         .Idle | .Loading | .Failed(_) -> -1
+///     }
+/// }
+///
+/// run: fn() {
+///     open: reactive.live(todos, 3)
+///     reactive.push(todos, 3, value: 9)
+///     assert_eq(count(reactive.state(open)), 9)
+/// }
+/// ```
 #LiveCallRule
 push: fn<S>(_source: S) {}
 
 /// Invalidates either every binding of a live source or the binding for one
 /// argument list.
+///
+/// ```jet module
+/// use {
+///     core.reactive
+///     core.reactive.loadable.[Loadable]
+/// }
+///
+/// #Error
+/// TodoError: enum { Offline }
+///
+/// // How many to-dos are open, at most `limit`.
+/// todos: fn(limit: Int) -[DB.Read]> Int TodoError! { Ok(limit) }
+///
+/// count: fn(state: Loadable<Int, TodoError>) -> Int {
+///     if state == {
+///         .Loaded(found) -> found
+///         .Idle | .Loading | .Failed(_) -> -1
+///     }
+/// }
+///
+/// run: fn() {
+///     open: reactive.live(todos, 3)
+///     reactive.invalidate(todos)
+///     // The next read runs `todos` again.
+///     assert_eq(count(reactive.state(open)), 3)
+/// }
+/// ```
 #LiveCallRule
 invalidate: fn<S>(_source: S) {}
 

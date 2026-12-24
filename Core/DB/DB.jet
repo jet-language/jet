@@ -78,6 +78,10 @@ DBValue: enum {
 
     impl Encode {
         /// Encodes this database value as a dynamic value tree.
+        ///
+        /// ```jet
+        /// (DBValue.Text("jet").encode()) == Dyn.Text("jet") // => true
+        /// ```
         encode: fn(self) -> Dyn {
             if self == {
                 .Null -> Dyn.Null
@@ -92,6 +96,11 @@ DBValue: enum {
 
     impl Decode {
         /// Decodes a database value from a dynamic value tree.
+        ///
+        /// ```jet
+        /// value: DBValue.decode(Dyn.Int(3)) !! DBValue.Null
+        /// value // => 3
+        /// ```
         decode: fn(tree: Dyn) -> DBValue [FieldError]! {
             if tree == {
                 .Null -> Ok(DBValue.Null)
@@ -370,6 +379,12 @@ DBError: enum {
 
     impl Encode {
         /// Encodes this database error as a dynamic value tree.
+        ///
+        /// ```jet
+        /// tree: DBError.Failed("disk full").encode()
+        /// back: DBError.decode(tree) !! DBError.Denied
+        /// back == DBError.Failed("disk full") // => true
+        /// ```
         encode: fn(self) -> Dyn {
             if self == {
                 .Failed(msg) -> Dyn.Object([ {key: String, value: Dyn} ]{ {key: "kind", value: Dyn.Text("Failed")}, {key: "message", value: Dyn.Text(msg.copy())} })
@@ -384,6 +399,11 @@ DBError: enum {
 
     impl Decode {
         /// Decodes a database error from a dynamic value tree.
+        ///
+        /// ```jet
+        /// back: DBError.decode(DBError.Exists.encode()) !! DBError.Denied
+        /// back == DBError.Exists // => true
+        /// ```
         decode: fn(tree: Dyn) -> DBError [FieldError]! {
             if tree == .Object(entries) {
                 ^kind: ""
@@ -1479,18 +1499,45 @@ SQL: struct {
     statement_class: fn(self) -> SQLClass { self.class }
 
     /// Views this statement as a typed `SQLQuery`; fails when its class is not `Query`.
+    ///
+    /// ```jet
+    /// query: SQL{SELECT body FROM notes}.as_query() !! panic("{err:Debug}")
+    /// query.statement_class() // => Query
+    /// ```
     as_query: fn(self) -> SQLQuery DBError! { SQLQuery.from_sql(self)! }
 
     /// Views this statement as a typed `SQLMutation`; fails when its class is not `Mutation`.
+    ///
+    /// ```jet
+    /// change: SQL{DELETE FROM notes WHERE body = 'old'}.as_mutation() !! panic("{err:Debug}")
+    /// change.statement_class() // => Mutation
+    /// ```
     as_mutation: fn(self) -> SQLMutation DBError! { SQLMutation.from_sql(self)! }
 
     /// Views this statement as a typed `SQLSchema`; fails when its class is not `Schema`.
+    ///
+    /// ```jet
+    /// table: SQL{CREATE TABLE notes (body TEXT)}.as_schema() !! panic("{err:Debug}")
+    /// table.statement_class() // => Schema
+    /// ```
     as_schema: fn(self) -> SQLSchema DBError! { SQLSchema.from_sql(self)! }
 
     /// Views this statement as a typed `SQLDynamic`; fails when its class is not `Dynamic`.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+    /// same: made.as_sql().as_dynamic() !! panic("{err:Debug}")
+    /// same.template() // => SELECT 1
+    /// ```
     as_dynamic: fn(self) -> SQLDynamic DBError! { SQLDynamic.from_sql(self)! }
 
     /// Grants all-rows intent only to a checked unfiltered mutation.
+    ///
+    /// ```jet
+    /// all: SQLUnfilteredMutation{DELETE FROM notes}
+    /// purge: all.sql.allow_purge("the notes are a test fixture") !! panic("{err:Debug}")
+    /// purge.purge_reason() == Val("the notes are a test fixture") // => true
+    /// ```
     allow_purge: fn(self, reason: String, *, at: SourceLocation{#caller}) -> SQLMutation DBError! {
         if self.class != .Mutation {
             return Err(db_error("`allow_purge` applies only to a Mutation statement, not `{self.class}`"))
@@ -1688,21 +1735,43 @@ SQLQuery: struct {
 
     impl Display {
         /// The query's SQL text with `?` placeholders.
+        ///
+        /// ```jet
+        /// query: SQLQuery{SELECT body FROM notes}
+        /// query.display() // => SELECT body FROM notes
+        /// ```
         display: fn(self) -> String { self.sql.text.copy() }
     }
 
     impl Equatable {
         /// Whether both queries carry the same SQL text, bindings, and facts.
+        ///
+        /// ```jet
+        /// query: SQLQuery{SELECT body FROM notes}
+        /// query.equal(query) // => true
+        /// ```
         equal: fn(self, rhs: SQLQuery) -> Bool { self.sql == rhs.sql }
     }
 
     impl Encode {
         /// Encodes this query as its version1 SQL record.
+        ///
+        /// ```jet
+        /// query: SQLQuery{SELECT body FROM notes}
+        /// back: SQLQuery.decode(query.encode()) !! panic("not a SQLQuery")
+        /// back == query // => true
+        /// ```
         encode: fn(self) -> Dyn { self.sql.encode() }
     }
 
     impl Decode {
         /// Decodes and re-verifies a `Query`-class SQL statement.
+        ///
+        /// ```jet
+        /// query: SQLQuery{SELECT body FROM notes}
+        /// back: SQLQuery.decode(query.encode()) !! panic("not a SQLQuery")
+        /// back.template() // => SELECT body FROM notes
+        /// ```
         decode: fn(tree: Dyn) -> SQLQuery [FieldError]! {
             decoded: SQL.decode(tree)!
             if decoded.class != .Query {
@@ -1713,6 +1782,11 @@ SQLQuery: struct {
     }
 
     /// Narrows a checked `SQL` value to `SQLQuery`; fails when its class is not `Query`.
+    ///
+    /// ```jet
+    /// query: SQLQuery.from_sql(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// query.template() // => SELECT body FROM notes
+    /// ```
     from_sql: fn(sql: SQL) -> SQLQuery DBError! {
         if sql.class != .Query {
             return Err(db_error("`SQLQuery` expects a Query statement, not `{sql.class}`"))
@@ -1721,15 +1795,36 @@ SQLQuery: struct {
     }
 
     /// Returns the underlying checked `SQL` value.
+    ///
+    /// ```jet
+    /// query: SQLQuery{SELECT body FROM notes}
+    /// query.as_sql().statement_class() // => Query
+    /// ```
     as_sql: fn(self) -> SQL { self.sql.copy() }
 
     /// The statement's text, each bound value a `?`.
+    ///
+    /// ```jet
+    /// query: SQLQuery{SELECT body FROM notes}
+    /// query.template() // => SELECT body FROM notes
+    /// ```
     template: fn(self) -> String { self.sql.template() }
 
     /// The values bound to the statement's `?` placeholders, in order.
+    ///
+    /// ```jet
+    /// word: "old"
+    /// query: SQLQuery{SELECT body FROM notes WHERE body = {word}}
+    /// query.params().len() // => 1
+    /// ```
     params: fn(self) -> [DBValue] { self.sql.params() }
 
     /// Always `SQLClass.Query`.
+    ///
+    /// ```jet
+    /// query: SQLQuery{SELECT body FROM notes}
+    /// query.statement_class() // => Query
+    /// ```
     statement_class: fn(self) -> SQLClass { SQLClass.Query }
 
     impl DSL {
@@ -1737,16 +1832,46 @@ SQLQuery: struct {
         Slot: SQLSlot,
         Shape: SQLShape,
 
+        /// Where the literal that starts at `start` ends in `source`, or `None` when it never closes.
+        ///
+        /// ```jet
+        /// SQLQuery.scan_end("SELECT 1}}", 0) == Val(8) // => true
+        /// SQLQuery.scan_end("SELECT 1", 0) == None // => true
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
+        /// Checks the literal's text at build time: its shape, its holes and any errors.
+        ///
+        /// ```jet
+        /// SQLQuery.parse("SELECT body FROM notes").errors.len() // => 0
+        /// SQLQuery.parse("DELETE FROM notes").errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
             sql_dsl_parse_class(raw, Val(SQLClass.Query), false, "SQLQuery")
         }
 
+        /// Why a hole of type `hole` doesn't fit `slot`, or `None` when it does.
+        ///
+        /// ```jet
+        /// refusal: #run SQLQuery.accepts(SQLSlot.Operand, String)
+        /// refusal == None // => true
+        /// ```
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
 
+        /// The bound value a hole puts into the statement.
+        ///
+        /// ```jet
+        /// SQLQuery.encode_hole(3, SQLSlot.Operand) == SQLQuery.encode_hole(3, SQLSlot.Operand) // => true
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
+        /// The statement of a checked shape and its hole values.
+        ///
+        /// ```jet
+        /// shape: SQLQuery.parse("SELECT body FROM notes").shape ?? panic("not a SQLQuery")
+        /// built: #Raw("the shape was checked by parse") { SQLQuery.build(shape, [SQLHole]{}).template() }
+        /// built // => SELECT body FROM notes
+        /// ```
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLQuery {
             sql_build_query(shape, holes)
         }
@@ -1761,21 +1886,43 @@ SQLMutation: struct {
 
     impl Display {
         /// The mutation's SQL text with `?` placeholders.
+        ///
+        /// ```jet
+        /// change: SQLMutation{DELETE FROM notes WHERE body = 'old'}
+        /// change.display() // => DELETE FROM notes WHERE body = 'old'
+        /// ```
         display: fn(self) -> String { self.sql.text.copy() }
     }
 
     impl Equatable {
         /// Whether both mutations carry the same SQL text, bindings, facts, and purge reason.
+        ///
+        /// ```jet
+        /// change: SQLMutation{DELETE FROM notes WHERE body = 'old'}
+        /// change.equal(change) // => true
+        /// ```
         equal: fn(self, rhs: SQLMutation) -> Bool { self.sql == rhs.sql }
     }
 
     impl Encode {
         /// Encodes this mutation as its version1 SQL record.
+        ///
+        /// ```jet
+        /// change: SQLMutation{DELETE FROM notes WHERE body = 'old'}
+        /// back: SQLMutation.decode(change.encode()) !! panic("not a SQLMutation")
+        /// back == change // => true
+        /// ```
         encode: fn(self) -> Dyn { self.sql.encode() }
     }
 
     impl Decode {
         /// Decodes and re-verifies a `Mutation`-class SQL statement.
+        ///
+        /// ```jet
+        /// change: SQLMutation{DELETE FROM notes WHERE body = 'old'}
+        /// back: SQLMutation.decode(change.encode()) !! panic("not a SQLMutation")
+        /// back.template() // => DELETE FROM notes WHERE body = 'old'
+        /// ```
         decode: fn(tree: Dyn) -> SQLMutation [FieldError]! {
             decoded: SQL.decode(tree)!
             if decoded.class != .Mutation {
@@ -1786,6 +1933,11 @@ SQLMutation: struct {
     }
 
     /// Narrows a checked `SQL` value to `SQLMutation`; fails when its class is not `Mutation`.
+    ///
+    /// ```jet
+    /// change: SQLMutation.from_sql(SQL{DELETE FROM notes WHERE body = 'old'}) !! panic("{err:Debug}")
+    /// change.template() // => DELETE FROM notes WHERE body = 'old'
+    /// ```
     from_sql: fn(sql: SQL) -> SQLMutation DBError! {
         if sql.class != .Mutation {
             return Err(db_error("`SQLMutation` expects a Mutation statement, not `{sql.class}`"))
@@ -1794,18 +1946,44 @@ SQLMutation: struct {
     }
 
     /// Returns the underlying checked `SQL` value.
+    ///
+    /// ```jet
+    /// change: SQLMutation{DELETE FROM notes WHERE body = 'old'}
+    /// change.as_sql().statement_class() // => Mutation
+    /// ```
     as_sql: fn(self) -> SQL { self.sql.copy() }
 
     /// The statement's text, each bound value a `?`.
+    ///
+    /// ```jet
+    /// change: SQLMutation{DELETE FROM notes WHERE body = 'old'}
+    /// change.template() // => DELETE FROM notes WHERE body = 'old'
+    /// ```
     template: fn(self) -> String { self.sql.template() }
 
     /// The values bound to the statement's `?` placeholders, in order.
+    ///
+    /// ```jet
+    /// word: "old"
+    /// change: SQLMutation{DELETE FROM notes WHERE body = {word}}
+    /// change.params().len() // => 1
+    /// ```
     params: fn(self) -> [DBValue] { self.sql.params() }
 
     /// Always `SQLClass.Mutation`.
+    ///
+    /// ```jet
+    /// change: SQLMutation{DELETE FROM notes WHERE body = 'old'}
+    /// change.statement_class() // => Mutation
+    /// ```
     statement_class: fn(self) -> SQLClass { SQLClass.Mutation }
 
     /// The audit reason provided to `allow_purge`, or `None` for a filtered mutation.
+    ///
+    /// ```jet
+    /// purge: SQLUnfilteredMutation{DELETE FROM notes}.allow_purge("test fixture") !! panic("{err:Debug}")
+    /// purge.purge_reason() == Val("test fixture") // => true
+    /// ```
     purge_reason: fn(self) -> String? {
         audit: self.sql.audit ?? return None
         Val(audit.reason.copy())
@@ -1816,16 +1994,46 @@ SQLMutation: struct {
         Slot: SQLSlot,
         Shape: SQLShape,
 
+        /// Where the literal that starts at `start` ends in `source`, or `None` when it never closes.
+        ///
+        /// ```jet
+        /// SQLMutation.scan_end("SELECT 1}}", 0) == Val(8) // => true
+        /// SQLMutation.scan_end("SELECT 1", 0) == None // => true
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
+        /// Checks the literal's text at build time: its shape, its holes and any errors.
+        ///
+        /// ```jet
+        /// SQLMutation.parse("DELETE FROM notes WHERE body = 'old'").errors.len() // => 0
+        /// SQLMutation.parse("SELECT 1").errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
             sql_dsl_parse_class(raw, Val(SQLClass.Mutation), false, "SQLMutation")
         }
 
+        /// Why a hole of type `hole` doesn't fit `slot`, or `None` when it does.
+        ///
+        /// ```jet
+        /// refusal: #run SQLMutation.accepts(SQLSlot.Operand, String)
+        /// refusal == None // => true
+        /// ```
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
 
+        /// The bound value a hole puts into the statement.
+        ///
+        /// ```jet
+        /// SQLMutation.encode_hole(3, SQLSlot.Operand) == SQLMutation.encode_hole(3, SQLSlot.Operand) // => true
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
+        /// The statement of a checked shape and its hole values.
+        ///
+        /// ```jet
+        /// shape: SQLMutation.parse("DELETE FROM notes WHERE body = 'old'").shape ?? panic("not a SQLMutation")
+        /// built: #Raw("the shape was checked by parse") { SQLMutation.build(shape, [SQLHole]{}).template() }
+        /// built // => DELETE FROM notes WHERE body = 'old'
+        /// ```
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLMutation {
             sql_build_mutation(shape, holes)
         }
@@ -1840,27 +2048,59 @@ SQLUnfilteredMutation: struct {
 
     impl Display {
         /// The unfiltered statement's SQL text with `?` placeholders.
+        ///
+        /// ```jet
+        /// all: SQLUnfilteredMutation{DELETE FROM notes}
+        /// all.display() // => DELETE FROM notes
+        /// ```
         display: fn(self) -> String { self.sql.text.copy() }
     }
 
     impl Equatable {
         /// Whether both unfiltered mutations carry the same SQL text, bindings, and facts.
+        ///
+        /// ```jet
+        /// all: SQLUnfilteredMutation{DELETE FROM notes}
+        /// all.equal(all) // => true
+        /// ```
         equal: fn(self, rhs: SQLUnfilteredMutation) -> Bool { self.sql == rhs.sql }
     }
 
     /// Authorizes changing every row in the target table with a non-empty
     /// audit `reason`, producing an executable `SQLMutation`.
+    ///
+    /// ```jet
+    /// all: SQLUnfilteredMutation{DELETE FROM notes}
+    /// purge: all.allow_purge("test fixture") !! panic("{err:Debug}")
+    /// purge.template() // => DELETE FROM notes
+    /// ```
     allow_purge: fn(self, reason: String, *, at: SourceLocation{#caller}) -> SQLMutation DBError! {
         self.sql.allow_purge(reason, at: at)!
     }
 
     /// The statement's text, each bound value a `?`.
+    ///
+    /// ```jet
+    /// all: SQLUnfilteredMutation{DELETE FROM notes}
+    /// all.template() // => DELETE FROM notes
+    /// ```
     template: fn(self) -> String { self.sql.template() }
 
     /// The values bound to the statement's `?` placeholders, in order.
+    ///
+    /// ```jet
+    /// word: "new"
+    /// all: SQLUnfilteredMutation{UPDATE notes SET body = {word}}
+    /// all.params().len() // => 1
+    /// ```
     params: fn(self) -> [DBValue] { self.sql.params() }
 
     /// Always `SQLClass.Mutation`.
+    ///
+    /// ```jet
+    /// all: SQLUnfilteredMutation{DELETE FROM notes}
+    /// all.statement_class() // => Mutation
+    /// ```
     statement_class: fn(self) -> SQLClass { SQLClass.Mutation }
 
     impl DSL {
@@ -1868,16 +2108,46 @@ SQLUnfilteredMutation: struct {
         Slot: SQLSlot,
         Shape: SQLShape,
 
+        /// Where the literal that starts at `start` ends in `source`, or `None` when it never closes.
+        ///
+        /// ```jet
+        /// SQLUnfilteredMutation.scan_end("SELECT 1}}", 0) == Val(8) // => true
+        /// SQLUnfilteredMutation.scan_end("SELECT 1", 0) == None // => true
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
+        /// Checks the literal's text at build time: its shape, its holes and any errors.
+        ///
+        /// ```jet
+        /// SQLUnfilteredMutation.parse("DELETE FROM notes").errors.len() // => 0
+        /// SQLUnfilteredMutation.parse("SELECT 1").errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
             sql_dsl_parse_class(raw, Val(SQLClass.Mutation), true, "SQLUnfilteredMutation")
         }
 
+        /// Why a hole of type `hole` doesn't fit `slot`, or `None` when it does.
+        ///
+        /// ```jet
+        /// refusal: #run SQLUnfilteredMutation.accepts(SQLSlot.Operand, String)
+        /// refusal == None // => true
+        /// ```
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
 
+        /// The bound value a hole puts into the statement.
+        ///
+        /// ```jet
+        /// SQLUnfilteredMutation.encode_hole(3, SQLSlot.Operand) == SQLUnfilteredMutation.encode_hole(3, SQLSlot.Operand) // => true
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
+        /// The statement of a checked shape and its hole values.
+        ///
+        /// ```jet
+        /// shape: SQLUnfilteredMutation.parse("DELETE FROM notes").shape ?? panic("not a SQLUnfilteredMutation")
+        /// built: #Raw("the shape was checked by parse") { SQLUnfilteredMutation.build(shape, [SQLHole]{}).template() }
+        /// built // => DELETE FROM notes
+        /// ```
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLUnfilteredMutation {
             sql_build_unfiltered(shape, holes)
         }
@@ -1891,21 +2161,43 @@ SQLSchema: struct {
 
     impl Display {
         /// The schema statement's SQL text with `?` placeholders.
+        ///
+        /// ```jet
+        /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+        /// table.display() // => CREATE TABLE notes (body TEXT)
+        /// ```
         display: fn(self) -> String { self.sql.text.copy() }
     }
 
     impl Equatable {
         /// Whether both schema statements carry the same SQL text, bindings, and facts.
+        ///
+        /// ```jet
+        /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+        /// table.equal(table) // => true
+        /// ```
         equal: fn(self, rhs: SQLSchema) -> Bool { self.sql == rhs.sql }
     }
 
     impl Encode {
         /// Encodes this schema statement as its version1 SQL record.
+        ///
+        /// ```jet
+        /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+        /// back: SQLSchema.decode(table.encode()) !! panic("not a SQLSchema")
+        /// back == table // => true
+        /// ```
         encode: fn(self) -> Dyn { self.sql.encode() }
     }
 
     impl Decode {
         /// Decodes and re-verifies a `Schema`-class SQL statement.
+        ///
+        /// ```jet
+        /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+        /// back: SQLSchema.decode(table.encode()) !! panic("not a SQLSchema")
+        /// back.template() // => CREATE TABLE notes (body TEXT)
+        /// ```
         decode: fn(tree: Dyn) -> SQLSchema [FieldError]! {
             decoded: SQL.decode(tree)!
             if decoded.class != .Schema {
@@ -1916,6 +2208,11 @@ SQLSchema: struct {
     }
 
     /// Narrows a checked `SQL` value to `SQLSchema`; fails when its class is not `Schema`.
+    ///
+    /// ```jet
+    /// table: SQLSchema.from_sql(SQL{CREATE TABLE notes (body TEXT)}) !! panic("{err:Debug}")
+    /// table.template() // => CREATE TABLE notes (body TEXT)
+    /// ```
     from_sql: fn(sql: SQL) -> SQLSchema DBError! {
         if sql.class != .Schema {
             return Err(db_error("`SQLSchema` expects a Schema statement, not `{sql.class}`"))
@@ -1924,15 +2221,35 @@ SQLSchema: struct {
     }
 
     /// Returns the underlying checked `SQL` value.
+    ///
+    /// ```jet
+    /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+    /// table.as_sql().statement_class() // => Schema
+    /// ```
     as_sql: fn(self) -> SQL { self.sql.copy() }
 
     /// The statement's text, each bound value a `?`.
+    ///
+    /// ```jet
+    /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+    /// table.template() // => CREATE TABLE notes (body TEXT)
+    /// ```
     template: fn(self) -> String { self.sql.template() }
 
     /// The values bound to the statement's `?` placeholders, in order.
+    ///
+    /// ```jet
+    /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+    /// table.params().len() // => 0
+    /// ```
     params: fn(self) -> [DBValue] { self.sql.params() }
 
     /// Always `SQLClass.Schema`.
+    ///
+    /// ```jet
+    /// table: SQLSchema{CREATE TABLE notes (body TEXT)}
+    /// table.statement_class() // => Schema
+    /// ```
     statement_class: fn(self) -> SQLClass { SQLClass.Schema }
 
     impl DSL {
@@ -1940,16 +2257,46 @@ SQLSchema: struct {
         Slot: SQLSlot,
         Shape: SQLShape,
 
+        /// Where the literal that starts at `start` ends in `source`, or `None` when it never closes.
+        ///
+        /// ```jet
+        /// SQLSchema.scan_end("SELECT 1}}", 0) == Val(8) // => true
+        /// SQLSchema.scan_end("SELECT 1", 0) == None // => true
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
+        /// Checks the literal's text at build time: its shape, its holes and any errors.
+        ///
+        /// ```jet
+        /// SQLSchema.parse("CREATE TABLE notes (body TEXT)").errors.len() // => 0
+        /// SQLSchema.parse("SELECT 1").errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
             sql_dsl_parse_class(raw, Val(SQLClass.Schema), false, "SQLSchema")
         }
 
+        /// Why a hole of type `hole` doesn't fit `slot`, or `None` when it does.
+        ///
+        /// ```jet
+        /// refusal: #run SQLSchema.accepts(SQLSlot.Operand, String)
+        /// refusal == None // => true
+        /// ```
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
 
+        /// The bound value a hole puts into the statement.
+        ///
+        /// ```jet
+        /// SQLSchema.encode_hole(3, SQLSlot.Operand) == SQLSchema.encode_hole(3, SQLSlot.Operand) // => true
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
+        /// The statement of a checked shape and its hole values.
+        ///
+        /// ```jet
+        /// shape: SQLSchema.parse("CREATE TABLE notes (body TEXT)").shape ?? panic("not a SQLSchema")
+        /// built: #Raw("the shape was checked by parse") { SQLSchema.build(shape, [SQLHole]{}).template() }
+        /// built // => CREATE TABLE notes (body TEXT)
+        /// ```
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLSchema {
             sql_build_schema(shape, holes)
         }
@@ -1979,21 +2326,43 @@ SQLDynamic: struct {
 
     impl Display {
         /// The dynamic statement's SQL text.
+        ///
+        /// ```jet
+        /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+        /// made.display() // => SELECT 1
+        /// ```
         display: fn(self) -> String { self.sql.text.copy() }
     }
 
     impl Equatable {
         /// Whether both dynamic statements carry the same SQL text and audit facts.
+        ///
+        /// ```jet
+        /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+        /// made.equal(made) // => true
+        /// ```
         equal: fn(self, rhs: SQLDynamic) -> Bool { self.sql == rhs.sql }
     }
 
     impl Encode {
         /// Encodes this dynamic statement as its version1 SQL record.
+        ///
+        /// ```jet
+        /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+        /// back: SQLDynamic.decode(made.encode()) !! panic("not a SQLDynamic")
+        /// back == made // => true
+        /// ```
         encode: fn(self) -> Dyn { self.sql.encode() }
     }
 
     impl Decode {
         /// Decodes and re-verifies a `Dynamic`-class SQL statement with its audit.
+        ///
+        /// ```jet
+        /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+        /// back: SQLDynamic.decode(made.encode()) !! panic("not a SQLDynamic")
+        /// back.template() // => SELECT 1
+        /// ```
         decode: fn(tree: Dyn) -> SQLDynamic [FieldError]! {
             decoded: SQL.decode(tree)!
             if decoded.class != .Dynamic {
@@ -2005,11 +2374,22 @@ SQLDynamic: struct {
 
     /// Audited escape for runtime-constructed SQL text, allowed only inside
     /// `#Raw("reason") { ... }`.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+    /// made.template() // => SELECT 1
+    /// ```
     raw: fn(text: String, omit_where: Bool{false}, *, at: SourceLocation{#caller}) -> SQLDynamic {
         SQLDynamic{sql: sql_make_dynamic(text, omit_where, at)}
     }
 
     /// Narrows a `SQL` value to `SQLDynamic`; fails when its class is not `Dynamic`.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+    /// same: SQLDynamic.from_sql(made.as_sql()) !! panic("{err:Debug}")
+    /// same == made // => true
+    /// ```
     from_sql: fn(sql: SQL) -> SQLDynamic DBError! {
         if sql.class != .Dynamic {
             return Err(db_error("`SQLDynamic` expects a Dynamic statement, not `{sql.class}`"))
@@ -2018,21 +2398,47 @@ SQLDynamic: struct {
     }
 
     /// Grants explicit all-rows purge intent for a dynamic `UPDATE`/`DELETE` with a non-empty reason.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("DELETE FROM notes") }
+    /// purge: made.allow_purge("test fixture") !! panic("{err:Debug}")
+    /// purge.template() // => DELETE FROM notes
+    /// ```
     allow_purge: fn(self, reason: String, *, at: SourceLocation{#caller}) -> SQLDynamic DBError! {
         authorized: sql_authorize_purge(self.sql, reason, at)!
         Ok(SQLDynamic{sql: authorized})
     }
 
     /// Returns the underlying checked `SQL` value.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+    /// made.as_sql().statement_class() // => Dynamic
+    /// ```
     as_sql: fn(self) -> SQL { self.sql.copy() }
 
     /// The statement's text.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+    /// made.template() // => SELECT 1
+    /// ```
     template: fn(self) -> String { self.sql.template() }
 
     /// The values bound to the statement's `?` placeholders, in order.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+    /// made.params().len() // => 0
+    /// ```
     params: fn(self) -> [DBValue] { self.sql.params() }
 
     /// Always `SQLClass.Dynamic`.
+    ///
+    /// ```jet
+    /// made: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT 1") }
+    /// made.statement_class() // => Dynamic
+    /// ```
     statement_class: fn(self) -> SQLClass { SQLClass.Dynamic }
 
     impl DSL {
@@ -2040,8 +2446,19 @@ SQLDynamic: struct {
         Slot: SQLSlot,
         Shape: SQLShape,
 
+        /// Where the literal that starts at `start` ends in `source`, or `None` when it never closes.
+        ///
+        /// ```jet
+        /// SQLDynamic.scan_end("SELECT 1}}", 0) == Val(8) // => true
+        /// SQLDynamic.scan_end("SELECT 1", 0) == None // => true
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? { sql_dsl_scan_end(source, start) }
 
+        /// A build error: this kind of statement has no literal, only `SQLDynamic.raw`.
+        ///
+        /// ```jet
+        /// SQLDynamic.parse("SELECT 1").errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
             tokens: sql_dsl_tokens(raw, [DSLSpan]{})
             sql_dsl_error_result(
@@ -2054,10 +2471,28 @@ SQLDynamic: struct {
             )
         }
 
+        /// Why a hole of type `hole` doesn't fit `slot`, or `None` when it does.
+        ///
+        /// ```jet
+        /// refusal: #run SQLDynamic.accepts(SQLSlot.Operand, String)
+        /// refusal == None // => true
+        /// ```
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? { sql_dsl_accepts(slot, hole) }
 
+        /// The bound value a hole puts into the statement.
+        ///
+        /// ```jet
+        /// SQLDynamic.encode_hole(3, SQLSlot.Operand) == SQLDynamic.encode_hole(3, SQLSlot.Operand) // => true
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole { sql_dsl_encode_hole<T>(value) }
 
+        /// The statement of a checked shape and its hole values.
+        ///
+        /// ```jet
+        /// shape: SQLQuery.parse("SELECT 1").shape ?? panic("not a query")
+        /// built: #Raw("the shape was checked by parse") { SQLDynamic.build(shape, [SQLHole]{}).template() }
+        /// built // => SELECT 1
+        /// ```
         build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQLDynamic {
             SQLDynamic{sql: __sql_build(shape, holes)}
         }
@@ -3016,6 +3451,14 @@ Store: struct {
     }
 
     /// Runs a typed `SQLQuery` and returns every row.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// _: store.execute_mutation(SQLMutation{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// rows: store.query_typed(SQLQuery{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     #Recorded
     query_typed: fn(self, sql: SQLQuery) -> [[String:DBValue]] DBError! {
         rows: provider_query(self.all_rows(), sql.as_sql())!
@@ -3023,6 +3466,13 @@ Store: struct {
     }
 
     /// Runs a typed `SQLQuery` and returns the first row, or `None`.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// row: store.query_one_typed(SQLQuery{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// row == None // => true
+    /// ```
     #Recorded
     query_one_typed: fn(self, sql: SQLQuery) -> [String:DBValue]? DBError! {
         scope_query_one(self.all_rows(), sql.as_sql())!
@@ -3030,12 +3480,28 @@ Store: struct {
 
     /// Runs a typed `SQLMutation` (including an unfiltered mutation converted
     /// via `.allow_purge("reason")`) and answers how many rows it changed.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// changed: store.execute_mutation(SQLMutation{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// changed // => 1
+    /// ```
     execute_mutation: fn(self, sql: SQLMutation) -> Int DBError! {
         changed: provider_execute(self.all_rows(), sql.as_sql())!
         Ok(changed)
     }
 
     /// Runs an audited `SQLDynamic` reading query and returns its rows.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// _: store.execute_mutation(SQLMutation{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// query: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT body FROM notes") }
+    /// rows: store.query_dynamic(query) !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     #Recorded
     query_dynamic: fn(self, sql: SQLDynamic) -> [[String:DBValue]] DBError! {
         rows: provider_query(self.all_rows(), sql.as_sql())!
@@ -3043,6 +3509,14 @@ Store: struct {
     }
 
     /// Runs an audited `SQLDynamic` write statement and answers how many rows it changed.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// change: #Raw("the text is a fixed example") { SQLDynamic.raw("INSERT INTO notes (body) VALUES ('milk')") }
+    /// changed: store.execute_dynamic(change) !! panic("{err:Debug}")
+    /// changed // => 1
+    /// ```
     execute_dynamic: fn(self, sql: SQLDynamic) -> Int DBError! {
         changed: provider_execute(self.all_rows(), sql.as_sql())!
         Ok(changed)
@@ -3177,6 +3651,15 @@ DBScope: struct {
     }
 
     /// Runs a typed `SQLQuery` under this scope's policy and returns its rows.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// scope: store.all_rows()
+    /// _: scope.execute_mutation(SQLMutation{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// rows: scope.query_typed(SQLQuery{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     #Recorded
     query_typed: fn(self, sql: SQLQuery) -> [[String:DBValue]] DBError! {
         rows: provider_query(self, sql.as_sql())!
@@ -3184,18 +3667,44 @@ DBScope: struct {
     }
 
     /// Runs a typed `SQLQuery` under this scope's policy and returns the first row, or `None`.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// scope: store.all_rows()
+    /// row: scope.query_one_typed(SQLQuery{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// row == None // => true
+    /// ```
     #Recorded
     query_one_typed: fn(self, sql: SQLQuery) -> [String:DBValue]? DBError! {
         scope_query_one(self, sql.as_sql())!
     }
 
     /// Runs a typed `SQLMutation` under this scope's policy and answers how many rows it changed.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// scope: store.all_rows()
+    /// changed: scope.execute_mutation(SQLMutation{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// changed // => 1
+    /// ```
     execute_mutation: fn(self, sql: SQLMutation) -> Int DBError! {
         changed: provider_execute(self, sql.as_sql())!
         Ok(changed)
     }
 
     /// Runs an audited `SQLDynamic` reading query under this scope's policy.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// scope: store.all_rows()
+    /// _: scope.execute_mutation(SQLMutation{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// query: #Raw("the text is a fixed example") { SQLDynamic.raw("SELECT body FROM notes") }
+    /// rows: scope.query_dynamic(query) !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     #Recorded
     query_dynamic: fn(self, sql: SQLDynamic) -> [[String:DBValue]] DBError! {
         rows: provider_query(self, sql.as_sql())!
@@ -3203,6 +3712,15 @@ DBScope: struct {
     }
 
     /// Runs an audited `SQLDynamic` write statement under this scope's policy.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// scope: store.all_rows()
+    /// change: #Raw("the text is a fixed example") { SQLDynamic.raw("INSERT INTO notes (body) VALUES ('milk')") }
+    /// changed: scope.execute_dynamic(change) !! panic("{err:Debug}")
+    /// changed // => 1
+    /// ```
     execute_dynamic: fn(self, sql: SQLDynamic) -> Int DBError! {
         changed: provider_execute(self, sql.as_sql())!
         Ok(changed)
@@ -6745,6 +7263,12 @@ priv scope_migrate: fn(scope: DBScope, name: String, steps: [SQL]) -> Int DBErro
 
 /// Applies typed `SQLSchema` migration steps under `name`, with the same
 /// transactional ledger and idempotence guarantees as `migrate`.
+///
+/// ```jet
+/// store: open_memory()
+/// applied: migrate_schema(store.all_rows(), "notes-v1", [SQLSchema]{SQLSchema{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+/// applied // => 1
+/// ```
 migrate_schema: fn(scope: DBScope, name: String, steps: [SQLSchema]) -> Int DBError! {
     ^raw_steps: [SQL]{}
     loop step in steps { raw_steps.push(step.as_sql()) }
