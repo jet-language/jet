@@ -1454,28 +1454,26 @@ suggest_field: fn(name: String, candidates: [String]) -> String? {
 // error that rewrites itself to the current case, wherever a case is named.
 RenamedEnumCase: struct {
     owner: String,
-    old: String,
     current: String,
     why: String,
 }
 
-RENAMED_ENUM_CASES: [RenamedEnumCase]{
-    RenamedEnumCase{owner: "DataInvalidationCause", old: "Capability", current: "Authority", why: "access rights in Jet are named `Authority`, matching the loader's `authority` field"},
+enum_case_renamed: fn(old: String) -> RenamedEnumCase? {
+    if old == {
+        "Capability" -> Val(RenamedEnumCase{owner: "DataInvalidationCause", current: "Authority", why: "access rights in Jet are named `Authority`, matching the loader's `authority` field"})
+        else -> None
+    }
 }
 
 // The report of a renamed case, for a value and a pattern alike. None when
 // `variant` is no old name of a case that `variants` still declares.
 enum_renamed_case: fn(display_type_name: String, variant: String, variants: [String], span: foundation.Span, variant_span: foundation.Span?) -> foundation.Diagnostic? {
-    loop row in RENAMED_ENUM_CASES {
-        if row.old != variant || !variants.contains(row.current) { skip }
-        if display_type_name != row.owner && !display_type_name.ends_with(".{row.owner}") { skip }
-        diagnostic: error2("E0304", span, "`{variant}` was renamed; use `{display_type_name}.{row.current}`", row.why, "replace `{variant}` with `{row.current}`")
-        if variant_span == .Val(edit_span) {
-            return Val(diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: edit_span, new_text: row.current.copy()}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
-        }
-        return Val(diagnostic)
-    }
-    None
+    row: enum_case_renamed(variant) ?? return None
+    if !variants.contains(row.current) { return None }
+    if display_type_name != row.owner && !display_type_name.ends_with(".{row.owner}") { return None }
+    diagnostic: error2("E0304", span, "`{variant}` was renamed; use `{display_type_name}.{row.current}`", row.why, "replace `{variant}` with `{row.current}`")
+    edit_span: variant_span ?? return Val(diagnostic)
+    Val(diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: edit_span, new_text: row.current.move()}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
 }
 
 // A pattern names a case the enum lacks. `name_start` is where the arm writes
