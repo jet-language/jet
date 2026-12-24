@@ -1355,13 +1355,13 @@ ownership_diag_loan_change: fn(type_table: foundation.Interner, type_delta: ^[fo
             }
         }
     }
-    shared3.ownership_diag_live_reference(shared3.ownership_place_name(changed), span)
+    shared3.ownership_diag_live_reference(shared3.ownership_written_place_name(changed), span)
 }
 
 // Reading a place beside a live exclusive window into it is E0220; reading
 // through the window is the legal path.
 ownership_diag_owner_read: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], fact: shared3.OwnershipViewFact, read: shared3.OwnershipPlace, span: foundation.Span, scopes: shared3.ScopeTable) -> foundation.Diagnostic {
-    read_name: shared3.ownership_place_name(read)
+    read_name: shared3.ownership_written_place_name(read)
     view: fact.carrier
     window: if shared3.pin_view_fact(type_table, ^type_delta, fact, scopes) { "pin" } else { "exclusive write window" }
     shared3.error2("E0220", span, "`{read_name}` cannot be read while `{view}` has a live {window} into it", "`{view}` is an exclusive window into `{shared3.ownership_place_name(fact.source)}`; reading the owner beside that window would be rejected after lowering", "read or edit through `{view}` instead of `{read_name}`")
@@ -1435,7 +1435,7 @@ ownership_open_write_reference: fn(type_table: foundation.Interner, type_delta: 
             if read_view {
                 diagnostics.push(shared3.error2("E0205", span, "cannot take a write window through {shared3.type_show(type_table, type_delta, param_ty)} — it has read access only", "a `View<T>` may inspect its owner's elements, but it cannot change them", "take the write window from a `ViewMut<T>` or from the mutable owner instead"))
             } else {
-                diagnostics.push(shared3.ownership_read_parameter_error("E0205", span, "cannot take a write window into `{places[0].root}`", "an unmarked parameter gives read access only; a write window needs write access", places[0].root, foundation.type_name(foundation.types_syntax(type_table, type_delta, param_ty))))
+                diagnostics.push(shared3.ownership_read_parameter_error("E0205", span, "cannot take a write window into `{places[0].root}`", "an unmarked parameter gives read access only; a write window needs write access", places[0].root, foundation.type_name(foundation.types_syntax(type_table, type_delta, param_ty)), info))
             }
         } else {
             diagnostics.push(ownership_diag_unchangeable(info, places[0].root, span, "a write window can change its owner, so the owner must be changeable (`^`)"))
@@ -2016,7 +2016,7 @@ ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[fo
                 if info.symbol.kind == types.SymbolKind.Parameter {
                     param_type: foundation.type_name(foundation.types_syntax(type_table, type_delta, foundation.type_or(info.symbol.ty, foundation.TYPE_ID_UNIT)))
                     why: if call_why == "" { "an unmarked parameter gives read access only; nobody changes it during the call" } else { "{call_why}, but an unmarked parameter gives read access only" }
-                    diagnostics.push(shared3.ownership_read_parameter_error("E0205", overlay.ast_over_expr_span(tables, own, expr), "cannot edit through `{places[0].root}` — it has read access only", why, places[0].root, param_type))
+                    diagnostics.push(shared3.ownership_read_parameter_error("E0205", overlay.ast_over_expr_span(tables, own, expr), "cannot edit through `{places[0].root}` — it has read access only", why, places[0].root, param_type, info))
                 } else if shared3.binding_pattern_subject(info) == .Val(subj) {
                     diagnostics.push(shared3.error2("E0205", overlay.ast_over_expr_span(tables, own, expr), "cannot edit through `{places[0].root}` — it is a read-only pattern binding from `{subj}`", "matching `{subj}` directly binds a read-only view of the payload", "match `{subj}.in_place()` instead of `{subj}` to edit `{places[0].root}` in place"))
                 } else if call_why != "" && !shared3.binding_flag(info, shared3.BINDING_FLAG_PLACE_ALIAS) && shared3.binding_flag(info, shared3.BINDING_FLAG_CHANGEABLE_MARK) {
@@ -2073,7 +2073,7 @@ ownership_report_assignment_capability: fn(type_table: foundation.Interner, type
             if root == "self" {
                 diagnostics.push(shared3.error2("E0205", span, "cannot edit `{foundation.ast_over_name_text(ast_names, own, member)}` — `self` has read access only", "editing a field requires write access to the owning place", "declare the receiver with the write mark: `^self`"))
             } else if is_param {
-                diagnostics.push(shared3.ownership_read_parameter_error("E0205", span, "cannot edit `{foundation.ast_over_name_text(ast_names, own, member)}` — `{root}` has read access only", "editing a field requires write access to the owning place", root, param_type))
+                diagnostics.push(shared3.ownership_read_parameter_error("E0205", span, "cannot edit `{foundation.ast_over_name_text(ast_names, own, member)}` — `{root}` has read access only", "editing a field requires write access to the owning place", root, param_type, info))
             } else if shared3.binding_pattern_subject(info) == .Val(subj) {
                 diagnostics.push(shared3.error2("E0205", span, "cannot edit `{foundation.ast_over_name_text(ast_names, own, member)}` — `{root}` is a read-only pattern binding from `{subj}`", "matching `{subj}` directly binds a read-only view of the payload", "match `{subj}.in_place()` instead of `{subj}` to edit `{root}` in place"))
             } else {
@@ -2086,7 +2086,7 @@ ownership_report_assignment_capability: fn(type_table: foundation.Interner, type
             span: index_view.span
             what: "cannot write to `{root}` — it has read access only"
             if is_param && info.access == foundation.AccessConvention.Read {
-                diagnostics.push(shared3.ownership_read_parameter_error("E0205", span, what, "an unmarked parameter gives read access only; assigning into it needs write access", root, param_type))
+                diagnostics.push(shared3.ownership_read_parameter_error("E0205", span, what, "an unmarked parameter gives read access only; assigning into it needs write access", root, param_type, info))
             } else {
                 diagnostics.push(ownership_diag_unchangeable(info, root, span, "assigning into a collection edits it, so the binding must be changeable (`^`)"))
             }
@@ -2462,14 +2462,19 @@ ownership_take_arg_type: fn(type_delta: ^[foundation.InternerDelta], tables: fou
 // against each later argument.
 ownership_activate_call_reservations: fn(accesses: [shared3.OwnershipCallAccess], diagnostics: ^[foundation.Diagnostic]) -> Bool {
     ^accepted: true
+    // A method's receiver is reserved once for each field it reaches; one
+    // report names the receiver.
+    ^reported: [foundation.Span]{}
     loop reservation in accesses {
         if !reservation.reserved || reservation.retained { skip }
+        if reservation.place.method_field && reported.contains(reservation.span) { skip }
         loop active in accesses {
             if !active.retained || !shared3.ownership_places_overlap(active.place, reservation.place) {
                 skip
             }
             accepted = false
-            diagnostics.push(shared3.ownership_diag_alias(shared3.ownership_place_name(reservation.place), active.access == foundation.AccessConvention.Write, reservation.span))
+            reported.push(reservation.span)
+            diagnostics.push(shared3.ownership_diag_alias(shared3.ownership_written_place_name(reservation.place), active.access == foundation.AccessConvention.Write, reservation.span))
             break
         }
     }
@@ -3053,6 +3058,7 @@ ownership_method_footprint_places: fn(receiver_places: [shared3.OwnershipPlace],
                 ^projected: shared3.ownership_place_snapshot(receiver_place)
                 projected.projections.push(".{field}")
                 projected.typed_projections.push(shared3.OwnershipProjection.Field{name: "{field}", span: span})
+                projected.method_field = true
                 projected_places.push(projected)
             }
         }
@@ -3103,7 +3109,7 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
             }
             conflict: shared3.ownership_active_loan_conflict_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, foundation.AccessConvention.Read, receiver, check.scopes)
             if conflict == .Val(loan) && !ownership_window_operand_read(loan, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) {
-                check.diagnostics.push(shared3.ownership_diag_alias(shared3.ownership_place_name(place), true, overlay.ast_over_expr_span(tables, check.tables_own, receiver)))
+                check.diagnostics.push(shared3.ownership_diag_alias(shared3.ownership_written_place_name(place), true, overlay.ast_over_expr_span(tables, check.tables_own, receiver)))
                 return false
             }
         }
@@ -3173,7 +3179,7 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
             diagnostic: if {
                 expressions.pipe_value_is_name(root) -> ownership_diag_pipe_head_write(change_span, why)
                 root == "self" -> shared3.error2("E0205", change_span, "`.{method}()` edits `self`, but this method has read access only", why, "declare the enclosing method with the write mark: `^self`")
-                info.symbol.kind == types.SymbolKind.Parameter -> shared3.ownership_read_parameter_error("E0205", change_span, "`.{method}()` changes `{root}`, which has read access only", "{why}, but an unmarked parameter gives read access only", root, foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.type_or(info.symbol.ty, foundation.TYPE_ID_UNIT))))
+                info.symbol.kind == types.SymbolKind.Parameter -> shared3.ownership_read_parameter_error("E0205", change_span, "`.{method}()` changes `{root}`, which has read access only", "{why}, but an unmarked parameter gives read access only", root, foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, foundation.type_or(info.symbol.ty, foundation.TYPE_ID_UNIT))), info)
                 else -> ownership_diag_unchangeable(info, root, change_span, "{why}, so `{root}` must be changeable (`^`)")
             }
             check.diagnostics.push(diagnostic)
@@ -6668,6 +6674,9 @@ OwnershipPlace: struct {
     root_span: foundation.Span,
     projections: [String],
     typed_projections: [OwnershipProjection],
+    // Whether the last projection is a field the called method reaches, which
+    // the call didn't write (`ownership_written_place_name`).
+    method_field: Bool{false},
     // The view fact a call reached this place through: a cursor's own view, for
     // the piece its `next` hands out. A view recorded over the place reborrows it.
     lent_by: Int{-1},
@@ -7129,7 +7138,7 @@ ownership_state_init: fn() -> OwnershipState {
 }
 
 ownership_place_snapshot: fn(source: OwnershipPlace) -> OwnershipPlace {
-    ^result: OwnershipPlace{root: source.root.copy(), root_name: source.root_name, root_id: source.root_id, root_span: source.root_span, projections: [String]{}, typed_projections: [OwnershipProjection]{}, lent_by: source.lent_by}
+    ^result: OwnershipPlace{root: source.root.copy(), root_name: source.root_name, root_id: source.root_id, root_span: source.root_span, projections: [String]{}, typed_projections: [OwnershipProjection]{}, method_field: source.method_field, lent_by: source.lent_by}
     loop projection in source.projections { result.projections.push(projection.copy()) }
     loop typed_projection in source.typed_projections {
         result.typed_projections.push(typed_projection.copy())
@@ -7868,6 +7877,15 @@ ownership_place_name: fn(place: OwnershipPlace) -> String {
     name
 }
 
+// The place as the call wrote it. A method's receiver is checked field by field
+// (ownership_method_footprint_places), and such a field may be private to
+// another module, so a report names the receiver.
+ownership_written_place_name: fn(place: OwnershipPlace) -> String {
+    ^written: ownership_place_snapshot(place)
+    if written.method_field { _field: written.projections.pop() }
+    ownership_place_name(written)
+}
+
 ownership_view_producer: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> OwnershipViewProducer? {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Paren -> {
@@ -8280,7 +8298,7 @@ ownership_diag_live_reference: fn(place: String, span: foundation.Span) -> found
 // reports E0212 naming the view and the change. Without a change wording (a
 // receiver hook that knows no method) the general E0212 stays.
 ownership_diag_view_change: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], fact: OwnershipViewFact, changed: OwnershipPlace, action: String, span: foundation.Span, scopes: ScopeTable) -> foundation.Diagnostic {
-    changed_name: ownership_place_name(changed)
+    changed_name: ownership_written_place_name(changed)
     if action == "" { return ownership_diag_live_reference(changed_name, span) }
     view: fact.carrier
     place: ownership_place_name(fact.source)
@@ -9127,7 +9145,10 @@ ownership_place_is_static: fn(place: OwnershipPlace, scopes: ScopeTable) -> Bool
 // `code` for a write through the read parameter `root` of type `shown`: the
 // fix writes its `^` mark. A name a dead `^` key composed (`êntries`, typed
 // for `^entries`) gets the dead-key why and fix instead.
-ownership_read_parameter_error: fn(code: String, span: foundation.Span, what: String, why: String, root: String, shown: String) -> foundation.Diagnostic {
+ownership_read_parameter_error: fn(code: String, span: foundation.Span, what: String, why: String, root: String, shown: String, binding: ScopeBinding) -> foundation.Diagnostic {
+    if binding_flag(binding, BINDING_FLAG_LENT_PARAMETER) {
+        return error2(code, span, what, "the function type this lambda fills lends `{root}` for reading only", "return the new value instead, or change a copy of `{root}`")
+    }
     if spellings.dead_key_circumflex_base(root) == .Val(base) {
         return error2(code, span, what, spellings.dead_key_circumflex_why(root, "^{base}"), spellings.dead_key_circumflex_fix("{base}: ^{shown}"))
     }
@@ -10117,7 +10138,7 @@ ownership_check_receiver_write: fn(type_table: foundation.Interner, type_delta: 
     why: "{ownership_signature_line(type_table, ^type_delta, method, Val(foundation.AccessConvention.Write), params)} changes the value it's called on"
     diagnostic: if {
         root == "self" -> error2("E0205", change_span, "`.{method}()` edits `self`, but this method has read access only", why, "declare the enclosing method with the write mark: `^self`")
-        info.symbol.kind == types.SymbolKind.Parameter -> ownership_read_parameter_error("E0205", change_span, "`.{method}()` changes `{root}`, which has read access only", "{why}, but an unmarked parameter gives read access only", root, foundation.type_name(foundation.types_syntax(type_table, type_delta, foundation.type_or(info.symbol.ty, foundation.TYPE_ID_UNIT))))
+        info.symbol.kind == types.SymbolKind.Parameter -> ownership_read_parameter_error("E0205", change_span, "`.{method}()` changes `{root}`, which has read access only", "{why}, but an unmarked parameter gives read access only", root, foundation.type_name(foundation.types_syntax(type_table, type_delta, foundation.type_or(info.symbol.ty, foundation.TYPE_ID_UNIT))), info)
         else -> ownership_diag_unchangeable(info, root, change_span, "{why}, so `{root}` must be changeable (`^`)")
     }
     check.diagnostics.push(diagnostic)

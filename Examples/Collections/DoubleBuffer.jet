@@ -1,0 +1,46 @@
+// `DoubleBuffer<E>` keeps a list twice: `step` reads the current copy, writes
+// every element of the other one, then swaps the two without copying an
+// element. A rule therefore always sees the state before the step.
+use core.collections.[DoubleBuffer]
+
+// Rule 90: a cell's next value is the exclusive or of its two neighbors, on a ring.
+rule90: fn(old: [Int], i: Int) -> Int {
+    left: old[(i + old.len() - 1) % old.len()]
+    right: old[(i + 1) % old.len()]
+    left ~ right
+}
+
+// Heat spreads: half of a cell stays, a quarter comes from each neighbor.
+spread: fn(old: [Int], i: Int) -> Int {
+    left: if i == 0 { old[i] } else { old[i - 1] }
+    right: if i == old.len() - 1 { old[i] } else { old[i + 1] }
+    (left + 2 * old[i] + right) /% 4
+}
+
+line: fn(cells: View<Int>) -> String {
+    ^out: ""
+    loop cell in cells { out += if cell == 1 { "#" } else { "." } }
+    out
+}
+
+run: fn() {
+    ^world: DoubleBuffer<Int>.new([0, 0, 0, 0, 1, 0, 0, 0, 0])
+    print(line(world.now()))
+    loop _ in 0..<4 {
+        world.step(rule90)
+        print(line(world.now()))
+    }
+
+    ^bar: DoubleBuffer<Int>.new([0, 0, 640, 0, 0])
+    bar.step(spread)
+    print("heat {bar.now()}")
+    // Elements come and go between steps, never inside one.
+    bar.edit(fn(cells) { cells.push(1000) })
+    bar.step(spread)
+    print("heat {bar.now()} in {bar.now().len()} cells")
+
+    // An owned element that stays is copied by name.
+    ^names: DoubleBuffer<String>.new(["a", "b", "c"])
+    names.step(fn(old, i) { if i == 0 { old[i].copy() } else { "{old[i - 1]}{old[i]}" } })
+    print("names {names.now()}")
+}

@@ -9,7 +9,10 @@ package: {
     }
 }
 
-use builtin: jet_builtins
+use {
+    builtin: jet_builtins
+    mem: core.mem
+}
 
 set: module
 map: module
@@ -102,6 +105,63 @@ Rows: struct<T> {
     /// table.is_empty() // => false
     /// ```
     is_empty: fn(self) -> Bool { self.__rows.len() == 0 }
+}
+
+/// A list kept twice, for stepped updates: `step` reads the current copy, writes
+/// every element of the other one, then exchanges the two without copying an
+/// element. Every element of a step therefore sees the state before that step.
+/// It holds two lists once the first step has run.
+DoubleBuffer: struct<E> {
+    priv front: [E],
+    priv back: [E],
+
+    /// A buffer whose current state is `start`.
+    ///
+    /// ```jet
+    /// cells: DoubleBuffer<Int>.new([1, 2, 3])
+    /// cells.now()[0] // => 1
+    /// ```
+    new: fn(start: ^^[E]) -> DoubleBuffer<E> { DoubleBuffer<E>{front: start.move(), back: [E]{}} }
+
+    /// The current state, read in place.
+    ///
+    /// ```jet
+    /// cells: DoubleBuffer<Int>.new([4, 5])
+    /// cells.now()[1] // => 5
+    /// ```
+    now: fn(self) -> View<E> from self { self.front[0..<self.front.len()] }
+
+    /// Changes the current state between steps: sets, adds or removes elements.
+    ///
+    /// ```jet
+    /// ^cells: DoubleBuffer<Int>.new([1, 2])
+    /// cells.edit(fn(now) { now.push(3) })
+    /// cells.now().len() // => 3
+    /// ```
+    edit: fn(^self, change: fn(^[E])) { change(^self.front) }
+
+    /// One step: element `i` of the next state is `rule(old, i)`, for every `i`
+    /// in order; then the next state becomes the current one.
+    ///
+    /// ```jet
+    /// ^cells: DoubleBuffer<Int>.new([1, 2, 3])
+    /// cells.step(fn(old, i) { old[(i + 1) % old.len()] })
+    /// cells.now()[2] // => 1
+    /// ```
+    step: fn(^self, rule: fn([E], Int) -> E) {
+        count: self.front.len()
+        // `pop` closes each element the state no longer has; a step that grew
+        // pushes the elements the other copy lacks.
+        loop self.back.len() > count { _stale: self.back.pop() }
+        loop i in 0..<count {
+            if i < self.back.len() {
+                self.back[i] = rule(self.front, i)
+            } else {
+                self.back.push(rule(self.front, i))
+            }
+        }
+        mem.swap(^self.front, ^self.back)
+    }
 }
 
 priv copy_ints: fn(xs: [Int]) -> [Int] {

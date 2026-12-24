@@ -435,6 +435,22 @@ from both ends with `next()` and `next_back()`, and `SliceChunks`,
 `to_views()`. A computed `Iter<T>` has no stored remainder, so it has no
 `remaining()`.
 
+### Stepped updates
+
+`DoubleBuffer<E>` holds a list twice, for a step that must read the whole old
+state while it builds the new one (simulations, cellular automata, relaxation).
+It is exported by `core.collections`.
+
+| Member | Gives |
+| --- | --- |
+| `DoubleBuffer<E>.new(start)` | a buffer whose current state is `start`, which it takes |
+| `now()` | the current state as a `View<E>`, read in place |
+| `step(rule)` | element `i` of the next state is `rule(old, i)`, called once for every `i` in order; then the next state becomes the current one, with no element copied |
+| `edit(change)` | changes the current state between steps; `change` gets the list with write access, so it may also add and remove elements |
+
+`old` is lent for reading, a rule that panics leaves the current state as it
+was, and the rule's effects are those of the function that calls `step`.
+
 ### Rust's stable iterator surface in Jet
 
 Each item of Rust's stable `std::iter` surface has one row here: the

@@ -3611,6 +3611,27 @@ meant to be scalars or `Row` handles, which a later column layout keeps one
 array per field. See
 [`rows.jet`](../../Examples/Collections/Rows.jet).
 
+### Double buffers
+
+`DoubleBuffer<E>` (`core.collections`) keeps a list twice, for simulations and
+other stepped updates that must read the old state while they build the new
+one. `DoubleBuffer<E>.new(start)` takes the first state.
+`cells.step(fn(old, i) { … })` gives element `i` of the next state for every
+`i`, in index order; `old` is the whole state before the step. The step writes
+the other copy and then exchanges the two, so no element is copied and every
+element of the next state is written exactly once. `cells.now()` is a read view
+of the current state. `cells.edit(fn(cells) { … })` changes it between steps,
+adding and removing elements included. The buffer holds two lists once its
+first step has run.
+
+The rule's effects are the caller's. Writing through `old` is **E0205** and
+giving `old` a new value is **E0111**; the state a step is writing has no name,
+and reaching for the buffer inside its own step is **E0204**; a view from
+`now()` still in use after the next step is **E0212**. An element that owns
+memory stays by `old[i].copy()`. A step runs on one thread; to build a state on
+several, fill a fresh list with `.para(limit:)` and make a buffer of it. See
+[`double_buffer.jet`](../../Examples/Collections/DoubleBuffer.jet).
+
 ### Transitive memory facts
 
 Memory floors are effect-row prohibitions, not `#Policy` settings. Sema checks

@@ -1,0 +1,82 @@
+use core.collections.[DoubleBuffer]
+
+Part: struct {
+    id: Int,
+
+    impl Close {
+        close: fn(^^self) { print("close {self.id}") }
+    }
+}
+
+// The rule's effects are its caller's.
+count: fn(world: ^DoubleBuffer<Int>) -[IO]> {
+    world.step(fn(old, i) {
+        print("cell {i}")
+        old[i] + 1
+    })
+}
+
+close_once: fn() {
+    ^parts: DoubleBuffer<Part>.new([Part]{{id: 1}, {id: 2}, {id: 3}})
+    parts.step(fn(old, i) { Part{id: old[i].id * 10} })
+    print("shrink")
+    parts.edit(fn(now) {
+        _gone: now.pop()
+    })
+    parts.step(fn(old, i) { Part{id: old[i].id + 1} })
+    print("grow")
+    parts.edit(fn(now) { now.push(Part{id: 7}) })
+    parts.step(fn(old, i) { Part{id: old[i].id + 100} })
+    print("end {parts.now()[0].id} {parts.now()[2].id}")
+}
+
+turned: fn() -> Int {
+    ^cells: DoubleBuffer<Int>.new([1, 2, 3])
+    loop _ in 0..<2 { cells.step(fn(old, i) { old[(i + 1) % old.len()] }) }
+    cells.now()[0] * 100 + cells.now()[1] * 10 + cells.now()[2]
+}
+
+// A rule that panics ends the step; the current state is the one before it.
+keep_state: fn() {
+    cells: Shared<DoubleBuffer<Int>>{DoubleBuffer<Int>.new([1, 2, 3])}
+    #Task(.Group) {
+        job: #Task {
+            ^held: cells.guard_edit()
+            held.value.step(fn(old, i) {
+                if i == 1 {
+                    panic("no")
+                } else {
+                    old[i] * 10
+                }
+            })
+        }
+        if job.join() == .Err(_) { print("stopped") }
+    }
+    ^held: cells.guard_edit()
+    print(held.value.now())
+    held.value.step(fn(old, i) { old[i] + 1 })
+    print(held.value.now())
+}
+
+run: fn() {
+    ^world: DoubleBuffer<Int>.new([5, 6])
+    count(^world)
+    print(world.now())
+
+    ^total: 0
+    world.step(fn(^total, old, i) {
+        total += old[i]
+        total
+    })
+    print("{world.now()} {total}")
+
+    ^none: DoubleBuffer<Int>.new([Int]{})
+    none.step(fn(old, i) { old[i] })
+    print("empty {none.now().len()}")
+
+    baked: #run turned()
+    print("baked {baked}")
+
+    close_once()
+    keep_state()
+}
