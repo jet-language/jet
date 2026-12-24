@@ -125,17 +125,31 @@ compiler_fs_repl_has_symlink: fn(full: I64, full_len: I64, start_at: I64) -> Boo
     found
 }
 
+// The startup environment (host_envp) last seen to name no REPL root: every
+// file operation asks, and the lookup reads each row. jet_rt_host_restart
+// brings another environment, so the answer holds only for the one it names.
+// Racing first calls store the same answer.
+^compiler_fs_repl_free: I64{0}
+
+// The project root JET_REPL_FS_ROOT names, for the caller to drop, or 0.
+compiler_fs_repl_root: fn() -> I64 {
+    if (host_envp != I64{0} && compiler_fs_repl_free == host_envp) { return I64{0} }
+    root: rt_env_get(env_name_jet_repl_fs_root())
+    if (root != I64{0}) {
+        if (rt_text_len(root) != I64{0}) { return root }
+        jet_rt_string_drop(root)
+    }
+    #Raw("a racing first call stores the same word, & a reader that misses it asks the environment again") { compiler_fs_repl_free = host_envp }
+    I64{0}
+}
+
 // Enforces REPL project-root confinement when JET_REPL_FS_ROOT is set:
 // rejects any symlink component before open and rejects normalized paths
 // outside the canonical project root.
 compiler_fs_repl_confine: fn(path: I64, operation: I64, error: I64) -> Bool {
-    root: rt_env_get(env_name_jet_repl_fs_root())
+    root: compiler_fs_repl_root()
     if (root == I64{0}) { return true }
     root_raw_len: rt_text_len(root)
-    if (root_raw_len == I64{0}) {
-        jet_rt_string_drop(root)
-        return true
-    }
     root_buf: jet_rt_alloc(I64{4096}, I64{1})
     root_len: compiler_fs_repl_canon(rt_text_data(root), root_raw_len, root_buf)
     cwd_buf: jet_rt_alloc(I64{4096}, I64{1})
@@ -195,9 +209,11 @@ compiler_fs_repl_confine: fn(path: I64, operation: I64, error: I64) -> Bool {
 }
 
 compiler_fs_admit: fn(path: I64, operation: I64, follow: Bool, error: I64) -> Bool {
+    data_value: rt_text_data(path)
+    length: rt_text_len(path)
     ^at: I64{0}
-    loop at < rt_text_len(path) {
-        if (rt_text_byte(wrapping(rt_text_data(path) + at)) == I64{0}) {
+    loop at < length {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) {
             ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, path, I64{0}, rt_static_text("file name contained an unexpected NUL byte"), error)
             return false
         }

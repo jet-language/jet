@@ -340,6 +340,24 @@ rt_text_byte_cut_end: fn(data_value: I64, len: I64, start: I64, end: I64, exclus
 rt_text_byte_slice_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, view: Bool, file: I64, file_len: I64, line: I64) -> I64 {
     data_value: rt_text_data(value)
     len: rt_text_len(value)
+    // Most cuts are a few bytes of a longer text (a CSV field, a word). With
+    // 16 readable bytes from `start` on, up to 15 of them are two loads and a
+    // mask; the bounds are checked as rt_text_byte_cut_end checks them, and a
+    // cut that fails goes on to it for its message.
+    size: wrapping(end - start)
+    if (exclusive != U8{0} && start >= I64{0} && size >= I64{0} && size < I64{16} && wrapping(len - start) >= I64{16}) {
+        from: wrapping(data_value + start)
+        first: rt_text_word(from)
+        if (first & I64{192} != I64{128} && rt_text_byte(wrapping(from + size)) & I64{192} != I64{128}) {
+            second: rt_text_word(wrapping(from + I64{8}))
+            kept: (I64{1} << ((size & I64{7}) << I64{3})) - I64{1}
+            short: size < I64{8}
+            rt_text_store(out, if short { first & kept } else { first })
+            rt_text_store(wrapping(out + I64{8}), if short { I64{0} } else { second & kept })
+            rt_text_store(wrapping(out + I64{16}), RT_TEXT_VALUE_INLINE | (size << I64{56}))
+            return I64{1}
+        }
+    }
     last: rt_text_byte_cut_end(data_value, len, start, end, exclusive)
     if (last < I64{0}) {
         message: jet_rt_string_builder_new()
