@@ -4,6 +4,7 @@
 // (PackageParse.jet), composition deterministic (Compose.jet), and filesystem
 // resolution goes through the authority resolver (PackageLoad.jet).
 use {
+    core.package.[ExceptionID, LicenseError, LicenseExpr]
     syntax_registry: jetpack_foundation.syntax_registry
     evidence: jet_foundation.evidence
 }
@@ -401,7 +402,8 @@ PackagePolicy: struct {
     // Contained dependencies, sorted.
     contain: [String],
     harden: Bool,
-    licenses: [String]?,
+    // `None`: every license may be used; otherwise the `.Allow([...])` entries.
+    licenses: [AllowedLicense]?,
     source_maps: [SourceMap],
     exceptions: [PackagePolicyException],
 
@@ -489,6 +491,38 @@ SettingDecl: struct {
     default: String,
 }
 
+// One entry of `policy.licenses: .Allow([...])`: a license expression, which
+// allows every license and exception it names, or one exception by itself.
+AllowedLicense: enum {
+    Expr(LicenseExpr),
+    Exception(ExceptionID),
+
+    parse: fn(text: String) -> AllowedLicense LicenseError! {
+        if ExceptionID.parse(text) == .Ok(exception) { return Ok(AllowedLicense.Exception(exception)) }
+        Ok(AllowedLicense.Expr(LicenseExpr.parse(text)!))
+    }
+
+    // Refuses an expression built by hand that no parse could give.
+    check: fn(self) LicenseError! {
+        if self == .Expr(expr) { expr.check()! }
+    }
+
+    to_string: fn(self) -> String {
+        if self == {
+            .Expr(expr) -> expr.to_string()
+            .Exception(exception) -> exception.to_string()
+        }
+    }
+
+    // The ids the entry allows, in the SPDX list's spelling.
+    identities: fn(self) -> [String] {
+        if self == {
+            .Expr(expr) -> expr.identities()
+            .Exception(exception) -> [exception.to_string()]
+        }
+    }
+}
+
 PackageFacts: struct {
     name: String,
     version: String?,
@@ -499,7 +533,7 @@ PackageFacts: struct {
     source: String?,
     edition: String?,
     description: String?,
-    license: String?,
+    license: LicenseExpr?,
     repository: String?,
     // The hosted whole-program allocator.
     allocator: target_facts.AllocatorPolicy,

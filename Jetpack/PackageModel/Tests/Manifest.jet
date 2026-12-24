@@ -6,6 +6,7 @@ use {
 }
 use {
     byte_text: jet_pkg_model.byte_text
+    facts_debug: jet_pkg_model.facts_debug
     manifest_mod: jet_pkg_model.manifest
     package_facts: jet_pkg_model.package_facts
 }
@@ -91,7 +92,7 @@ use {
 #Test("package policy surface parses and rejects duplicate license entries") {
     raw: "\nname: \"consumer\"\nversion: \"0.1.0\"\nlicense: \"MIT\"\npolicy: {{\n    licenses: .Allow([\"MIT\", \"Apache-2.0\"]),\n    sources: {{ \"Acme.*\": [\"internal\"] }},\n}}\n"
     manifest: shared4.Manifest.parse("package.jet", raw) !! panic("package policy parses")
-    assert_eq(manifest.policy.licenses, Val([String]{"MIT", "Apache-2.0"}))
+    assert_eq(facts_debug.pkg_license_texts(manifest.policy), Val([String]{"MIT", "Apache-2.0"}))
     assert_eq(manifest.policy.source_maps, [shared4.SourceMap]{shared4.SourceMap{pattern: "Acme.*", sources: [String]{"internal"}}})
 
     duplicate: "name: \"consumer\"\nversion: \"0.1.0\"\npolicy: {{ licenses: .Allow([\"MIT\", \"MIT\"]) }}\n"
@@ -103,6 +104,32 @@ use {
             assert(error.diagnostic.fix.contains("syntax-decisions.md"))
         }
         .Ok(_) -> panic("duplicate license policy entries must fail")
+    }
+}
+
+// The facts hold the license as `core.package` reads it: the whole expression,
+// listed ids in the list's spelling, a custom reference with its document.
+#Test("license_spdx") {
+    parse: fn(license: String) -> shared4.PackageFacts shared4.PackageParseError! {
+        Ok(shared4.PackageFacts.parse("name: \"kit\"\nversion: \"1.0.0\"\nlicense: \"{license}\"\n", "package.jet")!)
+    }
+    facts: parse("mit OR (GPL-2.0-only+ WITH classpath-exception-2.0 AND DocumentRef-Acme:LicenseRef-Internal)") !! panic("{err.message()}")
+    license: facts.license ?? panic("the license was dropped")
+    assert_eq(license.to_string(), "MIT OR GPL-2.0-only+ WITH Classpath-exception-2.0 AND DocumentRef-Acme:LicenseRef-Internal")
+    assert_eq(license.identities(), ["Classpath-exception-2.0", "DocumentRef-Acme:LicenseRef-Internal", "GPL-2.0-only+", "MIT"])
+    old: parse("GPL-2.0") !! panic("{err.message()}")
+    if old.license == .Val(.One(.Spdx(id))) { assert(id.is_deprecated()) } else { panic("a deprecated id stays readable") }
+    plain: shared4.PackageFacts.parse("name: \"kit\"\nversion: \"1.0.0\"\n", "package.jet") !! panic("{err.message()}")
+    assert_eq(plain.license, None)
+    loop bad in ["", "Acme-1.0", "MIT or Apache-2.0", "NONE", "MIT OR NOASSERTION", "LicenseRef-", "LicenseRef-Acme+", "(MIT AND Zlib) WITH LLVM-exception", "MIT WITH Acme-exception", "MIT, Zlib"] {
+        if parse(bad) == {
+            .Ok(_) -> panic("`license: \"{bad}\"` was accepted")
+            .Err(error) -> assert(error.message().contains("license"), "`{bad}`: {error.message()}")
+        }
+    }
+    _: shared4.Manifest.parse("package.jet", "name: \"kit\"\nversion: \"1.0.0\"\npolicy: {{ licenses: .Allow([\"mit\", \"LicenseRef-Acme\", \"LLVM-exception\"]) }}\n") !! panic("{err.diagnostic.why}")
+    loop bad in ["Acme-1.0", "MIT\", \"mit"] {
+        if shared4.Manifest.parse("package.jet", "name: \"kit\"\nversion: \"1.0.0\"\npolicy: {{ licenses: .Allow([\"{bad}\"]) }}\n") == .Ok(_) { panic("`{bad}` was allowed") }
     }
 }
 

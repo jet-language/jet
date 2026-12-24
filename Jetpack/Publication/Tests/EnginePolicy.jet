@@ -1,10 +1,11 @@
 // Exact public engine-policy claims; PENDING-SEAM(package-tests), no runtime proof claimed.
 use {
+    core.package.[License, LicenseExpr]
     foundation: jet_foundation.common
     shared4: jet_pkg_model.shared4
     policy_mod: jetpack_publication.policy
 }
-use policy.[publication_policy_test_error, publication_policy_test_receipt]
+use policy.[publication_policy_test_allow, publication_policy_test_error, publication_policy_test_license, publication_policy_test_receipt]
 
 manifest_error: fn(raw: String) -> foundation.Diagnostic {
     if shared4.Manifest.parse("package.jet", raw) == {
@@ -15,9 +16,9 @@ manifest_error: fn(raw: String) -> foundation.Diagnostic {
 
 #Test("package_policy_authorizes_spdx_and_source_mapping_through_publish_seam") {
     manifest: shared4.Manifest.parse("package.jet", "\nname: \"consumer\"\nversion: \"0.1.0\"\nlicense: \"MIT\"\npolicy: {{\n    licenses: .Allow([\"MIT\", \"Apache-2.0\"]),\n    sources: {{ \"Acme.*\": [\"internal\"] }},\n}}\n") !! panic("policy manifest")
-    assert_eq(manifest.policy.licenses, Val([String]{"MIT", "Apache-2.0"}))
+    assert_eq(manifest.policy.licenses, publication_policy_test_allow([String]{"MIT", "Apache-2.0"}))
     assert_eq(manifest.policy.source_maps, [shared4.SourceMap]{shared4.SourceMap{pattern: "Acme.*", sources: [String]{"internal"}}})
-    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(manifest.policy, "Acme.Widget", "1.2.3", Val("MIT OR Apache-2.0"), "internal"))
+    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(manifest.policy, "Acme.Widget", "1.2.3", publication_policy_test_license("MIT OR Apache-2.0"), "internal"))
     assert(policy_mod.publication_policy_receipt_summary(receipt).contains("source-rule=Acme.*"))
     assert(policy_mod.publication_policy_receipt_summary(receipt).contains("fingerprint=sha256-"))
 }
@@ -38,18 +39,18 @@ manifest_error: fn(raw: String) -> foundation.Diagnostic {
 #Test("package_policy_drops_expired_source_exception_from_receipt") {
     ^policy: shared4.PackagePolicy.default()
     policy.exceptions = [shared4.PackagePolicyException]{shared4.PackagePolicyException{id: "JSA-EXPIRED", scope: "Acme.Widget#1.2.3", reason: "old waiver", expires_at: 0}}
-    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", Val("MIT"), "public"))
+    receipt: publication_policy_test_receipt(policy_mod.publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", publication_policy_test_license("MIT"), "public"))
     assert_eq(receipt.exception, None)
     assert(!policy_mod.publication_policy_receipt_summary(receipt).contains("exception="))
 }
 
 #Test("package_policy_rejects_unmapped_or_non_spdx_candidates_before_ingest") {
     ^policy: shared4.PackagePolicy.default()
-    policy.licenses = Val([String]{"MIT"})
+    policy.licenses = publication_policy_test_allow([String]{"MIT"})
     policy.source_maps = [shared4.SourceMap]{shared4.SourceMap{pattern: "Acme.*", sources: [String]{"internal"}}}
-    source_error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", Val("MIT"), "public"))
+    source_error: publication_policy_test_error(policy_mod.publication_authorize_package_candidate(policy, "Acme.Widget", "1.2.3", publication_policy_test_license("MIT"), "public"))
     assert(source_error.detail.contains("not allowed"))
-    license_error: publication_policy_test_error(policy_mod.publication_validate_published_license("Acme.Widget", "1.2.3", Val("not a license")))
+    license_error: publication_policy_test_error(policy_mod.publication_validate_published_license("Acme.Widget", "1.2.3", Val(LicenseExpr.One(License.Custom("not a license")))))
     assert(license_error.detail.contains("invalid SPDX"))
     diagnostic: policy_mod.publication_package_policy_diagnostic(license_error)
     assert_eq(diagnostic.code, "E2607")
