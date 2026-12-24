@@ -73,6 +73,10 @@ holds when the program is killed or the provider's answer is lost. What was
 under way then is marked, and every plan stops with `Problem.Unknown`:
 
 - After a change or a delete, `infra.refresh` looks and settles it.
+- What you asked for last counts as done only after a change that ended well.
+  After any other end the next plan asks the provider again, also when you go
+  back to the old deployment: `~ update … because of an earlier change or a change
+  from outside`. `infra.preview` leaves that out where nothing is different.
 - After a create, `state.answer(address)` has what the provider said of the new
   resource, its id included. Look for it and delete it there, then call
   `state.forget(address)`; the next plan makes it again. If the answer is good

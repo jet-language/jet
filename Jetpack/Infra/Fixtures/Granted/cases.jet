@@ -898,17 +898,23 @@ a_loose_provider_is_held_to_what_was_asked: fn() -[Env, Exec, FS, IO, Net, Rand,
 // A state that couldn't be read again is never saved: the last one stays, and
 // with it the mark that something was under way.
 a_state_too_large_is_not_saved: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
-    ^at: site()
-    first: at.must(planned([fake.box("a", "one")]))
-    done: at.go(planned([fake.box("a", "one"), fake.box("b", "huge")], first))
-    // the proof is the folder itself: whatever was published last can be read
-    kept: infra.load(at.dir, seal()) !! panic("a state was published that can't be read: {err.message()}")
-    assert(done.problem != None, "the lost state wasn't reported")
-    assert_eq(kept.addresses(), ["fake_box.a"])
-    assert(kept.text().contains("fake_box.b (may exist)"), kept.text())
-    // the id fits, and it is all there is to find the new box with
-    assert_eq(hostile.part(kept.answer("fake_box.b") ?? panic("no answer"), "id"), Dyn.Text("huge-2"))
-    if infra.plan([fake.box("a", "one")], kept) == .Err(.Unknown(_, _)) {} else { panic("no mark") }
+    // its own values, or the bytes the provider keeps with it
+    loop name in [String]{"huge", "heavy"} {
+        ^at: site()
+        first: at.must(planned([fake.box("a", "one")]))
+        done: at.go(planned([fake.box("a", "one"), fake.box("b", name)], first))
+        // the proof is the folder itself: whatever was published last can be read
+        kept: infra.load(at.dir, seal()) !! panic("a state was published that can't be read: {err.message()}")
+        assert(problem(done).contains("can't be kept"), "{name}: {problem(done)}")
+        assert_eq(kept.addresses(), ["fake_box.a"])
+        assert(kept.text().contains("fake_box.b (may exist)"), kept.text())
+        // the id fits, and it is all there is to find the new box with
+        answer: kept.answer("fake_box.b") ?? panic("{name}: no answer")
+        assert_eq(hostile.part(answer, "id"), Dyn.Text("{name}-2"))
+        if infra.plan([fake.box("a", "one")], kept) == .Err(.Unknown(_, _)) {} else {
+            panic("no mark")
+        }
+    }
 }
 
 // One of the two programs that `two_applies_at_once` starts.

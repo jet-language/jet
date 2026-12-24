@@ -16,7 +16,7 @@ priv box: fn(label: String, name: String) -> infra.Resource {
 }
 
 // Builds the deployment in Fixtures/Granted and runs it, or one of its cases.
-priv run_fixture: fn(case: String, deny: String{""}, more: [String]{[String]{}}) -> process.ProcessReceipt {
+priv run_fixture: fn(case: String, deny: String{""}, more: [String]{[String]{}}, stops: Bool{false}) -> process.ProcessReceipt {
     jet: process.env_nonempty("JET_BIN") ?? (process.env_nonempty("JET") ?? "jet")
     here: if files.is_file("Jetpack/Infra/infra.jet") {
         "Jetpack/Infra/Fixtures/Granted"
@@ -27,9 +27,31 @@ priv run_fixture: fn(case: String, deny: String{""}, more: [String]{[String]{}})
         return process.cmd([String]{jet, "run", "--deny", deny.copy(), here}).run() !! panic("run the fixture: {err}")
     }
     folder: files.temp_dir("infra-fixture") !! panic("{err}")
-    made: process.cmd([String]{jet, "build", here, "--output-dir", folder.path.copy()}).run() !! panic("build the fixture: {err}")
+    program: if stops { stopping(here, folder.path) } else { here.copy() }
+    made: process.cmd([String]{jet, "build", program, "--output-dir", folder.path.copy()}).run() !! panic("build the fixture: {err}")
     assert(made.success, made.errors)
     process.cmd([String]{files.join(folder.path, "run"), case.copy()}.concat(more)).run() !! panic("run the fixture: {err}")
+}
+
+// A copy of the package in `folder` that stops right after an answer with three
+// private bytes is on record. Nothing from outside can end a program there.
+priv stopping: fn(here: String, folder: String) -> String {
+    copy: files.join(folder, "Infra")
+    inside: files.join(copy, "Fixtures/Granted")
+    files.create_dir_all(inside) !! panic("{err}")
+    loop pair in [[String]]{[files.join(here, "../.."), copy.copy()], [here.copy(), inside.copy()]} {
+        loop entry in files.list_dir(pair[0]) !! panic("{err}") {
+            if entry.name.ends_with(".jet") && entry.name != ".jet" && entry.name != "tests.jet" {
+                files.copy(files.join(pair[0], entry.name), files.join(pair[1], entry.name)) !! panic("{err}")
+            }
+        }
+    }
+    path: files.join(copy, "infra.jet")
+    source: files.read(path) !! panic("{err}")
+    before: "    schema.learn_value(kind.block, found.state, ^known)\n    ^said:"
+    assert_eq(source.split(before).to_list().len(), 2)
+    files.write(path, source.replace(before, "    if found.private.len() == 3 {{ panic(\"stopped after the answer\") }}\n{before}")) !! panic("{err}")
+    inside
 }
 
 #Test("Infra/plan_value_and_grants") {
@@ -404,6 +426,13 @@ priv while_planning: fn(block: schema.Block, plan: Dyn, wanted: Dyn, before: Dyn
     silent: value(base.replace("\"size\":1", "\"size\":null"))
     assert_eq(departures(block, silent, plan, plan), "")
     assert_eq(departures(block, silent, silent, plan), "size")
+    // an item that isn't known yet stands for one item, not for more
+    numbers: Dyn.Array([Dyn.Text("set"), Dyn.Text("number")])
+    two: Dyn.Array([Dyn.Int(1), schema.unknown()])
+    loop pair in
+        [[String]]{["[1]", "true"], ["[2,1]", "true"], ["[2]", "false"], ["[1,2,3]", "false"]} {
+        assert_eq("{pair[0]} {schema.alike(numbers, two, value(pair[0]))}", "{pair[0]} {pair[1]}")
+    }
     // blocks a provider adds that were neither asked for nor planned
     bare: value(base.replace("\"stage\":[{{\"port\":1,\"id\":\"x\"}}]", "\"stage\":[]"))
     assert_eq(departures(block, bare, bare, plan), "stage")
@@ -499,4 +528,95 @@ priv pairs: fn(way: String, from: Int, to: Int) {
 
 #Test("Infra/pairs_ahead_0") {
     pairs("ahead", 0, 35)
+}
+
+// 320 changes that go wrong, each with every next request: what exists then is
+// as asked for (Fixtures/Granted/histories.jet).
+priv histories: fn(from: Int, to: Int) {
+    done: run_fixture("histories", more: [String]{"{from}", "{to}"}, stops: true)
+    assert(done.success, "{done.output}{done.errors}")
+}
+
+#Test("Infra/histories_0") {
+    histories(0, 15)
+}
+
+#Test("Infra/histories_15") {
+    histories(15, 30)
+}
+
+#Test("Infra/histories_30") {
+    histories(30, 45)
+}
+
+#Test("Infra/histories_45") {
+    histories(45, 60)
+}
+
+#Test("Infra/histories_60") {
+    histories(60, 75)
+}
+
+#Test("Infra/histories_75") {
+    histories(75, 90)
+}
+
+#Test("Infra/histories_90") {
+    histories(90, 105)
+}
+
+#Test("Infra/histories_105") {
+    histories(105, 120)
+}
+
+#Test("Infra/histories_120") {
+    histories(120, 135)
+}
+
+#Test("Infra/histories_135") {
+    histories(135, 150)
+}
+
+#Test("Infra/histories_150") {
+    histories(150, 165)
+}
+
+#Test("Infra/histories_165") {
+    histories(165, 180)
+}
+
+#Test("Infra/histories_180") {
+    histories(180, 195)
+}
+
+#Test("Infra/histories_195") {
+    histories(195, 210)
+}
+
+#Test("Infra/histories_210") {
+    histories(210, 225)
+}
+
+#Test("Infra/histories_225") {
+    histories(225, 240)
+}
+
+#Test("Infra/histories_240") {
+    histories(240, 255)
+}
+
+#Test("Infra/histories_255") {
+    histories(255, 270)
+}
+
+#Test("Infra/histories_270") {
+    histories(270, 285)
+}
+
+#Test("Infra/histories_285") {
+    histories(285, 300)
+}
+
+#Test("Infra/histories_300") {
+    histories(300, 320)
 }

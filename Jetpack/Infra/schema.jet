@@ -580,9 +580,8 @@ priv set_fits: fn(block: Block, wanted: [Dyn], got: [Dyn], against: Against) -> 
         }
         rests
     }]
-    fits: fn(index: Int, there: Dyn) -> Bool { choices[index].any(fn(rest: Against) -> Bool { differing(block, wanted[index], there, rest).len() == 0 }) }
-    places: [loop index in 0..<wanted.len() { index }]
-    places.all(fn(index: Int) -> Bool { got.any(fn(there: Dyn) -> Bool { fits(index, there) }) }) && got.all(fn(there: Dyn) -> Bool { places.any(fn(index: Int) -> Bool { fits(index, there) }) })
+    single: distinct(got, fn(a: Dyn, b: Dyn) -> Bool { differing(block, a, b).len() == 0 })
+    pair_up(wanted.len(), [loop there in single { [loop (index, item) in wanted { choices[index].any(fn(rest: Against) -> Bool { differing(block, item, there, rest).len() == 0 }) }] }])
 }
 
 // Whether two values are the same. They are of one kind, or they differ: null,
@@ -612,7 +611,9 @@ alike: fn(type: Dyn, wanted: Dyn, got: Dyn, loose: Bool{false}) -> Bool {
         "array" -> {
             if get(type, "0") == Dyn.Text("set") {
                 inner: get(type, "1")
-                return same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { alike(inner, a, b, loose) })
+                asked: items_of(wanted)
+                single: distinct(items_of(got), fn(a: Dyn, b: Dyn) -> Bool { alike(inner, a, b) })
+                return pair_up(asked.len(), [loop there in single { [loop item in asked { alike(inner, item, there, loose) }] }])
             }
             return same_parts(type, wanted, got, loose)
         }
@@ -638,9 +639,41 @@ priv same_names: fn(a: [String], b: [String]) -> Bool {
     a.len() == b.len() && a.all(fn(name: String) -> Bool { b.contains(name) })
 }
 
-// Every item of one has its like in the other, in any order.
-priv same_set: fn(a: [Dyn], b: [Dyn], like: fn(Dyn, Dyn) -> Bool) -> Bool {
-    a.all(fn(one: Dyn) -> Bool { b.any(fn(other: Dyn) -> Bool { like(one, other) }) }) && b.all(fn(other: Dyn) -> Bool { a.any(fn(one: Dyn) -> Bool { like(one, other) }) })
+// `table` has a row for each item that is there, and in it for each of `count`
+// wanted ones whether the two are alike. Each wanted item needs one that is
+// there, and each of those a wanted one of its own: an unknown item stands for
+// one, not for many. Two wanted items can turn out to be the same one.
+priv pair_up: fn(count: Int, table: [[Bool]]) -> Bool {
+    loop index in 0..<count {
+        if !table.any(fn(row: [Bool]) -> Bool { row[index] }) { return false }
+    }
+    ^taken: [loop _ in 0..<count { -1 }]
+    loop index in 0..<table.len() {
+        ^seen: [loop _ in 0..<count { false }]
+        if !claim(index, table, ^taken, ^seen) { return false }
+    }
+    true
+}
+
+// Finds a wanted item for row `index`, moving earlier ones to others.
+priv claim: fn(index: Int, table: [[Bool]], taken: ^[Int], seen: ^[Bool]) -> Bool {
+    loop place in 0..<taken.len() {
+        if seen[place] || !table[index][place] { skip }
+        seen[place] = true
+        if taken[place] < 0 || claim(taken[place], table, ^taken, ^seen) {
+            taken[place] = index
+            return true
+        }
+    }
+    false
+}
+
+priv distinct: fn(items: [Dyn], same_one: fn(Dyn, Dyn) -> Bool) -> [Dyn] {
+    ^out: [Dyn]{}
+    loop item in items {
+        if !out.any(fn(other: Dyn) -> Bool { same_one(other, item) }) { out.push(item.copy()) }
+    }
+    out
 }
 
 // The type of the part `name` of a value of `type`.
