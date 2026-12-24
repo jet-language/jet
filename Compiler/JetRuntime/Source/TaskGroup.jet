@@ -256,6 +256,7 @@ task_group_close: fn(group: I64) {
     // opener meanwhile still finds them.
     header: wrapping(group + I64{48})
     ^at: I64{0}
+    ^expired: false
     loop {
         sync_mutex_lock(wrapping(group + I64{8}))
         if (at >= sync_load(header)) { break }
@@ -264,6 +265,7 @@ task_group_close: fn(group: I64) {
         // A close joins each child: one no carrier is left to start runs here.
         if cancel_children { task_cancel_once(child) } else { task_run_stolen(child) }
         task_drain(child)
+        if (sync_load(wrapping(child + I64{32})) == I64{2}) { expired = true }
         at += I64{1}
     }
     sentry_sync()
@@ -283,6 +285,15 @@ task_group_close: fn(group: I64) {
     // child has ended.
     if (scheduler_task_canceled() && !scheduler_shielded() && jet_scheduler_native_status() == I64{0}) {
         scheduler_deliver_cancel()
+    }
+    // The close joins its children, so as at a join (Task.jet task_join_wait)
+    // a deadline that stopped one of them and is the closer's too stops the
+    // closer; children that all returned leave the close alone, however late
+    // it wakes.
+    if (expired && jet_scheduler_native_status() == I64{0}) {
+        kind: scheduler_msg_join()
+        ^_: scheduler_deadline_check(kind)
+        jet_rt_string_drop(kind)
     }
 }
 
