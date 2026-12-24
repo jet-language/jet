@@ -3409,7 +3409,8 @@ Contention waits; it does not retry the body. Irreversible `Net`, `FS`, or `Exec
 effects, and package effects whose `irreversible` returns `true`, inside the body
 are E0746, written there or reached through a call; move them after the
 transaction or into a `#Defer(.Ok, scope: .Transact)` cleanup, which runs only
-once the transaction commits.
+once the transaction commits. Reading is not irreversible: a `Net.Read` or
+`FS.Read` call, such as `http.get`, may stand in the body.
 
 A local value the body writes is snapshotted when the transaction starts and
 restored when it rolls back. The snapshot is an owned copy, so a local the
@@ -3950,8 +3951,8 @@ FSAdd: trait {}
 FSReplace: trait {}
 ```
 
-An `FS.Read` call inside `#Transact` is allowed; an `FS.Add` or `FS.Replace`
-call is E0746.
+An `FS.Read` or `Net.Read` call inside `#Transact` is allowed; a call that adds
+or replaces (`FS.Add`, `Net.Add`, `FS.Replace`, `Net.Replace`) is E0746.
 An effect also declares its access class (`access: .Reads`, `.Adds`, or
 `.Replaces` on `#Effect`, or `access: fn(self) -> EffectAccess` in
 `impl Effect`; omitted `access` defaults to `.Reads` or inherits from
