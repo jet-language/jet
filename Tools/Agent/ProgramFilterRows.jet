@@ -18,7 +18,9 @@
 // Every other exported function that the compiler's own code names is
 // followed too, and may reach only what every program may call, unless ROOTS
 // gives its effects. Profiling's functions are followed from their own roots,
-// against the lists `Observe` and `Device`.
+// against the list `Observe`. The device store's member may reach what the
+// list `Device` adds, and the memory sentry's functions what `Sentry` adds: only
+// a build that keeps one of them gets its list (JetCLI Host.jet native_program).
 //
 // Usage (from any directory; the checkout is the one holding this script):
 //   jet Tools/Agent/ProgramFilterRows.jet --check
@@ -40,8 +42,15 @@ KERNEL: "Compiler/JetBackend/Source/OS/Linux.jet"
 // Functions that only a profiled, observed or receipt-writing run enters.
 OBSERVED: [String]{"perf_flight_", "perf_samples_", "perf_live_", "perf_precise_", "observe_publish", "receipt_section"}
 
-// The runtime's own files, which every program's filter allows.
-DEVICE: [String]{"Device"}
+// What only a build that keeps `symbol`'s part of the runtime may call: the
+// device store's files and the memory sentry's ledger.
+own_files: fn(symbol: String) -> [String] {
+    if {
+        symbol.starts_with("jet_rt_device_") -> [String]{"Device"}
+        symbol.starts_with("jet_rt_sentry_") -> [String]{"Sentry"}
+        else -> [String]{}
+    }
+}
 
 // Members whose walk reaches calls their effects can't: the member, the
 // first function on the way that they never enter, and why.
@@ -365,7 +374,7 @@ run: fn() {
         starts.push(symbol.copy())
         loop start in starts {
             loop (call, way) in reached(code, start, cut) {
-                if !allows(allowed, effects, call) && !allows(allowed, DEVICE, call) {
+                if !allows(allowed, effects, call) && !allows(allowed, own_files(symbol), call) {
                     differences.push("{member} -[{effects.join(", ")}]> reaches {call}, which these effects don't allow: {way}")
                 }
             }
@@ -378,7 +387,7 @@ run: fn() {
     ^own: 0
     loop name in named.keys().to_list() {
         if !code.has_key(name) || bound.has_key(name) || name.starts_with("jet_rt_handle_") { skip }
-        ^effects: DEVICE.copy()
+        ^effects: own_files(name)
         loop entry in ROOTS { if entry.symbol == name { effects.extend(entry.effects.copy()) } }
         own += 1
         if unfiltered_row(effects) { skip }
@@ -398,7 +407,7 @@ run: fn() {
         if !starts_with_any(name, OBSERVED) { skip }
         observed += 1
         loop (call, way) in reached(code, name, [String]{}) {
-            if !allows(allowed, [String]{"Observe", "Device"}, call) {
+            if !allows(allowed, [String]{"Observe"}, call) {
                 differences.push("a profiled run reaches {call}, which `Observe` doesn't list: {way}")
             }
         }
