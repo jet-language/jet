@@ -712,11 +712,17 @@ priv app_routing_package_findings: fn(types: [AppRoutingSettledType], functions:
 
     // 2. Scan recorded screen, address, and handler calls across functions.
     ^opened_screens: [String:Bool]{}
+    // Where each `.screen` stands. The receiver of a chained call is checked
+    // again as the call after it is lowered, so one call is recorded twice.
+    ^screen_sites: [String:Bool]{}
     ^screen_count: 0
     loop function in functions {
         loop (call_index, call) in function.recorded {
             if app_routing_is_screen_call(call) {
                 if app_routing_state_key_of_call(call) == .Val(state_key) {
+                    site: "{call.file}:{call.start}:{call.callee}"
+                    if screen_sites.get(site) != None { skip }
+                    screen_sites[site] = true
                     if entry_package {
                         findings.push(AppRoutingFinding{
                             code: "E2825",
@@ -882,7 +888,7 @@ priv app_routing_extract_functions: fn(functions: [FunctionInfo]) -> [AppRouting
                 arg_is_function: arg_is_fn,
                 arg_fn_names: arg_fn_names,
                 file: call.span.file.copy(),
-                start: call.span.start,
+                start: call.name.span.start,
             })
         }
         param_names: [loop param in function.signature.params { param.name.copy() }]
