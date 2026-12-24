@@ -3,9 +3,8 @@
 // subject, toolchain and provider; its samples come from its provider and
 // its decision from the budget engine's `perf_evaluate`. The CompilerFacts
 // provider measures the facts of the checked program the driver hands over;
-// BuildArtifact, ServiceProbe and BenchMeasurement measure the inputs
-// BudgetProviders.jet gathers. A budget that names a baseline is compared with
-// the compatible reports that baseline accepted (BudgetStore.jet).
+// BuildArtifact and ServiceProbe measure the inputs BudgetProviders.jet
+// gathers.
 use {
     cli_files: core.files
     cli_sys: core.sys
@@ -24,19 +23,8 @@ use {
     verbs: jet_driver.verbs
 }
 
-// The samples a statistical measurement and its pooled history each need, the
-// resamples of its confidence interval and the ranks that bound it: the v1
-// measurement policy, which also holds the store's windows.
-BUDGET_MIN_SAMPLES: 20
-
-BUDGET_RESAMPLES: 10000
-
-BUDGET_LOWER_RANK: 250
-
-BUDGET_UPPER_RANK: 9750
-
 // One budget before its evaluation: its measurement fields but samples,
-// statistics, history, context key and decision, and the typed inputs of its evaluation.
+// context key and decision, and the typed inputs of its evaluation.
 BudgetMeasured: struct {
     located: pipeline.BudgetSpec2,
     source: String,
@@ -45,8 +33,6 @@ BudgetMeasured: struct {
     comparison_json: canonical_json.CanonicalJSON,
     context_key: String,
     samples: [budget_mod.PerfRational],
-    statistics: canonical_json.CanonicalJSON,
-    baseline: String?,
     percentile: budget_mod.PerfPercentile?,
     comparison: budget_mod.PerfComparison,
     direction: budget_mod.PerfDirection,
@@ -68,7 +54,7 @@ BudgetResult: struct {
     unit: String,
     direction: budget_mod.PerfDirection,
     comparison: canonical_json.CanonicalJSON,
-    point: budget_mod.PerfRational?,
+    point: budget_mod.PerfRational,
     lower95: budget_mod.PerfRational?,
     upper95: budget_mod.PerfRational?,
     trend: canonical_json.CanonicalJSON,
@@ -76,28 +62,10 @@ BudgetResult: struct {
     evidence: budget_mod.PerfEvidence,
     enforcement: budget_mod.PerfEnforcement,
     reason: String,
-    stale: Bool,
-    baseline_ids: [String],
 }
 
-// One budget's evidence: its history and baseline as the report records them,
-// its trend, and what the budget engine decides from them.
-BudgetEvidence: struct {
-    history: canonical_json.CanonicalJSON,
-    baseline: canonical_json.CanonicalJSON,
-    trend: canonical_json.CanonicalJSON,
-    ids: [String],
-    stale: Bool,
-    point: budget_mod.PerfRational?,
-    lower95: budget_mod.PerfRational?,
-    upper95: budget_mod.PerfRational?,
-    evidence: budget_mod.PerfEvidence,
-    outcome: budget_mod.PerfPolicyOutcome,
-    reason: String,
-}
-
-// Everything of one measurement but its samples, statistics, history, context
-// key and decision, which depend on the subject and the provider's samples.
+// Everything of one measurement but its samples, context key and decision,
+// which depend on the subject and the provider's samples.
 budget_base: fn(located: pipeline.BudgetSpec2, provider: canonical_json.CanonicalJSON, package: String, prefix: String, profile: String) -> BudgetMeasured shared5.Failure! {
     spec: located.spec
     metric_name: budget_specs.budget_provider_kind(spec.metric)
@@ -110,9 +78,19 @@ budget_base: fn(located: pipeline.BudgetSpec2, provider: canonical_json.Canonica
             canonical_json.JSONField{key: "percentile", value: percentile_value},
         },
     )
+    if spec.comparison_fact.kind != "Absolute" {
+        return Err(shared5.failure2("unknown budget comparison `{spec.comparison_fact.kind}`"))
+    }
+    limit: budget_quantity(spec.limit_fact.quantity)!
+    at_least: spec.limit_fact.kind == "AtLeast"
+    comparison_json: budget_report_mod.perf_report_object_new(
+        [canonical_json.JSONField]{
+            canonical_json.JSONField{key: "direction", value: canonical_json.CanonicalJSON.String(if at_least { "at_least" } else { "at_most" })},
+            canonical_json.JSONField{key: "kind", value: canonical_json.CanonicalJSON.String("absolute")},
+            canonical_json.JSONField{key: "limit", value: budget_mod.perf_rational_to_json(limit)},
+        },
+    )
     direction: if metric_name == "Throughput" { budget_mod.PerfDirection.HigherIsBetter } else { budget_mod.PerfDirection.LowerIsBetter }
-    compared: budget_comparison(spec, direction)!
-    comparison_json: compared.json
     enforcement_text: budget_specs.budget_ascii_lower(spec.enforcement)
     applies: budget_report_mod.perf_report_object_new(
         [canonical_json.JSONField]{
@@ -144,16 +122,19 @@ budget_base: fn(located: pipeline.BudgetSpec2, provider: canonical_json.Canonica
     hash: budget_report_mod.perf_stable_id(budget_spec)
     source: located.source_path.removeprefix(prefix).replace("\\", "/")
     fields: [canonical_json.JSONField]{
+        canonical_json.JSONField{key: "baseline", value: canonical_json.CanonicalJSON.Null},
         canonical_json.JSONField{key: "budget_id", value: canonical_json.CanonicalJSON.String("{spec.role}:{spec.name}")},
         canonical_json.JSONField{key: "budget_spec", value: budget_spec},
         canonical_json.JSONField{key: "budget_spec_sha256", value: canonical_json.CanonicalJSON.String(hash)},
         canonical_json.JSONField{key: "comparison", value: comparison_json.copy()},  // copy: the result row keeps the comparison too.
         canonical_json.JSONField{key: "direction", value: canonical_json.CanonicalJSON.String(budget_direction_name(direction))},
         canonical_json.JSONField{key: "enforcement", value: canonical_json.CanonicalJSON.String(enforcement_text)},
+        canonical_json.JSONField{key: "history", value: canonical_json.CanonicalJSON.Null},
         canonical_json.JSONField{key: "metric", value: metric.copy()},  // copy: the result row keeps the metric too.
-        canonical_json.JSONField{key: "policy", value: if spec.comparison_fact.baseline == None { canonical_json.CanonicalJSON.Null } else { budget_policy() }},
+        canonical_json.JSONField{key: "policy", value: canonical_json.CanonicalJSON.Null},
         canonical_json.JSONField{key: "provider", value: provider.copy()},
         canonical_json.JSONField{key: "source", value: canonical_json.CanonicalJSON.String("{source}:{located.line}")},
+        canonical_json.JSONField{key: "statistics", value: canonical_json.CanonicalJSON.Null},
         canonical_json.JSONField{key: "target_class", value: canonical_json.CanonicalJSON.String("native")},
         canonical_json.JSONField{key: "unit", value: canonical_json.CanonicalJSON.String(budget_metric_unit(spec.metric))},
     }
@@ -163,171 +144,24 @@ budget_base: fn(located: pipeline.BudgetSpec2, provider: canonical_json.Canonica
             source: source,
             fields: fields,
             metric: metric,
-            comparison_json: comparison_json.copy(),  // copy: the report fields keep the comparison too.
+            comparison_json: comparison_json,
             context_key: "",
             samples: [budget_mod.PerfRational]{},
-            statistics: canonical_json.CanonicalJSON.Null,
-            baseline: spec.comparison_fact.baseline.copy(),
             percentile: percentile,
-            comparison: compared.engine.copy(),
+            comparison: budget_mod.PerfComparison.Absolute{limit: limit, direction: if at_least { budget_mod.PerfLimitDirection.AtLeast } else { budget_mod.PerfLimitDirection.AtMost }},
             direction: direction,
             enforcement: if spec.enforcement == "Warn" { budget_mod.PerfEnforcement.Warn } else { budget_mod.PerfEnforcement.Fail },
         },
     )
 }
 
-// A budget's comparison as the report records it and as the engine takes it.
-budget_comparison: fn(spec: budget_specs.BudgetSpec, direction: budget_mod.PerfDirection) -> {json: canonical_json.CanonicalJSON, engine: budget_mod.PerfComparison} shared5.Failure! {
-    kind: spec.comparison_fact.kind
-    ^fields: [canonical_json.JSONField]{}
-    if kind != "Absolute" {
-        baseline: spec.comparison_fact.baseline.copy() ?? return Err(shared5.failure2("budget comparison `{kind}` names no baseline"))
-        fields.push(canonical_json.JSONField{key: "baseline", value: canonical_json.CanonicalJSON.String(baseline)})
-    }
-    if kind == "RelativeTo" {
-        points: if spec.limit_fact.quantity == .PercentBasisPoints(value) { value } else {
-            return Err(shared5.failure2("relative budget needs a percent limit"))
-        }
-        improves: spec.limit_fact.kind == "ImprovementAtLeast"
-        fields.push(canonical_json.JSONField{key: "direction", value: canonical_json.CanonicalJSON.String(budget_direction_name(direction))})
-        fields.push(canonical_json.JSONField{key: "goal", value: canonical_json.CanonicalJSON.String(if improves { "improvement_at_least" } else { "regression_at_most" })})
-        fields.push(canonical_json.JSONField{key: "kind", value: canonical_json.CanonicalJSON.String("relative_to")})
-        fields.push(canonical_json.JSONField{key: "limit_basis_points", value: canonical_json.CanonicalJSON.Integer("{points}")})
-        goal: if improves { budget_mod.PerfRelativeGoal.ImprovementAtLeast } else { budget_mod.PerfRelativeGoal.RegressionAtMost }
-        return Ok({json: budget_report_mod.perf_report_object_new(fields), engine: budget_mod.PerfComparison.RelativeTo{limit_basis_points: points, goal: goal}})
-    }
-    if kind != "Absolute" && kind != "AbsoluteFrom" {
-        return Err(shared5.failure2("unknown budget comparison `{kind}`"))
-    }
-    limit: budget_quantity(spec.limit_fact.quantity)!
-    at_least: spec.limit_fact.kind == "AtLeast"
-    fields.push(canonical_json.JSONField{key: "direction", value: canonical_json.CanonicalJSON.String(if at_least { "at_least" } else { "at_most" })})
-    fields.push(canonical_json.JSONField{key: "kind", value: canonical_json.CanonicalJSON.String(if kind == "Absolute" { "absolute" } else { "absolute_from" })})
-    fields.push(canonical_json.JSONField{key: "limit", value: budget_mod.perf_rational_to_json(limit)})
-    side: if at_least { budget_mod.PerfLimitDirection.AtLeast } else { budget_mod.PerfLimitDirection.AtMost }
-    engine: if kind == "Absolute" { budget_mod.PerfComparison.Absolute{limit: limit, direction: side} } else { budget_mod.PerfComparison.AbsoluteFrom{limit: limit, direction: side} }
-    Ok({json: budget_report_mod.perf_report_object_new(fields), engine: engine})
-}
-
-// The v1 measurement policy every statistical measurement is taken under.
-budget_policy: fn() -> canonical_json.CanonicalJSON {
-    row: fn(key: String, value: Int) -> canonical_json.JSONField { canonical_json.JSONField{key: key.copy(), value: canonical_json.CanonicalJSON.Integer("{value}")} }
-    budget_report_mod.perf_report_object_new(
-        [canonical_json.JSONField]{
-            row("baseline_generations", shared5.BUDGET_GENERATIONS),
-            row("bootstrap_resamples", BUDGET_RESAMPLES),
-            row("lower_rank", BUDGET_LOWER_RANK),
-            row("min_baseline_samples", BUDGET_MIN_SAMPLES),
-            row("min_candidate_samples", BUDGET_MIN_SAMPLES),
-            row("stale_after_seconds", shared5.BUDGET_STALE_SECONDS),
-            row("trend_generations", shared5.BUDGET_GENERATIONS),
-            row("upper_rank", BUDGET_UPPER_RANK),
-        },
-    )
-}
-
-budget_quantities: fn(samples: [budget_mod.PerfRational]) -> canonical_json.CanonicalJSON {
-    canonical_json.CanonicalJSON.Array([loop sample in samples { budget_mod.perf_rational_to_json(sample) }])
-}
-
-budget_ids: fn(ids: [String]) -> canonical_json.CanonicalJSON {
-    canonical_json.CanonicalJSON.Array([loop id in ids { canonical_json.CanonicalJSON.String(id.copy()) }])
-}
-
-// The statistics object of `samples`.
-budget_statistics: fn(samples: [budget_mod.PerfRational]) -> canonical_json.CanonicalJSON shared5.Failure! {
-    found: budget_mod.perf_statistics(samples) !! return Err(shared5.failure2(err.message))
-    ^sorted: samples.copy()  // copy: the measurement keeps the order taken.
-    sorted.sort_by(fn(left: budget_mod.PerfRational, right: budget_mod.PerfRational) { budget_mod.perf_rational_cmp(left, right) })
-    Ok(
-        budget_report_mod.perf_report_object_new(
-            [canonical_json.JSONField]{
-                canonical_json.JSONField{key: "count", value: canonical_json.CanonicalJSON.Integer("{sorted.len()}")},
-                canonical_json.JSONField{key: "mad", value: budget_mod.perf_rational_to_json(found.mad)},
-                canonical_json.JSONField{key: "mean", value: budget_mod.perf_rational_to_json(found.mean)},
-                canonical_json.JSONField{key: "p50", value: budget_mod.perf_rational_to_json(found.p50)},
-                canonical_json.JSONField{key: "p90", value: budget_mod.perf_rational_to_json(found.p90)},
-                canonical_json.JSONField{key: "p95", value: budget_mod.perf_rational_to_json(found.p95)},
-                canonical_json.JSONField{key: "p99", value: budget_mod.perf_rational_to_json(found.p99)},
-                canonical_json.JSONField{key: "p999", value: budget_mod.perf_rational_to_json(found.p999)},
-                canonical_json.JSONField{key: "sorted_samples", value: budget_quantities(sorted)},
-            },
-        ),
-    )
-}
-
-// The evidence of one measured budget. `content` holds the subject, toolchain
-// and privacy a compatible report shares. Without usable history a budget that
-// names a baseline has no evidence, except that a bootstrap checks an
-// `AbsoluteFrom` budget's own samples against its limit.
-budget_evidence: fn(root: String, evidence_id: String, content: canonical_json.CanonicalJSON, row: BudgetMeasured, bootstrap: Bool, at: String) -> BudgetEvidence shared5.Failure! {
-    kind: row.located.spec.comparison_fact.kind
-    ^found: shared5.BudgetGenerations{state_id: "", ids: [String]{}, measurements: [canonical_json.CanonicalJSON]{}, stale: false, problem: ""}
-    if row.baseline == .Val(baseline) {
-        found = shared5.budget_history(root, baseline, content, budget_measurement(row, canonical_json.CanonicalJSON.Null, canonical_json.CanonicalJSON.Null, canonical_json.CanonicalJSON.Null), at)!
-    }
-    ^pooled: [budget_mod.PerfRational]{}
-    ^estimators: [budget_mod.PerfRational]{}
-    loop prior in found.measurements {
-        samples: shared5.budget_generation_samples(prior)!
-        estimators.push(budget_mod.perf_estimator(samples, row.percentile) !! return Err(shared5.failure2(err.message)))
-        pooled.extend(samples)
-    }
-    history: if found.ids.len() == 0 { canonical_json.CanonicalJSON.Null } else {
-        budget_report_mod.perf_report_object_new([canonical_json.JSONField]{canonical_json.JSONField{key: "report_ids", value: budget_ids(found.ids)}, canonical_json.JSONField{key: "state_id", value: canonical_json.CanonicalJSON.String(found.state_id.copy())}})
-    }
-    ^oldest_first: found.ids.copy()
-    oldest_first.reverse()
-    estimators.reverse()
-    trend: budget_trend(oldest_first, estimators, row.direction)!
-    ^why: found.problem.copy()
-    if row.baseline == .Val(baseline) {
-        if {
-            why != "" -> {}
-            found.ids.len() == 0 -> { why = "baseline `{baseline}` has no compatible history; accept a first report with `jet budget update --baseline {baseline} --bootstrap --reason <text>`" }
-            row.samples.len() < BUDGET_MIN_SAMPLES || pooled.len() < BUDGET_MIN_SAMPLES -> { why = "a statistical budget needs {BUDGET_MIN_SAMPLES} samples: this run took {row.samples.len()}, the history of baseline `{baseline}` holds {pooled.len()}" }
-            else -> {}
-        }
-    }
-    if why != "" {
-        // Unusable samples are never pooled.
-        pooled = [budget_mod.PerfRational]{}
-        if !(bootstrap && kind == "AbsoluteFrom" && row.samples.len() >= BUDGET_MIN_SAMPLES) {
-            outcome: if row.enforcement == budget_mod.PerfEnforcement.Warn { budget_mod.PerfPolicyOutcome.Warn } else { budget_mod.PerfPolicyOutcome.Fail }
-            return Ok(BudgetEvidence{history: history.copy(), baseline: canonical_json.CanonicalJSON.Null, trend: trend, ids: found.ids.copy(), stale: found.stale, point: None, lower95: None, upper95: None, evidence: budget_mod.PerfEvidence.Unavailable, outcome: outcome, reason: why})
-        }
-    }
-    policy: if row.baseline == None { None } else { Val(budget_mod.PerfMeasurementPolicy{bootstrap_resamples: BUDGET_RESAMPLES, lower_rank: BUDGET_LOWER_RANK, upper_rank: BUDGET_UPPER_RANK}) }
-    decided: budget_mod.perf_evaluate(evidence_id, row.context_key, found.ids, row.samples, pooled, row.percentile, row.comparison, row.direction, row.enforcement, policy) !! return Err(shared5.failure2(err.message))
-    baseline: if pooled.len() == 0 { canonical_json.CanonicalJSON.Null } else {
-        budget_report_mod.perf_report_object_new(
-            [canonical_json.JSONField]{
-                canonical_json.JSONField{key: "history", value: history.copy()},  // copy: the measurement keeps its history too.
-                canonical_json.JSONField{key: "policy", value: budget_policy()},
-                canonical_json.JSONField{key: "pooled_samples", value: budget_quantities(pooled)},
-                canonical_json.JSONField{key: "statistics", value: budget_statistics(pooled)!},
-            },
-        )
-    }
-    reason: if {
-        row.baseline == None -> "measured estimator {decided.point.num} under {kind} policy"
-        decided.evidence == budget_mod.PerfEvidence.Unavailable -> "the baseline's estimator is zero, so nothing can be relative to it"
-        else -> "{kind} statistic {budget_bound_text(Val(decided.point))} with 95% bounds {budget_bound_text(decided.lower95)} to {budget_bound_text(decided.upper95)} over {found.ids.len()} accepted {if found.ids.len() == 1 { "report" } else { "reports" }}; at most 0 passes"
-    }
-    Ok(BudgetEvidence{history: history, baseline: baseline, trend: trend, ids: found.ids.copy(), stale: found.stale, point: Val(decided.point.copy()), lower95: decided.lower95.copy(), upper95: decided.upper95.copy(), evidence: decided.evidence.copy(), outcome: decided.outcome.copy(), reason: reason})
-}
-
-// One measurement object: the base fields, the samples and their statistics,
-// the context key, and its history, baseline and `decision` (each Null in the
-// evidence skeleton).
-budget_measurement: fn(row: BudgetMeasured, history: canonical_json.CanonicalJSON, baseline: canonical_json.CanonicalJSON, decision: canonical_json.CanonicalJSON) -> canonical_json.CanonicalJSON {
+// One measurement object: the base fields, the samples, the context key and
+// `decision` (Null in the evidence skeleton).
+budget_measurement: fn(row: BudgetMeasured, decision: canonical_json.CanonicalJSON) -> canonical_json.CanonicalJSON {
     ^fields: row.fields.copy()  // copy: the skeleton and the measurement each take the base fields.
     fields.push(canonical_json.JSONField{key: "context_key", value: canonical_json.CanonicalJSON.String(row.context_key.copy())})
-    fields.push(canonical_json.JSONField{key: "baseline", value: baseline.copy()})
     fields.push(canonical_json.JSONField{key: "decision", value: decision.copy()})
-    fields.push(canonical_json.JSONField{key: "history", value: history.copy()})
-    fields.push(canonical_json.JSONField{key: "samples", value: budget_quantities(row.samples)})
-    fields.push(canonical_json.JSONField{key: "statistics", value: row.statistics.copy()})
+    fields.push(canonical_json.JSONField{key: "samples", value: canonical_json.CanonicalJSON.Array([loop sample in row.samples { budget_mod.perf_rational_to_json(sample) }])})
     budget_report_mod.perf_report_object_new(fields)
 }
 
@@ -441,9 +275,9 @@ budget_read_trimmed: fn(path: String, label: String) -> String shared5.Failure! 
     Ok(value.copy())
 }
 
-// The trend over accepted reports, oldest first; insufficient below three.
-budget_trend: fn(ids: [String], estimators: [budget_mod.PerfRational], direction: budget_mod.PerfDirection) -> canonical_json.CanonicalJSON shared5.Failure! {
-    trend: budget_mod.perf_trend(ids, estimators, direction) !! return Err(shared5.failure2(err.message))
+// The trend of a measurement without history: insufficient.
+budget_trend: fn(direction: budget_mod.PerfDirection) -> canonical_json.CanonicalJSON shared5.Failure! {
+    trend: budget_mod.perf_trend([String]{}, [budget_mod.PerfRational]{}, direction) !! return Err(shared5.failure2(err.message))
     label: if trend.label == {
         .Improving -> "improving"
         .Stable -> "stable"
@@ -453,9 +287,9 @@ budget_trend: fn(ids: [String], estimators: [budget_mod.PerfRational], direction
     Ok(
         budget_report_mod.perf_report_object_new(
             [canonical_json.JSONField]{
-                canonical_json.JSONField{key: "estimators", value: budget_quantities(trend.estimators)},
+                canonical_json.JSONField{key: "estimators", value: canonical_json.CanonicalJSON.Array([loop value in trend.estimators { budget_mod.perf_rational_to_json(value) }])},
                 canonical_json.JSONField{key: "label", value: canonical_json.CanonicalJSON.String(label)},
-                canonical_json.JSONField{key: "report_ids", value: budget_ids(trend.report_ids)},
+                canonical_json.JSONField{key: "report_ids", value: canonical_json.CanonicalJSON.Array([loop id in trend.report_ids { canonical_json.CanonicalJSON.String(id) }])},
                 canonical_json.JSONField{key: "score", value: budget_bound_json(trend.score)},
             },
         ),
@@ -494,10 +328,10 @@ budget_direction_name: fn(direction: budget_mod.PerfDirection) -> String {
 }
 
 // The order results are shown in: regressions first, then missing evidence,
-// stale history, warnings, and passes.
+// warnings, and passes.
 budget_result_rank: fn(row: BudgetResult) -> Int {
     if row.outcome == budget_mod.PerfPolicyOutcome.Fail {
-        if row.evidence == budget_mod.PerfEvidence.Unavailable { return if row.stale { 3 } else { 2 } }
+        if row.evidence == budget_mod.PerfEvidence.Unavailable { return 2 }
         return 1
     }
     if row.outcome == budget_mod.PerfPolicyOutcome.Warn { return 4 }
@@ -516,14 +350,10 @@ budget_diagnostic: fn(row: BudgetResult) -> {code: String, message: String, fix:
 // One result row of the `budget` status.
 budget_result_json: fn(row: BudgetResult) -> canonical_json.CanonicalJSON {
     code: if row.outcome == budget_mod.PerfPolicyOutcome.Pass { canonical_json.CanonicalJSON.Null } else { canonical_json.CanonicalJSON.String(budget_diagnostic(row).code) }
-    status: if budget_result_rank(row) == {
-        2 -> "unavailable"
-        3 -> "stale"
-        else -> budget_outcome_name(row.outcome)
-    }
+    status: if row.evidence == budget_mod.PerfEvidence.Unavailable && row.outcome == budget_mod.PerfPolicyOutcome.Fail { "unavailable" } else { budget_outcome_name(row.outcome) }
     budget_report_mod.perf_report_object_new(
         [canonical_json.JSONField]{
-            canonical_json.JSONField{key: "baseline_report_ids", value: budget_ids(row.baseline_ids)},
+            canonical_json.JSONField{key: "baseline_report_ids", value: canonical_json.CanonicalJSON.Array([canonical_json.CanonicalJSON]{})},
             canonical_json.JSONField{key: "budget_id", value: canonical_json.CanonicalJSON.String(row.id.copy())},
             canonical_json.JSONField{key: "comparison", value: row.comparison.copy()},  // copy: the result row stays whole.
             canonical_json.JSONField{key: "diagnostic_code", value: code},
@@ -532,7 +362,7 @@ budget_result_json: fn(row: BudgetResult) -> canonical_json.CanonicalJSON {
             canonical_json.JSONField{key: "evidence", value: canonical_json.CanonicalJSON.String(budget_evidence_name(row.evidence))},
             canonical_json.JSONField{key: "lower95", value: budget_bound_json(row.lower95)},
             canonical_json.JSONField{key: "metric", value: row.metric.copy()},  // copy: the result row stays whole.
-            canonical_json.JSONField{key: "point", value: budget_bound_json(row.point)},
+            canonical_json.JSONField{key: "point", value: budget_mod.perf_rational_to_json(row.point)},
             canonical_json.JSONField{key: "reason", value: canonical_json.CanonicalJSON.String(row.reason.copy())},
             canonical_json.JSONField{
                 key: "source",
@@ -544,7 +374,7 @@ budget_result_json: fn(row: BudgetResult) -> canonical_json.CanonicalJSON {
                     },
                 ),
             },
-            canonical_json.JSONField{key: "stale", value: canonical_json.CanonicalJSON.Bool(row.stale)},
+            canonical_json.JSONField{key: "stale", value: canonical_json.CanonicalJSON.Bool(false)},
             canonical_json.JSONField{key: "status", value: canonical_json.CanonicalJSON.String(status)},
             canonical_json.JSONField{key: "trend", value: row.trend.copy()},  // copy: the result row stays whole.
             canonical_json.JSONField{key: "unit", value: canonical_json.CanonicalJSON.String(row.unit.copy())},
@@ -602,12 +432,11 @@ BudgetBuilt: struct {
     fail: Int,
 }
 
-// The report over the measured budgets: `ordered` is sorted by name,
-// `toolchain` the running compiler's identity, `artifact` the built program
-// when a BuildArtifact budget sizes it, `services` the collected ServiceProbe
-// readiness samples and `benches` the measured claims' times. `bootstrap`
-// lets an `AbsoluteFrom` budget pass on its own samples.
-budget_build: fn(root: String, ordered: [pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, toolchain: canonical_json.CanonicalJSON, sources: [BudgetSource], measured_start: String, profile: String, artifact: BudgetArtifact?, services: [BudgetService], benches: [BudgetBench], bootstrap: Bool) -> BudgetBuilt Failure! {
+// The report over budgets measured without history: `ordered` is
+// sorted by name, `toolchain` the running compiler's identity, `artifact`
+// the built program when a BuildArtifact budget sizes it, and `services`
+// the collected ServiceProbe readiness samples.
+budget_build: fn(root: String, ordered: [pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, toolchain: canonical_json.CanonicalJSON, sources: [BudgetSource], measured_start: String, profile: String, artifact: BudgetArtifact?, services: [BudgetService]) -> BudgetBuilt Failure! {
     ^providers: [canonical_json.CanonicalJSON]{}
     loop row in ordered { providers.push(budget_provider(row.spec.provider)!) }
     package: budget_package(root)
@@ -617,18 +446,16 @@ budget_build: fn(root: String, ordered: [pipeline.BudgetSpec2], facts: pipeline.
         measured.push(budget_base(row, providers[index], package, prefix, profile)!)
     }
     loop (index, row) in ordered {
-        measured[index].samples = budget_samples(row.spec, facts, artifact, services, benches)!
-        if measured[index].baseline != None { measured[index].statistics = budget_statistics(measured[index].samples)! }
+        measured[index].samples = budget_samples(row.spec, facts, artifact, services)!
     }
-    at: rfc3339(cli_time.unix_ns())
-    subject: subject2(root, sources, measured_start, at, profile, budget_artifact_json(artifact))
+    subject: subject2(root, sources, measured_start, rfc3339(cli_time.unix_ns()), profile, budget_artifact_json(artifact))
     subject_fields: budget_fields(subject)
     tool_fields: budget_fields(toolchain)
     loop index in 0..<measured.len() {
         key: budget_report_mod.perf_budget_context_key(subject_fields, tool_fields, measured[index].fields) !! return Err(failure2(err.message))
         measured[index].context_key = key
     }
-    skeletons: [loop row in measured { budget_measurement(row, canonical_json.CanonicalJSON.Null, canonical_json.CanonicalJSON.Null, canonical_json.CanonicalJSON.Null) }]
+    skeletons: [loop row in measured { budget_measurement(row, canonical_json.CanonicalJSON.Null) }]
     evidence_id: budget_report_mod.perf_stable_id(
         budget_report_mod.perf_report_object_new(
             [canonical_json.JSONField]{
@@ -638,38 +465,33 @@ budget_build: fn(root: String, ordered: [pipeline.BudgetSpec2], facts: pipeline.
             },
         ),
     )
-    comparable: budget_report_mod.perf_report_object_new(
-        [canonical_json.JSONField]{
-            canonical_json.JSONField{key: "privacy", value: privacy()},
-            canonical_json.JSONField{key: "subject", value: subject.copy()},  // copy: the report content keeps the subject too.
-            canonical_json.JSONField{key: "toolchain", value: toolchain.copy()},  // copy: the report content keeps the toolchain too.
-        },
-    )
     ^measurements: [canonical_json.CanonicalJSON]{}
     ^results: [BudgetResult]{}
     ^pass: 0
     ^warn: 0
     ^fail: 0
     loop row in measured.move() {
-        evaluation: budget_evidence(root, evidence_id, comparable, row, bootstrap, at)!
+        evaluation: budget_mod.perf_evaluate(evidence_id, row.context_key, [String]{}, row.samples, [budget_mod.PerfRational]{}, row.percentile, row.comparison, row.direction, row.enforcement, None) !! return Err(failure2(err.message))
         if evaluation.outcome == {
             .Pass -> { pass += 1 }
             .Warn -> { warn += 1 }
             .Fail -> fail += 1
         }
         spec: row.located.spec
+        reason: "measured estimator {evaluation.point.num} under {spec.comparison_fact.kind} policy"
+        trend: budget_trend(row.direction)!
         decision: budget_report_mod.perf_report_object_new(
             [canonical_json.JSONField]{
                 canonical_json.JSONField{key: "evidence", value: canonical_json.CanonicalJSON.String(budget_evidence_name(evaluation.evidence))},
                 canonical_json.JSONField{key: "lower95", value: budget_bound_json(evaluation.lower95)},
-                canonical_json.JSONField{key: "point", value: budget_bound_json(evaluation.point)},
+                canonical_json.JSONField{key: "point", value: budget_mod.perf_rational_to_json(evaluation.point)},
                 canonical_json.JSONField{key: "policy_outcome", value: canonical_json.CanonicalJSON.String(budget_outcome_name(evaluation.outcome))},
-                canonical_json.JSONField{key: "reason", value: canonical_json.CanonicalJSON.String(evaluation.reason.copy())},
-                canonical_json.JSONField{key: "trend", value: evaluation.trend.copy()},  // copy: the result row keeps the trend too.
+                canonical_json.JSONField{key: "reason", value: canonical_json.CanonicalJSON.String(reason.copy())},
+                canonical_json.JSONField{key: "trend", value: trend.copy()},  // copy: the result row keeps the trend too.
                 canonical_json.JSONField{key: "upper95", value: budget_bound_json(evaluation.upper95)},
             },
         )
-        measurements.push(budget_measurement(row, evaluation.history, evaluation.baseline, decision))
+        measurements.push(budget_measurement(row, decision))
         results.push(
             BudgetResult{
                 id: "{spec.role}:{spec.name}",
@@ -686,13 +508,11 @@ budget_build: fn(root: String, ordered: [pipeline.BudgetSpec2], facts: pipeline.
                 point: evaluation.point.copy(),
                 lower95: evaluation.lower95.copy(),
                 upper95: evaluation.upper95.copy(),
-                trend: evaluation.trend.copy(),
+                trend: trend,
                 outcome: evaluation.outcome.copy(),
                 evidence: evaluation.evidence.copy(),
                 enforcement: row.enforcement.copy(),
-                reason: evaluation.reason.copy(),
-                stale: evaluation.stale,
-                baseline_ids: evaluation.ids.copy(),
+                reason: reason,
             },
         )
     }
@@ -772,14 +592,12 @@ budget_emit: fn(options: Options, built: BudgetBuilt, report_path: String, creat
     exit_code: if built.fail > 0 { verbs.EXIT_USER_ERROR2 } else { verbs.EXIT_OK2 }
     ^failed: 0
     ^unavailable: 0
-    ^stale: 0
     ^warn: 0
     ^passed: 0
     loop row in built.results {
         if budget_result_rank(row) == {
             1 -> failed += 1
             2 -> unavailable += 1
-            3 -> stale += 1
             4 -> warn += 1
             else -> passed += 1
         }
@@ -805,7 +623,7 @@ budget_emit: fn(options: Options, built: BudgetBuilt, report_path: String, creat
                 .Warn -> "warn"
                 .Fail -> "fail"
             }
-            stderr = "{stderr}{mark} {row.id}: point {budget_bound_text(row.point)} · bounds [{budget_bound_text(row.lower95)}, {budget_bound_text(row.upper95)}] · baseline [{if row.baseline_ids.len() == 0 { "none" } else { ([loop id in row.baseline_ids { String.from_bytes(id.bytes().slice(0, 12)) !! id.copy() }]).join(", ") }}] · {row.metric_label} · {row.reason}\n"
+            stderr = "{stderr}{mark} {row.id}: point {row.point.num}/{row.point.den} · bounds [{budget_bound_text(row.lower95)}, {budget_bound_text(row.upper95)}] · baseline [none] · {row.metric_label} · {row.reason}\n"
         }
     }
     if options.verbose {
@@ -825,9 +643,6 @@ budget_emit: fn(options: Options, built: BudgetBuilt, report_path: String, creat
             unavailable > 0 -> {
                 line = "budgets unavailable: {budget_count(unavailable, "result unavailable", "results unavailable")}{warnings} · report {short}"
             }
-            stale > 0 -> {
-                line = "budgets stale: {budget_count(stale, "baseline", "baselines")} stale{warnings} · report {short}"
-            }
             warn > 0 -> {
                 line = "budgets: {passing}{budget_count(warn, "warning", "warnings")} · report {short}"
             }
@@ -845,7 +660,7 @@ budget_json: fn(options: Options, built: BudgetBuilt, report_path: String, plan:
     loop row in built.results {
         if budget_result_rank(row) == {
             1 -> failed = true
-            2 | 3 -> unavailable = true
+            2 -> unavailable = true
             else -> {}
         }
     }

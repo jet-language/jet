@@ -10,10 +10,12 @@ use {
     canonical_json: jet_foundation.canonical_json
 }
 use {
-    budget_engine: jet_foundation.budget
     budget_report: jet_foundation.budget_report
     canonical_json_read: jet_foundation.canonical_json_read
 }
+
+// A measurement without a staleness policy goes stale after 30 days.
+BUDGET_STALE_SECONDS: 2592000
 
 BUDGET_MANIFEST_SCHEMA: "jet.budget-manifest"
 
@@ -148,45 +150,16 @@ BudgetHistory: enum {
 // the candidate's budget is compatible, and whether it is stale; Absent when
 // none is, or when the newest is stale and `include_stale` is false.
 generation2: fn(root: String, manifest: canonical_json.CanonicalJSON, content: canonical_json.CanonicalJSON, candidate: canonical_json.CanonicalJSON, at: String, include_stale: Bool) -> BudgetHistory shared5.Failure! {
-    newest: compatible_generations(root, manifest, content, candidate, 1) !! return Err(err)
-    if newest.len() == 0 { return Ok(BudgetHistory.Absent) }
-    age: age2(newest[0], at) !! return Err(err)
-    if age < 0 { return Err(shared5.failure2("baseline generation is future-dated")) }
-    limit: stale_after(candidate) !! return Err(err)
-    if age <= limit { return Ok(BudgetHistory.Fresh) }
-    Ok(if include_stale { BudgetHistory.Stale } else { BudgetHistory.Absent })
-}
-
-// One accepted report that a candidate can be compared with: its id, when it
-// was accepted, and its measurement of the candidate's budget.
-BudgetGeneration: struct {
-    id: String,
-    accepted_at: String,
-    measurement: canonical_json.CanonicalJSON,
-}
-
-// The seconds from a generation's acceptance to `at`; negative when it is
-// dated later.
-age2: fn(generation: BudgetGeneration, at: String) -> Int shared5.Failure! {
-    now: seconds2(at) !! return Err(err)
-    then: seconds2(generation.accepted_at) !! return Err(err)
-    Ok(now - then)
-}
-
-// The newest `most` generations that measured the candidate's budget and are
-// compatible with it, newest first.
-compatible_generations: fn(root: String, manifest: canonical_json.CanonicalJSON, content: canonical_json.CanonicalJSON, candidate: canonical_json.CanonicalJSON, most: Int) -> [BudgetGeneration] shared5.Failure! {
-    ^found: [BudgetGeneration]{}
     objects: shared5.RootedDirectory.open(root, [String]{".jet", "perf", "baselines", "objects"}, false) !! return Err(shared5.failure2(err.message))
     generations: generations2(manifest) !! return Err(err)
     budget_id: text2(candidate, "budget_id", "budget_id") !! return Err(err)
     ^index: generations.len()
-    loop index > 0 && found.len() < most {
+    loop index > 0 {
         index -= 1
         generation: generations[index]
         id: text2(generation, "report_id", "generation.report_id") !! return Err(err)
         bytes: if objects.read("{id}.json", shared5.BUDGET_REPORT_LIMIT) == {
-            .Val(data) -> data
+            .Val(found) -> found
             .None -> {
                 return Err(shared5.failure2("baseline object {id} is absent"))
             }
@@ -204,10 +177,18 @@ compatible_generations: fn(root: String, manifest: canonical_json.CanonicalJSON,
         if compatible2(content, candidate, old_content, old_measurement) {
             audit: get2(generation, "audit") ?? return Err(shared5.failure2("generation audit is absent"))
             accepted_at: text2(audit, "accepted_at", "accepted_at") !! return Err(err)
-            found.push(BudgetGeneration{id: id, accepted_at: accepted_at, measurement: old_measurement})
+            now: seconds2(at) !! return Err(err)
+            then: seconds2(accepted_at) !! return Err(err)
+            if now < then {
+                return Err(shared5.failure2("baseline generation is future-dated"))
+            }
+            limit: stale_after(candidate) !! return Err(err)
+            if now - then <= limit { return Ok(BudgetHistory.Fresh) }
+            if include_stale { return Ok(BudgetHistory.Stale) }
+            return Ok(BudgetHistory.Absent)
         }
     }
-    Ok(found)
+    Ok(BudgetHistory.Absent)
 }
 
 // Whether two measurements, with their report contents, are comparable.
@@ -247,7 +228,7 @@ same2: fn(left: canonical_json.CanonicalJSON, right: canonical_json.CanonicalJSO
 stale_after: fn(measurement: canonical_json.CanonicalJSON) -> Int shared5.Failure! {
     policy: get2(measurement, "policy") ?? return Err(shared5.failure2("measurement policy is invalid"))
     if policy == {
-        .Null -> Ok(shared5.BUDGET_STALE_SECONDS)
+        .Null -> Ok(BUDGET_STALE_SECONDS)
         .Object(_) -> integer(policy, "stale_after_seconds", "policy.stale_after_seconds")
         .Bool(_) | .Integer(_) | .String(_) | .Array(_) -> Err(shared5.failure2("measurement policy is invalid"))
     }
@@ -338,7 +319,7 @@ read_manifest: fn(root: String, baseline: String) -> canonical_json.CanonicalJSO
     if !present { return Ok(canonical_json.CanonicalJSON.Null) }
     parent: shared5.RootedDirectory.open(root, parts, false) !! return Err(shared5.failure2(err.message))
     bytes: if parent.read(manifest_name(baseline), shared5.BUDGET_REPORT_LIMIT) == {
-        .Val(data) -> data
+        .Val(found) -> found
         .None -> {
             return Ok(canonical_json.CanonicalJSON.Null)
         }
@@ -669,56 +650,6 @@ array: fn(value: canonical_json.CanonicalJSON, key: String, name: String) -> [ca
 }
 
 shared5: module {
-// A measurement goes stale after 30 days, and a statistical one is compared
-// with at most the five newest compatible reports.
-BUDGET_STALE_SECONDS: 2592000
-
-BUDGET_GENERATIONS: 5
-
-// The compatible history of one measured budget, newest first: the manifest it
-// was read from, the reports' ids and their measurements of the budget.
-// `problem` says why it can't be compared with, `stale` that age is why.
-BudgetGenerations: struct {
-    state_id: String,
-    ids: [String],
-    measurements: [canonical_json.CanonicalJSON],
-    stale: Bool,
-    problem: String,
-}
-
-// What `baseline` accepted that the measurement `candidate` of a report with
-// `content` can be compared with at time `at`. An unreadable store fails; a
-// missing, stale or future-dated history is an answer.
-budget_history: fn(root: String, baseline: String, content: canonical_json.CanonicalJSON, candidate: canonical_json.CanonicalJSON, at: String) -> BudgetGenerations Failure! {
-    ^history: BudgetGenerations{state_id: "", ids: [String]{}, measurements: [canonical_json.CanonicalJSON]{}, stale: false, problem: ""}
-    manifest: read_manifest(root, baseline) !! return Err(err)
-    if manifest == .Null { return Ok(history) }
-    generations: compatible_generations(root, manifest, content, candidate, BUDGET_GENERATIONS) !! return Err(err)
-    if generations.len() == 0 { return Ok(history) }
-    history.state_id = text2(manifest, "manifest_id", "manifest_id") !! return Err(err)
-    age: age2(generations[0], at) !! return Err(err)
-    limit: stale_after(candidate) !! return Err(err)
-    if {
-        age < 0 -> { history.problem = "compatible history of baseline `{baseline}` is dated in the future" }
-        age > limit -> {
-            history.stale = true
-            history.problem = "compatible history is stale: baseline `{baseline}` last accepted a report {age} seconds ago, and the policy limit is {limit} seconds"
-        }
-        else -> {}
-    }
-    loop generation in generations.move() {
-        history.ids.push(generation.id.copy())
-        history.measurements.push(generation.measurement.copy())
-    }
-    Ok(history)
-}
-
-// The samples of an accepted report's measurement, which its verifier read.
-budget_generation_samples: fn(measurement: canonical_json.CanonicalJSON) -> [budget_engine.PerfRational] Failure! {
-    samples: get2(measurement, "samples") ?? return Err(failure2("baseline measurement has no samples"))
-    budget_report.perf_report_quantities(samples, "measurement.samples", "measurement.samples") !! return Err(failure2(err.message))
-}
-
 // How an update accepts its report; a bootstrap and an
 // accepted regression carry their reason.
 BudgetUpdateKind: enum {

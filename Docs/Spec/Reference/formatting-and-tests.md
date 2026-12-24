@@ -441,8 +441,7 @@ Each measured claim yields one record: its name, whether it passed, the tier,
 profile, warmups, iterations, serial mode, sample count, and the minimum,
 median, mean, and maximum time per iteration in nanoseconds. Text prints one
 `measure NAME:` line per record, and `--json` prints the same fields in the
-same order as one JSON object per line, with every sample in the order it was
-taken as `sample_ns`. The record is also the evidence for
+same order as one JSON object per line. The record is also the evidence for
 the file's typed budgets whose scope is `.Test(name)` (metric `BenchTime`,
 provider `BenchMeasurement`), and they are evaluated in the same report frame.
 For an `.AbsoluteFrom` `.AtMost` budget, the named percentile of the sample
