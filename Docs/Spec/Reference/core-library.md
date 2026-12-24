@@ -2478,12 +2478,12 @@ body_as_bytes: fn(body: Body) -> [U8]
 body_len: fn(body: Body) -> Int
 reason_phrase: fn(code: Int) -> String
 trim: fn(text: String) -> String
-get: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-post: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-put: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-patch: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-delete: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-head: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+get: fn(url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+post: fn(url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+put: fn(url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+patch: fn(url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+delete: fn(url: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+head: fn(url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 exchange: fn(method: String, url: String, body: String, header_lines: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 send_request: fn(req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 parse_response: fn(url: String, raw: [U8]) -> HTTPResponse HTTPError!
