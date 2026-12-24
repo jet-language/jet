@@ -1477,6 +1477,91 @@ lineage_open: fn(p: Program, generics: names_mod.NameTable, ty: foundation.TypeI
     }
 }
 
+// The capacity a store type writes; 0 for an unbounded store.
+slots_limit_in: fn(table: foundation.Interner, store: foundation.TypeID) -> Int {
+    parts: types_mod.slots_parts(foundation.type_syntax(table, store)) ?? return 0
+    parts.limit ?? 0
+}
+
+// Whether the type `ty` names `store`, in itself or in an argument.
+lineage_names_store: fn(p: Program, ty: foundation.TypeID, store: foundation.TypeID) -> Bool {
+    if ty == store { return true }
+    if type_views.type_view(p.interner, ty) == {
+        .Apply(_, args) -> {
+            loop arg in args {
+                if lineage_names_store(p, arg, store) { return true }
+            }
+            false
+        }
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> lineage_names_store(p, inner, store)
+        .Map(key, _, value) -> lineage_names_store(p, key, store) || lineage_names_store(p, value, store)
+        .Result(ok, err) -> lineage_names_store(p, ok, store) || lineage_names_store(p, err, store)
+        .Tuple(fields) -> {
+            loop field in fields {
+                if lineage_names_store(p, field.ty, store) { return true }
+            }
+            false
+        }
+        .Union(members) -> {
+            loop member in members {
+                if lineage_names_store(p, member, store) { return true }
+            }
+            false
+        }
+        .Fn(params, ret, _, _, _, _) -> {
+            loop param in params {
+                if lineage_names_store(p, param, store) { return true }
+            }
+            !foundation.type_is_none(ret) && lineage_names_store(p, ret, store)
+        }
+        .Named(_) | .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .TraitObject(_) | .Measure(_) | .Never -> false
+    }
+}
+
+// Whether the unbounded store type `store` is only the type under which a
+// bounded store of the same element reaches Core's methods, which take
+// `Slots<T>` for every capacity. A value of `store` starts at a node that
+// makes or returns it, or at compile time; a name, a field, an element or a
+// lending of one only passes a value on, so those alone make no store.
+priv(package) lineage_receiver_only: fn(p: Program, carriers: [LineageCarrier], store: foundation.TypeID) -> Bool {
+    parts: types_mod.slots_parts(foundation.type_syntax(p.interner, store)) ?? return false
+    if parts.limit != None { return false }
+    element: slots_element_in(p.interner, store)
+    ^bounded: false
+    loop other in carriers {
+        if other.slots && other.id != store && slots_element_in(p.interner, other.id) == element { bounded = true }
+    }
+    if !bounded { return false }
+    ^seen: names_mod.name_column_table()
+    ^held: [foundation.TypeID]{}
+    loop definition in p.constant_defs { lineage_held_in(p, definition.ty, ^seen, ^held) }
+    loop function in p.functions {
+        loop (index, node) in function.tree.nodes {
+            ty: foundation.expr_type_id(function.tree.expr_types, node.id) ?? skip
+            if node.kind == .Wide(slot) {
+                wide: function.tree.wide_nodes[slot]
+                ^type_args: [foundation.TypeID]{}
+                if wide == .CtLit(_) { lineage_held_in(p, ty, ^seen, ^held) }
+                if wide == .Call(_, args, _) { type_args = args.copy() }
+                if wide == .IndirectCall(_, args, _, _) { type_args = args.copy() }
+                if wide == .MethodCall(_, _, args, _) { type_args = args.copy() }
+                if wide == .StaticCall(_, _, _, args, _) { type_args = args.copy() }
+                loop arg in type_args {
+                    if lineage_names_store(p, arg, store) { return false }
+                }
+            }
+            if foundation.type_is_none(ty) || !lineage_names_store(p, ty, store) { skip }
+            kind: body_mod.kind_at(function.tree, index)
+            passes: kind == .Local(_) || kind == .Field(_, _) || kind == .Index(_, _, _, _, _, _) || kind == .Borrow(_, _)
+            if !passes || interner_untag(p.interner, ty) != store { return false }
+        }
+    }
+    loop element_held in held {
+        if element_held == element { return false }
+    }
+    true
+}
+
 // Whole-program layout facts for `Slots<T[, N]>`, `ID<T>`, and `Lineage<T>`:
 // scans interned `Slots` and `Lineage` types, counts lineage-making sites (both
 // `Lineage<T>.new()`, `Slots<T[, N]>.new()`, and calls to constructor-transparent
@@ -1493,6 +1578,7 @@ lineage_facts: fn(p: Program, pins: ^^[PoolMark], scan: LineageScan, worker_limi
     // Pass 1: collect interned `Slots<T[, N]>` and `Lineage<T>` element types.
     loop candidate in scan.carriers {
         id: candidate.id
+        if candidate.slots && lineage_receiver_only(p, scan.carriers, id) { skip }
         if candidate.slots {
             store: foundation.type_syntax(p.interner, id)
             parts: types_mod.slots_parts(store) ?? skip
@@ -1505,7 +1591,10 @@ lineage_facts: fn(p: Program, pins: ^^[PoolMark], scan: LineageScan, worker_limi
             key: trait_identity_in(p, elem_id)
             hash: names_mod.name_text_hash(key)
             if names_mod.name_column_get_hashed(facts.keys, facts.rows, key, hash) == .Val(row) {
-                if !facts.facts[row].has_slots || facts.facts[row].bits < bits || (facts.facts[row].bits == bits && facts.facts[row].bounded && !bounded) {
+                // Two capacities may need the same index: the larger one is
+                // the widest store, an unbounded one before any capacity.
+                wider: if !facts.facts[row].bounded { false } else if parts.limit == .Val(limit) { limit > slots_limit_in(p.interner, facts.facts[row].store) } else { true }
+                if !facts.facts[row].has_slots || facts.facts[row].bits < bits || (facts.facts[row].bits == bits && wider) {
                     facts.facts[row].store = id
                     facts.facts[row].bits = bits
                     facts.facts[row].cause = cause
