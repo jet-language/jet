@@ -18,7 +18,9 @@
 //   become 1 and the code they guard runs as it does for the last owner;
 // - the first argument of its `jet_rt_free`, which goes;
 // - a Drop, when nothing stored in the box has a Drop (its drop routine
-//   then only frees the box), which goes;
+//   then only frees the box), which goes. Scalar replacement stores a String
+//   or a handle as plain words, so a word that isn't a constant may hold one
+//   unless the box's own routine only frees;
 // - an Eq or Ne against a constant 0 (the null test of an Option's None):
 //   an address is never null, so it becomes that constant;
 // - anything in the Else of an If on the box's unique test: a box nothing
@@ -154,8 +156,12 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
         loop at in 0..<f.op.len() {
             op: f.op[at]
             if dead[at] { skip }
-            if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 && m.types[f.slot_type[f.c[at]]].drop != names.name_empty() {
-                stored_drop[of(base, f.a[at])] = true
+            if op == .Store && f.a[at] >= 0 && f.c[at] >= 0 {
+                boxed: of(base, f.a[at])
+                row: m.types[f.slot_type[f.c[at]]]
+                if row.drop != names.name_empty() || (row.size == 8 && !frees_only(m, f.slot_type[boxed]) && shared3.const_at(f, facts, f.c[at], at) == None) {
+                    stored_drop[boxed] = true
+                }
             }
             if op == .CopyBytes && f.a[at] >= 0 {
                 stored_drop[of(base, f.a[at])] = true
@@ -220,6 +226,11 @@ allocs2: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
     }
     shared3.compact(^f)
     made
+}
+
+// Whether dropping a value of type row `row` ends nothing but its own block.
+frees_only: fn(m: shared3.Module, row: Int) -> Bool {
+    m.types[row].drop == names.name_empty() || (row < m.drop_frees.len() && m.drop_frees[row])
 }
 
 // The box whose storage `slot` addresses: the box itself, or the box an
@@ -920,6 +931,69 @@ test_module2: fn(escape: Bool, moved: Bool) -> shared3.Module {
     shared3.function_bind_name(^m, run.key, 0)
     m.functions.push(run)
     m
+}
+
+// run(word) boxes a word it was given (jet_rt_alloc(16, 8), two Stores) and
+// drops the box. Its routine frees the block, and with `held` first drops the
+// String the word stands for, as after scalar replacement split one.
+dropped_test_module: fn(held: Bool) -> shared3.Module {
+    ^m: shared3.module_new()
+    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    text: shared3.scalar_type_row(^m, foundation.TYPE_ID_STRING)
+    res_tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Res"})
+    res: shared3.intern_type(^m, "Res", shared3.layout2(shared3.TypeKind2.Pointer, res_tid, 8, 8, shared3.Class.Pointer, false, 64, names.name_empty()))
+    boxed: shared3.mark_box(^m, res)
+    key: shared3.drop_key2(m, boxed)
+    ^glue: shared3.hashed_function(^m, "drop", key, "jet_ir_drop_", "", 0)
+    value: shared3.slot2(^glue, boxed, shared3.SlotKind.Param, shared3.intern_name(^m, "value"), 0)
+    if held {
+        payload: shared3.slot2(^glue, text, shared3.SlotKind.Temp, -1, 0)
+        ^_: shared3.emit2(^glue, shared3.Op2.Offset, payload, value, 8, -1, 0)
+        ^_: shared3.emit2(^glue, shared3.Op2.Drop, -1, payload, -1, -1, 0)
+    }
+    bytes: shared3.slot2(^glue, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^glue, shared3.Op2.Const, bytes, 16, -1, -1, 0)
+    eight: shared3.slot2(^glue, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^glue, shared3.Op2.Const, eight, 8, -1, -1, 0)
+    freed: shared3.args2(^glue, [Int]{value, bytes, eight})
+    ^_: shared3.emit2(^glue, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, "jet_rt_free"), freed, 3, 0)
+    ^_: shared3.emit2(^glue, shared3.Op2.Return, -1, -1, -1, -1, 0)
+    shared3.compact(^glue)
+    ^run: shared3.function_new(^m, "run", "test:dropped.jet.run", "", "dropped.jet", 1)
+    given: shared3.slot2(^run, word, shared3.SlotKind.Param, shared3.intern_name(^m, "word"), 1)
+    size: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, size, 16, -1, -1, 2)
+    align: shared3.slot2(^run, word, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^run, shared3.Op2.Const, align, 8, -1, -1, 2)
+    box: shared3.slot2(^run, boxed, shared3.SlotKind.Temp, -1, 0)
+    sized: shared3.args2(^run, [Int]{size, align})
+    ^_: shared3.emit2(^run, shared3.Op2.CallRuntime, box, shared3.intern_name(^m, "jet_rt_alloc"), sized, 2, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 0, align, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Store, -1, box, 8, given, 2)
+    ^_: shared3.emit2(^run, shared3.Op2.Drop, -1, box, -1, -1, 3)
+    ^_: shared3.emit2(^run, shared3.Op2.Return, -1, -1, -1, -1, 3)
+    shared3.compact(^run)
+    m.entry = 0
+    shared3.function_bind_name(^m, run.key, 0)
+    m.functions.push(run)
+    shared3.function_bind(^m, key, 1)
+    m.functions.push(glue)
+    m
+}
+
+#Test("A dropped box that holds a String's words keeps its Drop") {
+    loop held in ([Bool]{false, true}) {
+        ^m: dropped_test_module(held)
+        ^options: shared3.options2(2)
+        options.inline = shared3.Inline.Marked
+        options.verify = true
+        report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+        assert_eq(report.lint.len(), 0)
+        assert_eq(shared3.opt_slot_test_calls(m, "jet_rt_alloc"), if held { 1 } else { 0 })
+        ^drops: 0
+        loop op in m.functions[0].op { if op == .Drop { drops += 1 } }
+        assert_eq(drops, if held { 1 } else { 0 })
+    }
 }
 
 #Test("A small box that never leaves its function lives in its frame, then in registers") {

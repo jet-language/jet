@@ -295,11 +295,14 @@ dyn_text_read: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
 }
 
 // The receiver place of a Dyn mutation: its storage cell, the native Dyn it
-// held and the runtime tree built from that Dyn for the route.
+// held and the runtime tree built from that Dyn for the route. A variable's
+// own slot is written directly: its `cell` is -1. `held` guards the tree
+// until the caller closes the place: a stop before that drops it.
 DynPlace: struct {
     cell: Int,
     current: Int,
     tree: Int,
+    held: Int,
     backs: [shared3.WriteBack],
 }
 
@@ -310,13 +313,23 @@ dyn_place_open: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         return None
     }
     ^backs: [shared3.WriteBack]{}
-    cell: shared3.place_address(^m, p, ^b, receiver, ^backs, span)
-    if shared3.failed2(b) || cell < 0 { return None }
-    current: shared3.temp2(m, ^b, value_row)
-    shared3.emit2(^b.f, shared3.Op2.Load, current, cell, 0, -1, b.line)
+    ^cell: -1
+    ^current: -1
+    if shared3.body_node2(p, b, receiver).kind == .Local(local) {
+        if shared3.lookup_local(b, local) == .Val(binding) {
+            if binding.indirect < 0 && shared3.owned_binding(b, binding.slot) { current = binding.slot }
+        }
+    }
+    if current < 0 {
+        cell = shared3.place_address(^m, p, ^b, receiver, ^backs, span)
+        if shared3.failed2(b) || cell < 0 { return None }
+        current = shared3.temp2(m, ^b, value_row)
+        shared3.emit2(^b.f, shared3.Op2.Load, current, cell, 0, -1, b.line)
+    }
     tree: shared3.dyn_to_runtime(^m, p, ^b, dyn_row, current, span)
     if tree < 0 { return None }
-    Val(DynPlace{cell: cell, current: current, tree: tree, backs: backs})
+    held: shared3.ir_record_guard_handle(^m, p, ^b, tree, "dyn")
+    Val(DynPlace{cell: cell, current: current, tree: tree, held: held, backs: backs})
 }
 
 // The mutated runtime tree becomes the place's native Dyn; the one it
@@ -328,7 +341,11 @@ dyn_place_close: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
         return
     }
     shared3.emit2(^b.f, shared3.Op2.Drop, -1, place.current, -1, -1, b.line)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, place.cell, 0, updated, b.line)
+    if place.cell < 0 {
+        shared3.emit2(^b.f, shared3.Op2.Move, place.current, updated, -1, -1, b.line)
+    } else {
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, place.cell, 0, updated, b.line)
+    }
     b.fresh[updated] = false
     shared3.write_backs2(^m, p, ^b, place.backs, span)
 }
@@ -389,6 +406,7 @@ dyn_set_path: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, dy
     shared3.stop3(^m, p, ^b, 2, message, zero, zero, shared3.report_location(p, location))
     shared3.end2(^b.f, b.line)
     shared3.end2(^b.f, b.line)
+    shared3.unguard_lent_handle_base(^b, place.held)
     dyn_place_close(^m, p, ^b, dyn_row, place, span)
     return -1
 }
@@ -492,7 +510,10 @@ dyn_remove: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: 
     removed: shared3.route_option(^m, p, ^b, "jet_dyn_remove", [Int]{place.tree, key}, [runtime_routes.RouteCarrier]{{kind: .Handle, name: "Dyn"}}, 0, ty, span)
     if shared3.failed2(b) { return -1 }
     shared3.release3(m, ^b, key)
+    shared3.unguard_lent_handle_base(^b, place.held)
+    pending: shared3.ir_guard_pending(^m, p, ^b, removed, span)
     dyn_place_close(^m, p, ^b, dyn_row, place, span)
+    shared3.unguard_lent_handle_base(^b, pending)
     removed
 }
 
