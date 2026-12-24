@@ -1783,7 +1783,7 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
                 hearing.rejected = true
                 return hearing
             }
-            if rule.paired && receiver != None { passed.push(index) }
+            if rule.paired && receiver != None && effective_site == "" { passed.push(index) }
             skip
         }
         index
@@ -1794,39 +1794,9 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     graph: program.registration_graph
     keys: rule_table_keys(table, frame, check.scopes)
     loop index in passed {
-        // The calls written before this one that a lowering made: a call a
-        // lowering makes is heard a pass after the calls around it.
-        ^made: [Int]{}
-        loop earlier in check.context.rule_tables.made {
-            if !in_lowering && earlier.owner == owner && earlier.rule == rules[index].span && earlier.module_identity == rules[index].module_identity { made.push(earlier.start) }
-        }
-        loop (at, start) in made {
-            again_owner: "{owner}.after.{start}"
-            if comptime_body_value_find_in(check.context, environment, environment.module_identity, again_owner, rules[index].span, effective_name_span) == .Val(landed) {
-                if call_rule_rejects(landed.value, span, ^check.diagnostics) {
-                    hearing.rejected = true
-                    return hearing
-                }
-            } else if at == made.len() - 1 && comptime_body_source_row(check.context, environment.module_identity, again_owner, rules[index].span, effective_name_span) == None {
-                ^again: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
-                again.words[CALL_RULE_PAIRED_WORD] = 1
-                call_rule_stage(^type_delta, program, environment, ^check, owner, again_owner, rules[index], again, effective_name_span)
-                hearing.staged = true
-            }
-        }
         ^call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
         call.words[CALL_RULE_PAIRED_WORD] = 1
         check.context.rule_tables.passed.push(PassedRuleCall{owner: owner.copy(), rule: rules[index].copy(), call: call.move(), name_span: effective_name_span})
-    }
-    if in_lowering && receiver != None {
-        loop rule in rules {
-            if !rule.paired { skip }
-            ^known: false
-            loop earlier in check.context.rule_tables.made {
-                if earlier.owner == owner && earlier.rule == rule.span && earlier.module_identity == rule.module_identity && earlier.start == effective_name_span.start { known = true }
-            }
-            if !known { check.context.rule_tables.made.push(MadeRuleCall{owner: owner.copy(), module_identity: rule.module_identity, rule: rule.span, start: effective_name_span.start}) }
-        }
     }
     if waiting.len() == 0 { return hearing }
     // Each waiting rule takes its own row, made for it, so none is copied:
@@ -1893,8 +1863,7 @@ call_rules_after_binding: fn(hearing_in: CallRuleHearing, from: Int, held: ^^[fo
 // each heard method call's name and its receiver's table, which a call
 // chained on it adds to. `passed`: the calls a paired rule has already let
 // pass, which a call of their table that is only heard now pairs with
-// (call_rules_pass_again). `made`: the calls a lowering made, which a call
-// written after them that already passed pairs with.
+// (call_rules_pass_again).
 RuleTables: struct {
     heard: [RuleBinding]{[RuleBinding]{}},
     assigned: [RuleBinding]{[RuleBinding]{}},
@@ -1904,16 +1873,6 @@ RuleTables: struct {
     calls_at: [Int]{[Int]{}},
     call_tables: [String]{[String]{}},
     passed: [PassedRuleCall]{[PassedRuleCall]{}},
-    made: [MadeRuleCall]{[MadeRuleCall]{}},
-}
-
-// Calls the lowering of the call at `start` made, which the paired rule at
-// `rule` heard.
-MadeRuleCall: struct {
-    owner: String,
-    module_identity: names.ModuleID,
-    rule: foundation.Span,
-    start: Int,
 }
 
 // A call whose answer from the paired rule `rule` landed without a rejection.
@@ -1936,8 +1895,8 @@ call_rules_pass_again: fn(type_delta: ^[foundation.InternerDelta], program: Prog
         if row.owner == owner && row.rule.module_identity == rule.module_identity && row.rule.span == rule.span { again.push(row) } else { kept.push(row) }
     }
     check.context.rule_tables.passed = kept.move()
-    loop (at, row) in again.move() {
-        call_rule_stage(^type_delta, program, environment, ^check, owner, "{owner}.again.{for_span.start}.{at}", rule, row.call.move(), row.name_span)
+    loop row in again.move() {
+        call_rule_stage(^type_delta, program, environment, ^check, owner, "{owner}.again.{for_span.start}", rule, row.call.move(), row.name_span)
     }
 }
 
