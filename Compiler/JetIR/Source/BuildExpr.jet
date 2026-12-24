@@ -442,7 +442,7 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
                 right_guard: shared3.guard_operand(^m, p, ^b, right, span)
                 result = shared3.binary2(^m, p, ^b, binary, shared3.assign_overflow(binary), site, left_ty, current, right, value_ty, span)
                 shared3.unguard_operands(^b, [Int]{right_guard})
-                shared3.release3(m, ^b, right)
+                shared3.end_operand(^m, p, ^b, right, span)
                 if shared3.failed2(b) {
                     return
                 }
@@ -1760,7 +1760,7 @@ list_destructure: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         value: shared3.load_at2(m, ^b, address, 0, row)
         if value >= 0 { shared3.bind_local(^m, p, ^b, local, value, span) }
     }
-    shared3.release3(m, ^b, list)
+    shared3.end_operand(^m, p, ^b, list, span)
 }
 
 // A plain write's value `slot` where a variable or field of type row `row`
@@ -1908,7 +1908,7 @@ assign_place: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pl
             right_guard: shared3.ir_guard_pending(^m, p, ^b, right, span)
             result = shared3.binary2(^m, p, ^b, binary, shared3.assign_overflow(binary), site, field_ty, current, right, value_ty, span)
             shared3.unguard_operands(^b, [Int]{right_guard})
-            shared3.release3(m, ^b, right)
+            shared3.end_operand(^m, p, ^b, right, span)
             if shared3.failed2(b) {
                 shared3.write_backs_guarded(^m, p, ^b, write_backs, map_guards, span)
                 return
@@ -2213,7 +2213,7 @@ storage_assign: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         current: shared3.load_at2(m, ^b, address, 0, row)
         site: b.line
         result = shared3.binary2(^m, p, ^b, binary, shared3.assign_overflow(binary), site, definition.ty, current, right, value_ty, span)
-        shared3.release3(m, ^b, right)
+        shared3.end_operand(^m, p, ^b, right, span)
         if shared3.failed2(b) {
             return
         }
@@ -2833,8 +2833,8 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             shared3.division_zero_check(^m, p, ^b, op, if line > 0 { line } else { b.line }, left, right, rhs_node)
             result: shared3.binary2(^m, p, ^b, op, overflow, line, lhs_ty, left, right, rhs_ty, span)
             shared3.unguard_operands(^b, [Int]{left_guard, right_guard})
-            shared3.release3(m, ^b, left)
-            shared3.release3(m, ^b, right)
+            shared3.end_operand(^m, p, ^b, left, span)
+            shared3.end_operand(^m, p, ^b, right, span)
             return result
         }
         .CompareChain(operands, operators, hooks) -> return shared3.compare_chain(^m, p, ^b, operands, operators, hooks, span)
@@ -2881,7 +2881,7 @@ expr_slot_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
                 shared3.unguard_lent_handle_base(^b, guard)
                 if shared3.failed2(b) { return -1 }
                 if hooked >= 0 {
-                    shared3.release3(m, ^b, value)
+                    shared3.end_operand(^m, p, ^b, value, span)
                     b.fresh[hooked] = shared3.has_drop2(m, b, hooked)
                     return hooked
                 }
@@ -3636,8 +3636,8 @@ binary_chain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ex
             if b.assert_captures.len() > 0 && result >= 0 && index > 0 {
                 shared3.assert_capture_record(^m, p, ^b, levels[index], result)
             }
-            shared3.release3(m, ^b, left)
-            shared3.release3(m, ^b, right)
+            shared3.end_operand(^m, p, ^b, left, span)
+            shared3.end_operand(^m, p, ^b, right, span)
             left = result
         }
         index -= 1
@@ -3732,7 +3732,7 @@ option_unwrap: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, i
     guard: shared3.guard_operand(^m, p, ^b, option, span)
     owned: if payload >= 0 { shared3.own3(^m, p, ^b, payload) } else { -1 }
     shared3.unguard_lent_handle_base(^b, guard)
-    shared3.release3(m, ^b, option)
+    shared3.end_operand(^m, p, ^b, option, span)
     owned
 }
 
@@ -5088,7 +5088,7 @@ string: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, parts: [
         if !string_part(^m, p, ^b, parts, index, ^pieces, ^releases, span) { return -1 }
         string_write(p, ^m, ^b, builder, pieces, true)
         shared3.ir_unguard_releases(^b, mark)
-        loop slot in releases { shared3.release3(m, ^b, slot) }
+        loop slot in releases { shared3.end_operand(^m, p, ^b, slot, span) }
         shared3.release_statement_guards(m, ^b, mark)
     }
     shared3.stop_finish(^m, ^b, builder)
@@ -5309,7 +5309,7 @@ append_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, bi
         if binding.owned { shared3.reown(^b, binding) }
     }
     shared3.ir_unguard_releases(^b, mark)
-    loop slot in releases { shared3.release3(m, ^b, slot) }
+    loop slot in releases { shared3.end_operand(^m, p, ^b, slot, span) }
     true
 }
 
@@ -5504,7 +5504,7 @@ print2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, value: I
     _: shared3.runtime3(^m, ^b, "jet_term_write_stdout_line", [Int]{text, flush}, -1)
     shared3.ir_unguard_releases(^b, mark)
     if text != slot { shared3.release3(m, ^b, text) }
-    shared3.release3(m, ^b, slot)
+    shared3.end_operand(^m, p, ^b, slot, span)
 }
 
 // `print("…{x}…")`: every part's value made in order (ir_string_part), then
@@ -5525,7 +5525,7 @@ print_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, par
     }
     print_pieces(p, ^m, ^b, pieces)
     shared3.ir_unguard_releases(^b, mark)
-    loop slot in releases { shared3.release3(m, ^b, slot) }
+    loop slot in releases { shared3.end_operand(^m, p, ^b, slot, span) }
     true
 }
 
@@ -5928,7 +5928,7 @@ absent_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, pre
     value: shared3.expr2(^m, p, ^b, operand)
     if shared3.failed2(b) { return Val(-1) }
     some: shared3.option_is_some(p, ^m, ^b, value)
-    shared3.release3(m, ^b, value)
+    shared3.end_operand(^m, p, ^b, value, shared3.body_node_span(p, b, operand))
     if present { return Val(some) }
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     absent: shared3.temp2(m, ^b, bool_row)
@@ -9302,7 +9302,7 @@ optional_field: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     shared3.option_none(m, ^b, result)
     shared3.end2(^b.f, b.line)
     shared3.unguard_lent_handle_base(^b, guard)
-    shared3.release3(m, ^b, subject)
+    shared3.end_operand(^m, p, ^b, subject, span)
     b.fresh[result] = shared3.has_drop2(m, b, result)
     result
 }
@@ -9341,7 +9341,7 @@ optional_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     called: shared3.expr2(^m, p, ^b, call)
     if shared3.failed2(b) { return -1 }
     if result >= 0 && called >= 0 { optional_wrap(^m, p, ^b, result, called, flatten, span) } else {
-        shared3.release3(m, ^b, called)
+        shared3.end_operand(^m, p, ^b, called, span)
     }
     shared3.release_statement_guards(m, ^b, guards)
     shared3.truncate_bindings(^b, mark)
@@ -9354,7 +9354,7 @@ optional_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     shared3.set_own_states(^b, before)
     shared3.meet_paths(p, ^m, ^b, present, then_states, false, false)
     shared3.unguard_lent_handle_base(^b, guard)
-    shared3.release3(m, ^b, subject)
+    shared3.end_operand(^m, p, ^b, subject, span)
     if result >= 0 { b.fresh[result] = shared3.has_drop2(m, b, result) }
     result
 }
@@ -12907,7 +12907,7 @@ binding_test: fn(m: ^Module, p: Program, b: ^Builder, payload: Int, binding: fou
             guard: guard_operand(^m, p, ^b, expected, span)
             test: binary2(^m, p, ^b, foundation.BinOp.Eq, false, b.line, foundation.TYPE_ID_UNIT, payload, expected, value_ty, span)
             unguard_lent_handle_base(^b, guard)
-            release3(m, ^b, expected)
+            end_operand(^m, p, ^b, expected, span)
             return test
         }
         return fail_slot(^b, span, "payload pattern on a Unit payload")
@@ -12925,7 +12925,7 @@ binding_test: fn(m: ^Module, p: Program, b: ^Builder, payload: Int, binding: fou
             guard: guard_operand(^m, p, ^b, expected, span)
             test: binary2(^m, p, ^b, foundation.BinOp.Eq, false, site, payload_ty, payload, expected, value_ty, span)
             unguard_lent_handle_base(^b, guard)
-            release3(m, ^b, expected)
+            end_operand(^m, p, ^b, expected, span)
             return test
         }
         .Wildcard | .Bind(_, _) -> return fail_slot(^b, span, "payload pattern {binding_name(binding)}")
@@ -13267,7 +13267,7 @@ assign_at: fn(m: ^Module, p: Program, b: ^Builder, address: Int, row: Int, op: f
         guard: ir_guard_pending(^m, p, ^b, right, span)
         slot = binary2(^m, p, ^b, binary, assign_overflow(binary), site, element_ty, current, right, value_ty, span)
         unguard_lent_handle_base(^b, guard)
-        release3(m, ^b, right)
+        end_operand(^m, p, ^b, right, span)
         if failed2(b) {
             return
         }
@@ -14287,7 +14287,7 @@ stop_message: fn(m: ^Module, p: Program, b: ^Builder, message: Int, span: founda
     text: render2(^m, p, ^b, message_ty, slot, Render.Display, span)
     ir_unguard_releases(^b, mark)
     if failed2(b) { return -1 }
-    if slot != text { release3(m, ^b, slot) }
+    if slot != text { end_operand(^m, p, ^b, slot, span) }
     text
 }
 
