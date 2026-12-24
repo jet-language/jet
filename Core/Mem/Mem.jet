@@ -928,8 +928,32 @@ priv TableSlots: struct<E> {
         Val(TableSlots<E>{buf: Val(buf), count: 0, index_words: index_words})
     }
 
-    new_like: fn(self, capacity: Int, index_words: Int) -> TableSlots<E>? {
-        TableSlots<E>.new(capacity, index_words)
+    // Moves the entries into a block with room for `capacity` of them and
+    // `index_words` index words (a power of two); false, with the table
+    // untouched, when the heap refuses it. An entry keeps its position, so
+    // the new index takes the old one's words as they are, and no key is read
+    // or hashed again.
+    grow: fn(^self, capacity: Int, index_words: Int) -> Bool {
+        ^next: TableSlots<E>.new(capacity, index_words) ?? return false
+        if self.buf == .Val(old) {
+            if next.buf == .Val(fresh) {
+                #Raw("`count` live values move to the fresh block, which has room for them, and the old one then counts none; every index lies in `0..<index_words` of its own trailer") {
+                    copy<U8>(__ptr_byte_offset<U8>(fresh.block, fresh.slots), __ptr_byte_offset<U8>(old.block, old.slots), self.count * __type_size<E>())
+                    base: fresh.trailer().cast<U64>()
+                    mask: index_words - 1
+                    loop w in window<U64, TableSlots<E>>(self, old.trailer().cast<U64>(), self.index_words) {
+                        if w == U64{0} { skip }
+                        ^at: table_word_hash(w) & mask
+                        loop __ptr_offset<U64>(base, at).* != U64{0} { at = (at + 1) & mask }
+                        __ptr_write_uninit<U64>(__ptr_offset<U64>(base, at), ^^w)
+                    }
+                }
+            }
+        }
+        next.count = self.count
+        self.count = 0
+        self = next.move()
+        true
     }
 
     len: fn(self) -> Int { self.count }
@@ -1589,15 +1613,38 @@ priv MemTestOwnedCloser: struct {
     }
 }
 
+#Test("TableSlots.grow keeps every entry at its position and finds each through the new index") {
+    ^slots: TableSlots<String>.new(7, 8) ?? panic("TableSlots")
+    // Hashes 5, 13, 21, … share bucket 5 of 8, so the run wraps round the end.
+    loop i in 0..<7 {
+        h: 5 + 8 * i
+        at: slots.push("a value too long to be held inline, number {i}")
+        slots.trailer_set(slots.find_empty_bucket(h & 7, 7), table_word(h, at))
+    }
+    assert(slots.grow(14, 16))
+    assert(slots.len() == 7 && slots.capacity() == 14 && slots.index_len() == 16)
+    loop i in 0..<7 {
+        h: 5 + 8 * i
+        assert_eq(slots.scan_hash(h, h & 15).entry, i)
+        assert_eq(slots.with_at(i)[0], "a value too long to be held inline, number {i}")
+    }
+    ^words: 0
+    loop at in 0..<16 { if slots.trailer_get(at) != U64{0} { words += 1 } }
+    assert_eq(words, 7)
+    // From no block at all, and a size the heap refuses leaves the table whole.
+    ^none: TableSlots<Int>.empty()
+    assert(none.grow(7, 8) && none.len() == 0 && none.push(4) == 0)
+    assert(!none.grow(1152921504606846976, 8))
+    assert_eq(none.with_at(0)[0], 4)
+}
+
 #Test("TableSlots lends live entries only and reads a word outside its trailer as empty") {
     ^slots: TableSlots<Int>.new(2, 8) ?? panic("TableSlots")
     _: slots.push(7)
     slots.trailer_set(3, U64{9})
     ^seen: [Int]{}
     loop index in [-1, 0, 1, 2] {
-        if slots.view_at(index) == .Val(view) {
-            loop held in view { seen.push(index * 100 + held) }
-        }
+        loop held in slots.view_at(index) { seen.push(index * 100 + held) }
     }
     assert_eq(seen, [Int]{7})
     assert_eq(slots.with_at(0)[0], 7)

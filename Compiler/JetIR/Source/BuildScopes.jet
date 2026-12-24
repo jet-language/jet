@@ -73,7 +73,8 @@ priv ir_allocator_find_method: fn(m: ^shared3.Module, p: shared3.Program, concre
 
 // Emits the allocate (op == 0) / release (op != 0) dispatch for concrete
 // `core.mem.Allocator` type `concrete` at address `addr_slot`, writing a fresh
-// owned `Int` answer (allocated address or 0) into `answer`.
+// owned `Int` answer (allocated address or 0) into `answer`. It moves there: a
+// copy of an exact Int is an owner of its own, and the first would leak.
 priv ir_allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, concrete: foundation.TypeID, addr_slot: Int, op_word: Int, zero_word: Int, x: Int, y: Int, int_row: Int, answer: Int, span: foundation.Span) -> Bool {
     alloc_target: ir_allocator_find_method(^m, p, concrete, "allocate", 2) ?? {
         shared3.fail(^a, span, "missing core.mem.Allocator.allocate implementation for {shared3.type_name2(m, p, concrete)}")
@@ -118,17 +119,17 @@ priv ir_allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Prog
         shared3.open_if(^a.f, ok, a.line)
         addr_field: shared3.load_at2(m, ^a, alloc_res, 8 + addr_member.offset, int_row)
         addr_owned: shared3.copy_value(^m, p, ^a, addr_field, span)
-        shared3.emit2(^a.f, shared3.Op2.Copy, answer, addr_owned, -1, -1, a.line)
+        shared3.emit2(^a.f, shared3.Op2.Move, answer, addr_owned, -1, -1, a.line)
         a.fresh[addr_owned] = false
         shared3.else2(^a.f, a.line)
         zero_err: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
-        shared3.emit2(^a.f, shared3.Op2.Copy, answer, zero_err, -1, -1, a.line)
+        shared3.emit2(^a.f, shared3.Op2.Move, answer, zero_err, -1, -1, a.line)
         a.fresh[zero_err] = false
         shared3.end2(^a.f, a.line)
     } else {
         addr_field: shared3.load_at2(m, ^a, alloc_res, addr_member.offset, int_row)
         addr_owned: shared3.copy_value(^m, p, ^a, addr_field, span)
-        shared3.emit2(^a.f, shared3.Op2.Copy, answer, addr_owned, -1, -1, a.line)
+        shared3.emit2(^a.f, shared3.Op2.Move, answer, addr_owned, -1, -1, a.line)
         a.fresh[addr_owned] = false
     }
     shared3.release3(m, ^a, alloc_res)
@@ -143,7 +144,7 @@ priv ir_allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Prog
     a.fresh[x_owned] = false
     _: shared3.call_row_emit(^m, p, ^a, release_target.row, release_target.args, [Int]{self_slot, block_slot}, [Bool]{false, true}, [shared3.WriteBack]{}, [shared3.WriteBack]{}, [shared3.BoxLend]{}, span)
     zero_rel: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
-    shared3.emit2(^a.f, shared3.Op2.Copy, answer, zero_rel, -1, -1, a.line)
+    shared3.emit2(^a.f, shared3.Op2.Move, answer, zero_rel, -1, -1, a.line)
     a.fresh[zero_rel] = false
     shared3.end2(^a.f, a.line)
     !shared3.failed2(a)
@@ -230,7 +231,7 @@ allocator_trampoline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         }
         if !shared3.failed2(a) {
             zero_none: shared3.runtime3(^m, ^a, "jet_int_owned_from_i64", [Int]{zero_word}, int_row)
-            shared3.emit2(^a.f, shared3.Op2.Copy, answer, zero_none, -1, -1, a.line)
+            shared3.emit2(^a.f, shared3.Op2.Move, answer, zero_none, -1, -1, a.line)
             a.fresh[zero_none] = false
         }
         loop opened > 0 {
@@ -345,7 +346,10 @@ context_push_effect_borrowed: fn(m: ^shared3.Module, p: shared3.Program, b: ^sha
     shared3.emit2(^b.f, shared3.Op2.Store, -1, node, 40, one, b.line)
     key_word: shared3.word_const(^m, ^b, payload_key)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, node, 48, key_word, b.line)
-    shared3.emit2(^b.f, shared3.Op2.Store, -1, node, 56, local_ptr, b.line)
+    // The frame keeps the handler's address; the handler stays the local's,
+    // where storing its own slot would hand it over.
+    lent: shared3.address_at(^m, ^b, local_ptr, 0)
+    shared3.emit2(^b.f, shared3.Op2.Store, -1, node, 56, lent, b.line)
     ir_context_link(^m, ^b, node)
     node
 }

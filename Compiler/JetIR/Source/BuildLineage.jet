@@ -1282,10 +1282,13 @@ priv ir_slots_missing_stop: fn(m: ^shared3.Module, p: shared3.Program, b: ^share
 
 slots_value_address_raw: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, shape: SlotsShape, entry: Int, writes: Bool) -> Int {
     if shared3.option_inline(m, shape.option) { return shared3.address_at(^m, ^b, entry, shape.value) }
-    boxed: shared3.load_at2(m, ^b, entry, shape.value, shape.option)
+    // The box is unshared in its own cell, which keeps it: `boxed` stays a
+    // window on it (ir_verify_own_box_writeback).
+    cell: shared3.address_at(^m, ^b, entry, shape.value)
+    boxed: shared3.load_at2(m, ^b, cell, 0, shape.option)
     if writes {
         shared3.box_make_unique(^m, p, ^b, boxed)
-        shared3.emit2(^b.f, shared3.Op2.Store, -1, entry, shape.value, boxed, b.line)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, boxed, b.line)
     }
     boxed
 }
@@ -2356,6 +2359,8 @@ slots_comptime: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, v
     }
     pool: slots_core_call(^m, p, ^b, "new", inner, [Int]{}, [Bool]{}, span)
     if failed2(b) { return -1 }
+    // Filling it has stop points, and a stop must know how the store ends.
+    ledger_note(^m, p, ^b, pool, span)
     if value == .List(items) {
         return slots_comptime_items(^m, p, ^b, shape, ty, inner, pool, items, value, span)
     }

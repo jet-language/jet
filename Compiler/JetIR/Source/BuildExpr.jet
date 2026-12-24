@@ -690,10 +690,12 @@ stmt_body_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, st
             stmt_line(m, p, ^b, span)
             head: b.line
             shared3.scope_open(^b)
+            header: b.bindings.len()
             shared3.stmt2(^m, p, ^b, init)
             if shared3.failed2(b) {
                 return
             }
+            loop at in header..<b.bindings.len() { b.bindings[at].counter = true }
             b.line = head
             scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
             edge: shared3.loop_edge(p, ^m, ^b)
@@ -2060,6 +2062,9 @@ get_assign: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, plac
             if shared3.failed2(b) { return }
             return shared3.fail(^b, span, "a `get` write into {shared3.type_name2(m, p, base_ty)}")
         }
+        // A map entry on the collection's own path is parked until the write
+        // back below; every stop before that ends it.
+        guards: shared3.map_guard_backs(^m, p, ^b, write_backs, 0, span)
         ^found: -1
         ^at: -1
         // A key the lookup reads and then drops.
@@ -2067,24 +2072,26 @@ get_assign: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, plac
         inner: shared3.lineage_slots_inner(m, p, base_ty)
         if !foundation.type_is_none(inner) {
             at = shared3.expr2(^m, p, ^b, index)
-            if shared3.failed2(b) || at < 0 { return shared3.write_backs2(^m, p, ^b, write_backs, span) }
+            if shared3.failed2(b) || at < 0 { return shared3.write_backs_guarded(^m, p, ^b, write_backs, guards, span) }
             found = shared3.slots_probe(^m, p, ^b, "has", inner, collection, at, span)
-            if shared3.failed2(b) || found < 0 { return shared3.write_backs2(^m, p, ^b, write_backs, span) }
+            if shared3.failed2(b) || found < 0 { return shared3.write_backs_guarded(^m, p, ^b, write_backs, guards, span) }
             key = at
         } else if shared3.map_args2(m, p, base_ty) != None {
             key = shared3.map_key2(^m, p, ^b, base_ty, index, span)
-            if shared3.failed2(b) || key < 0 { return shared3.write_backs2(^m, p, ^b, write_backs, span) }
+            if shared3.failed2(b) || key < 0 { return shared3.write_backs_guarded(^m, p, ^b, write_backs, guards, span) }
             at = shared3.map_find(^m, p, ^b, collection, key, span)
-            if shared3.failed2(b) { return shared3.write_backs2(^m, p, ^b, write_backs, span) }
+            if shared3.failed2(b) { return shared3.write_backs_guarded(^m, p, ^b, write_backs, guards, span) }
             found = shared3.option_is_some(p, ^m, ^b, at)
         } else {
             position: shared3.expr2(^m, p, ^b, index)
-            if shared3.failed2(b) || position < 0 { return shared3.write_backs2(^m, p, ^b, write_backs, span) }
+            if shared3.failed2(b) || position < 0 { return shared3.write_backs_guarded(^m, p, ^b, write_backs, guards, span) }
             at = shared3.native_index(^m, p, ^b, position, span)
-            if shared3.failed2(b) { return shared3.write_backs2(^m, p, ^b, write_backs, span) }
+            if shared3.failed2(b) { return shared3.write_backs_guarded(^m, p, ^b, write_backs, guards, span) }
             length: shared3.list_length(p, ^m, ^b, collection)
             found = shared3.index_order(p, ^m, ^b, shared3.Op2.Lt, at, length)
         }
+        // The value may stop while the lookup's key still waits.
+        key_guard: shared3.guard_operand(^m, p, ^b, key, span)
         before: shared3.own_states(b, b.bindings.len())
         shared3.open_if(^b.f, found, b.line)
         if shared3.map_args2(m, p, base_ty) == .Val(map_args) {
@@ -2099,21 +2106,27 @@ get_assign: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, plac
             }
             payload: shared3.option_payload(m, ^b, at, value_row)
             held: shared3.copy_value(^m, p, ^b, payload, span)
+            held_guard: shared3.ir_guard_pending(^m, p, ^b, held, span)
+            copied_key: shared3.copy_value(^m, p, ^b, key, span)
+            shared3.unguard_operands(^b, [Int]{held_guard})
             b.fresh[held] = false
+            b.fresh[copied_key] = false
             ^cell: held
             if m.types[value_row].kind != .Aggregate {
                 ptr_row: shared3.pointer_row2(^m)
                 cell = shared3.temp2(m, ^b, ptr_row)
                 shared3.emit2(^b.f, shared3.Op2.StackAddress, cell, if m.types[value_row].size < 8 { 8 } else { m.types[value_row].size }, 8, -1, b.line)
                 shared3.emit2(^b.f, shared3.Op2.Store, -1, cell, 0, held, b.line)
+            } else {
+                // The write replaces members in place (map_place_address).
+                b.f.slot_kind[held] = shared3.SlotKind.Local
             }
+            entry: [shared3.WriteBack]{shared3.WriteBack{cell: cell, slot: held, map: collection, key: copied_key}}
+            entry_guards: shared3.map_guard_backs(^m, p, ^b, entry, 0, span)
             b.get_hits.push(shared3.GetHit{node: getter, ty: base_ty, collection: collection, at: cell})
             assign_place(^m, p, ^b, place, op, value, span)
             ^_: b.get_hits.pop()
-            if cell != held { shared3.emit2(^b.f, shared3.Op2.Load, held, cell, 0, -1, b.line) }
-            b.fresh[held] = true
-            copied_key: shared3.copy_value(^m, p, ^b, key, span)
-            shared3.map_store(^m, p, ^b, collection, copied_key, held, span)
+            shared3.write_backs_guarded(^m, p, ^b, entry, entry_guards, span)
         } else {
             // copy: the hit keeps the collection's type while its write is built.
             b.get_hits.push(shared3.GetHit{node: getter, ty: base_ty.copy(), collection: collection, at: at})
@@ -2121,9 +2134,10 @@ get_assign: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, plac
             ^_: b.get_hits.pop()
         }
         shared3.end_tested(p, ^m, ^b, before)
+        shared3.unguard_operands(^b, [Int]{key_guard})
         if key >= 0 { shared3.release3(m, ^b, key) }
         // A Map lookup lends its payload only until the write-back.
-        shared3.write_backs2(^m, p, ^b, write_backs, span)
+        shared3.write_backs_guarded(^m, p, ^b, write_backs, guards, span)
         return
     }
     shared3.fail(^b, span, "a `get` write without its Get index")
@@ -2314,7 +2328,7 @@ range_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, labe
     counter_ty: b.f.slot_type[first]
     counter: shared3.new_slot(^b, counter_ty, shared3.SlotKind.Local, shared3.intern_name(^m, local.name))
     shared3.emit2(^b.f, shared3.Op2.Copy, counter, first, -1, -1, b.line)
-    b.bindings.push(shared3.Binding{name: local.name.copy(), slot: counter, owned: true})
+    b.bindings.push(shared3.Binding{name: local.name.copy(), slot: counter, owned: true, counter: true})
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
     loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)
@@ -2408,7 +2422,7 @@ range_value_loop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     counter_ty: b.f.slot_type[first]
     counter: shared3.new_slot(^b, counter_ty, shared3.SlotKind.Local, shared3.intern_name(^m, local.name))
     shared3.emit2(^b.f, shared3.Op2.Copy, counter, first, -1, -1, b.line)
-    b.bindings.push(shared3.Binding{name: local.name.copy(), slot: counter, owned: true})
+    b.bindings.push(shared3.Binding{name: local.name.copy(), slot: counter, owned: true, counter: true})
     scope_stop: shared3.defer_open_loop_scope(^m, p, ^b, label, body)
     edge: shared3.loop_edge(p, ^m, ^b)
     loop_lives: shared3.loop_exit_lives(p, ^m, ^b, edge)

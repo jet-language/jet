@@ -684,7 +684,6 @@ priv set_item_order: fn<T>(a: T, b: T) -> Ordering {
 
 priv HashSetEntry: struct<T> {
     value: T,
-    hash: Int,
 }
 
 priv HashSetTable: struct<T> {
@@ -726,28 +725,7 @@ priv HashSetTable: struct<T> {
     priv rehash: fn(^self, requested: Int) {
         min_idx: (self.slots.len() + 1) * 2
         new_idx: mem.table_next_pow2(if requested > min_idx { requested } else { min_idx })
-        new_slots_cap: mem.table_slot_cap(new_idx)
-        mask: new_idx - 1
-        ^next: self.slots.new_like(new_slots_cap, new_idx) ?? panic("HashSetTable.rehash: allocation failed")
-        loop {
-            entry: self.slots.pop_last() ?? break
-            h: entry.hash
-            pos: next.push(^^entry)
-            ^b: h & mask
-            loop next.trailer_get(b) != U64{0} {
-                b = (b + 1) & mask
-            }
-            next.trailer_set(b, mem.table_word(h, pos))
-        }
-        self.slots = next.move()
-    }
-
-    priv ensure_room: fn(^self) {
-        cap: self.slots.index_len()
-        if cap == 0 || self.slots.len() >= self.slots.capacity() {
-            target: if cap == 0 { 8 } else { cap * 2 }
-            self.rehash(target)
-        }
+        if !self.slots.grow(mem.table_slot_cap(new_idx), new_idx) { panic("HashSetTable.rehash: allocation failed") }
     }
 
     priv remove_at: fn(^self, bucket: Int, pos: Int) -> HashSetEntry<T> {
@@ -770,7 +748,7 @@ priv HashSetTable: struct<T> {
         last: self.slots.len() - 1
         removed: self.slots.swap_pop(pos)
         if pos < last {
-            moved_h: self.slots.with_at(pos)[0].hash
+            moved_h: mem.table_hash<T>(self.slots.with_at(pos)[0].value)
             old_word: mem.table_word(moved_h, last)
             new_word: mem.table_word(moved_h, pos)
             ^b: moved_h & mask
@@ -792,13 +770,16 @@ priv HashSetTable: struct<T> {
 
     add: fn(^self, value: ^^T) -> Bool {
         h: mem.table_hash<T>(value)
-        if self.probe(value, h).entry >= 0 {
-            return false
+        found: self.probe(value, h)
+        if found.entry >= 0 { return false }
+        ^at: found.insert_bucket
+        if self.slots.len() >= self.slots.capacity() {
+            self.rehash(self.slots.index_len() * 2)
+            mask: self.slots.index_len() - 1
+            at = self.slots.find_empty_bucket(h & mask, mask)
         }
-        self.ensure_room()
-        placed: self.probe(value, h)
-        pos: self.slots.push(HashSetEntry<T>{value: value.move(), hash: h})
-        self.slots.trailer_set(placed.insert_bucket, mem.table_word(h, pos))
+        pos: self.slots.push(HashSetEntry<T>{value: value.move()})
+        self.slots.trailer_set(at, mem.table_word(h, pos))
         true
     }
 
@@ -820,7 +801,7 @@ priv HashSetTable: struct<T> {
         h: mem.table_hash<T>(value)
         found: self.probe(value, h)
         if found.entry >= 0 {
-            old: self.slots.replace_at(found.entry, HashSetEntry<T>{value: value.move(), hash: h})
+            old: self.slots.replace_at(found.entry, HashSetEntry<T>{value: value.move()})
             return Val(old.value.move())
         }
         _: self.add(^^value)
