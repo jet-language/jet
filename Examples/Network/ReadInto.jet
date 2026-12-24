@@ -36,7 +36,7 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
     ^tcp_buffer: [U8]{}
     loop {
         ^count: 0
-        #Deadline(5s) { count = client.read_into(^tcp_buffer, 8) !! panic("tcp read_into") }
+        count = #Deadline(5s) { client.read_into(^tcp_buffer, 8) !! panic("tcp read_into") } !! panic("tcp read_into late")
         if count == 0 { break }
         if count > 8 { panic("tcp read past its limit") }
     }
@@ -60,7 +60,7 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
         unix_tx.send("ready") !! panic("unix ready")
         ^peer: net.unix_accept(unix_listener) !! panic("unix accept")
         _: peer.ready(.Write, deadline: 5s) !! panic("unix writable")
-        #Deadline(5s) { peer.write_bytes(C_PAYLOAD.bytes()) !! panic("unix write") }
+        (#Deadline(5s) { peer.write_bytes(C_PAYLOAD.bytes()) !! panic("unix write") }) !! panic("unix write late")
         net.unix_close(peer) !! panic("unix close")
     }
     _ready: unix_rx.receive() !! panic("unix ready")
@@ -85,21 +85,21 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
     serving: #Task { https.serve() !! panic("serve TLS") }
     ^secure: tls.client(net.tcp_connect(https_addr) !! panic("connect loopback"), server_name: "localhost", config: config, deadline: 5s) !! panic("TLS handshake")
     crlf: "\r\n"
-    #Deadline(5s) { secure.write_bytes("GET / HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("request") }
+    (#Deadline(5s) { secure.write_bytes("GET / HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("request") }) !! panic("request late")
     ^tls_buffer: [U8]{}
     loop {
         ^count: 0
-        #Deadline(5s) { count = secure.read_into(^tls_buffer, 64) !! panic("tls read_into") }
+        count = #Deadline(5s) { secure.read_into(^tls_buffer, 64) !! panic("tls read_into") } !! panic("tls read_into late")
         if count == 0 { break }
     }
     response: String.from_bytes(tls_buffer) !! "?"
     print("tls: status 200: {response.starts_with("HTTP/1.1 200")}, body ends the buffer: {response.ends_with("served by read_into")}")
-    #Deadline(5s) {
+    (#Deadline(5s) {
         if secure.read_into(^tls_buffer, 0) == {
             .Ok(_) -> { print("tls limit 0: accepted") }
             .Err(err) -> print("tls limit 0: {err:Debug}")
         }
-    }
+    }) !! panic("late")
     secure.finish() !! panic("close TLS")
     _: https.shutdown(100ms) !! panic("shutdown TLS server")
     _: serving.join() !! panic("join TLS server")
@@ -131,7 +131,7 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
 read_until_end: fn(stream: ^net.UnixStream, buffer: ^[U8]) {
     loop {
         ^count: 0
-        #Deadline(5s) { count = stream.read_into(^buffer, 16) !! panic("unix read_into") }
+        count = #Deadline(5s) { stream.read_into(^buffer, 16) !! panic("unix read_into") } !! panic("unix read_into late")
         if count == 0 { break }
     }
 }

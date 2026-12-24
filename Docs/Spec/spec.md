@@ -2465,9 +2465,9 @@ scheduler, stream, or foreign-boundary stops enter the shared runtime report
 boundary. Program-side runtime breaches use E3001 and the process-stop boundary
 uses exit code 70; an explicitly requested process exit keeps its requested
 code. An unhandled error returned by the entry function is rendered as a full
-report and exits 1. E3002 records the trail of `!(text)` frames, while E3003
-reports an expired wait or I/O deadline. See [diagnostics.md](diagnostics.md)
-for the complete report shape and fixes.
+report and exits 1; a `#Deadline` that passed is such an error, `TimeoutError`.
+E3002 records the trail of `!(text)` frames. See
+[diagnostics.md](diagnostics.md) for the complete report shape and fixes.
 
 `#Todo` reports E3011 with its source file, source line, and the checked Jet
 type expected at that expression. Native adapters pass those facts to the
@@ -5712,8 +5712,9 @@ unfinished child of each `#Task(.Group)` it has open outside `#Shield`, and
 through their own groups every unfinished descendant, even when the cancel
 arrives while the task waits at a group's closing brace.
 A `#Deadline(limit)` that passes is delivered
-the same way: at the next wait point or check, as E3003, so a handler busy in
-a loop stops at its deadline. A timer marks the task when its deadline
+the same way: at the next wait point or check, so a handler busy in
+a loop stops at its deadline, and the `#Deadline` it belongs to turns the
+stop into `TimeoutError`. A timer marks the task when its deadline
 passes; until then the check each loop iteration or recursive call starts
 with reads no clock.
 
@@ -5866,16 +5867,16 @@ nested deadline can only shorten the one in force: the earliest wins, and the
 enclosing deadline returns when the block or function exits.
 Wait and I/O points inherit it, including task joins, channel receive,
 `time.sleep`, and network reads and writes. An expired wait whose operation
-returns a typed error (a network read, an HTTP request) returns it; any other
-wait emits **E3003** and exits with the runtime error code.
+returns a typed error (a network read) returns it; any other wait stops, and
+the `#Deadline` it belongs to turns the stop into `TimeoutError`.
 A join that starts before the deadline returns the result of a task that
-has returned, even when its joiner wakes only after the deadline; it emits
-E3003 for a task still running or stopped at the deadline.
+has returned, even when its joiner wakes only after the deadline; it stops
+that way for a task still running or stopped at the deadline.
 A typed timeout delivers that deadline. The loop and call checks do not deliver it again, so the code can handle the error.
 A later wait point still does, and so does a deadline that is set or
 restored after it.
-A `#Deadline` block written where a value goes, or `#Deadline(limit)` written
-before one expression, gives `T TimeoutError!`:
+Every `#Deadline` gives `T TimeoutError!`, on a block, one expression or a
+function:
 `Ok` of its value when the body finishes in time, `Err(TimeoutError{})` when
 its own deadline passes first. The expiry leaves the body as a stop, running
 its cleanup, and the block takes it at its closing brace, so
@@ -5889,6 +5890,11 @@ handles that failure inside the block (`value!` or `value !! fallback`).
 stay outside the bounded expression. As a statement its result is handled
 like any fallible value: `#Deadline(20ms) work() !! log(err)`, never bare
 (E0402).
+A block that stands as a statement passes its `TimeoutError` on as `!` does, so
+its function must be able to fail with it; `(#Deadline(1s) { ... }) !! log(err)`
+handles it in place. A function under `#Deadline` names `TimeoutError` in its
+own contract, `run` excepted, where it ends the program like any unhandled
+error.
 `TimeoutError` is a Prelude `#Error`: its `Display` reads "Operation timed
 out.", and its `transient()` is true.
 

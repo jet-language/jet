@@ -1,0 +1,35 @@
+// A handler or a key's value that `#Context` holds ends with the block, and
+// what it holds is freed: a fresh one, a copy of a variable's, one left early.
+use core.effects.[MemoryEnvironment, StubNetwork]
+
+use core.context
+
+#ContextKey limits: [String:Int]{"none": 0}
+
+fresh: fn(round: Int) -> Int {
+    ^length: 0
+    #Context(Env: MemoryEnvironment{vars: [String:String]{"NAME": "a value longer than any inline text, {round}"}}) {
+        length = (Env.get("NAME") ?? "").len()
+    }
+    length
+}
+
+copied: fn(round: Int) -> Int {
+    hosts: StubNetwork{hosts: [String:[String]]{"svc.local": [loop port in 0..<round { "10.0.0.1:{port}" }]}}
+    #Context(Net: hosts) {
+        if round % 2 == 0 { return Net.resolve("svc.local", 80).len() }
+    }
+    0
+}
+
+keyed: fn(round: Int) -> Int {
+    #Context(limits: [String:Int]{"a key longer than any inline text": round}) {
+        return context.get(limits).len()
+    }
+}
+
+run: fn() {
+    ^sum: 0
+    loop round in 0..<8 { sum += fresh(round) + copied(round) + keyed(round) }
+    print("{sum}")
+}
