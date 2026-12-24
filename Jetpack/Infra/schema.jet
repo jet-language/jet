@@ -552,33 +552,128 @@ priv same_set: fn(a: [Dyn], b: [Dyn], like: fn(Dyn, Dyn) -> Bool) -> Bool {
     a.all(fn(one: Dyn) -> Bool { b.any(fn(other: Dyn) -> Bool { like(one, other) }) }) && b.all(fn(other: Dyn) -> Bool { a.any(fn(one: Dyn) -> Bool { like(one, other) }) })
 }
 
-priv matches: fn(type: Dyn, wanted: Dyn, got: Dyn) -> Bool {
+// The attributes, by the schema's names, in which `got` isn't what the config
+// asks for. This holds for every provider: one that doesn't keep to its plans
+// may do something else, but not unnoticed. What the config leaves out is
+// compared with the plan, unless the provider computes it. Only another way to
+// write the same passes: 1 and 1.0, JSON in another layout, a set in another
+// order, a last line break, and nothing for false, 0 or an empty text.
+departures: fn(block: Block, config: Dyn, planned: Dyn, got: Dyn) -> [String] {
+    ^out: [String]{}
+    loop attribute in block.attributes {
+        asked: get(config, attribute.name)
+        there: get(got, attribute.name)
+        foreseen: get(planned, attribute.name)
+        if asked == Dyn.Null && attribute.computed { skip }
+        wanted: if asked == Dyn.Null { foreseen.copy() } else { asked.copy() }
+        right: if attribute.nested.len() == 1 {
+            nested_alike(attribute.nested[0], wanted, foreseen, there)
+        } else {
+            matches(attribute.type, wanted, there, true)
+        }
+        if !right { out.push(attribute.name.copy()) }
+    }
+    loop nested in block.blocks {
+        asked: get(config, nested.name)
+        // a block the config leaves out is the provider's to fill
+        if is_nothing(asked) { skip }
+        if !nested_alike(nested, asked, get(planned, nested.name), get(got, nested.name)) {
+            out.push(nested.name.copy())
+        }
+    }
+    out
+}
+
+priv nested_alike: fn(nested: Nested, wanted: Dyn, planned: Dyn, got: Dyn) -> Bool {
+    if is_unknown(wanted) || is_unknown(got) || (is_nothing(wanted) && is_nothing(got)) {
+        return true
+    }
+    if is_nothing(wanted) || is_nothing(got) { return false }
+    fits: fn(a: Dyn, plan: Dyn, b: Dyn) -> Bool { departures(nested.block, a, plan, b).len() == 0 }
+    if nested.mode == {
+        .Single | .Group -> return fits(wanted, planned, got)
+        .List | .Map -> {
+            names: keys(wanted)
+            return has_all(got, names) && names.all(fn(name: String) -> Bool { fits(get(wanted, name), get(planned, name), get(got, name)) })
+        }
+        // nothing says which planned item became which
+        .Set -> return same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { fits(a, b, b) })
+    }
+}
+
+priv has_all: fn(value: Dyn, names: [String]) -> Bool {
+    there: keys(value)
+    there.len() == names.len() && names.all(fn(name: String) -> Bool { there.contains(name) })
+}
+
+// What Terraform's old plugin kit can't tell from a value that isn't there.
+priv is_nothing: fn(value: Dyn) -> Bool {
+    if value == {
+        .Null -> true
+        .Bool(on) -> !on
+        .Int(_) | .Float(_) | .Number(_) -> real(value) == 0.0
+        .Text(text) -> text == ""
+        .Array(items) -> items.len() == 0
+        .Object(entries) -> entries.len() == 0
+        .Bytes(_) | .DateTime(_) -> false
+    }
+}
+
+// Whether `got` is `wanted`; an unknown part of `wanted` may be anything.
+// `loosely` also lets other ways to write the same pass.
+priv matches: fn(type: Dyn, wanted: Dyn, got: Dyn, loosely: Bool{false}) -> Bool {
     if is_unknown(wanted) || wanted == got { return true }
+    if loosely && (is_unknown(got) || (is_nothing(wanted) && is_nothing(got))) { return true }
     if is_unknown(got) || wanted == Dyn.Null || got == Dyn.Null { return false }
     if type == Dyn.Text("dynamic") {
-        return matches(get(wanted, "type"), get(wanted, "value"), get(got, "value"))
+        return matches(get(wanted, "type"), get(wanted, "value"), get(got, "value"), loosely)
     }
     if type == Dyn.Text("number") {
         a: real(wanted)
         return a != None && a == real(got)
     }
+    if type == Dyn.Text("string") { return loosely && same_text(as_name(wanted), as_name(got)) }
     inner: get(type, "1")
     if as_name(get(type, "0")) == {
-        "list" -> pairs_match(items_of(wanted), items_of(got), fn(_: Int) -> Dyn { inner.copy() })
-        "tuple" -> pairs_match(items_of(wanted), items_of(got), fn(index: Int) -> Dyn { get(inner, "{index}") })
-        "set" -> same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { matches(inner, a, b) })
-        "map" -> has_keys(got, keys(wanted)) && keys(wanted).all(fn(key: String) -> Bool { matches(inner, get(wanted, key), get(got, key)) })
-        "object" -> keys(wanted).all(fn(key: String) -> Bool { matches(get(inner, key), get(wanted, key), get(got, key)) })
+        "list" -> pairs_match(items_of(wanted), items_of(got), fn(_: Int) -> Dyn { inner.copy() }, loosely)
+        "tuple" -> pairs_match(items_of(wanted), items_of(got), fn(index: Int) -> Dyn { get(inner, "{index}") }, loosely)
+        "set" -> same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { matches(inner, a, b, loosely) })
+        "map" -> {
+            names: if loosely { keys(wanted).concat(keys(got)) } else { keys(wanted) }
+            (loosely || has_keys(got, names)) && names.all(fn(key: String) -> Bool { matches(inner, get(wanted, key), get(got, key), loosely) })
+        }
+        "object" -> keys(wanted).all(fn(key: String) -> Bool { matches(get(inner, key), get(wanted, key), get(got, key), loosely) })
         else -> false
     }
 }
 
-priv pairs_match: fn(a: [Dyn], b: [Dyn], type_at: fn(Int) -> Dyn) -> Bool {
+priv pairs_match: fn(a: [Dyn], b: [Dyn], type_at: fn(Int) -> Dyn, loosely: Bool) -> Bool {
     if a.len() != b.len() { return false }
     loop (index, item) in a {
-        if !matches(type_at(index), item, b[index]) { return false }
+        if !matches(type_at(index), item, b[index], loosely) { return false }
     }
     true
+}
+
+// The same text but for its last line break, or the same JSON.
+priv same_text: fn(a: String, b: String) -> Bool {
+    if a == b || "{a}\n" == b || "{b}\n" == a { return true }
+    first: a.trim().to_string()
+    if !first.starts_with("{{") && !first.starts_with("[") { return false }
+    one: parse(a) ?? return false
+    other: parse(b) ?? return false
+    same_json(one, other)
+}
+
+priv same_json: fn(a: Dyn, b: Dyn) -> Bool {
+    if a == b { return true }
+    if shape_of(a) != shape_of(b) { return false }
+    if shape_of(a) == "number" { return real(a) == real(b) }
+    names: keys(a)
+    if names.len() == 0 {
+        return keys(b).len() == 0 && shape_of(a) != "text" && shape_of(a) != "bool"
+    }
+    has_all(b, names) && names.all(fn(name: String) -> Bool { same_json(get(a, name), get(b, name)) })
 }
 
 // 1 and 1.0 are the same number.
@@ -666,6 +761,33 @@ split: fn(block: Block, value: Dyn, own: [String], known: secrecy.Secrets) -> Sp
     containing(open, own, all, [String]{}, ^more)
     loop path in more { take_out(^open, ^held, path) }
     Split{open: open, held: held}
+}
+
+// `cut` with everything taken out that holds a secret of `known`: one that came
+// from another resource or provider, or that is written as ordinary text too.
+seal_more: fn(cut: Split, known: secrecy.Secrets) -> Split {
+    ^open: cut.open.copy()
+    ^held: [Held]{}
+    ^whole: [[String]]{}
+    secret_keys(open, [String]{}, known, [String]{}, ^whole)
+    loop path in whole { take_out(^open, ^held, path) }
+    ^more: [[String]]{}
+    containing(open, [String]{}, known, [String]{}, ^more)
+    loop path in more { take_out(^open, ^held, path) }
+    // a map taken out whole goes before what was taken out of it earlier
+    Split{open: open, held: held.concat(cut.held)}
+}
+
+// `fresh` with the parts taken out that `old` has out: what is written as
+// ordinary text in a config can be sealed in the state.
+cut_like: fn(fresh: Split, old: Split) -> Split {
+    ^open: fresh.open.copy()
+    ^extra: [Held]{}
+    loop held in old.held {
+        if fresh.held.any(fn(other: Held) -> Bool { other.path == held.path }) { skip }
+        take_out(^open, ^extra, held.path)
+    }
+    Split{open: open, held: extra.concat(fresh.held)}
 }
 
 // Adds the sensitive attributes in `value` to `known`.
@@ -772,9 +894,7 @@ priv containing: fn(value: Dyn, own: [String], known: secrecy.Secrets, path: [St
         .Int(_) | .Float(_) | .Number(_) -> json.stringify(value)
         .Null | .Bool(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> ""
     }
-    number: text != "" && shape_of(value) != "text"
-    // of a number only the whole counts, and a short one says nothing
-    if if number { text.len() >= 4 && known.within(text) } else { holds_one(text, own, known) } {
+    if holds_one(text, own, known) {
         out.push(path.copy())
         return
     }
@@ -801,7 +921,9 @@ held_text: fn(held: Held) -[Secret]> String {
     String.from_bytes_lossy(view[0..<view.len()].copy())
 }
 
-same: fn(a: Split, b: Split) -> Bool {
+same: fn(a: Split, b: Split) -> Bool { equal(a, cut_like(b, a)) }
+
+priv equal: fn(a: Split, b: Split) -> Bool {
     if a.open != b.open || a.held.len() != b.held.len() { return false }
     loop (index, held) in a.held {
         other: b.held[index]

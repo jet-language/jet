@@ -363,4 +363,39 @@ priv unpack_refused: fn(raw: [U8]) -> Bool {
     assert_eq(schema.strays(block, asked, plan, before: Val(Dyn.Null)), Val("size"))
     assert_eq(schema.strays(block, asked, plan, before: Val(plan.copy())), None)
     assert_eq(schema.strays(block, asked, plan), Val("size"))
+    asked_for: value(base.replace("\"id\":\"x\"", "\"id\":null").replace("\"id\":\"y\"", "\"id\":null"))
+    // held against the config, for a provider that isn't bound to its plan
+    loop change in
+        [[String]]{
+        ["\"size\":1", "\"size\":1.0", ""],
+        ["[\"a\",\"b\"]", "[\"b\",\"a\"]", ""],
+        ["{{\"port\":1,\"id\":\"x\"}}", "{{\"port\":1,\"id\":\"new\"}}", ""],
+        ["\"k\":\"v\"", "\"k\":\"v\\n\",\"none\":\"\"", ""],
+        ["\"size\":1", "\"size\":2", "size"],
+        ["\"k\":\"v\"", "\"k\":\"V\"", "tags"],
+        ["\"k\":\"v\"", "\"k\":\"v\",\"l\":\"x\"", "tags"],
+        ["\"value\":[1]", "\"value\":[2]", "free"],
+        ["{{\"port\":2,\"id\":\"y\"}}", "{{\"port\":3,\"id\":\"y\"}}", "rule"],
+        ["\"stage\":[{{\"port\":1,\"id\":\"x\"}}]", "\"stage\":[]", "stage"],
+    } {
+        got: value(base.replace(change[0], change[1]))
+        assert_eq("{change[1]} {schema.departures(block, asked_for, plan, got).join(" ")}", "{change[1]} {change[2]}")
+    }
+    // JSON in a text may be laid out anew; a default the plan had is no news
+    policy: value(base.replace("\"k\":\"v\"", "\"k\":\"{{\\\"a\\\":1,\\\"b\\\":[2]}}\""))
+    laid_out: value(base.replace("\"k\":\"v\"", "\"k\":\"{{ \\\"b\\\": [2], \\\"a\\\": 1.0 }}\""))
+    assert_eq(schema.departures(block, policy, policy, laid_out).len(), 0)
+    silent: value(base.replace("\"size\":1", "\"size\":null"))
+    assert_eq(schema.departures(block, silent, plan, plan).len(), 0)
+    assert_eq(schema.departures(block, silent, silent, plan).join(" "), "size")
+}
+
+#Test("Infra/a_short_secret_is_sealed") {
+    done: run_fixture("a_short_secret_is_sealed")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_loose_provider_is_held_to_what_was_asked") {
+    done: run_fixture("a_loose_provider_is_held_to_what_was_asked")
+    assert(done.success, done.errors)
 }

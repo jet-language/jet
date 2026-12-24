@@ -42,6 +42,7 @@ before: infra.load("infra-state", key)!
 change: infra.preview(infra.plan([data, logs], before)!, ^providers)!
 print(change.text())
 done: infra.apply(change, ^providers, "infra-state", key)
+loop note in done.notes { print(note) }
 ```
 
 - `before` is what the last apply left in the folder `infra-state`, and empty
@@ -83,21 +84,53 @@ a "still there" after a delete is an answer that was lost: the resource stays on
 record with its mark, and `apply` stops. To a question, such as a plan or a
 read, it is `Problem.NoAnswer`, and nothing has changed. A result that differs
 from the provider's own plan is recorded and reported, and the next plan mends
-it. Providers built on Terraform's older plugin kit, such as most of AWS, say
-that they don't keep to their plans, so there this one check is left out.
+it.
+
+## When a provider does something else
+
+Providers built on Terraform's older plugin kit, such as most of AWS, say that
+they don't keep to their plans. A value other than the one you asked for doesn't
+stop an `apply` there, but you see it:
+
+```
+done.notes         aws_db_instance.data: the provider has another value than
+                   asked for in engine_version; it may be the same in another
+                   notation
+done.state.text()  aws_db_instance.data (not as asked: engine_version)
+the next plan      ~ update aws_db_instance.data because of another value than
+                   asked for in engine_version
+```
+
+Only the attribute is named, never the value. `infra.preview` asks the provider
+about that update. If it sees no difference either, the update goes and the note
+stays, in `notes` and in the plan's text: then the value is probably the same in
+the provider's notation, and you decide. Writing it that way in the deployment
+ends the note.
+
+Nothing is said when both mean the same for certain: `1` and `1.0`, JSON laid
+out anew, a set in another order, a last line break, or nothing in the place of
+an empty text, `0` or `false`. Nor of what you left out: attributes the provider
+computes, defaults its plan had, and blocks.
 
 ## State and secrets
 
 The folder holds a lock for each apply, named after the SHA-256 of its content,
 and the file `current` with the name of the newest. Everything is sealed with
 `key`: a lock that was changed or cut off, or that has another key, is refused.
-Sensitive attributes, and other texts that contain them, are encrypted; plans
-and states print them as `(secret)`. A sensitive field takes a
-`core.crypto.Secret`.
+Sensitive attributes are encrypted, and so is every other text, number or map
+that contains a secret of the deployment: one of the provider's, one of another
+resource, as it is or in base64, hexadecimal or with escapes. The state prints
+them as `(secret)`. A sensitive field takes a `core.crypto.Secret`.
+
+This holds for a secret of any length. A password of one or two letters is in
+many harmless texts too, and all of those are sealed: `value` gives None for
+them, and messages of the provider can be left out. A longer password avoids
+that. A secret you also write as ordinary text is ordinary text in the plan; in
+the state it is sealed. Yes and no can't be recognised in other texts.
 
 What a provider says is shown only after every secret of the deployment was cut
 out of it. Its message is left out as a whole when it holds one in another form,
-such as base64, or a long piece of one. Two secrets Jet can't recognise: one the
+such as base64, or a piece of one with 24 letters or more. Two secrets Jet can't recognise: one the
 provider took from the environment itself, and one that a provider scrambles in
 its own way.
 

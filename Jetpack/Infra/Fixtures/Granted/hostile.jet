@@ -96,7 +96,8 @@ priv answer: fn(link: ^Link, stream: Int, call: String, raw: [U8], recipe: Strin
     ^status: "0"
     ^words: ""
     fields: wire.read(raw)
-    message: reply(call, how, fields)
+    // a third word is what the provider puts into the state on its own
+    message: reply(call, how, fields, if order.len() > 2 { order[2].to_string() } else { "" })
     if how == "status" || how == "status_leak" {
         status = "13"
         words = if how == "status" {
@@ -221,7 +222,7 @@ priv path_to: fn(key: String) -> [U8] {
     path
 }
 
-priv reply: fn(call: String, how: String, fields: [wire.Field]) -> [U8] {
+priv reply: fn(call: String, how: String, fields: [wire.Field], word: String) -> [U8] {
     ^out: [U8]{}
     // the number of the diagnostics in this reply
     said: if call == {
@@ -337,6 +338,11 @@ priv reply: fn(call: String, how: String, fields: [wire.Field]) -> [U8] {
             diagnostic(^out, said, "bad header", "Basic {base64.encode("user:{secret}".bytes())}")
         }
         "leak_missing" -> diagnostic(^out, said, "bad token {secret}", "")
+        "keep_word" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "dsn", value: Dyn.Text(word.copy())}, {key: "plain", value: Dyn.Text("-")}])))
+        "loose_name" -> dynamic(^out, with(left, "name", Dyn.Text(word.copy())))
+        "loose_token" -> dynamic(^out, with(left, "token", Dyn.Text(word.copy())))
+        // how the old plugin kit writes what isn't there
+        "loose_empty" -> dynamic(^out, with(with(left, "tags", Dyn.Object([])), "token", Dyn.Text("")))
         // in the state itself: as a key, in a text, and in base64
         "keep_key" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "of {secret}", value: Dyn.Text("v")}])))
         "keep_text" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "dsn", value: Dyn.Text("db://u:{secret}@host")}, {key: "plain", value: Dyn.Text("v")}])))
@@ -345,7 +351,9 @@ priv reply: fn(call: String, how: String, fields: [wire.Field]) -> [U8] {
         else -> panic("no such reply: {how}")
     }
     // nothing of this was in the plan, so the provider has to say that it's like that
-    if how.starts_with("keep") { wire.int(^out, 4, 1) }
+    if how.starts_with("keep") || how.starts_with("loose_") {
+        wire.int(^out, if call == "PlanResourceChange" { 5 } else { 4 }, 1)
+    }
     out
 }
 

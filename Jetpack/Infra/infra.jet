@@ -248,6 +248,8 @@ priv Instance: struct {
     // What was under way when it was written. It is still there when the answer
     // was lost or the program stopped, so nobody knows how that ended.
     doing: Doing{.Nothing},
+    // The attributes the provider has another value for than was asked for.
+    departs: [String]{[String]{}},
 }
 
 priv Doing: enum {
@@ -266,6 +268,8 @@ State: struct {
     priv moved: Bool{false},
     // Its lock is a step of the apply under way, which the next one replaces.
     priv passing: Bool{false},
+    // How many secrets its open parts were searched for.
+    priv searched: Int{0},
 
     // The addresses of everything that exists.
     addresses: fn(self) -> [String] {
@@ -326,6 +330,7 @@ State: struct {
                         {key: "needs", value: item.needs.encode()},
                         {key: "broken", value: Dyn.Bool(item.broken)},
                         {key: "doing", value: Dyn.Text(doing)},
+                        {key: "departs", value: item.departs.encode()},
                         {key: "config", value: item.config.open.copy()},
                         {key: "state", value: item.state.open.copy()},
                     ],
@@ -381,6 +386,23 @@ State: struct {
         lines.join("")
     }
 
+    // Seals what holds one of the secrets known by now, of whatever resource or
+    // provider. A new one can turn up in any answer.
+    priv seal_known: fn(^self, known: secrecy.Secrets) {
+        if self.searched == known.count() {
+            return
+        }
+        ^all: [Instance]{}
+        loop item in self.instances {
+            ^next: item.copy()
+            next.config = schema.seal_more(item.config, known)
+            next.state = schema.seal_more(item.state, known)
+            all.push(next)
+        }
+        self.instances = all
+        self.searched = known.count()
+    }
+
     priv find: fn(self, address: String) -> Instance? {
         loop item in self.instances {
             if item.address == address { return Val(item.copy()) }
@@ -402,7 +424,13 @@ priv fits: fn(text: String) Problem! {
 
 priv condition: fn(item: Instance) -> String {
     if item.doing == {
-        .Nothing -> if item.broken { " (half made)" } else { "" }
+        .Nothing -> if item.broken {
+            " (half made)"
+        } else if item.departs.len() > 0 {
+            " (not as asked: {item.departs.join(", ")})"
+        } else {
+            ""
+        }
         .Making -> " (may exist)"
         .Changing -> " (may have changed)"
         .Deleting -> " (may be deleted)"
@@ -425,7 +453,8 @@ Step: struct {
     address: String,
     // What asks for a replacement, once known: attributes the provider can't
     // change in place, another provider, or a create that failed half-way. For
-    // an update, that the provider has another version.
+    // an update, that the provider has another version or didn't do what was
+    // asked.
     because: [String]{[String]{}},
     priv wanted: Resource?{None},
 }
@@ -435,10 +464,14 @@ Step: struct {
 Plan: struct {
     steps: [Step],
     priv prior: State,
+    // After `preview`: where a provider has or plans another value than was
+    // asked for. It may be the same one in the provider's own notation; that is
+    // for you to judge.
+    notes: [String]{[String]{}},
 
     // One block for each step, without secrets.
     text: fn(self) -> String {
-        if self.steps.len() == 0 { return "nothing to change\n" }
+        if self.steps.len() == 0 && self.notes.len() == 0 { return "nothing to change\n" }
         ^lines: [String]{}
         loop step in self.steps {
             sign: if step.action == {
@@ -458,6 +491,7 @@ Plan: struct {
                 }
             }
         }
+        loop remark in self.notes { lines.push("? {remark}\n") }
         lines.join("")
     }
 }
@@ -885,6 +919,8 @@ plan: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
                     steps.push(Step{action: .Update, address: name.copy(), because: ["another version of {old.provider}: {old.release} -> {wish.version}"], wanted: Val(wish)})
                 } else if moved || !schema.same(old.config, wish.fields.split()) {
                     steps.push(Step{action: .Update, address: name.copy(), wanted: Val(wish)})
+                } else if old.departs.len() > 0 {
+                    steps.push(Step{action: .Update, address: name.copy(), because: ["another value than asked for in {old.departs.join(", ")}"], wanted: Val(wish)})
                 } else {
                     skip
                 }
@@ -1038,7 +1074,8 @@ priv describe: fn(value: schema.Split, lines: ^[String]) {
     loop held in value.held { lines.push("    {held.path.join(".")}: (secret)\n") }
 }
 
-priv differences: fn(old: schema.Split, fresh: schema.Split, lines: ^[String]) {
+priv differences: fn(old: schema.Split, wanted: schema.Split, lines: ^[String]) {
+    fresh: schema.cut_like(wanted, old)
     ^names: schema.keys(old.open)
     loop key in schema.keys(fresh.open) {
         if !names.contains(key) { names.push(key.copy()) }
@@ -1074,6 +1111,9 @@ priv shown: fn(value: Dyn) -> String {
 Applied: struct {
     state: State,
     problem: Problem?,
+    // What doesn't stop an apply but isn't what was asked for: where a provider
+    // has another value now. The next plan has an update for it.
+    notes: [String]{[String]{}},
 }
 
 priv Reach: struct {
@@ -1271,6 +1311,7 @@ priv no_change: fn(seen: Reach) -> Bool {
 // provider wouldn't accept is a problem already here. Nothing is changed.
 preview: fn(change: Plan, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
     ^steps: [Step]{}
+    ^notes: [String]{}
     // The state as it will be, with unknown values in it: what a change leaves
     // alone stays known to the resources that refer to it.
     ^expected: change.prior.copy()
@@ -1291,14 +1332,30 @@ preview: fn(change: Plan, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Pla
                 kept.because = seen.planned.replaces.copy()
                 seen = reach(^providers[index], wanted, None, expected, ^known)!
             } else if no_change(seen) {
-                if step.because.len() > 0 { steps.push(kept) }
+                note(step.address, departs(seen, seen.before), ^notes)
+                if old == .Val(item) {
+                    if item.release != wanted.version { steps.push(kept) }
+                }
                 skip
             }
         }
+        note(step.address, departs(seen, seen.planned.state), ^notes)
         expected.set(instance(wanted, seen, seen.planned.state, seen.planned.private, known))
         steps.push(kept)
     }
-    Ok(Plan{steps: steps, prior: change.prior.copy()})
+    Ok(Plan{steps: steps, prior: change.prior.copy(), notes: notes})
+}
+
+// The attributes in which `state` isn't what was asked for.
+priv departs: fn(seen: Reach, state: Dyn) -> [String] {
+    if state == Dyn.Null { return [String]{} }
+    schema.departures(seen.kind.block, seen.config, seen.planned.state, state)
+}
+
+priv note: fn(address: String, names: [String], notes: ^[String]) {
+    if names.len() > 0 {
+        notes.push("{address}: the provider has another value than asked for in {names.join(", ")}; it may be the same in another notation")
+    }
 }
 
 priv instance: fn(wanted: Resource, seen: Reach, state: Dyn, private: [U8], known: secrecy.Secrets) -> Instance {
@@ -1308,11 +1365,12 @@ priv instance: fn(wanted: Resource, seen: Reach, state: Dyn, private: [U8], know
         release: wanted.version.copy(),
         kind: wanted.kind.copy(),
         version: seen.kind.version,
-        config: wanted.fields.split(),
+        config: schema.seal_more(wanted.fields.split(), known),
         state: schema.split(seen.kind.block, state, seen.secrets, known),
         private: private.copy(),
         needs: needs_of(wanted),
         broken: false,
+        departs: departs(seen, state),
     }
 }
 
@@ -1329,6 +1387,11 @@ apply: fn(change: Plan, providers: ^[Provider], directory: String, key: crypto.S
     if held == .Val(mine) {
         ^done: apply_held(change, ^providers, directory, key, destroy)
         done.state.passing = false
+        loop step in change.steps {
+            if done.state.find(step.address) == .Val(item) {
+                note(item.address, item.departs, ^done.notes)
+            }
+        }
         mine.close()
         return done
     }
@@ -1347,11 +1410,13 @@ priv apply_held: fn(change: Plan, providers: ^[Provider], directory: String, key
     if there.lock != state.lock { return Applied{state: there, problem: Val(Problem.Stale)} }
     refusal: obstacle(change, ^providers, destroy)
     if refusal != None { return Applied{state: state, problem: refusal} }
+    ^known: known_secrets(change.prior, change.steps, providers)
+    state.searched = 0
+    state.seal_known(known)
     if state.moved {
         state.write(directory, sealed_by) !! return Applied{state: state, problem: Val(err)}
     }
     waiting: [loop step in change.steps if step.action != .Delete { step.address.copy() }]
-    ^known: known_secrets(change.prior, change.steps, providers)
     loop step in change.steps {
         carry_out(step, ^providers, ^state, ^known, waiting, directory, sealed_by) !! return Applied{state: state, problem: Val(err)}
     }
@@ -1389,6 +1454,7 @@ priv carry_out: fn(step: Step, providers: ^[Provider], state: ^State, known: ^se
     index: index_of(providers, wanted.provider, wanted.version)!
     prior: if step.action == .Update { old } else { None }
     seen: reach(^providers[index], wanted, prior, state, ^known)!
+    state.seal_known(known)
     if prior == .Val(before) {
         if seen.planned.replaces.len() > 0 {
             return Err(Problem.ReplacementRequired{address: step.address.copy(), attributes: seen.planned.replaces.join(", ")})
@@ -1397,11 +1463,13 @@ priv carry_out: fn(step: Step, providers: ^[Provider], state: ^State, known: ^se
             state.set(instance(wanted, seen, seen.before, seen.planned.private, known))
             return state.write(directory, sealed_by)!
         }
-        state.begin(before, .Changing, waiting, directory, sealed_by)!
+        state.begin(state.find(step.address) ?? before, .Changing, waiting, directory, sealed_by)!
     } else {
         state.begin(instance(wanted, seen, Dyn.Null, [U8]{}, known), .Making, waiting, directory, sealed_by)!
     }
-    if ask_apply(^providers[index], seen.kind, seen.before, seen.planned.state, seen.config, seen.planned.private, ^known) == {
+    ending: ask_apply(^providers[index], seen.kind, seen.before, seen.planned.state, seen.config, seen.planned.private, ^known)
+    state.seal_known(known)
+    if ending == {
         .Done(found) -> {
             state.set(instance(wanted, seen, found.state, found.private, known))
             save(^state, step.address, directory, sealed_by)!
@@ -1416,7 +1484,7 @@ priv carry_out: fn(step: Step, providers: ^[Provider], state: ^State, known: ^se
                 ^kept: instance(wanted, seen, found.state, found.private, known)
                 // a refused update leaves the old config, so the next plan tries again
                 if prior == .Val(before) {
-                    kept.config = before.config.copy()
+                    kept.config = (state.find(step.address) ?? before).config.copy()
                 } else {
                     kept.broken = true
                 }
@@ -1449,15 +1517,20 @@ priv save: fn(state: ^State, address: String, directory: String, sealed_by: Seal
 priv remove: fn(worker: ^Provider, item: Instance, state: ^State, known: ^secrecy.Secrets, waiting: [String], directory: String, sealed_by: Sealer) -[FS, Net, Rand, Secret, Time.Wait]> Problem! {
     kind: kind_in(worker, item.kind, item.address)!
     before: ask_upgrade(^worker, item, kind, ^known)!
-    state.begin(item, .Deleting, waiting, directory, sealed_by)!
-    if ask_apply(^worker, kind, before, Dyn.Null, Dyn.Null, item.private, ^known) == {
+    state.seal_known(known)
+    state.begin(state.find(item.address) ?? item, .Deleting, waiting, directory, sealed_by)!
+    ending: ask_apply(^worker, kind, before, Dyn.Null, Dyn.Null, item.private, ^known)
+    state.seal_known(known)
+    if ending == {
         .Done(_) -> {
             state.leave_out(item.address)
             save(^state, item.address, directory, sealed_by)!
             Ok()
         }
         .Refused(found) -> {
-            state.set(item.copy())
+            ^back: state.find(item.address) ?? item.copy()
+            back.doing = item.doing
+            state.set(back)
             save(^state, item.address, directory, sealed_by)!
             Err(Problem.Refused{address: item.address.copy(), reason: found.refusal.copy() ?? ""})
         }
@@ -1499,6 +1572,8 @@ refresh: fn(state: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Sta
         fresh.private = found.private.copy()
         out.set(fresh)
     }
+    out.searched = 0
+    out.seal_known(known)
     Ok(out)
 }
 
@@ -1633,6 +1708,7 @@ priv unsealed: fn(name: String, tree: Dyn, sealed_by: Sealer) -[Secret]> State P
             needs: words(schema.get(item, "needs")),
             broken: schema.get(item, "broken") == Dyn.Bool(true),
             doing: doing,
+            departs: words(schema.get(item, "departs")),
         })
     }
     Ok(state)

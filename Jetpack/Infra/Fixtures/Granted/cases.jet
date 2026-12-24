@@ -12,6 +12,8 @@ use {
     infra
 }
 
+priv ONLY_TAGS: "~ update fake_box.a because of another value than asked for in tags\n"
+
 priv TOKEN: "fixture-only-token"
 
 // One deployment: the boxes that exist, their provider, and the directory the
@@ -436,12 +438,12 @@ a_damaged_state_is_refused: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.W
 priv PASSWORD: "login-password-7"
 
 priv Login: struct {
-    password: Shared<crypto.Secret>,
+    word: String,
 
     impl infra.Settings {
         fields: fn(^^self) -> infra.Fields {
             ^out: infra.fields()
-            out.secret("password", Val(crypto.Secret.from_text(PASSWORD)))
+            out.secret("password", Val(crypto.Secret.from_text(self.word)))
             out
         }
     }
@@ -459,8 +461,8 @@ priv Stage: struct {
     }
 
     // The provider, or why it didn't open.
-    open: fn(self) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> infra.Process infra.Trouble! {
-        infra.open(self.source, Login{password: Shared{crypto.Secret.from_text(PASSWORD)}}, self.folder.path)!
+    open: fn(self, password: String{PASSWORD}) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> infra.Process infra.Trouble! {
+        infra.open(self.source, Login{word: password.copy()}, self.folder.path)!
     }
 
     must_open: fn(self) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> infra.Process {
@@ -613,10 +615,19 @@ priv spoiled_change: fn(at: Stage, workers: ^[infra.Provider], prior: infra.Stat
     row("ApplyResourceChange, {action}", how, "{got}: {if kept.text() == "" { "not recorded" } else { recorded(kept) }} {problem(done)}")
     // a good JSON reply, and the only null replies that make sense
     if how == "json" || how == "loose" || (action == "delete" && how == "null") {
-        assert_eq("{how} {got} {recorded(kept)}", "{how} done {if action == "delete" { "" } else { "fake_box.a" }}")
+        off: how == "loose"
+        assert_eq("{how} {got} {recorded(kept)}", "{how} done {if action == "delete" { "" } else if off { "fake_box.a (not as asked: name)" } else { "fake_box.a" }}")
+        // done, but not as asked: that is said now and planned again
+        assert_eq(done.notes.len(), if off { 1 } else { 0 })
+        if action != "delete" {
+            assert_eq(
+                steps(planned(deployed("other"), kept)),
+                if off { "Update fake_box.a" } else { "" },
+            )
+        }
     } else if how == "stray" || how == "added" {
         // it is there and on record, not as planned: the next plan mends it
-        assert_eq("{how} {got} {recorded(kept)}", "{how} refused fake_box.a{if action == "create" { " (half made)" } else { "" }}")
+        assert_eq("{how} {got} {recorded(kept)}", "{how} refused fake_box.a{if action == "create" { " (half made)" } else if how == "stray" { " (not as asked: name)" } else { " (not as asked: size)" }}")
         assert_eq(steps(planned(deployed("other"), kept)), "{if action == "create" { "Replace" } else { "Update" }} fake_box.a")
     } else if how == "refused" || (action == "create" && how == "refused_null") {
         left: if action != "create" {
@@ -679,15 +690,15 @@ a_spoiled_delete_is_a_doubt: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State,
 }
 
 priv no_token: fn(where: String, text: String) -[IO]> {
-    // the words must have come and been hidden, or the row proves nothing
-    if !where.starts_with("the value") && (where.ends_with("leak") || where.ends_with("leak_coded") || where.ends_with("leak_missing")) {
-        assert(text.contains("(secret)") || text.contains("left out"), "{where}: the provider had no secret to tell")
-    }
     assert(!text.contains("I/O error") && !text.contains("closed the connection"), "{where}: the program is gone")
     row("words", where, text.replace("\n", " / "))
     loop form in
         [String]{TOKEN.copy(), base64.encode(TOKEN.bytes()), PASSWORD.copy(), "Zml4dHVyZS", "maXh0dXJlL", "ZpeHR1cmUt"} {
         assert(!text.contains(form), "{where} shows a secret")
+    }
+    // the words must have come and been hidden, or the row proves nothing
+    if !where.starts_with("the value") && (where.ends_with("leak") || where.ends_with("leak_coded") || where.ends_with("leak_missing")) {
+        assert(text.contains("(secret)") || text.contains("left out"), "{where}: the provider had no secret to tell")
     }
 }
 
@@ -753,9 +764,110 @@ no_provider_word_shows_a_secret: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, St
             // hidden, not lost: the provider gets the whole value back
             at.spoil("nothing", "")
             again: infra.refresh(opened(folder.path), ^workers) !! panic("{err.message()}")
-            assert_eq(steps(planned(deployed("other", token: TOKEN), again)), "")
+            assert_eq(planned(deployed("other", token: TOKEN), again).text(), ONLY_TAGS)
         }
     }
+}
+
+// The readable part of the lock, as someone with the folder sees it. In the
+// sealed part any three letters turn up by chance.
+priv lock_text: fn(dir: String) -[FS]> String {
+    lock: files.read(files.join(dir, "current")) !! panic("{err}")
+    parts: (files.read(files.join(dir, "{lock}.lock")) !! panic("{err}")).split("\"sealed\":").to_list()
+    assert_eq(parts.len(), 2)
+    parts[0].to_string()
+}
+
+// A secret of any length is sealed wherever it stands: a provider's password,
+// one of another resource, and one that is written as plain text as well.
+a_short_secret_is_sealed: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    at: stage()
+    at.spoil("nothing", "")
+    ^workers: [infra.Provider]{at.open(password: "xy7") !! panic("{err.message()}")}
+    wanted: fn(name: String) -> [infra.Described] {
+        ^other: fake.box("b", "two", by: "test/hostile")
+        other.fields.secret("token", Val(crypto.Secret.from_text("q_9")))
+        [fake.box("a", name, by: "test/hostile"), other]
+    }
+    dir: files.join(at.folder.path, "state")
+    first: infra.apply(planned(wanted("box")), ^workers, dir, seal())
+    assert_eq(problem(first), "")
+    ^bad: [String]{}
+    loop word in
+        [String]{"db://u:xy7@host", "xy7", base64.encode("u:xy7".bytes()), base64.encode("me:xy7!".bytes()), base64.encode("abc:xy7".bytes()), "u%3Ax%79%37", "787937", "XY7", "dsn=q_9;", base64.encode("q_9".bytes())} {
+        folder: files.temp_dir("infra-short") !! panic("{err}")
+        copy_files(dir, folder.path)
+        at.spoil("ApplyResourceChange", "keep_word {word}")
+        done: infra.apply(planned(wanted("other"), first.state), ^workers, folder.path, seal())
+        assert_eq(problem(done), "")
+        kept: opened(folder.path)
+        shown: "{done.state.text()}{kept.text()}{kept.value("fake_box.a", "tags") ?? Dyn.Null:Debug}{lock_text(folder.path)}"
+        row("short", word, "{shown.contains(word)}")
+        if shown.contains(word) { bad.push(word.copy()) }
+        at.spoil("nothing", "")
+        again: infra.refresh(kept, ^workers) !! panic("{err.message()}")
+        // sealed and not lost, so nothing but the tags nobody asked for is news
+        assert_eq(planned(wanted("other"), again).text(), ONLY_TAGS)
+    }
+    assert_eq(bad.join(" "), "")
+    // the same secret in an ordinary field of the config: sealed, and no change
+    folder: files.temp_dir("infra-short") !! panic("{err}")
+    done: infra.apply(planned(wanted("is-xy7")), ^workers, folder.path, seal())
+    assert_eq(problem(done), "")
+    kept: opened(folder.path)
+    assert(!"{kept.text()}{lock_text(folder.path)}".contains("xy7"), kept.text())
+    assert_eq(steps(planned(wanted("is-xy7"), kept)), "")
+    assert_eq(steps(planned(wanted("is-xy8"), kept)), "Update fake_box.a")
+}
+
+// A provider that says it doesn't keep to its plans may do something else than
+// was asked. That stops nothing, but it is never passed over.
+a_loose_provider_is_held_to_what_was_asked: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    at: stage()
+    ^workers: [infra.Provider]{at.must_open()}
+    dir: files.join(at.folder.path, "state")
+    said: "fake_box.a: the provider has another value than asked for in name; it may be the same in another notation"
+    wanted: fn(prior: infra.State) -> infra.Plan { planned(deployed("other"), prior) }
+    at.spoil("ApplyResourceChange", "loose_name elsewhere")
+    done: infra.apply(wanted(infra.nothing()), ^workers, dir, seal())
+    row("loose", "create", "{problem(done)}{done.notes.join(" ")}")
+    assert_eq("{problem(done)}{done.notes.join(" ")}", said)
+    kept: opened(dir)
+    assert_eq(kept.text(), done.state.text())
+    assert_eq(recorded(kept), "fake_box.a (not as asked: name)")
+    assert_eq(wanted(kept).text(), "~ update fake_box.a because of another value than asked for in name\n")
+    // a provider that sees no difference, bound to its plans or not: still said
+    loop how in [String]{"loose_name elsewhere", "stray"} {
+        at.spoil("PlanResourceChange", how)
+        shown: infra.preview(wanted(kept), ^workers) !! panic("{err.message()}")
+        row("loose", "preview, plan {how}", shown.text().replace("\n", " / "))
+        assert_eq(shown.text(), "? {said}\n")
+        again: infra.apply(wanted(opened(dir)), ^workers, dir, seal())
+        assert_eq("{problem(again)}{again.notes.join(" ")}", said)
+        assert_eq(steps(wanted(opened(dir))), "Update fake_box.a")
+    }
+    // it is said of a change that is only planned, too
+    at.spoil("PlanResourceChange", "loose_name nowhere")
+    ahead: infra.preview(wanted(opened(dir)), ^workers) !! panic("{err.message()}")
+    assert_eq(steps(ahead), "Update fake_box.a")
+    assert_eq(ahead.notes.join(" "), said)
+    // mended, and then there is nothing left to say
+    at.spoil("nothing", "")
+    mended: infra.apply(wanted(opened(dir)), ^workers, dir, seal())
+    assert_eq("{problem(mended)}{mended.notes.join(" ")}{wanted(opened(dir)).text()}", "nothing to change\n")
+    // an update that ends elsewhere, and a sensitive attribute: its name only
+    at.spoil("ApplyResourceChange", "loose_token swapped-{TOKEN}")
+    change: planned(deployed("third", token: TOKEN), mended.state)
+    swapped: infra.apply(change, ^workers, dir, seal())
+    row("loose", "update, token", "{problem(swapped)}{swapped.notes.join(" ")}")
+    assert_eq(swapped.notes.join(" "), said.replace("in name;", "in token;"))
+    assert_eq(steps(planned(deployed("third", token: TOKEN), opened(dir))), "Update fake_box.a")
+    assert(!"{swapped.state.text()}{lock_text(dir)}{swapped.notes.join(" ")}".contains("swapped"), "the value shows")
+    // nothing, written as the old plugin kit writes it, is no difference
+    folder: files.temp_dir("infra-loose") !! panic("{err}")
+    at.spoil("ApplyResourceChange", "loose_empty")
+    quiet: infra.apply(wanted(infra.nothing()), ^workers, folder.path, seal())
+    assert_eq("{problem(quiet)}{quiet.notes.join(" ")}{wanted(opened(folder.path)).text()}", "nothing to change\n")
 }
 
 // A state that couldn't be read again is never saved: the last one stays, and
@@ -764,8 +876,9 @@ a_state_too_large_is_not_saved: fn() -[Env, FS, IO, Net, Rand, Secret, State, Ti
     ^at: site()
     first: at.must(planned([fake.box("a", "one")]))
     done: at.go(planned([fake.box("a", "one"), fake.box("b", "huge")], first))
-    assert(problem(done).contains("can be read again") && problem(done).contains("fake_box.b"), problem(done))
-    kept: opened(at.dir)
+    // the proof is the folder itself: whatever was published last can be read
+    kept: infra.load(at.dir, seal()) !! panic("a state was published that can't be read: {err.message()}")
+    assert(done.problem != None, "the lost state wasn't reported")
     assert_eq(kept.addresses(), ["fake_box.a"])
     assert(kept.text().contains("fake_box.b (may exist)"), kept.text())
     if infra.plan([fake.box("a", "one")], kept) == .Err(.Unknown(_, _)) {} else { panic("no mark") }
