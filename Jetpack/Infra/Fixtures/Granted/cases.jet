@@ -97,10 +97,9 @@ change_replace_and_delete: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.Wa
     assert_eq(at.boxes(replaced), "other-3 two-2")
     fewer: at.must(compared([fake.box("b", "two")], Val(replaced)), destroy: true)
     assert_eq(at.boxes(fewer), "two-2")
-    // deleted by someone else: found by `refresh` and made again
+    // deleted by someone else: made again
     at.real.boxes = [String]{}
-    seen: infra.refresh(fewer, ^at.workers) !! panic("{err.message()}")
-    again: compared([fake.box("b", "two")], Val(seen))
+    again: infra.plan([fake.box("b", "two")], fewer, ^at.workers) !! panic("{err.message()}")
     assert_eq(steps(again), "Create fake_box.b")
     last: at.must(again)
     assert_eq(at.boxes(last), "two-4")
@@ -177,13 +176,26 @@ another_provider_is_a_change: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time
     at.workers = [infra.Provider]{fake.Fake{world: at.real.copy(), release: "2.0.0"}}
     exact: infra.plan([fake.box("a", "one", release: "2.0.0")], first, ^at.workers) !! panic("{err.message()}")
     assert_eq(steps(exact), "Update fake_box.a")
-    second: at.must(exact)
-    assert_eq(at.boxes(second), "one-1")
+    made: at.must(exact)
+    assert_eq(at.boxes(made), "one-1")
     assert_eq(steps(compared([fake.box("a", "one", release: "2.0.0")], Val(opened(at.dir)))), "")
     // a version that only looked hasn't been asked for anything yet
     ^newest: [infra.Provider]{fake.Fake{world: at.real.copy(), release: "3.0.0"}}
-    looked: infra.refresh(second, ^newest) !! panic("{err.message()}")
+    looked: infra.refresh(made, ^newest) !! panic("{err.message()}")
     assert_eq(steps(compared([fake.box("a", "one", release: "3.0.0")], Val(looked))), "Update fake_box.a")
+    ahead: infra.plan([fake.box("a", "one", release: "3.0.0")], made, ^newest) !! panic("{err.message()}")
+    assert_eq(ahead.text(), "~ update fake_box.a because of another version of test/fake: 2.0.0 -> 3.0.0\n")
+    // the state it looked at is in its form now, which the older one can't read
+    ^both: [infra.Provider]{fake.Fake{world: at.real.copy(), release: "2.0.0"}, fake.Fake{world: at.real.copy(), release: "3.0.0"}}
+    onward: infra.plan([fake.box("a", "one", release: "3.0.0")], looked, ^both) !! panic("{err.message()}")
+    assert_eq(steps(onward), "Update fake_box.a")
+    // of two versions the one that made the box looks at it, and deletes it
+    ^mixed: Site{real: at.real.copy(), workers: [infra.Provider]{fake.Fake{world: at.real.copy(), release: "0.9.0"}, fake.Fake{world: at.real.copy(), release: "2.0.0"}}, _folder: files.temp_dir("infra-mixed") !! panic("{err}"), dir: at.dir.copy()}
+    calm: infra.plan([fake.box("a", "one", release: "2.0.0")], made, ^mixed.workers) !! panic("{err.message()}")
+    assert_eq(calm.text(), "nothing to change\n")
+    aside: infra.plan([fake.box("a", "one", release: "2.0.0"), fake.box("z", "more", release: "2.0.0")], made, ^mixed.workers) !! panic("{err.message()}")
+    with_more: mixed.must(aside)
+    second: mixed.must(infra.plan([fake.box("a", "one", release: "2.0.0")], with_more, ^mixed.workers) !! panic("{err.message()}"), destroy: true)
     // another provider: the old one deletes its box, the new one makes its own
     other: Shared{fake.World{boxes: [String]{}, made: 0}}
     wanted: fn() -> [infra.Described] { [fake.box("a", "one", by: "other/fake")] }
@@ -289,6 +301,9 @@ priv cut_off: fn(first_stop: Int) -[Env, Exec, FS, IO, Net, Rand, Secret, State,
         // Every stop leaves a mark, so no plan is made on a guess.
         if infra.compare(target(), state) == .Err(.Unknown(_, _)) {} else {
             panic("stop {stops}: no mark")
+        }
+        if infra.plan(target(), state, ^workers) == .Err(.Unknown(_, _)) {} else {
+            panic("stop {stops}: a plan passed over the mark")
         }
         state = infra.refresh(state, ^workers) !! panic("{err.message()}")
         if infra.compare(target(), state) == .Err(.Unknown(address, _)) {
@@ -578,6 +593,17 @@ a_question_needs_a_whole_answer: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, St
                 }
                 assert_eq(steps(shown), "Update fake_box.a")
             }
+            if call == "ReadResource" {
+                // the wish is what there is, so only the look can say anything
+                ^asked_for: "done"
+                ahead: infra.plan(deployed("box"), first.state, ^workers) !! {
+                    asked_for = kind_of(Val(err))
+                    compared(deployed("box"), Val(first.state))
+                }
+                assert_eq("{how} {asked_for}", "{how} {got}")
+                by_hand: ["stray", "added", "loose"].contains(how)
+                assert_eq("{how} {steps(ahead)}", "{how} {if how == "null" { "Create fake_box.a" } else if by_hand { "Update fake_box.a" } else { "" }}")
+            }
             row(call, how, "{got} {words}")
             assert_eq("{how} {got}", "{how} {if fine { "done" } else if how == "status" || how == "refused" { "refused" } else { "no answer" }}")
             // for the reason meant, and not because the program is gone
@@ -586,6 +612,18 @@ a_question_needs_a_whole_answer: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, St
         }
     }
     assert_eq(asked, 76)
+    // a tag changed by hand shows with both values
+    tagged: fn() -> [infra.Described] {
+        ^made: fake.box("a", "box", by: "test/hostile")
+        made.fields.put("tags", [String:String]{"dsn": "prod", "plain": "-"})
+        [made]
+    }
+    at.spoil("nothing", "")
+    before: infra.apply(compared(tagged()), ^workers, files.join(at.folder.path, "tagged"), seal())
+    assert_eq(problem(before), "")
+    at.spoil("ReadResource", "keep_word test")
+    shown: infra.plan(tagged(), before.state, ^workers) !! panic("{err.message()}")
+    assert_eq(shown.text(), "~ update fake_box.a because of an earlier change or a change from outside\n    tags: {{\"dsn\":\"test\",\"plain\":\"-\"}} -> {{\"dsn\":\"prod\",\"plain\":\"-\"}}\n")
     // a spoiled answer stops an apply before it does anything
     loop call in [String]{"ValidateResourceConfig", "UpgradeResourceState", "PlanResourceChange"} {
         at.spoil(call, "garbage")
@@ -747,6 +785,12 @@ no_provider_word_shows_a_secret: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, St
                     text = err.message()
                     first.state.copy()
                 }
+                ^planned: ""
+                _: infra.plan(deployed("other", token: TOKEN), first.state, ^workers) !! {
+                    planned = err.message()
+                    change.copy()
+                }
+                assert_eq(planned, text)
             } else {
                 _: infra.plan(deployed("other", token: TOKEN), first.state, ^workers) !! {
                     text = err.message()
@@ -757,6 +801,14 @@ no_provider_word_shows_a_secret: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, St
             no_token("{call} {how}", text)
         }
     }
+    // someone wrote a secret into a tag that so far only the wish knows
+    at.spoil("nothing", "")
+    plain: infra.apply(compared(deployed("box")), ^workers, files.join(at.folder.path, "plain"), seal())
+    assert_eq(problem(plain), "")
+    at.spoil("ReadResource", "keep_word {TOKEN}")
+    told: infra.plan(deployed("box", token: TOKEN), plain.state, ^workers) !! panic("{err.message()}")
+    assert(told.text().contains("tags"), told.text())
+    no_token("a value read for a plan", told.text())
     at.spoil("PlanResourceChange", "replaces")
     exact: infra.plan(deployed("other", token: TOKEN), first.state, ^workers) !! panic("{err.message()}")
     assert_eq(exact.steps[0].because.join(", "), "tags, an attribute it doesn't name")

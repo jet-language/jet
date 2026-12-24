@@ -1,7 +1,7 @@
 // Infrastructure as typed Jet. `bind` turns a Terraform or OpenTofu
 // provider's schema into Jet types. `compare` holds what a deployment wants
-// against what the last one left and gives the difference as a value, `plan`
-// asks the providers about it as well, and `apply` has them make it so. The
+// against what the last one left and gives the difference as a value. `plan`
+// first asks the providers what is really there, and `apply` makes it so. The
 // state comes back from every apply, a failed one included, and is kept as a
 // content-addressed lock.
 use {
@@ -235,7 +235,7 @@ Settings: trait {
 priv Instance: struct {
     address: String,
     provider: String,
-    // the provider's version
+    // the provider's version that was last asked for it
     release: String,
     kind: String,
     // the version of the provider's schema for the kind
@@ -519,11 +519,14 @@ Step: struct {
     // an update, that the provider has another version or didn't do what was
     // asked.
     because: [String]{[String]{}},
+    // The attributes that aren't as they were asked for before, once a provider
+    // has looked.
+    priv outside: [String]{[String]{}},
     priv wanted: Resource?{None},
 }
 
 // The difference between what is wanted and what exists, in the order it is
-// carried out.
+// carried out. It fits only the state it was made from.
 Plan: struct {
     steps: [Step],
     priv prior: State,
@@ -551,6 +554,13 @@ Plan: struct {
                 fresh: wanted.fields.split()
                 if old == .Val(item) {
                     differences(item.config, fresh, ^lines)
+                    loop name in step.outside {
+                        wish: schema.only(fresh, name)
+                        // a new wish has its line already
+                        if schema.same(schema.only(item.config, name), wish) {
+                            differences(schema.only(item.state, name), wish, ^lines)
+                        }
+                    }
                 } else {
                     describe(fresh, ^lines)
                 }
@@ -933,10 +943,9 @@ priv launch: fn(source: Source, cache: String?) -[Env, Exec, FS, Net, Rand, Stat
 
 // Planning
 
-// The steps from `prior` to `wanted`, from the record alone: no provider is
-// asked, so a `#Test` can check it. A resource that exists and isn't wanted any
-// more becomes a delete.
-compare: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
+// Whether the last apply ended with every answer. A plan goes no further
+// without: what was cut off is for `refresh`, or a person, to look at.
+priv nothing_open: fn(prior: State) Problem! {
     loop item in prior.instances {
         doing: if item.doing == {
             .Nothing -> skip
@@ -946,6 +955,14 @@ compare: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
         }
         return Err(Problem.Unknown{address: item.address.copy(), reason: "an earlier apply was cut off while {doing} it"})
     }
+    Ok()
+}
+
+// The steps from `prior` to `wanted`, from the record alone: no provider is
+// asked, so a `#Test` can check it, and a change made by hand doesn't show. A
+// resource that exists and isn't wanted any more becomes a delete.
+compare: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
+    nothing_open(prior)!
     ^resources: [String:Resource]{}
     ^names: [String]{}
     ^rest: wanted
@@ -1254,6 +1271,23 @@ priv index_of: fn(providers: [Provider], name: String, version: String{""}) -> I
     Err(Problem.NoProvider(if version == "" { name.copy() } else { "{name} {version}" }))
 }
 
+// The provider that looks at `item` or deletes it. Of several versions it is one
+// that knows the form its state is in, if it can be the one that made it.
+priv index_for: fn(providers: [Provider], item: Instance) -> Int Problem! {
+    named: [loop (index, worker) in providers if worker.name() == item.provider { index }]
+    ^best: index_of(providers, item.provider)!
+    if named.len() == 1 { return Ok(best) }
+    ^found: false
+    loop index in named {
+        kind: providers[index].schema().kind(item.kind) ?? skip
+        if kind.version != item.version { skip }
+        if providers[index].version() == item.release { return Ok(index) }
+        if !found { best = index }
+        found = true
+    }
+    Ok(best)
+}
+
 // Asking a provider
 
 // Everything a provider says passes here, and nowhere else: its values are used
@@ -1431,12 +1465,17 @@ priv no_change: fn(seen: Reach) -> Bool {
     schema.differing(seen.kind.block, seen.before, seen.planned.state).len() == 0
 }
 
-// The steps from `prior` to `wanted` with the providers' word on every update:
-// one a provider can only make by replacing becomes a replace, one without
-// effect is left out. What a provider wouldn't accept is a problem already
-// here. Nothing is changed.
+// The steps from what is really there to `wanted`. Every resource in `prior` is
+// read first, so one changed by hand is put back and one deleted by hand made
+// again. One that can't be read is a problem, never a plan from old facts.
+//
+// The providers have their word on every update: one a provider can only make by
+// replacing becomes a replace, one without effect is left out. What a provider
+// wouldn't accept is a problem already here. Nothing is changed: what was read
+// is in the plan, and `apply` saves it.
 plan: fn(wanted: ^^[Described], prior: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
-    with_answers(compare(wanted, prior)!, ^providers)!
+    nothing_open(prior)!
+    with_answers(compare(wanted, refresh(prior, ^providers)!)!, ^providers)!
 }
 
 // What the providers say to a comparison. `apply` asks once more.
@@ -1458,6 +1497,11 @@ priv with_answers: fn(change: Plan, providers: ^[Provider]) -[Net, Secret, Time.
         index: index_of(providers, wanted.provider, wanted.version)!
         old: if step.action == .Update { change.prior.find(step.address) } else { None }
         ^seen: reach(^providers[index], wanted, old, expected, ^known)!
+        if old == .Val(item) {
+            if !item.fits {
+                kept.outside = [loop name in schema.differing(seen.kind.block, seen.before, seen.planned.state) if !schema.has_unknown(schema.get(seen.planned.state, name)) { name.copy() }]
+            }
+        }
         if step.action == .Update {
             if seen.planned.replaces.len() > 0 {
                 kept.action = Action.Replace
@@ -1480,6 +1524,9 @@ priv with_answers: fn(change: Plan, providers: ^[Provider]) -[Net, Secret, Time.
         expected.set(instance(wanted, seen, seen.planned.state, seen.planned.private, known))
         steps.push(kept)
     }
+    // what was read can hold a secret that only the wish has told of
+    prior.searched = 0
+    prior.seal_known(known)
     Ok(Plan{steps: steps, prior: prior, notes: notes})
 }
 
@@ -1613,7 +1660,7 @@ priv carry_out: fn(step: Step, providers: ^[Provider], state: ^State, known: ^se
     old: state.find(step.address)
     if old == .Val(item) {
         if step.action == .Delete || step.action == .Replace {
-            remove(^providers[index_of(providers, item.provider)!], item, ^state, ^known, directory, sealed_by)!
+            remove(^providers[index_for(providers, item)!], item, ^state, ^known, directory, sealed_by)!
         }
     }
     wanted: step.wanted.copy() ?? return Ok()
@@ -1739,7 +1786,8 @@ priv as_answered: fn(item: Instance, kind: schema.Kind) -[Secret]> Instance? {
 }
 
 // The state as the providers find it now: what was deleted behind Jet's back
-// is gone from it, so the next plan makes it again.
+// is gone from it. `plan` does this by itself; alone it settles an apply that
+// was cut off, or shows what is there.
 refresh: fn(state: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> State Problem! {
     ^out: state.copy()
     ^known: known_secrets(state, [Step]{}, providers)
@@ -1748,7 +1796,7 @@ refresh: fn(state: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Sta
         // Without any known part nothing tells the provider which one it was.
         blank: item.state.open == Dyn.Null && item.state.held.len() == 0
         if making && blank && item.reply.len() == 0 { skip }
-        index: index_of(providers, item.provider)!
+        index: index_for(providers, item)!
         kind: kind_in(providers[index], item.kind, item.address)!
         answer: as_answered(item, kind)
         last: answer.copy() ?? item.copy()
@@ -1765,15 +1813,13 @@ refresh: fn(state: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Sta
         }
         moved: schema.differing(kind.block, before, found.state).len() > 0
         if !moved && found.private == item.private && item.doing == .Nothing { skip }
-        // Changed from outside: planned as an update, which puts it right.
-        // So does one of another version, which nobody asked for this yet.
-        release: providers[index].version()
-        ^fresh: if moved || item.release != release { doubted(item) } else { item.copy() }
+        // Changed from outside: planned as an update, which puts it right. Its
+        // `release` stays the one that was asked for it: this one only looked.
+        ^fresh: if moved { doubted(item) } else { item.copy() }
         fresh.doing = .Nothing
         fresh.reply = [schema.Held]{}
         if making { fresh.broken = true }
         fresh.version = kind.version
-        fresh.release = release
         fresh.state = schema.split(kind.block, found.state, [String]{}, known)
         fresh.private = found.private.copy()
         out.set(fresh)

@@ -59,7 +59,7 @@ priv trials: fn() -> [Trial] {
             }
         }
     }
-    // someone else changes or deletes the thing, and `refresh` finds it
+    // someone else changes or deletes the thing, and the next plan finds it
     loop target in [String]{"a", "b"} {
         loop effect in [String]{"a part", "all", "gone"} {
             loop loose in [Bool]{false, true} {
@@ -303,27 +303,34 @@ priv honest: fn(folder: String, trial: Trial) -> [infra.Provider] {
     [infra.Provider]{Truth{path: files.join(folder, "real"), loose: trial.loose}}
 }
 
+// What someone does by hand between two plans. The histories take them in turn.
+priv HANDS: [[String]]{["a", "a part"], ["b", "all"], ["a", "gone"], ["c", "a part"], ["b", "gone"], ["a", "all"], ["b", "a part"], ["c", "gone"], ["c", "all"]}
+
+// Someone changes the real thing without Jet: one part of it, all, or it is gone.
+priv by_hand: fn(path: String, label: String, effect: String) -[FS]> {
+    ^left: [Dyn]{}
+    loop item in real_in(path) {
+        if value(item, "label") != label {
+            left.push(item.copy())
+        } else if effect != "gone" {
+            part: hostile.with(item, "first", Dyn.Text("outside"))
+            left.push(
+                if effect == "all" {
+                    hostile.with(part, "second", Dyn.Text("outside"))
+                } else {
+                    part
+                },
+            )
+        }
+    }
+    files.write(path, json.dumps(Dyn.Array(left)) !! panic("{err}")) !! panic("{err}")
+}
+
 // The change that goes wrong. In a program of its own when that is stopped.
 go_wrong: fn(folder: String, number: Int) -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
     trial: trials()[number].copy()
     if trial.operation == OUTSIDE {
-        path: files.join(folder, "real")
-        ^left: [Dyn]{}
-        loop item in real_in(path) {
-            if value(item, "label") != trial.target {
-                left.push(item.copy())
-            } else if trial.effect != "gone" {
-                part: hostile.with(item, "first", Dyn.Text("outside"))
-                left.push(
-                    if trial.effect == "all" {
-                        hostile.with(part, "second", Dyn.Text("outside"))
-                    } else {
-                        part
-                    },
-                )
-            }
-        }
-        files.write(path, json.dumps(Dyn.Array(left)) !! panic("{err}")) !! panic("{err}")
+        by_hand(files.join(folder, "real"), trial.target, trial.effect)
         return
     }
     dir: files.join(folder, "state")
@@ -334,11 +341,11 @@ go_wrong: fn(folder: String, number: Int) -[Env, FS, IO, Net, Rand, Secret, Stat
     infra.apply(change, ^wrong, dir, seal(), destroy: true).problem.drop("what it says is on record too")
 }
 
-// The state after a `refresh`, where a plan needs one. What was being made and
+// The state after a `refresh`, where a plan asks for one. What was being made and
 // nobody knows of is deleted by hand, as the README says.
-priv settled: fn(want: [Thing], prior: infra.State, always: Bool, workers: ^[infra.Provider], path: String) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> infra.State infra.Problem! {
+priv settled: fn(want: [Thing], prior: infra.State, workers: ^[infra.Provider], path: String) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> infra.State infra.Problem! {
     ^state: prior.copy()
-    if always || infra.compare(described(want), state) == .Err(.Unknown(_, _)) {
+    if infra.compare(described(want), state) == .Err(.Unknown(_, _)) {
         state = infra.refresh(state, ^workers)!
     }
     if infra.compare(described(want), state) == .Err(.Unknown(address, _)) {
@@ -352,17 +359,28 @@ priv settled: fn(want: [Thing], prior: infra.State, always: Bool, workers: ^[inf
 
 // What the package makes of `want` after that, "" when it is the truth. A
 // provider that renames things needs an apply more for each one that refers to
-// them: then the package has to have said so.
-priv ask_next: fn(want: [Thing], prior: infra.State, folder: String, always: Bool, worker: Truth) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> String {
+// them: then the package has to have said so. `outside`: the real things were
+// changed by hand, which only `plan` can see. `hand`: that happens now, after a
+// first plan: the entry of `HANDS`, -1 for none.
+priv ask_next: fn(want: [Thing], prior: infra.State, folder: String, outside: Bool, hand: Int, worker: Truth) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> String {
     path: files.join(folder, "real")
     dir: files.join(folder, "state")
     ^workers: [infra.Provider]{worker.copy()}
-    ^state: settled(want, prior, always, ^workers, path) !! return "refresh: {err.message()}"
+    ^state: settled(want, prior, ^workers, path) !! return "refresh: {err.message()}"
+    if hand >= 0 {
+        all_there: everything(folder)
+        _: infra.plan(described(want), state, ^workers) !! return "the first plan: {err.message()}"
+        if everything(folder) != all_there { return "a plan changed something" }
+        by_hand(path, HANDS[hand][0], HANDS[hand][1])
+    }
     ^rounds: 0
     loop {
         before: untrue(want, real_in(path))
         change: infra.compare(described(want), state) !! return "compare: {err.message()}"
-        if change.steps.len() == 0 && before != "" { return "`nothing to change`, but {before}" }
+        blind: rounds == 0 && (outside || hand >= 0)
+        if change.steps.len() == 0 && before != "" && !blind {
+            return "`nothing to change`, but {before}"
+        }
         exact: infra.plan(described(want), state, ^workers) !! return "plan: {err.message()}"
         if exact.steps.len() == 0 && before != "" { return "a plan without a step, but {before}" }
         if before == "" && exact.steps.any(fn(step: infra.Step) -> Bool { step.action != infra.Action.Replace }) {
@@ -420,10 +438,18 @@ run_histories: fn(from: Int, to: Int) -[Env, Exec, FS, IO, Net, Rand, Secret, St
         loop request in requests {
             place: files.join(folder.path, "next{request + 1}")
             copy_tree(start, place)
-            trouble: ask_next(wanted(trial, request), left, place, trial.operation == OUTSIDE, Truth{path: files.join(place, "real"), loose: trial.loose})
-            count += 1
-            cells.push(if trouble == "" { "=" } else { "x" })
-            if trouble != "" { wrong.push("{trial.title()}, then {request}: {trouble}") }
+            again: "{place}-by-hand"
+            copy_tree(start, again)
+            // once as it is, and once with a change by hand between two plans
+            loop (index, at) in [String]{place, again} {
+                hand: if index == 0 { -1 } else { count % HANDS.len() }
+                trouble: ask_next(wanted(trial, request), left, at, trial.operation == OUTSIDE, hand, Truth{path: files.join(at, "real"), loose: trial.loose})
+                count += 1
+                cells.push(if trouble == "" { "=" } else { "x" })
+                if trouble != "" {
+                    wrong.push("{trial.title()}, then {request}, by hand {hand}: {trouble}")
+                }
+            }
         }
         print("| {number} | {trial.title()} | {cells.join("")} |")
     }
@@ -570,7 +596,7 @@ run_switches: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Ti
             want: switched(trial, if index == 1 && faults[0] == "a partly" { 5 } else { 1 })
             ^bad: honest_one.copy()
             if fault != "" { bad.trial = Val(fault_of(trial, fault)) }
-            prior: settled(want, infra.load(dir, seal()) !! panic("{err.message()}"), false, ^workers, honest_one.path) !! panic("{trial.title()}: {err.message()}")
+            prior: settled(want, infra.load(dir, seal()) !! panic("{err.message()}"), ^workers, honest_one.path) !! panic("{trial.title()}: {err.message()}")
             change: infra.plan(described(want), prior, ^workers) !! panic("{err.message()}")
             ^failing: [infra.Provider]{bad}
             infra.apply(change, ^failing, dir, seal(), destroy: true).problem.drop("what it says is on record too")
@@ -580,16 +606,153 @@ run_switches: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Ti
         loop request in [Int]{1, 0, 2, 3, 4, -1} {
             place: files.join(folder.path, "next{request + 1}")
             copy_tree(start, place)
-            trouble: ask_next(switched(trial, request), left, place, false, Truth{path: files.join(place, "real"), loose: trial.renames, renames: trial.renames})
-            count += 1
-            cells.push(if trouble == "" { "=" } else { "x" })
-            if trouble != "" { wrong.push("{trial.title()}, then {request}: {trouble}") }
+            again: "{place}-by-hand"
+            copy_tree(start, again)
+            loop (index, at) in [String]{place, again} {
+                hand: if index == 0 { -1 } else { count % HANDS.len() }
+                trouble: ask_next(switched(trial, request), left, at, false, hand, Truth{path: files.join(at, "real"), loose: trial.renames, renames: trial.renames})
+                count += 1
+                cells.push(if trouble == "" { "=" } else { "x" })
+                if trouble != "" {
+                    wrong.push("{trial.title()}, then {request}, by hand {hand}: {trouble}")
+                }
+            }
         }
         print("| {number} | {trial.title()} | {cells.join("")} |")
     }
     loop line in wrong { print("WRONG {line}") }
     print("histories: {count}, wrong: {wrong.len()}")
     assert_eq(wrong.len(), 0)
+}
+
+// All that a plan must leave alone: the real things and the folder of the state.
+priv everything: fn(folder: String) -[FS]> String {
+    dir: files.join(folder, "state")
+    ^out: [String]{files.read(files.join(folder, "real")) !! ""}
+    loop entry in files.list_dir(dir) !! panic("{err}") {
+        out.push("{entry.name} {files.read(files.join(dir, entry.name)) !! panic("{err}")}")
+    }
+    out.sort()
+    out.join("\n")
+}
+
+// Changes made by hand, and what `plan` alone makes of them.
+priv Yard: struct {
+    _folder: files.TempDir,
+    path: String,
+    workers: [infra.Provider],
+
+    dir: fn(self) -> String { files.join(self.path, "state") }
+
+    hand: fn(self, label: String, effect: String) -[FS]> {
+        by_hand(files.join(self.path, "real"), label, effect)
+    }
+
+    state: fn(self) -[FS, Rand, Secret]> infra.State {
+        infra.load(self.dir(), seal()) !! panic("{err.message()}")
+    }
+
+    // The plan, which has to leave everything as it is.
+    plan: fn(^self, want: [Thing]) -[FS, Net, Rand, Secret, Time.Wait]> infra.Plan {
+        before: everything(self.path)
+        change: infra.plan(described(want), self.state(), ^self.workers) !! panic("{err.message()}")
+        assert(everything(self.path) == before, "a plan changed something")
+        change
+    }
+
+    go: fn(^self, change: infra.Plan) -[Env, FS, Net, Rand, Secret, Time.Wait]> infra.Applied {
+        infra.apply(change, ^self.workers, self.dir(), seal(), destroy: true)
+    }
+
+    // It is as asked for, and a new look finds nothing to do.
+    right: fn(^self, want: [Thing]) -[FS, Net, Rand, Secret, Time.Wait]> {
+        assert_eq(untrue(want, real_in(files.join(self.path, "real"))), "")
+        assert_eq(self.plan(want).text(), "nothing to change\n")
+    }
+}
+
+priv pair_of: fn(first: String) -> [Thing] {
+    [Thing]{
+        Thing{label: "a", first: first.copy(), second: "one", place: "here"},
+        Thing{label: "b", first: "two", second: "at <a.id>", place: "here"},
+    }
+}
+
+priv yard: fn() -[Env, FS, Net, Rand, Secret, State, Time.Wait]> Yard {
+    folder: files.temp_dir("infra-yard") !! panic("{err}")
+    path: folder.path.copy()
+    ^at: Yard{_folder: folder, path: path.copy(), workers: [infra.Provider]{Truth{path: files.join(path, "real"), loose: false}}}
+    ready: at.go(infra.compare(described(pair_of("one"))) !! panic("{err.message()}"))
+    assert_eq(said(ready), "")
+    at
+}
+
+a_change_by_hand_is_put_back: fn() -[Env, FS, Net, Rand, Secret, State, Time.Wait]> {
+    ^at: yard()
+    at.hand("a", "a part")
+    // the record alone can't know
+    assert_eq((infra.compare(described(pair_of("one")), at.state()) !! panic("{err.message()}")).steps.len(), 0)
+    change: at.plan(pair_of("one"))
+    assert_eq(change.text(), "~ update thing.a because of an earlier change or a change from outside\n    first: \"outside\" -> \"one\"\n")
+    assert_eq(said(at.go(change)), "")
+    at.right(pair_of("one"))
+    // both, and a new wish at the same time: that has its own line, once
+    at.hand("a", "all")
+    at.hand("b", "a part")
+    both: at.plan(pair_of("three"))
+    assert_eq(
+        both.text(),
+        "~ update thing.a\n    first: \"one\" -> \"three\"\n    second: \"outside\" -> \"one\"\n~ update thing.b\n    first: \"outside\" -> \"two\"\n",
+    )
+    assert_eq(said(at.go(both)), "")
+    at.right(pair_of("three"))
+    // changed by hand to what is asked for next: nothing is left to do
+    at.hand("a", "a part")
+    at.right(pair_of("outside"))
+}
+
+a_deletion_by_hand_is_made_again: fn() -[Env, FS, Net, Rand, Secret, State, Time.Wait]> {
+    ^at: yard()
+    at.hand("a", "gone")
+    change: at.plan(pair_of("one"))
+    assert(change.text().starts_with("+ create thing.a\n"), change.text())
+    assert_eq([loop step in change.steps { "{step.action:Debug} {step.address}" }].join(", "), "Create thing.a, Update thing.b")
+    assert_eq(said(at.go(change)), "")
+    at.right(pair_of("one"))
+    // gone and not wanted any more: nothing to delete, and the record follows
+    at.hand("a", "gone")
+    at.hand("b", "gone")
+    none: at.plan([Thing]{})
+    assert_eq(none.steps.len(), 0)
+    done: at.go(none)
+    assert_eq(said(done), "")
+    assert_eq(at.state().addresses().len(), 0)
+}
+
+an_apply_in_between_makes_a_plan_stale: fn() -[Env, FS, Net, Rand, Secret, State, Time.Wait]> {
+    ^at: yard()
+    at.hand("a", "a part")
+    late: at.plan(pair_of("one"))
+    other: at.plan(pair_of("three"))
+    assert_eq(said(at.go(other)), "")
+    before: everything(at.path)
+    if at.go(late).problem == .Val(.Stale) {} else { panic("applied over another apply") }
+    assert(everything(at.path) == before, "a stale plan changed something")
+    // what `refresh` gave, planned again, is no other state than the one there
+    at.hand("b", "all")
+    looked: infra.refresh(at.state(), ^at.workers) !! panic("{err.message()}")
+    again: infra.plan(described(pair_of("three")), looked, ^at.workers) !! panic("{err.message()}")
+    assert_eq(said(at.go(again)), "")
+    at.right(pair_of("three"))
+}
+
+nothing_changed_is_an_empty_plan: fn() -[Env, FS, Net, Rand, Secret, State, Time.Wait]> {
+    ^at: yard()
+    at.right(pair_of("one"))
+    before: everything(at.path)
+    change: at.plan(pair_of("one"))
+    assert_eq(said(at.go(change)), "")
+    assert(everything(at.path) == before, "an empty plan changed something")
 }
 
 priv copy_tree: fn(from: String, to: String) -[FS]> {

@@ -48,23 +48,34 @@ if done.problem == .Val(problem) { panic(problem.message()) }
 
 - `before` is what the last apply left in the folder `infra-state`, and empty
   the first time.
-- `infra.refresh` asks the providers what is really there, so that a change
-  made by hand shows in the next plan.
-- `infra.plan` asks the providers about every update without changing anything.
-  One that needs a new resource becomes a replacement and says why.
-  `infra.compare` gives the steps without asking anyone, for a test or a first
-  look: `infra.compare(deployment(), before)`.
+- `infra.plan` first asks the providers what is really there, as Terraform does,
+  and changes nothing. What someone changed by hand is put back, what they
+  deleted is made again:
+
+  ```
+  ~ update aws_s3_bucket.logs because of an earlier change or a change from outside
+      tags: {"env":"test"} -> {"env":"prod"}
+  ```
+
+  An update that needs a new resource becomes a replacement and says why. If one
+  resource can't be read there is no plan, only a `Problem`.
+- `infra.compare` gives the steps from the record alone, without asking anyone,
+  for a test or a first look: `infra.compare(deployment(), before)`. It can't see
+  changes made by hand.
+- `infra.refresh` is the first half of `plan` on its own: the state as the
+  providers find it now. You need it only after an apply that was cut off.
 - `infra.apply` deletes and replaces only with `destroy: true`. It first has
   every step accepted by its provider.
 
-A plan fits only the state it was made from. If another apply came between,
-`apply` changes nothing and says `Problem.Stale`: load the state and plan again.
-While one apply is at work, a second gets `Problem.Busy`.
+What `plan` read is part of the plan, and `apply` saves it. A plan fits only the
+state it was made from. If another apply came between, `apply` changes nothing
+and says `Problem.Stale`: load the state and plan again. While one apply is at
+work, a second gets `Problem.Busy`.
 
 The provider and its version count as part of a resource. A new version shows
 as `another version of hashicorp/aws: 5.94.1 -> 5.95.0` and leaves the resource
-in place. Another provider is a replacement: give `apply` both, the old one
-deletes and the new one makes.
+in place. Another provider is a replacement: give `plan` and `apply` both, the
+old one reads and deletes, the new one makes.
 
 ## When an apply fails
 
@@ -168,9 +179,10 @@ A state can have 64 MiB. A larger one isn't saved: `apply` stops, and the last
 state stays with the mark of what was under way.
 
 Two things the folder can't notice. If someone puts back an older `current`
-with its lock, that is a valid state, only an old one: `refresh` before you
-plan. And only programs on one machine see each other's applies: a folder that
-is copied or synced between machines needs a lock of its own.
+with its lock, that is a valid state, only an old one: `plan` then sees what was
+changed since, but not what was made since. And only programs on one machine see
+each other's applies: a folder that is copied or synced between machines needs a
+lock of its own.
 
 ## Authority
 

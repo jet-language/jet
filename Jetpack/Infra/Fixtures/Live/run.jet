@@ -77,11 +77,22 @@ run: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
     after: finish(infra.apply(changed, ^fine, kept_in, seal(), destroy: true))
     assert((files.read("{path}/network.json") !! "").contains("10.1.0.0/16"))
 
+    // changed by hand, and the plan alone puts it back
+    network: files.read("{path}/network.json") !! panic("{err}")
+    files.write("{path}/network.json", network.replace("10.1.0.0/16", "10.9.0.0/16")) !! panic("{err}")
+    back: infra.plan(wanted("10.1.0.0/16", 24), after, ^fine) !! panic("{err.message()}")
+    print("the network was changed by hand:\n{back.text()}")
+    assert_eq(steps(back), "Update {KIND}.network")
+    assert(back.text().contains("string: \"10.9.0.0/16\" -> \"10.1.0.0/16\""), back.text())
+    right: finish(infra.apply(back, ^fine, kept_in, seal()))
+    assert((files.read("{path}/network.json") !! "").contains("10.1.0.0/16"))
+    assert_eq((infra.plan(wanted("10.1.0.0/16", 24), right, ^fine) !! panic("{err.message()}")).steps.len(), 0)
+
     files.remove("{path}/network.json") !! panic("{err}")
-    seen: infra.refresh(after, ^fine) !! panic("{err.message()}")
-    drift: compared(wanted("10.1.0.0/16", 24), Val(seen))
+    drift: infra.plan(wanted("10.1.0.0/16", 24), right, ^fine) !! panic("{err.message()}")
     print("the network was deleted by hand: {steps(drift)}")
-    assert_eq(steps(drift), "Create {KIND}.network, Update {KIND}.host")
+    // the host needs only its id, and the new one will have the same
+    assert_eq(steps(drift), "Create {KIND}.network")
     healed: finish(infra.apply(drift, ^fine, kept_in, seal()))
 
     fewer: finish(infra.apply(compared(wanted("10.1.0.0/16", 24, second: false), Val(healed)), ^fine, kept_in, seal(), destroy: true))
