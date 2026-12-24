@@ -1,0 +1,385 @@
+// A provider program that speaks the real plugin protocol 6 and spoils one
+// kind of reply. Which one stands in a file, `CALL HOW`, that it reads at every
+// call. It manages one kind of box and remembers nothing.
+use {
+    base64: core.encoding.base64
+    files: core.files
+    json: core.encoding.json
+    msgpack: core.encoding.msgpack
+    net: core.net
+    process: core.process
+    wire
+}
+
+serve: fn(recipe: String) -[Env, Exec.Exit, FS, IO, Net, Time.Wait]> {
+    path: files.join(process.env_nonempty("PLUGIN_UNIX_SOCKET_DIR") ?? panic("no folder"), "provider.sock")
+    listener: net.unix_listen(path) !! panic("{err}")
+    print("1|6|unix|{path}|grpc|")
+    ^link: Link{stream: listener.accept(deadline: 30s) !! panic("{err}")}
+    link.take(24).drop("the preface")
+    link.send(4, 0, 0, [U8]{})
+    ^call: ""
+    ^body: [U8]{}
+    loop {
+        head: link.take(9)
+        size: (Int{head[0]}) * 65536 + (Int{head[1]}) * 256 + (Int{head[2]})
+        stream: (Int{head[7]}) * 256 + (Int{head[8]})
+        payload: link.take(size)
+        if Int{head[3]} == 1 {
+            call = call_name(payload)
+            body = [U8]{}
+        }
+        if Int{head[3]} == 0 {
+            body.extend(payload)
+            if Int{head[4]} & 1 == 1 {
+                answer(^link, stream, call, body[5..<body.len()].copy(), recipe)
+            }
+        }
+    }
+}
+
+priv Link: struct {
+    stream: net.UnixStream,
+    input: [U8]{[U8]{}},
+
+    take: fn(^self, count: Int) -[Exec.Exit, Net, Time.Wait]> [U8] {
+        loop self.input.len() < count {
+            got: self.stream.read_into(^self.input, 65536) !! 0
+            if got == 0 { process.exit(0) }
+        }
+        taken: self.input[0..<count].copy()
+        self.input = self.input[count..<self.input.len()].copy()
+        taken
+    }
+
+    send: fn(^self, kind: Int, flags: Int, stream: Int, payload: [U8]) -[Exec.Exit, Net, Time.Wait]> {
+        size: payload.len()
+        ^out: [U8]{U8{size >> 16}, U8{(size >> 8) & 255}, U8{size & 255}, U8{kind}, U8{flags}, U8{0}, U8{0}, U8{stream >> 8}, U8{stream & 255}}
+        out.extend(payload.copy())
+        self.stream.write_bytes(out) !! process.exit(0)
+    }
+}
+
+// The last part of `:path`, in a block of plain literals.
+priv call_name: fn(block: [U8]) -> String {
+    ^at: 1
+    ^words: [String]{}
+    loop at < block.len() {
+        size: Int{block[at]}
+        words.push(String.from_bytes_lossy(block[at + 1..<at + 1 + size].copy()))
+        at += 1 + size + if words.len() % 2 == 0 { 1 } else { 0 }
+    }
+    loop (index, word) in words {
+        if word == ":path" { return words[index + 1].split("/").to_list().last() ?? "" }
+    }
+    ""
+}
+
+priv literal: fn(out: ^[U8], name: String, value: String) {
+    out.push(U8{0})
+    out.push(U8{name.len()})
+    out.extend(name.bytes())
+    // a length over 126 goes on in a varint
+    if value.len() < 127 {
+        out.push(U8{value.len()})
+    } else {
+        out.push(U8{127})
+        wire.varint(^out, value.len() - 127)
+    }
+    out.extend(value.bytes())
+}
+
+priv answer: fn(link: ^Link, stream: Int, call: String, raw: [U8], recipe: String) -[Exec.Exit, FS, Net, Time.Wait]> {
+    order: (files.read(recipe) !! " ").split(" ").to_list()
+    how: if order[0] == call { order[1].to_string() } else { "" }
+    if how == "cut" { process.exit(0) }
+    ^status: "0"
+    ^words: ""
+    fields: wire.read(raw)
+    // a third word is what the provider puts into the state on its own
+    message: reply(call, how, fields, if order.len() > 2 { order[2].to_string() } else { "" })
+    if how == "status" || how == "status_leak" {
+        status = "13"
+        words = if how == "status" {
+            "out of order"
+        } else {
+            "no login with {secret_in(call, fields)}"
+        }
+    }
+    ^head: [U8]{}
+    literal(^head, ":status", "200")
+    link.send(1, 4, stream, head)
+    if status == "0" {
+        ^data: [U8]{U8{0}, U8{0}, U8{0}, U8{message.len() >> 8}, U8{message.len() & 255}}
+        data.extend(message)
+        link.send(0, 0, stream, data)
+    }
+    ^tail: [U8]{}
+    if how != "early" {
+        literal(^tail, "grpc-status", status)
+    } else {
+        literal(^tail, "nothing", "")
+    }
+    if words != "" { literal(^tail, "grpc-message", words.replace("%", "%25")) }
+    link.send(1, 5, stream, tail)
+}
+
+// The value in field `number` of a request.
+priv value_in: fn(fields: [wire.Field], number: Int) -> Dyn {
+    packed: wire.bytes_of(wire.read(wire.bytes_of(fields, number)), 1)
+    if packed.len() == 0 { return Dyn.Null }
+    msgpack.decode<Dyn>(packed) !! Dyn.Null
+}
+
+part: fn(value: Dyn, key: String) -> Dyn {
+    if value == .Object(entries) {
+        loop entry in entries {
+            if entry.key == key { return entry.value.copy() }
+        }
+    }
+    Dyn.Null
+}
+
+with: fn(value: Dyn, key: String, new: Dyn) -> Dyn {
+    if value == .Object(entries) {
+        ^all: [loop entry in entries if entry.key != key { entry.copy() }]
+        all.push({key: key.copy(), value: new.copy()})
+        return Dyn.Object(all)
+    }
+    value.copy()
+}
+
+// MessagePack has no form for a number as JSON text has it.
+priv numbered: fn(value: Dyn) -> Dyn {
+    if value == .Object(entries) {
+        return object(
+            [loop entry in entries {
+                key: entry.key.copy(),
+                value: if entry.value == .Number(digits) {
+                    Dyn.Int(Int.parse(digits) !! 0)
+                } else {
+                    entry.value.copy()
+                },
+            }],
+        )
+    }
+    value.copy()
+}
+
+priv object: fn(entries: ^^[{key: String, value: Dyn}]) -> Dyn { Dyn.Object(entries) }
+
+// The token or password a request carries.
+priv secret_in: fn(call: String, fields: [wire.Field]) -> String {
+    value: if call == {
+        "PlanResourceChange" | "ApplyResourceChange" -> value_in(fields, 4)
+        "ValidateProviderConfig" -> value_in(fields, 1)
+        "UpgradeResourceState" -> json.parse(wire.text_of(wire.read(wire.bytes_of(fields, 3)), 1)) !! Dyn.Null
+        else -> value_in(fields, 2)
+    }
+    found: part(
+        value,
+        if call == "ConfigureProvider" || call == "ValidateProviderConfig" {
+            "password"
+        } else {
+            "token"
+        },
+    )
+    if found == .Text(text) { return text.copy() }
+    "none"
+}
+
+unknown: fn() -> Dyn { msgpack.Extension{type: I8{0}, bytes: [U8]{0}}.encode() }
+
+// A state in a reply: MessagePack, or as JSON.
+priv dynamic: fn(out: ^[U8], value: Dyn, as_json: Bool{false}) {
+    ^inner: [U8]{}
+    if as_json {
+        wire.text(^inner, 2, json.stringify(value))
+    } else {
+        wire.bytes(^inner, 1, msgpack.encode(value) !! panic("{err}"))
+    }
+    wire.bytes(^out, 1, inner)
+}
+
+priv diagnostic: fn(out: ^[U8], number: Int, summary: String, detail: String, key: String{""}) {
+    ^inner: [U8]{}
+    wire.int(^inner, 1, 1)
+    wire.text(^inner, 2, summary)
+    wire.text(^inner, 3, detail)
+    if key != "" { wire.bytes(^inner, 4, path_to(key)) }
+    wire.bytes(^out, number, inner)
+}
+
+// `tags["KEY"]`
+priv path_to: fn(key: String) -> [U8] {
+    ^name: [U8]{}
+    wire.text(^name, 1, "tags")
+    ^inner: [U8]{}
+    wire.text(^inner, 2, key)
+    ^path: [U8]{}
+    wire.bytes(^path, 1, name)
+    wire.bytes(^path, 1, inner)
+    path
+}
+
+priv reply: fn(call: String, how: String, fields: [wire.Field], word: String) -> [U8] {
+    ^out: [U8]{}
+    // the number of the diagnostics in this reply
+    said: if call == {
+        "GetProviderSchema" | "PlanResourceChange" -> 4
+        "ApplyResourceChange" -> 3
+        "ReadResource" | "UpgradeResourceState" | "ValidateProviderConfig" -> 2
+        else -> 1
+    }
+    ^value: Dyn.Null
+    if call == {
+        "GetProviderSchema" -> {
+            if how == "refused" { diagnostic(^out, said, "no \u{1b}[2Jschema today", "") }
+            if how == "garbage" { return [U8]{255, 255, 255} }
+            if how != "missing" { out.extend(offers()) }
+            return out
+        }
+        "UpgradeResourceState" -> {
+            value = numbered(json.parse(wire.text_of(wire.read(wire.bytes_of(fields, 3)), 1)) !! Dyn.Null)
+        }
+        "ReadResource" -> value = value_in(fields, 2)
+        "PlanResourceChange" -> {
+            value = value_in(fields, 3)
+            if value_in(fields, 2) == Dyn.Null { value = with(value, "id", unknown()) }
+        }
+        "ApplyResourceChange" -> {
+            value = value_in(fields, 3)
+            if value_in(fields, 2) == Dyn.Null { value = with(value, "id", Dyn.Text("box-1")) }
+        }
+        else -> {
+            if how == "refused" { diagnostic(^out, said, "not like this", "") }
+            if how == "leak" {
+                diagnostic(^out, said, "bad login {secret_in(call, fields)}", "with {base64.encode(secret_in(call, fields).bytes())}")
+            }
+            if how == "garbage" { return [U8]{255, 255, 255} }
+            return out
+        }
+    }
+    secret: secret_in(call, fields)
+    // what a refused delete leaves is what there was
+    left: if value == Dyn.Null { value_in(fields, 2) } else { value.copy() }
+    if how == {
+        "" | "status" | "status_leak" | "early" -> dynamic(^out, value)
+        "missing" -> {}
+        "garbage" -> return [U8]{255, 255, 255}
+        "twice" -> {
+            dynamic(^out, value)
+            dynamic(^out, value)
+        }
+        "hollow" -> out.extend([U8]{10, 0})
+        "number" -> out.extend([U8]{8, 1})
+        "null" -> dynamic(^out, Dyn.Null)
+        "broken" -> {
+            ^inner: [U8]{}
+            wire.bytes(^inner, 1, [U8]{0x85, 0xA1})
+            wire.bytes(^out, 1, inner)
+        }
+        "deep" -> {
+            ^inner: [U8]{}
+            wire.bytes(
+                ^inner,
+                1,
+                [loop index in 0..<5000 { if index == 4999 { U8{0xC0} } else { U8{0x91} } }],
+            )
+            wire.bytes(^out, 1, inner)
+        }
+        "text" -> dynamic(^out, Dyn.Text("a box"))
+        "list" -> dynamic(^out, Dyn.Array([left.copy()]))
+        "empty" -> dynamic(^out, json.parse("{{}}") !! Dyn.Null)
+        "short" -> {
+            if left == .Object(entries) {
+                dynamic(^out, object([loop entry in entries if entry.key != "size" { entry.copy() }]))
+            }
+        }
+        "extra" -> dynamic(^out, with(left, "colour", Dyn.Text(secret)))
+        "type" -> dynamic(^out, with(left, "size", Dyn.Text("large {secret}")))
+        "inner" -> dynamic(^out, with(left, "tags", Dyn.Array([Dyn.Text("a")])))
+        "unknown" -> dynamic(^out, with(left, "size", unknown()))
+        "all_unknown" -> dynamic(^out, unknown())
+        "still" -> dynamic(^out, left)
+        "stray" -> dynamic(^out, with(left, "name", Dyn.Text("elsewhere")))
+        "added" -> dynamic(^out, with(left, "size", Dyn.Int(7)))
+        // the same, but the provider says that it is like that
+        "loose" -> {
+            dynamic(^out, with(left, "name", Dyn.Text("elsewhere")))
+            wire.int(^out, if call == "PlanResourceChange" { 5 } else { 4 }, 1)
+        }
+        "json" -> dynamic(^out, value, as_json: true)
+        "refused" -> {
+            dynamic(^out, left)
+            diagnostic(^out, said, "no", "not today")
+        }
+        "refused_null" -> {
+            dynamic(^out, Dyn.Null)
+            diagnostic(^out, said, "no", "not today")
+        }
+        "refused_missing" -> diagnostic(^out, said, "no", "not today")
+        "refused_unknown" -> {
+            dynamic(^out, with(left, "size", unknown()))
+            diagnostic(^out, said, "no", "not today")
+        }
+        "replaces" -> {
+            dynamic(^out, value)
+            wire.bytes(^out, 2, path_to("k {secret}"))
+            wire.bytes(^out, 2, path_to(base64.encode(secret.bytes())))
+            wire.bytes(^out, 2, [U8]{255})
+        }
+        "leak" -> {
+            dynamic(^out, left)
+            diagnostic(^out, said, "bad token {secret}", "in full: <<{secret}>>", key: secret)
+        }
+        "leak_coded" -> {
+            dynamic(^out, left)
+            diagnostic(^out, said, "bad header", "Basic {base64.encode("user:{secret}".bytes())}")
+        }
+        "leak_missing" -> diagnostic(^out, said, "bad token {secret}", "")
+        "keep_word" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "dsn", value: Dyn.Text(word.copy())}, {key: "plain", value: Dyn.Text("-")}])))
+        "loose_name" -> dynamic(^out, with(left, "name", Dyn.Text(word.copy())))
+        "loose_token" -> dynamic(^out, with(left, "token", Dyn.Text(word.copy())))
+        // how the old plugin kit writes what isn't there
+        "loose_empty" -> dynamic(^out, with(with(left, "tags", Dyn.Object([])), "token", Dyn.Text("")))
+        // in the state itself: as a key, in a text, and in base64
+        "keep_key" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "of {secret}", value: Dyn.Text("v")}])))
+        "keep_text" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "dsn", value: Dyn.Text("db://u:{secret}@host")}, {key: "plain", value: Dyn.Text("v")}])))
+        "keep_coded" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "data", value: Dyn.Text(base64.encode("#!/bin/sh {secret}".bytes()))}, {key: "plain", value: Dyn.Text("v")}])))
+        "large" -> dynamic(^out, with(left, "tags", Dyn.Object([{key: "much", value: Dyn.Text("x".repeat(60000))}])))
+        else -> panic("no such reply: {how}")
+    }
+    // nothing of this was in the plan, so the provider has to say that it's like that
+    if how.starts_with("keep") || how.starts_with("loose_") {
+        wire.int(^out, if call == "PlanResourceChange" { 5 } else { 4 }, 1)
+    }
+    out
+}
+
+priv attribute: fn(name: String, type: String, flag: Int, sensitive: Bool{false}) -> [U8] {
+    ^out: [U8]{}
+    wire.text(^out, 1, name)
+    wire.text(^out, 2, type)
+    wire.int(^out, flag, 1)
+    if sensitive { wire.int(^out, 7, 1) }
+    out
+}
+
+priv schema_of: fn(attributes: [[U8]]) -> [U8] {
+    ^block: [U8]{}
+    loop one in attributes { wire.bytes(^block, 2, one) }
+    ^out: [U8]{}
+    wire.bytes(^out, 2, block)
+    out
+}
+
+priv offers: fn() -> [U8] {
+    ^out: [U8]{}
+    wire.bytes(^out, 1, schema_of([[U8]]{attribute("password", "\"string\"", 5, sensitive: true)}))
+    ^kind: [U8]{}
+    wire.text(^kind, 1, "fake_box")
+    wire.bytes(^kind, 2, schema_of([[U8]]{attribute("id", "\"string\"", 6), attribute("name", "\"string\"", 4), attribute("size", "\"number\"", 5), attribute("tags", "[\"map\",\"string\"]", 5), attribute("token", "\"string\"", 5, sensitive: true)}))
+    wire.bytes(^out, 2, kind)
+    out
+}

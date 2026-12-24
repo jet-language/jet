@@ -1,0 +1,104 @@
+// The whole way with two real providers from the registry, one of plugin
+// protocol 5 and one of 6: create, a create that fails, retry, change in place,
+// replace, drift, delete. It needs the network once; nothing here costs money or
+// leaves this machine. tfcoremock keeps each resource as a file, so what exists
+// can be seen.
+use {
+    crypto: core.crypto
+    files: core.files
+    core_mock
+    infra
+    random
+}
+
+KIND: "tfcoremock_simple_resource"
+
+mock: fn(folder: String, failing: [String]) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> infra.Process {
+    infra.open(core_mock.SOURCE, core_mock.Provider{resource_directory: Val(folder.copy()), fail_on_create: Val(failing.copy())}) !! panic("{err.message()}")
+}
+
+wanted: fn(text: String, length: Int, second: Bool{true}) -> [infra.Described] {
+    password: random.Password{label: "admin", length: length}
+    network: core_mock.SimpleResource{label: "network", own_id: Val("network"), string: Val(text.copy())}
+    host: core_mock.SimpleResource{label: "host", own_id: Val("host"), string: Val("{network.id()} {password.ref("result").text()}")}
+    if second { [host, network, password] } else { [network, password] }
+}
+
+compared: fn(all: ^^[infra.Described], prior: infra.State?{None}) -> infra.Plan {
+    if prior == .Val(state) { return infra.compare(all, state) !! panic("{err.message()}") }
+    infra.compare(all) !! panic("{err.message()}")
+}
+
+steps: fn(change: infra.Plan) -> String {
+    [loop step in change.steps { "{step.action:Debug} {step.address}" }].join(", ")
+}
+
+// The files of the resources that really exist.
+there: fn(folder: String) -[FS]> String {
+    ^names: [loop entry in files.list_dir(folder) !! panic("{err}") if entry.name.ends_with(".json") { entry.name.copy() }]
+    names.sort()
+    names.join(" ")
+}
+
+finish: fn(done: infra.Applied) -> infra.State {
+    if done.problem == .Val(problem) { panic(problem.message()) }
+    done.state
+}
+
+run: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> {
+    folder: files.temp_dir("infra-live") !! panic("{err}")
+    path: folder.path.copy()
+    source: infra.open(random.SOURCE, random.Provider{}) !! panic("{err.message()}")
+    ^broken: [infra.Provider]{source, mock(path, ["host"])}
+    again: infra.open(random.SOURCE, random.Provider{}) !! panic("{err.message()}")
+    ^fine: [infra.Provider]{again, mock(path, [String]{})}
+    kept_in: files.join(path, "state")
+    seal: fn() -> crypto.Secret { crypto.Secret.from_text("lock key") }
+
+    failed: infra.apply(compared(wanted("10.0.0.0/16", 20)), ^broken, kept_in, seal())
+    print("the host fails: {(failed.problem ?? panic("it didn't fail")).message()}")
+    assert_eq(failed.state.addresses(), ["random_password.admin", "{KIND}.host", "{KIND}.network"])
+
+    retry: compared(wanted("10.0.0.0/16", 20), Val(failed.state))
+    assert_eq(steps(retry), "Replace {KIND}.host")
+    made: finish(infra.apply(retry, ^fine, kept_in, seal(), destroy: true))
+    print("then, without making the others again: {there(path)}")
+    assert_eq(there(path), "host.json network.json")
+    assert_eq(compared(wanted("10.0.0.0/16", 20), Val(made)).steps.len(), 0)
+
+    text: files.read("{path}/host.json") !! panic("{err}")
+    secret: text.split("network ").to_list().last() ?? ""
+    assert(text.contains("network ") && !made.text().contains(secret.split("\"").to_list().first() ?? "?"))
+    kept: infra.load(kept_in, seal()) !! panic("{err.message()}")
+
+    changed: infra.plan(wanted("10.1.0.0/16", 24), kept, ^fine) !! panic("{err.message()}")
+    print(changed.text())
+    assert_eq(steps(changed), "Replace random_password.admin, Update {KIND}.network, Update {KIND}.host")
+    after: finish(infra.apply(changed, ^fine, kept_in, seal(), destroy: true))
+    assert((files.read("{path}/network.json") !! "").contains("10.1.0.0/16"))
+
+    // changed by hand, and the plan alone puts it back
+    network: files.read("{path}/network.json") !! panic("{err}")
+    files.write("{path}/network.json", network.replace("10.1.0.0/16", "10.9.0.0/16")) !! panic("{err}")
+    back: infra.plan(wanted("10.1.0.0/16", 24), after, ^fine) !! panic("{err.message()}")
+    print("the network was changed by hand:\n{back.text()}")
+    assert_eq(steps(back), "Update {KIND}.network")
+    assert(back.text().contains("string: \"10.9.0.0/16\" -> \"10.1.0.0/16\""), back.text())
+    right: finish(infra.apply(back, ^fine, kept_in, seal()))
+    assert((files.read("{path}/network.json") !! "").contains("10.1.0.0/16"))
+    assert_eq((infra.plan(wanted("10.1.0.0/16", 24), right, ^fine) !! panic("{err.message()}")).steps.len(), 0)
+
+    files.remove("{path}/network.json") !! panic("{err}")
+    drift: infra.plan(wanted("10.1.0.0/16", 24), right, ^fine) !! panic("{err.message()}")
+    print("the network was deleted by hand: {steps(drift)}")
+    // the host needs only its id, and the new one will have the same
+    assert_eq(steps(drift), "Create {KIND}.network")
+    healed: finish(infra.apply(drift, ^fine, kept_in, seal()))
+
+    fewer: finish(infra.apply(compared(wanted("10.1.0.0/16", 24, second: false), Val(healed)), ^fine, kept_in, seal(), destroy: true))
+    assert_eq(there(path), "network.json")
+    gone: finish(infra.apply(compared([infra.Described]{}, fewer), ^fine, kept_in, seal(), destroy: true))
+    assert_eq(there(path), "")
+    assert_eq(gone.addresses().len(), 0)
+    print("all gone again")
+}

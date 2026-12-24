@@ -1,0 +1,185 @@
+// A provider in memory. Its `world` lists what really exists, so a test can
+// compare that with what the state says.
+use {
+    crypto: core.crypto
+    files: core.files
+    json: core.encoding.json
+    process: core.process
+    time: core.time
+    hostile
+    infra
+}
+
+World: struct {
+    boxes: [String],
+    made: Int,
+    // calls to `apply` so far, and the one that ends the program: before the
+    // work for 2n - 1, after it for 2n
+    applies: Int{0},
+    stop_at: Int{0},
+    // where the world is kept, for a program that is stopped
+    path: String{""},
+    // a folder that gets a file for every create, and this program's part in
+    // the file's name
+    marks: String{""},
+    name: String{""},
+}
+
+// The boxes a program that was stopped left behind.
+kept: fn(path: String) -[FS]> World {
+    all: (files.read(path) !! "0").split("\n").to_list()
+    World{boxes: [loop index in 1..<all.len() { all[index].to_string() }], made: Int.parse(all[0]) !! 0, path: path.copy()}
+}
+
+// A box is refused, half made or its answer lost by its name.
+Fake: struct {
+    world: Shared<World>,
+    title: String{"test/fake"},
+    release: String{"1.0.0"},
+
+    // The version of its schema: 3.0.0 has a newer one.
+    priv form: fn(self) -> Int { if self.release == "3.0.0" { 1 } else { 0 } }
+
+    priv keep_world: fn(self) {
+        if self.world.path == "" {
+            return
+        }
+        files.write(self.world.path, [String]{"{self.world.made}"}.concat(self.world.boxes.copy()).join("\n")) !! panic("{err}")
+    }
+
+    impl infra.Provider {
+        name: fn(self) -> String { self.title.copy() }
+
+        version: fn(self) -> String { self.release.copy() }
+
+        schema: fn(self) -> infra.Schema {
+            infra.Schema{
+                provider: infra.Block{attributes: [], blocks: [], description: ""},
+                kinds: [
+                    infra.Kind{
+                        name: "fake_box",
+                        version: self.form(),
+                        block: infra.Block{
+                            attributes: [attribute("id", computed: true), attribute("name"), attribute("size"), attribute("beside"), attribute("token", sensitive: true)],
+                            blocks: [],
+                            description: "",
+                        },
+                    },
+                ],
+            }
+        }
+
+        validate: fn(^self, kind: String, config: Dyn) infra.Trouble! {
+            if kind != "fake_box" { return Err(infra.Trouble.Refused("no {kind}")) }
+            if text(config, "name") == "invalid" {
+                return Err(infra.Trouble.Refused("name: `invalid` isn't allowed"))
+            }
+            Ok()
+        }
+
+        upgrade: fn(^self, kind: String, version: Int, state: String) -> Dyn infra.Trouble! {
+            // 0.9.0 is too old to know what the others keep
+            if kind != "fake_box" || version > self.form() || self.release == "0.9.0" {
+                return Err(infra.Trouble.Refused("no such state"))
+            }
+            json.parse(state) !! return Err(infra.Trouble.Refused("a broken state"))
+        }
+
+        read: fn(^self, kind: String, state: Dyn, private: [U8]) -> infra.Outcome infra.Trouble! {
+            there: kind == "fake_box" && self.world.boxes.contains(text(state, "id"))
+            // 3.0.0 keeps other bytes for the same box
+            mine: if self.release == "3.0.0" { [U8]{3} } else { private.copy() }
+            Ok(infra.Outcome{state: if there { state.copy() } else { Dyn.Null }, private: mine, refusal: None})
+        }
+
+        plan: fn(^self, kind: String, prior: Dyn, proposed: Dyn, config: Dyn, private: [U8]) -> infra.Planned infra.Trouble! {
+            moved: kind == "fake_box" && prior != Dyn.Null && (text(prior, "size") != text(config, "size") || text(prior, "beside") != text(config, "beside"))
+            Ok(infra.Planned{
+                state: if prior == Dyn.Null {
+                    hostile.with(proposed, "id", hostile.unknown())
+                } else {
+                    proposed.copy()
+                },
+                private: private.copy(),
+                replaces: if moved { ["size"] } else { [String]{} },
+            })
+        }
+
+        apply: fn(^self, kind: String, prior: Dyn, planned: Dyn, config: Dyn, private: [U8]) -> infra.Outcome infra.Trouble! {
+            self.world.applies += 1
+            if self.world.stop_at == 2 * self.world.applies - 1 { process.exit(9) }
+            done: self.work(kind, prior, planned, config, private) !! {
+                self.keep_world()
+                return Err(err)
+            }
+            self.keep_world()
+            if self.world.stop_at == 2 * self.world.applies { process.exit(9) }
+            Ok(done)
+        }
+    }
+
+    priv work: fn(^self, kind: String, prior: Dyn, planned: Dyn, config: Dyn, private: [U8]) -> infra.Outcome infra.Trouble! {
+        if planned == Dyn.Null {
+            id: text(prior, "id")
+            self.world.boxes = [loop other in self.world.boxes if other != id { other.copy() }]
+            return Ok(infra.Outcome{state: Dyn.Null, private: [U8]{}, refusal: None})
+        }
+        name: text(config, "name")
+        if name == "refused" {
+            return Ok(infra.Outcome{state: prior.copy(), private: private.copy(), refusal: Val("{kind}: no room")})
+        }
+        if prior != Dyn.Null {
+            return Ok(infra.Outcome{state: planned.copy(), private: private.copy(), refusal: None})
+        }
+        self.world.made += 1
+        id: "{name}-{self.world.made}"
+        self.world.boxes.push(id.copy())
+        if self.world.marks != "" {
+            files.write(files.join(self.world.marks, "{self.world.name}-{id}"), "") !! panic("{err}")
+            time.sleep(200ms)
+        }
+        if name == "lost" { return Err(infra.Trouble.Lost("the line went dead")) }
+        grown: if name == "huge" {
+            hostile.with(planned, "beside", Dyn.Text("x".repeat(67108864)))
+        } else {
+            planned.copy()
+        }
+        Ok(infra.Outcome{
+            state: hostile.with(grown, "id", if name == "silent" { Dyn.Null } else { Dyn.Text(id.copy()) }),
+            private: if name == "heavy" { "x".repeat(38797312).bytes() } else { [U8]{1} },
+            refusal: if name == "half" { Val("made, but its lid is missing") } else { None },
+        })
+    }
+}
+
+box: fn(label: String, name: String, size: Int{1}, token: ^^crypto.Secret?{None}, by: String{"test/fake"}, release: String{"1.0.0"}) -> infra.Resource {
+    ^fields: infra.fields()
+    fields.put("name", name)
+    fields.number("size", size)
+    if token == .Val(secret) { fields.secret("token", Val(secret.move())) }
+    infra.Resource{provider: by.copy(), version: release.copy(), kind: "fake_box", label: label.copy(), fields: fields}
+}
+
+priv attribute: fn(name: String, computed: Bool{false}, sensitive: Bool{false}) -> infra.Attribute {
+    infra.Attribute{
+        name: name.copy(),
+        type: Dyn.Text(if name == "size" { "number" } else { "string" }),
+        nested: [],
+        description: "",
+        required: name == "name",
+        optional: !computed,
+        computed: computed,
+        sensitive: sensitive,
+    }
+}
+
+priv text: fn(value: Dyn, key: String) -> String {
+    if value == .Object(entries) {
+        loop entry in entries {
+            if entry.key != key { skip }
+            if entry.value == .Text(found) { return found.copy() }
+            return json.stringify(entry.value)
+        }
+    }
+    ""
+}

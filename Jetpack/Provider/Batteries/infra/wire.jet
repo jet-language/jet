@@ -1,0 +1,116 @@
+// Protocol Buffers' wire format, as far as the provider protocol uses it:
+// varints and length-delimited fields. A message is written into a byte list
+// and read back as its fields in order.
+Field: struct {
+    number: Int,
+    value: Int,
+    bytes: [U8],
+}
+
+varint: fn(out: ^[U8], value: Int) {
+    ^rest: value
+    loop rest >= 128 {
+        out.push(U8{(rest & 127) | 128})
+        rest = rest >> 7
+    }
+    out.push(U8{rest})
+}
+
+// Zero and empty fields are the default and stay unwritten.
+int: fn(out: ^[U8], number: Int, value: Int) {
+    if value == 0 {
+        return
+    }
+    varint(^out, number << 3)
+    varint(^out, value)
+}
+
+bytes: fn(out: ^[U8], number: Int, value: [U8]) {
+    if value.len() == 0 {
+        return
+    }
+    varint(^out, (number << 3) | 2)
+    varint(^out, value.len())
+    out.extend(value.copy())
+}
+
+text: fn(out: ^[U8], number: Int, value: String) { bytes(^out, number, value.bytes()) }
+
+// The fields of `raw`; None when it isn't a whole message.
+read: fn(raw: [U8]) -> [Field]? {
+    ^fields: [Field]{}
+    ^at: 0
+    loop at < raw.len() {
+        key: varint_at(raw, at) ?? return None
+        at = key.end
+        kind: key.value & 7
+        if kind == {
+            0 -> {
+                value: varint_at(raw, at) ?? return None
+                at = value.end
+                fields.push(Field{number: key.value >> 3, value: value.value, bytes: [U8]{}})
+            }
+            1 | 5 -> {
+                // fixed-width numbers: the protocol has none we read
+                at += if kind == 1 { 8 } else { 4 }
+            }
+            2 -> {
+                size: varint_at(raw, at) ?? return None
+                if size.value > raw.len() - size.end { return None }
+                at = size.end + size.value
+                fields.push(Field{number: key.value >> 3, value: 0, bytes: raw[size.end..<at].copy()})
+            }
+            else -> return None
+        }
+        if at > raw.len() { return None }
+    }
+    Val(fields)
+}
+
+priv Varint: struct {
+    value: Int,
+    end: Int,
+}
+
+priv varint_at: fn(raw: [U8], start: Int) -> Varint? {
+    ^value: 0
+    loop index in 0..<10 {
+        if start + index >= raw.len() { return None }
+        byte: Int{raw[start + index]}
+        value += (byte & 127) << (7 * index)
+        if byte < 128 { return Val(Varint{value: value, end: start + index + 1}) }
+    }
+    None
+}
+
+// The first field `number` holds, empty when there is none.
+bytes_of: fn(fields: [Field], number: Int) -> [U8] {
+    loop field in fields {
+        if field.number == number { return field.bytes.copy() }
+    }
+    [U8]{}
+}
+
+int_of: fn(fields: [Field], number: Int) -> Int {
+    loop field in fields {
+        if field.number == number { return field.value }
+    }
+    0
+}
+
+text_of: fn(fields: [Field], number: Int) -> String {
+    String.from_bytes_lossy(bytes_of(fields, number))
+}
+
+#Test("Infra/wire_reads_what_it_writes") {
+    ^out: [U8]{}
+    int(^out, 1, 300)
+    text(^out, 2, "hé")
+    int(^out, 3, 0)
+    assert_eq(out, [U8]{8, 172, 2, 18, 3, 104, 195, 169})
+    fields: read(out) ?? panic("whole message")
+    assert_eq(int_of(fields, 1), 300)
+    assert_eq(text_of(fields, 2), "hé")
+    assert_eq(int_of(fields, 3), 0)
+    loop cut in [Int]{1, 2, 4, 7} { assert(read(out[0..<cut].copy()) == None, "cut at {cut}") }
+}

@@ -1,0 +1,1086 @@
+// A provider's schema, and the values it describes. A value is a Dyn in the
+// shape of Terraform's JSON state: objects hold every attribute, sets are
+// arrays, and a value of the type "dynamic" is {value, type}. On the wire the
+// same value is MessagePack, with a not yet known part as extension 0.
+use {
+    encoding: core.encoding
+    json: core.encoding.json
+    msgpack: core.encoding.msgpack
+    crypto: core.crypto
+    expert: core.crypto.expert
+    secrecy
+    wire
+}
+
+Mode: enum {
+    Single,
+    List,
+    Set,
+    Map,
+    Group,
+}
+
+Attribute: struct {
+    name: String,
+    // The type as the provider's JSON, such as "string" or ["list","string"];
+    // Null when `nested` describes it.
+    type: Dyn,
+    nested: [Nested],
+    description: String,
+    required: Bool,
+    optional: Bool,
+    computed: Bool,
+    sensitive: Bool,
+}
+
+Nested: struct {
+    name: String,
+    mode: Mode,
+    block: Block,
+    min: Int,
+}
+
+Block: struct {
+    attributes: [Attribute],
+    blocks: [Nested],
+    description: String,
+}
+
+Kind: struct {
+    name: String,
+    version: Int,
+    block: Block,
+}
+
+// What a provider offers: its own configuration and its resource types.
+Schema: struct {
+    provider: Block,
+    kinds: [Kind],
+
+    kind: fn(self, name: String) -> Kind? {
+        loop kind in self.kinds {
+            if kind.name == name { return Val(kind.copy()) }
+        }
+        None
+    }
+}
+
+empty_block: fn() -> Block { Block{attributes: [Attribute]{}, blocks: [Nested]{}, description: ""} }
+
+// The schema message a GetProviderSchema reply holds, None when it breaks
+// the protocol.
+read: fn(raw: [U8]) -> Schema? {
+    ^schema: Schema{provider: empty_block(), kinds: [Kind]{}}
+    loop field in wire.read(raw) ?? return None {
+        if field.number == {
+            1 -> schema.provider = (kind_of("", field.bytes) ?? return None).block
+            2 -> {
+                entry: wire.read(field.bytes) ?? return None
+                schema.kinds.push(kind_of(wire.text_of(entry, 1), wire.bytes_of(entry, 2)) ?? return None)
+            }
+            else -> {}
+        }
+    }
+    schema.kinds.sort_by(fn(a: Kind, b: Kind) { a.name <=> b.name })
+    Val(schema)
+}
+
+priv kind_of: fn(name: String, raw: [U8]) -> Kind? {
+    fields: wire.read(raw) ?? return None
+    Val(Kind{name: name.copy(), version: wire.int_of(fields, 1), block: block_of(wire.bytes_of(fields, 2)) ?? return None})
+}
+
+priv block_of: fn(raw: [U8]) -> Block? {
+    ^block: empty_block()
+    loop field in wire.read(raw) ?? return None {
+        if field.number == {
+            2 -> block.attributes.push(attribute_of(field.bytes) ?? return None)
+            3 -> {
+                fields: wire.read(field.bytes) ?? return None
+                block.blocks.push(Nested{name: wire.text_of(fields, 1), mode: mode_of(wire.int_of(fields, 3)) ?? return None, block: block_of(wire.bytes_of(fields, 2)) ?? return None, min: wire.int_of(fields, 4)})
+            }
+            4 -> block.description = String.from_bytes_lossy(field.bytes)
+            else -> {}
+        }
+    }
+    Val(block)
+}
+
+priv mode_of: fn(number: Int) -> Mode? {
+    if number == {
+        1 -> Val(Mode.Single)
+        2 -> Val(Mode.List)
+        3 -> Val(Mode.Set)
+        4 -> Val(Mode.Map)
+        5 -> Val(Mode.Group)
+        else -> None
+    }
+}
+
+priv attribute_of: fn(raw: [U8]) -> Attribute? {
+    fields: wire.read(raw) ?? return None
+    ^nested: [Nested]{}
+    ^type: Dyn.Null
+    inner: wire.bytes_of(fields, 10)
+    if inner.len() > 0 {
+        body: wire.read(inner) ?? return None
+        ^block: empty_block()
+        loop field in body {
+            if field.number == 1 { block.attributes.push(attribute_of(field.bytes) ?? return None) }
+        }
+        nested.push(Nested{name: wire.text_of(fields, 1), mode: mode_of(wire.int_of(body, 3)) ?? return None, block: block, min: 0})
+    } else {
+        type = parse(wire.text_of(fields, 2)) ?? return None
+    }
+    Val(Attribute{name: wire.text_of(fields, 1), type: type, nested: nested, description: wire.text_of(fields, 3), required: wire.int_of(fields, 4) == 1, optional: wire.int_of(fields, 5) == 1, computed: wire.int_of(fields, 6) == 1, sensitive: wire.int_of(fields, 7) == 1})
+}
+
+// Values
+
+Entry: {key: String, value: Dyn}
+
+object: fn(entries: ^^[Entry]) -> Dyn { Dyn.Object(entries) }
+
+get: fn(value: Dyn, key: String) -> Dyn {
+    if value == {
+        .Object(entries) -> {
+            loop entry in entries {
+                if entry.key == key { return entry.value.copy() }
+            }
+        }
+        .Array(items) -> {
+            index: Int.parse(key) !! return Dyn.Null
+            if index >= 0 && index < items.len() { return items[index].copy() }
+        }
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> {}
+    }
+    Dyn.Null
+}
+
+// `value` with `part` at `path`, a list of keys and indexes.
+put: fn(value: Dyn, path: [String], part: Dyn) -> Dyn {
+    if path.len() == 0 { return part.copy() }
+    rest: path[1..<path.len()].copy()
+    if value == {
+        .Object(entries) -> {
+            ^found: false
+            ^out: [Entry]{}
+            loop entry in entries {
+                if entry.key == path[0] {
+                    found = true
+                    out.push({key: entry.key.copy(), value: put(entry.value, rest, part)})
+                } else {
+                    out.push(entry.copy())
+                }
+            }
+            if !found { out.push({key: path[0].copy(), value: put(Dyn.Null, rest, part)}) }
+            return Dyn.Object(out)
+        }
+        .Array(items) -> return Dyn.Array(
+            [loop (index, item) in items {
+                if "{index}" == path[0] { put(item, rest, part) } else { item.copy() }
+            }],
+        )
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> return object([Entry]{{key: path[0].copy(), value: put(Dyn.Null, rest, part)}})
+    }
+}
+
+// A JSON text as a value: a number is an Int or a Float where that is exact.
+parse: fn(text: String) -> Dyn? {
+    ^limits: encoding.EncodingLimits.safe()
+    // a text can be as large as a whole state
+    limits.max_item_bytes = LARGEST
+    Val(settled(json.parse(text, limits) !! return None))
+}
+
+// No state is larger, and no JSON is read that is.
+LARGEST: 67108864
+
+priv settled: fn(value: Dyn) -> Dyn {
+    if value == .Number(digits) {
+        if Int.parse(digits) == .Ok(n) { return Dyn.Int(n) }
+        if Float.parse(digits) == .Ok(n) {
+            if digits_of(written(Dyn.Float(n))) == digits_of(digits) { return Dyn.Float(n) }
+        }
+        return value.copy()
+    }
+    over(value, settled)
+}
+
+// `value` as JSON with every digit of its numbers. `json.stringify` writes them
+// as JavaScript does, which rounds whole numbers beyond 2^53.
+json_of: fn(value: Dyn) -> String { json.dumps(value) !! (json.dumps(storable(value)) !! "null") }
+
+unknown: fn() -> Dyn { msgpack.Extension{type: I8{0}, bytes: [U8]{0}}.encode() }
+
+is_unknown: fn(value: Dyn) -> Bool { msgpack.Extension.decode(value) == .Ok(_) }
+
+// Itself or a part of it.
+has_unknown: fn(value: Dyn) -> Bool {
+    is_unknown(value) || keys(value).any(fn(key: String) -> Bool { has_unknown(get(value, key)) })
+}
+
+// `value` completed for the wire: every attribute and block of `block` is
+// there, absent ones as null or an empty list, and each dynamic value goes
+// with its type.
+to_wire: fn(block: Block, value: Dyn) -> Dyn {
+    if value == Dyn.Null || is_unknown(value) { return value.copy() }
+    ^out: [Entry]{}
+    loop attribute in block.attributes {
+        part: get(value, attribute.name)
+        ^sent: part.copy()
+        if attribute.nested.len() == 1 {
+            nested: attribute.nested[0].copy()
+            sent = each(nested.mode, part, fn(item: Dyn) -> Dyn { to_wire(nested.block, item) })
+        } else {
+            sent = type_to_wire(attribute.type, part)
+        }
+        out.push({key: attribute.name.copy(), value: sent})
+    }
+    loop nested in block.blocks {
+        part: get(value, nested.name)
+        inner: nested.block.copy()
+        ^sent: each(nested.mode, part, fn(item: Dyn) -> Dyn { to_wire(inner, item) })
+        if part == Dyn.Null {
+            sent = if nested.mode == {
+                .List | .Set -> Dyn.Array([Dyn]{})
+                .Map -> object([Entry]{})
+                .Group -> to_wire(nested.block, object([Entry]{}))
+                .Single -> Dyn.Null
+            }
+        }
+        out.push({key: nested.name.copy(), value: sent})
+    }
+    Dyn.Object(out)
+}
+
+priv each: fn(mode: Mode, value: Dyn, change: fn(Dyn) -> Dyn) -> Dyn {
+    if value == Dyn.Null || is_unknown(value) { return value.copy() }
+    if mode == {
+        .Single | .Group -> change(value)
+        .List | .Set | .Map -> over(value, change)
+    }
+}
+
+// `change` applied to every item of a list or map.
+priv over: fn(value: Dyn, change: fn(Dyn) -> Dyn) -> Dyn {
+    if value == {
+        .Array(items) -> Dyn.Array([loop item in items { change(item) }])
+        .Object(entries) -> object(
+            [loop entry in entries { key: entry.key.copy(), value: change(entry.value) }],
+        )
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> value.copy()
+    }
+}
+
+priv type_to_wire: fn(type: Dyn, value: Dyn) -> Dyn {
+    if value == Dyn.Null || is_unknown(value) { return value.copy() }
+    if type == Dyn.Text("dynamic") {
+        inner: get(value, "value")
+        kind: get(value, "type")
+        return Dyn.Array([Dyn]{Dyn.Bytes(json_of(kind).bytes()), type_to_wire(kind, inner)})
+    }
+    // a number beyond int64 and float64 goes as text, which keeps it exact
+    if value == .Number(digits) { return Dyn.Text(digits) }
+    if value == .Int(n) {
+        if n > 9223372036854775807 || n < -9223372036854775808 { return Dyn.Text("{n}") }
+    }
+    walk(type, value, type_to_wire)
+}
+
+priv walk: fn(type: Dyn, value: Dyn, step: fn(Dyn, Dyn) -> Dyn) -> Dyn {
+    shape: get(type, "0")
+    inner: get(type, "1")
+    if shape == Dyn.Text("object") {
+        // what is no object stays as it is, for `fault` to find
+        if shape_of(value) != "object" { return value.copy() }
+        if inner == .Object(members) {
+            return object(
+                [loop member in members {
+                    key: member.key.copy(),
+                    value: step(member.value, get(value, member.key)),
+                }],
+            )
+        }
+    }
+    if shape == Dyn.Text("tuple") {
+        if value == .Array(items) {
+            return Dyn.Array([loop (index, item) in items { step(get(inner, "{index}"), item) }])
+        }
+    }
+    if inner == Dyn.Null { return value.copy() }
+    over(value, fn(item: Dyn) -> Dyn { step(inner, item) })
+}
+
+priv shape_of: fn(value: Dyn) -> String {
+    if value == {
+        .Null -> "null"
+        .Bool(_) -> "bool"
+        .Int(_) | .Float(_) | .Number(_) -> "number"
+        .Text(_) -> "text"
+        .Bytes(_) | .DateTime(_) -> "bytes"
+        .Array(_) -> "array"
+        .Object(_) -> "object"
+    }
+}
+
+// Whether `value` is an object with exactly these keys.
+priv has_keys: fn(value: Dyn, names: [String]) -> Bool {
+    there: keys(value)
+    shape_of(value) == "object" && there.len() == names.len() && names.all(fn(name: String) -> Bool { there.contains(name) })
+}
+
+// The keys and indexes in a path such as `network[0].address`.
+path_keys: fn(path: String) -> [String] { path.replace("[", ".").replace("]", "").split(".").to_list() }
+
+// The type of a whole block, as the provider writes the types of attributes.
+block_type: fn(block: Block) -> Dyn {
+    ^members: [loop attribute in block.attributes { {key: attribute.name.copy(), value: if attribute.nested.len() == 1 { nested_type(attribute.nested[0]) } else { attribute.type.copy() }} }]
+    loop nested in block.blocks { members.push({key: nested.name.copy(), value: nested_type(nested)}) }
+    Dyn.Array([Dyn]{Dyn.Text("object"), object(members)})
+}
+
+priv nested_type: fn(nested: Nested) -> Dyn {
+    inner: block_type(nested.block)
+    if nested.mode == {
+        .Single | .Group -> inner
+        .List -> Dyn.Array([Dyn]{Dyn.Text("list"), inner})
+        .Set -> Dyn.Array([Dyn]{Dyn.Text("set"), inner})
+        .Map -> Dyn.Array([Dyn]{Dyn.Text("map"), inner})
+    }
+}
+
+// A name in a path that leads nowhere, and the names there are, or why there
+// are none.
+Stray: struct {
+    name: String,
+    names: [String]{[String]{}},
+    why: String{""},
+}
+
+// What in `path` a resource of `type`, asked for as `config`, can't have. None
+// also where only the provider can tell.
+stray: fn(type: Dyn, config: Dyn, path: String) -> Stray? {
+    ^here: type.copy()
+    ^part: config.copy()
+    loop key in path_keys(path) {
+        shape: if here == .Text(name) { name.copy() } else { as_name(get(here, "0")) }
+        inner: get(here, "1")
+        index: Int.parse(key) !! -1
+        if shape == {
+            "object" -> if !keys(inner).contains(key) { return Val(Stray{name: key.copy(), names: keys(inner)}) }
+            "list" | "set" | "tuple" -> if index < 0 { return Val(Stray{name: key.copy(), why: "it is a {shape}, so write an index such as `[0]`"}) }
+            "string" | "number" | "bool" -> return Val(Stray{name: key.copy(), why: "it is a {shape}, which has no parts"})
+            else -> {}
+        }
+        if shape == "tuple" && index >= keys(inner).len() {
+            return Val(Stray{name: key.copy(), why: "it has {keys(inner).len()}, counted from 0"})
+        }
+        // What the deployment itself wrote down is there as it stands; where it
+        // is silent, the provider fills in.
+        there: keys(part)
+        if there.len() > 0 && !there.contains(key) {
+            if shape_of(part) == "array" { return Val(Stray{name: key.copy(), why: "the list has {there.len()}, counted from 0"}) }
+            if shape == "map" { return Val(Stray{name: key.copy(), names: there}) }
+        }
+        part = get(part, key)
+        here = type_at(here, key)
+    }
+    None
+}
+
+names_of: fn(block: Block) -> [String] {
+    [loop attribute in block.attributes { attribute.name.copy() }].concat([loop nested in block.blocks { nested.name.copy() }])
+}
+
+// The state form of a value the provider sent. What isn't of the block's shape
+// is left as it is, for `fault` to find.
+from_wire: fn(block: Block, value: Dyn) -> Dyn {
+    if !has_keys(value, names_of(block)) { return value.copy() }
+    ^out: [Entry]{}
+    loop attribute in block.attributes {
+        part: get(value, attribute.name)
+        ^kept: part.copy()
+        if attribute.nested.len() == 1 {
+            nested: attribute.nested[0].copy()
+            kept = each(nested.mode, part, fn(item: Dyn) -> Dyn { from_wire(nested.block, item) })
+        } else {
+            kept = type_from_wire(attribute.type, part)
+        }
+        out.push({key: attribute.name.copy(), value: kept})
+    }
+    loop nested in block.blocks {
+        inner: nested.block.copy()
+        out.push({key: nested.name.copy(), value: each(nested.mode, get(value, nested.name), fn(item: Dyn) -> Dyn { from_wire(inner, item) })})
+    }
+    Dyn.Object(out)
+}
+
+priv type_from_wire: fn(type: Dyn, value: Dyn) -> Dyn {
+    if value == Dyn.Null || is_unknown(value) { return value.copy() }
+    if type == Dyn.Text("dynamic") {
+        if get(value, "0") == .Bytes(raw) {
+            kind: parse(String.from_bytes_lossy(raw)) ?? Dyn.Null
+            return object([Entry]{{key: "value", value: type_from_wire(kind, get(value, "1"))}, {key: "type", value: kind}})
+        }
+        return value.copy()
+    }
+    // a number no int64 or float64 holds comes as text
+    if type == Dyn.Text("number") {
+        if value == .Text(digits) { return parse(digits) ?? value.copy() }
+    }
+    if get(type, "0") == Dyn.Text("object") && !has_keys(value, keys(get(type, "1"))) {
+        return value.copy()
+    }
+    walk(type, value, type_from_wire)
+}
+
+// A config as a whole value: every attribute and block of `block` is there.
+complete: fn(block: Block, value: Dyn) -> Dyn { from_wire(block, to_wire(block, value)) }
+
+// What is wrong with a provider's value for `block` in state form, None when
+// it is whole and of the right types. Only a planned value may have unknown
+// parts. The text has names of the schema in it and nothing else of the value.
+fault: fn(block: Block, value: Dyn, unknowns: Bool{false}) -> String? {
+    if value == Dyn.Null { return Val("nothing is there") }
+    if is_unknown(value) { return Val("it isn't known") }
+    if shape_of(value) != "object" { return Val("it is no object") }
+    if !has_keys(value, names_of(block)) {
+        return Val("it doesn't have the attributes of its type")
+    }
+    loop attribute in block.attributes {
+        part: get(value, attribute.name)
+        why: if attribute.nested.len() == 1 {
+            nested_fault(attribute.nested[0], part, unknowns)
+        } else {
+            type_fault(attribute.type, part, unknowns)
+        }
+        if why == .Val(text) { return Val("`{attribute.name}`: {text}") }
+    }
+    loop nested in block.blocks {
+        if nested_fault(nested, get(value, nested.name), unknowns) == .Val(text) {
+            return Val("`{nested.name}`: {text}")
+        }
+    }
+    None
+}
+
+priv nested_fault: fn(nested: Nested, value: Dyn, unknowns: Bool) -> String? {
+    if value == Dyn.Null { return None }
+    if is_unknown(value) { return if unknowns { None } else { Val("it isn't known") } }
+    if nested.mode == {
+        .Single | .Group -> return fault(nested.block, value, unknowns)
+        .List | .Set -> {
+            if shape_of(value) != "array" { return Val("it is no list") }
+        }
+        .Map -> {
+            if shape_of(value) != "object" { return Val("it is no map") }
+        }
+    }
+    loop item in items_of(value) {
+        if fault(nested.block, item, unknowns) == .Val(text) { return Val(text) }
+    }
+    None
+}
+
+priv items_of: fn(value: Dyn) -> [Dyn] {
+    if value == {
+        .Array(items) -> items.copy()
+        .Object(entries) -> [loop entry in entries { entry.value.copy() }]
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> [Dyn]{}
+    }
+}
+
+priv type_fault: fn(type: Dyn, value: Dyn, unknowns: Bool) -> String? {
+    if value == Dyn.Null { return None }
+    if is_unknown(value) { return if unknowns { None } else { Val("it isn't known") } }
+    if type == .Text(name) {
+        right: if name == {
+            "string" -> shape_of(value) == "text"
+            "bool" -> shape_of(value) == "bool"
+            // infinity isn't one
+            "number" -> digits_of(written(value)) != None
+            "dynamic" -> has_keys(value, [String]{"value", "type"})
+            else -> return Val("its type can't be checked")
+        }
+        if !right {
+            return Val("it is no {if name == "dynamic" { "value with its type" } else { name }}")
+        }
+        if name == "dynamic" {
+            return type_fault(get(value, "type"), get(value, "value"), unknowns)
+        }
+        return None
+    }
+    inner: get(type, "1")
+    if as_name(get(type, "0")) == {
+        "list" | "set" -> {
+            if shape_of(value) != "array" { return Val("it is no list") }
+        }
+        "map" -> {
+            if shape_of(value) != "object" { return Val("it is no map") }
+        }
+        "object" -> {
+            if !has_keys(value, keys(inner)) {
+                return Val("it doesn't have the attributes of its type")
+            }
+            loop name in keys(inner) {
+                if type_fault(get(inner, name), get(value, name), unknowns) == .Val(text) {
+                    return Val(text)
+                }
+            }
+            return None
+        }
+        "tuple" -> {
+            if shape_of(value) != "array" || items_of(value).len() != items_of(inner).len() {
+                return Val("it is no list of the right length")
+            }
+            loop (index, item) in items_of(value) {
+                if type_fault(get(inner, "{index}"), item, unknowns) == .Val(text) {
+                    return Val(text)
+                }
+            }
+            return None
+        }
+        else -> return Val("its type can't be checked")
+    }
+    loop item in items_of(value) {
+        if type_fault(inner, item, unknowns) == .Val(text) { return Val(text) }
+    }
+    None
+}
+
+// Comparing
+
+// What a wanted value is held against. Every comparison in this package goes
+// through `differing`, and every single value through `alike`.
+Against: struct {
+    // Where the config leaves something out, the plan says what is expected;
+    // what the provider computes is free then. None: `wanted` is all there is.
+    plan: Dyn?{None},
+    // What there was: asked for a plan, a provider may keep an old value that
+    // it takes for the same.
+    before: Dyn?{None},
+    // As in `alike`. A part that isn't known yet is no difference either.
+    loose: Bool{false},
+
+    priv at: fn(self, key: String) -> Against {
+        Against{plan: part_of(self.plan, key), before: part_of(self.before, key), loose: self.loose}
+    }
+}
+
+// The attributes and blocks, by the schema's names, in which `got` isn't what
+// was `wanted`. An unknown part of `wanted` may be anything.
+differing: fn(block: Block, wanted: Dyn, got: Dyn, against: Against{Against{}}) -> [String] {
+    ^out: [String]{}
+    loop attribute in block.attributes {
+        rest: against.at(attribute.name)
+        there: get(got, attribute.name)
+        ^asked: get(wanted, attribute.name)
+        if asked == Dyn.Null && against.plan != None {
+            if attribute.computed { skip }
+            asked = rest.plan.copy() ?? Dyn.Null
+        } else if rest.before == .Val(old) {
+            if there != Dyn.Null && attribute_fits(attribute, old, there, Against{}) { skip }
+        }
+        if !attribute_fits(attribute, asked, there, rest) { out.push(attribute.name.copy()) }
+    }
+    loop nested in block.blocks {
+        rest: against.at(nested.name)
+        ^asked: no_block(nested, get(wanted, nested.name))
+        if asked == no_block(nested, Dyn.Null) {
+            asked = no_block(nested, rest.plan.copy() ?? Dyn.Null)
+        }
+        if !nested_fits(nested, asked, no_block(nested, get(got, nested.name)), rest) {
+            out.push(nested.name.copy())
+        }
+    }
+    out
+}
+
+// The protocol has no difference between no blocks and an empty list of them.
+priv no_block: fn(nested: Nested, value: Dyn) -> Dyn {
+    if value != Dyn.Null { return value.copy() }
+    if nested.mode == {
+        .Single | .Group -> Dyn.Null
+        .List | .Set -> Dyn.Array([Dyn]{})
+        .Map -> object([Entry]{})
+    }
+}
+
+priv part_of: fn(value: Dyn?, key: String) -> Dyn? {
+    if value == .Val(whole) { return Val(get(whole, key)) }
+    None
+}
+
+priv attribute_fits: fn(attribute: Attribute, wanted: Dyn, got: Dyn, against: Against) -> Bool {
+    if attribute.nested.len() == 1 { return nested_fits(attribute.nested[0], wanted, got, against) }
+    alike(attribute.type, wanted, got, against.loose)
+}
+
+priv nested_fits: fn(nested: Nested, wanted: Dyn, got: Dyn, against: Against) -> Bool {
+    if is_unknown(wanted) { return true }
+    if is_unknown(got) { return against.loose }
+    if shape_of(wanted) != shape_of(got) { return false }
+    if wanted == Dyn.Null { return true }
+    if nested.mode == {
+        .Single | .Group -> return differing(nested.block, wanted, got, against).len() == 0
+        .List | .Map -> {
+            names: keys(wanted)
+            return same_names(names, keys(got)) && names.all(fn(name: String) -> Bool { differing(nested.block, get(wanted, name), get(got, name), against.at(name)).len() == 0 })
+        }
+        .Set -> return set_fits(nested.block, items_of(wanted), items_of(got), against)
+    }
+}
+
+// Nothing says which planned item became which. So an item of `wanted` may go
+// with every planned one that fits it, or with none.
+priv set_fits: fn(block: Block, wanted: [Dyn], got: [Dyn], against: Against) -> Bool {
+    planned: if against.plan == .Val(plan) { items_of(plan) } else { [Dyn]{} }
+    choices: [loop item in wanted {
+        ^rests: [Against]{Against{plan: if against.plan == None { None } else { Val(Dyn.Null) }, loose: against.loose}}
+        loop plan in planned {
+            rest: Against{plan: Val(plan.copy()), loose: true}
+            if differing(block, item, plan, rest).len() == 0 { rests.push(rest) }
+        }
+        rests
+    }]
+    single: distinct(got, fn(a: Dyn, b: Dyn) -> Bool { differing(block, a, b).len() == 0 })
+    pair_up(wanted.len(), [loop there in single { [loop (index, item) in wanted { choices[index].any(fn(rest: Against) -> Bool { differing(block, item, there, rest).len() == 0 }) }] }])
+}
+
+// Whether two values are the same. They are of one kind, or they differ: null,
+// a key that isn't there, an empty text, false and 0 are five things, and 1 is
+// not "1". Inside a kind there is more than one way to write the same only for
+//
+// - a number: 1, 1.0 and 10e-1, compared digit by digit,
+// - a set, in any order, and a map or an object, with its keys in any order,
+//
+// and, when `loose`, as for a provider that has its own notation, also for
+//
+// - a text that is a JSON object or list, in any layout,
+// - a text with or without a last line break.
+//
+// `type` is the schema's, Null where there is none, as within a JSON text. An
+// unknown `wanted` may be anything.
+alike: fn(type: Dyn, wanted: Dyn, got: Dyn, loose: Bool{false}) -> Bool {
+    if is_unknown(wanted) { return true }
+    if is_unknown(got) { return loose }
+    if type == Dyn.Text("dynamic") {
+        return alike(get(wanted, "type"), untyped(wanted), untyped(got), loose)
+    }
+    if shape_of(wanted) != shape_of(got) { return false }
+    if shape_of(wanted) == {
+        "number" -> same_number(wanted, got)
+        "text" -> wanted == got || (loose && same_text(as_name(wanted), as_name(got)))
+        "array" -> {
+            if get(type, "0") == Dyn.Text("set") {
+                inner: get(type, "1")
+                asked: items_of(wanted)
+                single: distinct(items_of(got), fn(a: Dyn, b: Dyn) -> Bool { alike(inner, a, b) })
+                return pair_up(asked.len(), [loop there in single { [loop item in asked { alike(inner, item, there, loose) }] }])
+            }
+            return same_parts(type, wanted, got, loose)
+        }
+        "object" -> same_parts(type, wanted, got, loose)
+        // null, yes and no, and bytes have one form
+        else -> wanted == got
+    }
+}
+
+// A value for a "dynamic" attribute without its type.
+priv untyped: fn(value: Dyn) -> Dyn {
+    if has_keys(value, [String]{"value", "type"}) { get(value, "value") } else { value.copy() }
+}
+
+// What is there is compared before what it is: a key too few or too many is a
+// difference, whatever its value.
+priv same_parts: fn(type: Dyn, wanted: Dyn, got: Dyn, loose: Bool) -> Bool {
+    names: keys(wanted)
+    same_names(names, keys(got)) && names.all(fn(name: String) -> Bool { alike(type_at(type, name), get(wanted, name), get(got, name), loose) })
+}
+
+priv same_names: fn(a: [String], b: [String]) -> Bool {
+    a.len() == b.len() && a.all(fn(name: String) -> Bool { b.contains(name) })
+}
+
+// `table` has a row for each item that is there, and in it for each of `count`
+// wanted ones whether the two are alike. Each wanted item needs one that is
+// there, and each of those a wanted one of its own: an unknown item stands for
+// one, not for many. Two wanted items can turn out to be the same one.
+priv pair_up: fn(count: Int, table: [[Bool]]) -> Bool {
+    loop index in 0..<count {
+        if !table.any(fn(row: [Bool]) -> Bool { row[index] }) { return false }
+    }
+    ^taken: [loop _ in 0..<count { -1 }]
+    loop index in 0..<table.len() {
+        ^seen: [loop _ in 0..<count { false }]
+        if !claim(index, table, ^taken, ^seen) { return false }
+    }
+    true
+}
+
+// Finds a wanted item for row `index`, moving earlier ones to others.
+priv claim: fn(index: Int, table: [[Bool]], taken: ^[Int], seen: ^[Bool]) -> Bool {
+    loop place in 0..<taken.len() {
+        if seen[place] || !table[index][place] { skip }
+        seen[place] = true
+        if taken[place] < 0 || claim(taken[place], table, ^taken, ^seen) {
+            taken[place] = index
+            return true
+        }
+    }
+    false
+}
+
+priv distinct: fn(items: [Dyn], same_one: fn(Dyn, Dyn) -> Bool) -> [Dyn] {
+    ^out: [Dyn]{}
+    loop item in items {
+        if !out.any(fn(other: Dyn) -> Bool { same_one(other, item) }) { out.push(item.copy()) }
+    }
+    out
+}
+
+// The type of the part `name` of a value of `type`.
+priv type_at: fn(type: Dyn, name: String) -> Dyn {
+    inner: get(type, "1")
+    if as_name(get(type, "0")) == {
+        "list" | "set" | "map" -> inner
+        "tuple" | "object" -> get(inner, name)
+        else -> Dyn.Null
+    }
+}
+
+priv same_text: fn(a: String, b: String) -> Bool {
+    if "{a}\n" == b || "{b}\n" == a { return true }
+    if !is_json(a) || !is_json(b) { return false }
+    one: parse(a) ?? return false
+    other: parse(b) ?? return false
+    alike(Dyn.Null, one, other)
+}
+
+priv is_json: fn(text: String) -> Bool {
+    start: text.trim().to_string()
+    start.starts_with("{{") || start.starts_with("[")
+}
+
+// By their digits and never through a Float, so that no number is too large or
+// too long.
+priv same_number: fn(a: Dyn, b: Dyn) -> Bool {
+    one: digits_of(written(a)) ?? return a == b
+    Val(one) == digits_of(written(b))
+}
+
+// A number as text, the shortest that has all its digits.
+written: fn(value: Dyn) -> String {
+    if value == {
+        .Int(n) -> "{n}"
+        .Float(n) -> json.stringify(n)
+        .Number(digits) -> digits.copy()
+        .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> ""
+    }
+}
+
+// The one way to write a decimal number: its sign, its digits without zeros at
+// either end, and the power of ten. Zero has no sign. None for infinity and
+// what isn't a number.
+priv digits_of: fn(text: String) -> String? {
+    ^digits: [U8]{}
+    ^power: 0
+    ^minus: false
+    ^fraction: false
+    raw: text.bytes()
+    loop (index, byte) in raw {
+        code: Int{byte}
+        if code >= 48 && code <= 57 {
+            if fraction { power -= 1 }
+            if digits.len() > 0 || code != 48 { digits.push(byte) }
+        } else if code == 46 && !fraction {
+            fraction = true
+        } else if code == 45 && index == 0 {
+            minus = true
+        } else if (code == 101 || code == 69) && index > 0 {
+            more: Int.parse(String.from_bytes_lossy(raw[index + 1..<raw.len()].copy()).replace("+", "")) !! return None
+            power += more
+            break
+        } else {
+            return None
+        }
+    }
+    if raw.len() == 0 { return None }
+    loop digits.len() > 0 && digits[digits.len() - 1] == U8{48} {
+        digits.pop().drop("a zero at the end")
+        power += 1
+    }
+    if digits.len() == 0 { return Val("0") }
+    Val("{if minus { "-" } else { "" }}{String.from_bytes_lossy(digits)}e{power}")
+}
+
+// `value` as JSON can hold it, whatever a provider sent: null in the place of
+// unknown parts, of bytes and of what is no number.
+storable: fn(value: Dyn) -> Dyn {
+    if is_unknown(value) { return Dyn.Null }
+    if value == {
+        .Bytes(_) | .DateTime(_) -> Dyn.Null
+        .Float(_) -> if digits_of(written(value)) == None { Dyn.Null } else { value.copy() }
+        .Null | .Bool(_) | .Int(_) | .Number(_) | .Text(_) | .Array(_) | .Object(_) -> over(value, storable)
+    }
+}
+
+priv as_name: fn(value: Dyn) -> String {
+    if value == .Text(text) { return text.copy() }
+    ""
+}
+
+// The attribute or block a provider's path starts with, by the schema's name.
+top_name: fn(block: Block, path: String) -> String {
+    loop name in names_of(block) {
+        if path == name || path.starts_with("{name}.") || path.starts_with("{name}[") {
+            return name.copy()
+        }
+    }
+    "an attribute it doesn't name"
+}
+
+// A value for a "dynamic" attribute, with the type Terraform would infer.
+dynamic: fn(value: Dyn) -> Dyn {
+    object([Entry]{{key: "value", value: value.copy()}, {key: "type", value: type_of(value)}})
+}
+
+priv type_of: fn(value: Dyn) -> Dyn {
+    if value == {
+        .Bool(_) -> Dyn.Text("bool")
+        .Int(_) | .Float(_) | .Number(_) -> Dyn.Text("number")
+        .Null -> Dyn.Text("dynamic")
+        .Array(items) -> Dyn.Array([Dyn]{Dyn.Text("tuple"), Dyn.Array([loop item in items { type_of(item) }])})
+        .Object(entries) -> Dyn.Array(
+            [Dyn]{
+                Dyn.Text("object"),
+                object([loop entry in entries { key: entry.key.copy(), value: type_of(entry.value) }]),
+            },
+        )
+        .Text(_) | .Bytes(_) | .DateTime(_) -> Dyn.Text("string")
+    }
+}
+
+// Secrets
+
+// A sensitive value taken out of the tree at `path`: its text when `plain`,
+// otherwise its JSON.
+Held: struct {
+    path: [String],
+    value: Shared<crypto.Secret>,
+    plain: Bool{false},
+}
+
+// A value with its secrets apart: `open` has null in the place of each.
+Split: struct {
+    open: Dyn,
+    held: [Held],
+}
+
+// Takes every sensitive attribute out of `value`, and whatever else holds a
+// secret: one in `known`, in `own`, or one of the value itself.
+split: fn(block: Block, value: Dyn, own: [String], known: secrecy.Secrets) -> Split {
+    ^all: known.copy()
+    learn_value(block, value, ^all)
+    ^open: value.copy()
+    ^held: [Held]{}
+    // A key would show in the path of what is below it, so its map goes whole.
+    ^whole: [[String]]{}
+    secret_keys(open, own, all, [String]{}, ^whole)
+    loop path in whole { take_out(^open, ^held, path) }
+    ^paths: [[String]]{}
+    sensitive_paths(block, open, [String]{}, ^paths)
+    loop path in paths { take_out(^open, ^held, path) }
+    ^more: [[String]]{}
+    containing(open, own, all, [String]{}, ^more)
+    loop path in more { take_out(^open, ^held, path) }
+    Split{open: open, held: held}
+}
+
+// `value` as one secret.
+sealed: fn(value: Dyn) -> Held {
+    Held{path: [String]{}, value: Shared{crypto.Secret.from_text(json_of(value))}}
+}
+
+only_key: fn(value: Dyn, name: String) -> Dyn {
+    object([Entry]{{key: name.copy(), value: get(value, name)}})
+}
+
+// The attribute or block `name` of a config.
+only: fn(cut: Split, name: String) -> Split {
+    Split{open: only_key(cut.open, name), held: [loop held in cut.held if held.path[0] == name { held.copy() }]}
+}
+
+// `cut` with everything taken out that holds a secret of `known`: one that came
+// from another resource or provider, or that is written as ordinary text too.
+seal_more: fn(cut: Split, known: secrecy.Secrets) -> Split {
+    ^open: cut.open.copy()
+    ^held: [Held]{}
+    ^whole: [[String]]{}
+    secret_keys(open, [String]{}, known, [String]{}, ^whole)
+    loop path in whole { take_out(^open, ^held, path) }
+    ^more: [[String]]{}
+    containing(open, [String]{}, known, [String]{}, ^more)
+    loop path in more { take_out(^open, ^held, path) }
+    // a map taken out whole goes before what was taken out of it earlier
+    Split{open: open, held: held.concat(cut.held)}
+}
+
+// `fresh` with the parts taken out that `old` has out: what is written as
+// ordinary text in a config can be sealed in the state.
+cut_like: fn(fresh: Split, old: Split) -> Split {
+    ^open: fresh.open.copy()
+    ^extra: [Held]{}
+    loop held in old.held {
+        if fresh.held.any(fn(other: Held) -> Bool { other.path == held.path }) { skip }
+        take_out(^open, ^extra, held.path)
+    }
+    Split{open: open, held: extra.concat(fresh.held)}
+}
+
+// Adds the sensitive attributes in `value` to `known`.
+learn_value: fn(block: Block, value: Dyn, known: ^secrecy.Secrets) {
+    ^paths: [[String]]{}
+    sensitive_paths(block, value, [String]{}, ^paths)
+    loop path in paths {
+        ^part: value.copy()
+        loop key in path { part = get(part, key) }
+        learn_leaves(part, ^known)
+    }
+}
+
+// Adds a secret taken out earlier to `known`.
+learn: fn(held: Held, known: ^secrecy.Secrets) -[Secret]> {
+    text: held_text(held)
+    tree: if held.plain { None } else { parse(text) }
+    if tree == .Val(value) { learn_leaves(value, ^known) } else { known.add(text) }
+}
+
+priv learn_leaves: fn(value: Dyn, known: ^secrecy.Secrets) {
+    if is_unknown(value) {
+        return
+    }
+    if value == {
+        .Text(text) -> known.add(text)
+        .Int(_) | .Float(_) | .Number(_) -> known.add(written(value))
+        .Array(_) | .Object(_) -> {
+            loop item in items_of(value) { learn_leaves(item, ^known) }
+        }
+        .Null | .Bool(_) | .Bytes(_) | .DateTime(_) -> {}
+    }
+}
+
+priv holds_one: fn(text: String, own: [String], known: secrecy.Secrets) -> Bool {
+    own.any(fn(word: String) -> Bool { word != "" && text.contains(word) }) || known.within(text)
+}
+
+priv secret_keys: fn(value: Dyn, own: [String], known: secrecy.Secrets, path: [String], out: ^[[String]]) {
+    loop key in keys(value) {
+        here: below(path, key)
+        part: get(value, key)
+        if shape_of(part) == "object" {
+            if !is_unknown(part) && keys(part).any(fn(name: String) -> Bool { holds_one(name, own, known) }) {
+                out.push(here)
+                skip
+            }
+        }
+        secret_keys(part, own, known, here, ^out)
+    }
+}
+
+priv take_out: fn(open: ^Dyn, held: ^[Held], path: [String]) {
+    ^part: open.copy()
+    loop key in path { part = get(part, key) }
+    held.push(Held{path: path.copy(), value: Shared{crypto.Secret.from_text(json_of(part))}})
+    open = put(open, path, Dyn.Null)
+}
+
+priv below: fn(path: [String], key: String) -> [String] { path.concat([String]{key.copy()}) }
+
+priv sensitive_paths: fn(block: Block, value: Dyn, path: [String], out: ^[[String]]) {
+    if value == Dyn.Null || is_unknown(value) {
+        return
+    }
+    loop attribute in block.attributes {
+        here: below(path, attribute.name)
+        part: get(value, attribute.name)
+        if part == Dyn.Null || is_unknown(part) { skip }
+        if attribute.sensitive {
+            out.push(here)
+        } else {
+            loop nested in attribute.nested { nested_paths(nested, part, here, ^out) }
+        }
+    }
+    loop nested in block.blocks {
+        nested_paths(nested, get(value, nested.name), below(path, nested.name), ^out)
+    }
+}
+
+priv nested_paths: fn(nested: Nested, value: Dyn, path: [String], out: ^[[String]]) {
+    if nested.mode == .Single || nested.mode == .Group {
+        return sensitive_paths(nested.block, value, path, ^out)
+    }
+    loop key in keys(value) {
+        sensitive_paths(nested.block, get(value, key), below(path, key), ^out)
+    }
+}
+
+keys: fn(value: Dyn) -> [String] {
+    if value == {
+        .Array(items) -> [loop index in 0..<items.len() { "{index}" }]
+        .Object(entries) -> [loop entry in entries { entry.key.copy() }]
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> [String]{}
+    }
+}
+
+priv containing: fn(value: Dyn, own: [String], known: secrecy.Secrets, path: [String], out: ^[[String]]) {
+    if is_unknown(value) {
+        return
+    }
+    text: if value == {
+        .Text(word) -> word.copy()
+        .Int(_) | .Float(_) | .Number(_) -> written(value)
+        .Null | .Bool(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> ""
+    }
+    if holds_one(text, own, known) {
+        out.push(path.copy())
+        return
+    }
+    loop key in keys(value) { containing(get(value, key), own, known, below(path, key), ^out) }
+}
+
+// The whole value again, for the provider.
+join: fn(cut: Split) -[Secret]> Dyn {
+    ^whole: cut.open.copy()
+    loop held in cut.held {
+        text: held_text(held)
+        whole = put(
+            whole,
+            held.path,
+            if held.plain { Dyn.Text(text) } else { parse(text) ?? Dyn.Null },
+        )
+    }
+    whole
+}
+
+held_text: fn(held: Held) -[Secret]> String {
+    guard: held.value.guard_read()
+    view: expert.reveal(guard.value)
+    String.from_bytes_lossy(view[0..<view.len()].copy())
+}
+
+same: fn(a: Split, b: Split) -> Bool { equal(a, cut_like(b, a)) }
+
+priv equal: fn(a: Split, b: Split) -> Bool {
+    if !alike(Dyn.Null, a.open, b.open) || a.held.len() != b.held.len() { return false }
+    loop (index, held) in a.held {
+        other: b.held[index]
+        mine: held.value.guard_read()
+        yours: other.value.guard_read()
+        if held.path != other.path || !crypto.constant_time_equal(mine.value, yours.value) {
+            return false
+        }
+    }
+    true
+}

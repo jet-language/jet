@@ -1,0 +1,277 @@
+// Jet source for a provider's schema: one struct for each resource type, with
+// a field for each attribute a deployment may set and a method for each one
+// the provider computes.
+use {
+    registry
+    schema
+}
+
+// Names a field can't have: Jet's keywords and the members every type has.
+priv TAKEN: [String]{"break", "else", "enum", "false", "fn", "if", "impl", "in", "loop", "module", "null", "priv", "return", "self", "struct", "true", "trait", "use", "label", "ref", "resource", "fields"}
+
+// Names of Jet's own types, and of what the file itself declares.
+priv TYPES: [String]{"Authority", "Bits", "BTreeMap", "Bool", "BuildContext", "BuildError", "Bytes", "Cache", "Cell", "Char", "Condition", "Decimal", "Duration", "Dyn", "ExpiringValue", "Float", "HashMap", "Int", "Iter", "List", "Map", "MemoStats", "Never", "Ordering", "Path", "PriorityQueue", "ProgramInfo", "Provider", "Queue", "Range", "RangeError", "Rank", "Receiver", "RemoveBy", "Self", "Sender", "Set", "Shared", "SharedGuard", "Solver", "String", "Tally", "Task", "Type", "Unit", "URL", "ViewIter"}
+
+// The words Jet writes in capitals inside a type name.
+priv ACRONYMS: [String]{"ABI", "AES", "API", "ASCII", "CI", "CLI", "CMS", "CPU", "CSR", "CSS", "CSV", "DB", "DMA", "DNS", "FS", "GPU", "HMAC", "HSM", "HTML", "HTTP", "ID", "IO", "IP", "JSON", "KMS", "LTO", "MIME", "OCI", "OS", "PEM", "PNG", "RPC", "RSA", "SDK", "SHA", "SQL", "SRV", "SSH", "SVG", "TCP", "TLS", "UDP", "UI", "URI", "URL", "UUID", "VM", "XML", "YAML"}
+
+priv Writer: struct {
+    out: [String],
+    // the prefix every resource type's name has, such as `aws_`
+    prefix: String,
+    names: [String],
+
+    put: fn(^self, text: String) { self.out.push(text.copy()) }
+
+    // A type name nothing else in the file has.
+    name: fn(^self, wish: String) -> String {
+        ^name: wish.copy()
+        loop TYPES.contains(name) || self.names.contains(name) { name += "Resource" }
+        self.names.push(name.copy())
+        name
+    }
+}
+
+// The file for `offers`, the schema of the provider `origin`. `only` names the
+// resource types to take, all when it is empty.
+write: fn(source: registry.Source, offers: schema.Schema, only: [String]) -> String {
+    origin: source.name.copy()
+    type: origin.split("/").to_list().last() ?? origin.copy()
+    ^writer: Writer{out: [String]{}, prefix: "{type}_", names: [String]{}}
+    writer.put("// Made by infra from the schema of {origin} {source.version}. Don't edit it: make it anew.\nuse {{\n    crypto: core.crypto\n    infra\n}}\n\n")
+    writer.put("SOURCE: infra.Source{{name: \"{origin}\", version: \"{source.version}\", archives: [{[loop archive in source.archives { "\n    {{platform: \"{archive.platform}\", sha256: \"{archive.sha256}\"}}," }].join("")}\n]}}\n\n")
+    settings(^writer, "Provider", offers.provider, "The configuration of the provider.")
+    loop kind in offers.kinds {
+        if only.len() > 0 && !only.contains(kind.name) { skip }
+        resource(^writer, kind)
+    }
+    writer.out.join("")
+}
+
+// The attributes of `block` as JSON, inside a Jet text.
+priv shape_text: fn(block: schema.Block) -> String {
+    schema.json_of(schema.block_type(block)).replace("\\", "\\\\").replace("\"", "\\\"").replace("{{", "{{{{").replace("}}", "}}}}")
+}
+
+priv resource: fn(writer: ^Writer, kind: schema.Kind) {
+    short: String.from_bytes_lossy(
+        kind.name.bytes()[if kind.name.starts_with(writer.prefix) { writer.prefix.len() } else { 0 }..<kind.name.len()].copy(),
+    )
+    name: writer.name(pascal(short))
+    ^after: [String]{}
+    ^text: "{doc(kind.block.description, "")}{name}: struct {{\n    /// The name of this one within the deployment.\n    label: String,\n"
+    ^puts: [String]{}
+    members(^writer, name, kind.block, ^text, ^puts, ^after)
+    text += "\n    /// Any attribute once the resource exists, such as `ref(\"tags.name\")`.\n    ref: fn(self, path: String) -> infra.Ref {{ infra.Ref{{to: \"{kind.name}.{{self.label}}\", path: path.copy()}} }}\n"
+    loop attribute in kind.block.attributes {
+        if !computed(attribute) || attribute.nested.len() > 0 || TAKEN.contains(attribute.name) {
+            skip
+        }
+        text += if attribute.type == Dyn.Text("string") && !attribute.sensitive {
+            "\n{doc(attribute.description, "    ")}    {attribute.name}: fn(self) -> String {{ self.ref(\"{attribute.name}\").text() }}\n"
+        } else {
+            "\n{doc(attribute.description, "    ")}    {attribute.name}: fn(self) -> infra.Ref {{ self.ref(\"{attribute.name}\") }}\n"
+        }
+    }
+    text += "\n    impl infra.Described {{\n        resource: fn(^^self) -> infra.Resource {{\n            ^fields: infra.fields()\n{puts.join("")}            infra.Resource{{provider: SOURCE.name.copy(), version: SOURCE.version.copy(), kind: \"{kind.name}\", label: self.label.copy(), fields: fields, shape: \"{shape_text(kind.block)}\"}}\n        }}\n    }}\n}}\n\n"
+    writer.put(text)
+    loop part in after { writer.put(part) }
+}
+
+// A struct that isn't a resource: the provider's configuration or a part of a
+// resource.
+priv settings: fn(writer: ^Writer, name: String, block: schema.Block, about: String) {
+    ^after: [String]{}
+    ^puts: [String]{}
+    ^inside: ""
+    members(^writer, name, block, ^inside, ^puts, ^after)
+    body: if puts.len() == 0 {
+        " infra.fields() "
+    } else {
+        "\n            ^fields: infra.fields()\n{puts.join("")}            fields\n        "
+    }
+    writer.put("{doc(if block.description == "" { about } else { block.description }, "")}{name}: struct {{\n{first_line(inside)}{if inside == "" { "" } else { "\n" }}    impl infra.Settings {{\n        fields: fn(^^self) -> infra.Fields {{{body}}}\n    }}\n}}\n\n")
+    loop part in after { writer.put(part) }
+}
+
+// `text` without the empty line it starts with.
+priv first_line: fn(text: String) -> String {
+    if text.starts_with("\n") {
+        String.from_bytes_lossy(text.bytes()[1..<text.bytes().len()].copy())
+    } else {
+        text.copy()
+    }
+}
+
+// Whether only the provider sets it. An `id` older providers call optional is
+// one of these too.
+priv computed: fn(attribute: schema.Attribute) -> Bool {
+    attribute.computed && (!attribute.optional || attribute.name == "id")
+}
+
+priv members: fn(writer: ^Writer, owner: String, block: schema.Block, text: ^String, puts: ^[String], after: ^[String]) {
+    loop attribute in block.attributes {
+        if attribute.computed && !attribute.optional { skip }
+        field: if TAKEN.contains(attribute.name) || computed(attribute) {
+            "own_{attribute.name}"
+        } else {
+            attribute.name.copy()
+        }
+        ^type: "Dyn"
+        ^put: "fields.any(\"{attribute.name}\", {if attribute.required { "Val(self.{field})" } else { "self.{field}" }})"
+        if attribute.sensitive {
+            type = "(crypto.Secret | infra.Ref)"
+            plain: if attribute.type == Dyn.Text("string") { "" } else { ", plain: false" }
+            put = "fields.secret(\"{attribute.name}\", {if attribute.required { "Val(self.{field}.move())" } else { "self.{field}.move()" }}{plain})"
+        } else if attribute.nested.len() == 1 {
+            nested: attribute.nested[0].copy()
+            inner: writer.name("{owner}{pascal(attribute.name)}")
+            nest(^writer, inner, nested.block, ^after)
+            made: nesting(nested.mode, attribute.name, field, inner, attribute.required)
+            type = made.type.copy()
+            put = made.put.copy()
+        } else {
+            made: typed(^writer, attribute.type, attribute.name, field, "{owner}{pascal(attribute.name)}", attribute.required, ^after)
+            type = made.type.copy()
+            put = made.put.copy()
+        }
+        text += "\n{doc(attribute.description, "    ")}    {field}: {if attribute.required { bare(type) } else { "{type}?{{None}}" }},\n"
+        puts.push("            {put}\n")
+    }
+    loop nested in block.blocks {
+        inner: writer.name("{owner}{pascal(nested.name)}")
+        nest(^writer, inner, nested.block, ^after)
+        field: if TAKEN.contains(nested.name) { "own_{nested.name}" } else { nested.name.copy() }
+        made: nesting(nested.mode, nested.name, field, inner, nested.min > 0)
+        text += "\n{doc(nested.block.description, "    ")}    {field}: {if nested.min > 0 { made.type.copy() } else { "{made.type}?{{None}}" }},\n"
+        puts.push("            {made.put}\n")
+    }
+}
+
+// Writes the struct of a part, to follow its owner.
+priv nest: fn(writer: ^Writer, name: String, block: schema.Block, after: ^[String]) {
+    kept: writer.out.len()
+    settings(^writer, name, block, "")
+    after.extend(writer.out[kept..<writer.out.len()].copy())
+    writer.out = writer.out[0..<kept].copy()
+}
+
+priv Made: struct {
+    type: String,
+    put: String,
+}
+
+priv nesting: fn(mode: schema.Mode, name: String, field: String, inner: String, required: Bool) -> Made {
+    type: if mode == {
+        .Single | .Group -> inner.copy()
+        .List | .Set -> "[{inner}]"
+        .Map -> "[String:{inner}]"
+    }
+    call: if mode == {
+        .Single | .Group -> "fields.nest(\"{name}\", some)"
+        .List | .Set -> "fields.nest_list(\"{name}\", some)"
+        .Map -> "fields.nest_map(\"{name}\", some)"
+    }
+    Made{
+        type: type,
+        put: if required {
+            call.replace("some", "self.{field}.move()")
+        } else {
+            "if self.{field}.move() == .Val(some) {{ {call} }}"
+        },
+    }
+}
+
+// The field for an attribute of a plain type.
+priv typed: fn(writer: ^Writer, type: Dyn, name: String, field: String, part: String, required: Bool, after: ^[String]) -> Made {
+    value: if required { "Val(self.{field})" } else { "self.{field}" }
+    if type == Dyn.Text("number") {
+        return Made{type: "(Int | Float | infra.Ref)", put: "fields.number(\"{name}\", {value})"}
+    }
+    if type == Dyn.Text("bool") {
+        return Made{type: "(Bool | infra.Ref)", put: "fields.flag(\"{name}\", {value})"}
+    }
+    if type == Dyn.Text("dynamic") {
+        return Made{type: "Dyn", put: "fields.any(\"{name}\", {value})"}
+    }
+    shape: shape_of(type)
+    inner: schema.get(type, "1")
+    object: if shape == "object" { type.copy() } else { inner.copy() }
+    if schema.get(object, "0") == Dyn.Text("object") {
+        mode: if shape == {
+            "object" -> schema.Mode.Single
+            "map" -> schema.Mode.Map
+            else -> schema.Mode.List
+        }
+        made: writer.name(part)
+        nest(^writer, made, members_of(object), ^after)
+        return nesting(mode, name, field, made, required)
+    }
+    Made{type: simple(type) ?? "Dyn", put: "fields.put(\"{name}\", self.{field})"}
+}
+
+// An object type as a block. Its schema doesn't say which parts must be there, so the provider's validation does.
+priv members_of: fn(object: Dyn) -> schema.Block {
+    ^block: schema.empty_block()
+    parts: schema.get(object, "1")
+    loop key in schema.keys(parts) {
+        block.attributes.push(schema.Attribute{name: key.copy(), type: schema.get(parts, key), nested: [schema.Nested]{}, description: "", required: false, optional: true, computed: false, sensitive: false})
+    }
+    block
+}
+
+// `list`, `map`, `object`, ..., empty for a plain type.
+priv shape_of: fn(type: Dyn) -> String {
+    if schema.get(type, "0") == .Text(name) { return name.copy() }
+    ""
+}
+
+// The Jet type of texts and flags, and of lists and maps of them.
+priv simple: fn(type: Dyn) -> String? {
+    if type == Dyn.Text("string") { return Val("String") }
+    if type == Dyn.Text("bool") { return Val("Bool") }
+    if type == Dyn.Text("number") { return Val("Float") }
+    inner: simple(schema.get(type, "1")) ?? return None
+    if shape_of(type) == {
+        "list" | "set" -> Val("[{inner}]")
+        "map" -> Val("[String:{inner}]")
+        else -> None
+    }
+}
+
+priv bare: fn(type: String) -> String {
+    if type.starts_with("(") {
+        String.from_bytes_lossy(type.bytes()[1..<type.bytes().len() - 1].copy())
+    } else {
+        type.copy()
+    }
+}
+
+priv pascal: fn(name: String) -> String {
+    ^out: ""
+    loop part in name.replace("-", "_").split("_") {
+        raw: part.bytes()
+        if raw.len() == 0 { skip }
+        caps: part.to_upper()
+        out += if ACRONYMS.any(fn(word: String) -> Bool { caps == word || (caps.starts_with(word) && Int.parse(caps.replace(word, "")) == .Ok(_)) }) {
+            caps
+        } else {
+            "{String.from_bytes_lossy(raw[0..<1].copy()).to_upper()}{String.from_bytes_lossy(raw[1..<raw.len()].copy())}"
+        }
+    }
+    if out == "" || "0123456789".contains(String.from_bytes_lossy(out.bytes()[0..<1].copy())) {
+        "N{out}"
+    } else {
+        out
+    }
+}
+
+// A description as a comment: its first paragraph, on one line.
+priv doc: fn(text: String, indent: String) -> String {
+    ^words: [String]{}
+    loop line in text.trim().split("\n") {
+        if line.trim() == "" { break }
+        words.push(line.trim().to_string())
+    }
+    if words.len() == 0 { "" } else { "{indent}/// {words.join(" ")}\n" }
+}

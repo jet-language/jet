@@ -1,0 +1,437 @@
+// Unary gRPC calls over a Unix socket, one at a time: the part of HTTP/2
+// (RFC 9113) and HPACK (RFC 7541) that a provider's gRPC server needs. Core's
+// HTTP/2 client can't serve here: it is private to core.http.client and drops
+// the trailers, where gRPC puts the status of a call.
+use {
+    net: core.net
+    wire
+}
+
+// Each symbol's Huffman code length, 'a' for 5 bits to 'z' for 30 (RFC 7541
+// appendix B); the code itself is canonical in length, then symbol, order.
+priv HUFFMAN: "isxxxxxxxtzxxzxxxxxxxxzxxxxxxxxxbffhibdgffdgdbbbaaabbbbbbbcdkbhfibccccccccccccccccccccccdcdioijbkabababbbaccbbbabcbaabccccckgjixprpprrrsrssssststtrstssssqrsrsstrqprrssqsrrtqrssqqrqsrssprrrsrrsvvporsruvvvwwvtuoqvwwvwtqqvvxwwwptpqrqqsrruuttvsvwvvwwwwwxwwwwwvz"
+
+priv DATA: 0
+
+priv HEADERS: 1
+
+priv RESET: 3
+
+priv SETTINGS: 4
+
+priv PING: 6
+
+priv GOAWAY: 7
+
+priv WINDOW: 8
+
+priv CONTINUATION: 9
+
+priv MAX_WINDOW: 2147483647
+
+// The largest reply taken: the AWS provider's schema is over 100 MB.
+priv MAX_REPLY: 1073741824
+
+#Error
+Fault: enum {
+    // The connection ended or broke the protocol; the answer is lost.
+    Lost(String),
+    // The provider answered with a gRPC status other than OK.
+    Refused(code: Int, message: String),
+}
+
+priv Header: struct {
+    name: String,
+    value: String,
+}
+
+Channel: struct {
+    priv stream: net.UnixStream,
+    priv input: [U8]{[U8]{}},
+    priv at: Int{0},
+    priv next: Int{1},
+    // What the server still takes on the connection and on a new stream.
+    priv window: Int{65535},
+    priv initial: Int{65535},
+    priv frame: Int{16384},
+
+    // The reply to `message` sent to `path`.
+    call: fn(^self, path: String, message: [U8]) -[Net, Time.Wait]> [U8] Fault! {
+        id: self.next
+        self.next += 2
+        ^head: [U8]{}
+        loop header in
+            [Header]{Header{name: ":method", value: "POST"}, Header{name: ":scheme", value: "http"}, Header{name: ":path", value: path.copy()}, Header{name: ":authority", value: "localhost"}, Header{name: "content-type", value: "application/grpc"}, Header{name: "te", value: "trailers"}} {
+            head.push(U8{0})
+            literal(^head, header.name)
+            literal(^head, header.value)
+        }
+        self.send(HEADERS, 4, id, head)!
+        ^body: [U8]{0}
+        big_endian(^body, message.len(), 4)
+        body.extend(message.copy())
+        ^call: Call{id: id, window: self.initial}
+        ^sent: 0
+        loop sent < body.len() {
+            ^room: body.len() - sent
+            loop limit in [Int]{self.frame, self.window, call.window} {
+                if limit < room { room = limit }
+            }
+            if room < 1 {
+                self.receive(^call)!
+                if call.ended { break }
+                skip
+            }
+            last: sent + room == body.len()
+            self.send(DATA, if last { 1 } else { 0 }, id, body[sent..<sent + room].copy())!
+            sent += room
+            self.window -= room
+            call.window -= room
+        }
+        loop !call.ended { self.receive(^call)! }
+        status: field_of(call.headers, "grpc-status")
+        if status == "" { return Err(Fault.Lost("the provider broke off its reply")) }
+        if status != "0" {
+            return Err(Fault.Refused{code: Int.parse(status) !! -1, message: percent_decoded(field_of(call.headers, "grpc-message"))})
+        }
+        reply: call.data
+        if reply.len() < 5 || reply[0] != U8{0} || number(reply, 1, 4) != reply.len() - 5 {
+            return Err(Fault.Lost("the reply is not one uncompressed message"))
+        }
+        Ok(reply[5..<reply.len()].copy())
+    }
+
+    priv send: fn(^self, kind: Int, flags: Int, id: Int, payload: [U8]) -[Net, Time.Wait]> Fault! {
+        ^out: [U8]{}
+        put_frame(^out, kind, flags, id, payload)
+        self.stream.write_bytes(out) !! return Err(Fault.Lost("write: {err}"))
+        Ok()
+    }
+
+    // The next `count` bytes the server sends.
+    priv take: fn(^self, count: Int) -[Net, Time.Wait]> [U8] Fault! {
+        loop self.input.len() - self.at < count {
+            if self.at > 0 {
+                self.input = self.input[self.at..<self.input.len()].copy()
+                self.at = 0
+            }
+            got: self.stream.read_into(^self.input, 1048576) !! return Err(Fault.Lost("read: {err}"))
+            if got == 0 { return Err(Fault.Lost("the provider closed the connection")) }
+        }
+        from: self.at
+        self.at += count
+        Ok(self.input[from..<self.at].copy())
+    }
+
+    // Takes one frame: what belongs to `call` goes there.
+    priv receive: fn(^self, call: ^Call) -[Net, Time.Wait]> Fault! {
+        head: self.take(9)!
+        kind: Int{head[3]}
+        flags: Int{head[4]}
+        id: number(head, 5, 4) & MAX_WINDOW
+        payload: self.take(number(head, 0, 3))!
+        mine: id == call.id
+        if kind == {
+            DATA -> {
+                size: payload.len()
+                if size > 0 { self.send(WINDOW, 0, 0, window_size(size))! }
+                if !mine { return Ok() }
+                if size > 0 { self.send(WINDOW, 0, id, window_size(size))! }
+                call.data.extend(unpadded(payload, flags, 0) ?? return Err(Fault.Lost("bad padding")))
+                if call.data.len() > MAX_REPLY { return Err(Fault.Lost("the reply is over 1 GiB")) }
+                if flags & 1 == 1 { call.ended = true }
+            }
+            HEADERS -> {
+                ^block: unpadded(payload, flags, if flags & 32 == 32 { 5 } else { 0 }) ?? return Err(Fault.Lost("bad padding"))
+                ^more: flags & 4 == 0
+                loop more {
+                    next: self.take(9)!
+                    if Int{next[3]} != CONTINUATION {
+                        return Err(Fault.Lost("a header block broke off"))
+                    }
+                    block.extend(self.take(number(next, 0, 3))!)
+                    more = Int{next[4]} & 4 == 0
+                }
+                fields: read_block(block) ?? return Err(Fault.Lost("a header block can't be read"))
+                if mine {
+                    call.headers.extend(fields)
+                    if flags & 1 == 1 { call.ended = true }
+                }
+            }
+            RESET -> {
+                if mine {
+                    return Err(Fault.Lost("the provider dropped the call, code {number(payload, 0, 4)}"))
+                }
+            }
+            SETTINGS -> {
+                if flags & 1 == 1 { return Ok() }
+                loop index in 0..<payload.len() /% 6 {
+                    value: number(payload, index * 6 + 2, 4)
+                    if number(payload, index * 6, 2) == {
+                        4 -> {
+                            call.window += value - self.initial
+                            self.initial = value
+                        }
+                        5 -> self.frame = value
+                        else -> {}
+                    }
+                }
+                self.send(SETTINGS, 1, 0, [U8]{})!
+            }
+            PING -> {
+                if flags & 1 == 0 { self.send(PING, 1, 0, payload)! }
+            }
+            GOAWAY -> return Err(Fault.Lost("the provider is shutting down, code {number(payload, 4, 4)}"))
+            WINDOW -> {
+                more: number(payload, 0, 4) & MAX_WINDOW
+                if id == 0 { self.window += more } else if mine { call.window += more }
+            }
+            else -> {}
+        }
+        Ok()
+    }
+}
+
+priv Call: struct {
+    id: Int,
+    window: Int,
+    data: [U8]{[U8]{}},
+    headers: [Header]{[Header]{}},
+    ended: Bool{false},
+}
+
+// A channel to the gRPC server at `path`. The header table is set to 0, so
+// no header block refers to an earlier one.
+connect: fn(path: String) -[Net, Time.Wait]> Channel Fault! {
+    stream: net.unix_connect(path, deadline: 30s) !! return Err(Fault.Lost("connect: {err}"))
+    ^out: "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes()
+    ^settings: [U8]{}
+    loop pair in
+        [{id: Int, value: Int}]{{id: 1, value: 0}, {id: 2, value: 0}, {id: 4, value: MAX_WINDOW}} {
+        big_endian(^settings, pair.id, 2)
+        big_endian(^settings, pair.value, 4)
+    }
+    put_frame(^out, SETTINGS, 0, 0, settings)
+    put_frame(^out, WINDOW, 0, 0, window_size(MAX_WINDOW - 65535))
+    ^link: Channel{stream: stream}
+    link.stream.write_bytes(out) !! return Err(Fault.Lost("write: {err}"))
+    Ok(link)
+}
+
+priv window_size: fn(size: Int) -> [U8] {
+    ^out: [U8]{}
+    big_endian(^out, size, 4)
+    out
+}
+
+priv put_frame: fn(out: ^[U8], kind: Int, flags: Int, id: Int, payload: [U8]) {
+    big_endian(^out, payload.len(), 3)
+    out.push(U8{kind})
+    out.push(U8{flags})
+    big_endian(^out, id, 4)
+    out.extend(payload.copy())
+}
+
+priv big_endian: fn(out: ^[U8], value: Int, width: Int) {
+    loop index in 0..<width { out.push(U8{(value >> (8 * (width - 1 - index))) & 255}) }
+}
+
+// The big-endian number in up to `width` bytes at `start`.
+priv number: fn(raw: [U8], start: Int, width: Int) -> Int {
+    ^value: 0
+    loop index in start..<start + width {
+        if index < raw.len() { value = value * 256 + (Int{raw[index]}) }
+    }
+    value
+}
+
+priv unpadded: fn(payload: [U8], flags: Int, skipped: Int) -> [U8]? {
+    padded: flags & 8 == 8
+    from: skipped + if padded { 1 } else { 0 }
+    if payload.len() < from { return None }
+    end: payload.len() - if padded { Int{payload[0]} } else { 0 }
+    if end < from { return None }
+    Val(payload[from..<end].copy())
+}
+
+priv field_of: fn(headers: [Header], name: String) -> String {
+    loop header in headers {
+        if header.name == name { return header.value.copy() }
+    }
+    ""
+}
+
+// A gRPC status message's percent-encoded bytes.
+priv percent_decoded: fn(text: String) -> String {
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^at: 0
+    loop at < raw.len() {
+        if raw[at] == U8{37} && at + 2 < raw.len() {
+            high: hex_digit(raw[at + 1])
+            low: hex_digit(raw[at + 2])
+            if high >= 0 && low >= 0 {
+                out.push(U8{high * 16 + low})
+                at += 3
+                skip
+            }
+        }
+        out.push(raw[at])
+        at += 1
+    }
+    String.from_bytes_lossy(out)
+}
+
+priv hex_digit: fn(byte: U8) -> Int {
+    ("0123456789abcdef".find(String.from_bytes_lossy([U8]{byte}).to_lower()) ?? -1)
+}
+
+// HPACK
+
+priv literal: fn(out: ^[U8], text: String) {
+    raw: text.bytes()
+    if raw.len() < 127 {
+        out.push(U8{raw.len()})
+    } else {
+        out.push(U8{127})
+        wire.varint(^out, raw.len() - 127)
+    }
+    out.extend(raw)
+}
+
+// The static table's names a provider's reply can use; every other entry has
+// no meaning for a call.
+priv static_name: fn(index: Int) -> String {
+    if index == {
+        8 | 9 | 10 | 11 | 12 | 13 | 14 -> ":status"
+        31 -> "content-type"
+        else -> "static-{index}"
+    }
+}
+
+priv Cut: struct {
+    value: Int,
+    at: Int,
+}
+
+priv prefixed: fn(block: [U8], at: Int, bits: Int) -> Cut? {
+    if at >= block.len() { return None }
+    limit: (1 << bits) - 1
+    ^value: Int{block[at]} & limit
+    ^next: at + 1
+    if value < limit { return Val(Cut{value: value, at: next}) }
+    loop shift in 0..<5 {
+        if next >= block.len() { return None }
+        byte: Int{block[next]}
+        next += 1
+        value += (byte & 127) << (7 * shift)
+        if byte < 128 { return Val(Cut{value: value, at: next}) }
+    }
+    None
+}
+
+priv read_block: fn(block: [U8]) -> [Header]? {
+    ^out: [Header]{}
+    ^at: 0
+    codes: huffman()
+    loop at < block.len() {
+        first: Int{block[at]}
+        if first >= 128 {
+            index: prefixed(block, at, 7) ?? return None
+            if index.value == 0 || index.value > 61 { return None }
+            at = index.at
+            out.push(Header{name: static_name(index.value), value: ""})
+            skip
+        }
+        if first >= 32 && first < 64 {
+            at = (prefixed(block, at, 5) ?? return None).at
+            skip
+        }
+        index: prefixed(block, at, if first >= 64 { 6 } else { 4 }) ?? return None
+        if index.value > 61 { return None }
+        at = index.at
+        ^name: static_name(index.value)
+        if index.value == 0 {
+            read: string_at(block, at, codes) ?? return None
+            name = read.text.copy()
+            at = read.at
+        }
+        value: string_at(block, at, codes) ?? return None
+        at = value.at
+        out.push(Header{name: name, value: value.text.copy()})
+    }
+    Val(out)
+}
+
+priv Text: struct {
+    text: String,
+    at: Int,
+}
+
+priv string_at: fn(block: [U8], at: Int, codes: Huffman) -> Text? {
+    size: prefixed(block, at, 7) ?? return None
+    end: size.at + size.value
+    if end > block.len() { return None }
+    raw: block[size.at..<end].copy()
+    bytes: if Int{block[at]} >= 128 { codes.decode(raw) ?? return None } else { raw }
+    Val(Text{text: String.from_bytes_lossy(bytes), at: end})
+}
+
+priv Huffman: struct {
+    first: [Int],
+    from: [Int],
+    symbols: [Int],
+
+    decode: fn(self, raw: [U8]) -> [U8]? {
+        ^out: [U8]{}
+        ^code: 0
+        ^length: 0
+        loop byte in raw {
+            loop bit in 0..<8 {
+                code = code * 2 + ((Int{byte} >> (7 - bit)) & 1)
+                length += 1
+                if length > 30 { return None }
+                offset: code - self.first[length]
+                if offset >= 0 && offset < self.from[length + 1] - self.from[length] {
+                    symbol: self.symbols[self.from[length] + offset]
+                    if symbol == 256 { return None }
+                    out.push(U8{symbol})
+                    code = 0
+                    length = 0
+                }
+            }
+        }
+        if length > 7 || code != (1 << length) - 1 { return None }
+        Val(out)
+    }
+}
+
+priv huffman: fn() -> Huffman {
+    lengths: HUFFMAN.bytes()
+    ^first: [Int]{}
+    ^from: [Int]{0}
+    ^symbols: [Int]{}
+    ^code: 0
+    loop length in 0..<31 {
+        first.push(code)
+        loop symbol in 0..<lengths.len() {
+            if Int{lengths[symbol]} - 92 == length { symbols.push(symbol) }
+        }
+        from.push(symbols.len())
+        code = (code + from[length + 1] - from[length]) << 1
+    }
+    Huffman{first: first, from: from, symbols: symbols}
+}
+
+#Test("Infra/headers_read_literals_and_huffman") {
+    // RFC 7541 C.4.1's ":authority: www.example.com", without indexing
+    block: [U8]{0x01, 0x8C, 0xF1, 0xE3, 0xC2, 0xE5, 0xF2, 0x3A, 0x6B, 0xA0, 0xAB, 0x90, 0xF4, 0xFF}
+    read: read_block(block) ?? panic("header block")
+    assert_eq(read[0].value, "www.example.com")
+    ^plain: [U8]{0}
+    literal(^plain, "grpc-status")
+    literal(^plain, "0")
+    assert_eq(field_of(read_block(plain) ?? panic("literals"), "grpc-status"), "0")
+    assert(read_block(block[0..<9].copy()) == None)
+    assert_eq(percent_decoded("a%20b%zz"), "a b%zz")
+}

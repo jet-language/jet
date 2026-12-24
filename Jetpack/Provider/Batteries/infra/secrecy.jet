@@ -1,0 +1,335 @@
+// The one gate for what a provider says: its words can hold a secret it was
+// given, whole or in part, as it is or written another way.
+use {
+    base64: core.encoding.base64
+    hex: core.encoding.hex
+}
+
+// Every secret a deployment knows of.
+Secrets: struct {
+    priv words: [Word]{[Word]{}},
+
+    add: fn(^self, text: String) {
+        loop word in [String]{text.copy(), text.trim().to_string()} {
+            if word == "" || self.words.any(fn(other: Word) -> Bool { other.plain == word }) {
+                skip
+            }
+            self.words.push(word_of(word))
+        }
+        // a longer one can contain a shorter one, so it goes first
+        self.words.sort_by(fn(a: Word, b: Word) { b.plain.len() <=> a.plain.len() })
+    }
+
+    // A provider's message for people: every secret in it is cut out, and none
+    // of it is shown when it holds one in another form or a piece of one.
+    hide: fn(self, text: String) -> String {
+        raw: text.bytes()
+        whole: raw.len() <= LONGEST
+        ^shown: printable(if whole { raw.copy() } else { raw[0..<LONGEST].copy() })
+        loop word in self.words {
+            cut: printable(word.plain.bytes())
+            if cut != "" { shown = shown.replace(cut, "\u{1}") }
+        }
+        if self.held_in(shown, true) {
+            return "(the provider's words are left out: they hold a secret in another form)"
+        }
+        if !whole {
+            // the end can be the start of a secret
+            ^rest: shown.bytes()
+            // of one written with escapes, six letters for each byte
+            loop _ in 0..<if self.words.len() > 0 { self.words[0].plain.len() * 6 } else { 0 } {
+                rest.pop().drop("cut off")
+            }
+            shown = "{String.from_bytes_lossy(rest)} ..."
+        }
+        shown.replace("\u{1}", "(secret)")
+    }
+
+    // Whether a text of a resource holds a secret, however short that is: a
+    // field too many is sealed rather than one too few.
+    within: fn(self, text: String) -> Bool {
+        self.words.any(fn(word: Word) -> Bool { text.contains(word.plain) }) || self.held_in(text, false)
+    }
+
+    count: fn(self) -> Int { self.words.len() }
+
+    // Whether a secret is in `text` in capitals or small letters, with escapes,
+    // in hexadecimal, in decimal bytes or in base64, or with something else than
+    // letters in between. `parts`: also a piece of a long one.
+    priv held_in: fn(self, text: String, parts: Bool) -> Bool {
+        if self.words.len() == 0 || text == "" { return false }
+        loop raw in readings(text) {
+            small: String.from_bytes_lossy(raw).to_lower()
+            bare: letters(raw)
+            packed: from_base64(raw)
+            loop word in self.words {
+                if small.contains(word.small) || packed.any(fn(one: String) -> Bool { one.contains(word.plain) }) || word.forms.any(fn(form: String) -> Bool { bare.contains(form) }) || (parts && word.pieces.any(fn(piece: String) -> Bool { bare.contains(piece) })) {
+                    return true
+                }
+            }
+        }
+        false
+    }
+}
+
+// The part of a provider's message that is read, in bytes.
+priv LONGEST: 16384
+
+priv Word: struct {
+    plain: String,
+    small: String,
+    // The secret in other notations, as `letters` leaves them.
+    forms: [String],
+    // Pieces of a long one, so that any 24 letters in a row are noticed.
+    pieces: [String],
+}
+
+priv word_of: fn(text: String) -> Word {
+    raw: text.bytes()
+    bare: letters(raw)
+    // These two are looked for at any length. The others leave out what stands
+    // between letters or beside them, so a short one would be in every text;
+    // `held_in` finds a short secret by its exact letters and undoes base64.
+    exact: [String]{letters(hex.encode(raw).bytes()), [loop byte in raw { "{Int{byte}}" }].join("")}
+    ^forms: [String]{bare.copy()}
+    // in base64 a text looks different at each of three positions; its first
+    // and last letters also hold bits of what stands beside it
+    loop before in 0..<3 {
+        ^padded: [loop _ in 0..<before { U8{0} }]
+        padded.extend(raw.copy())
+        coded: base64.encode(padded, padding: .Omit).bytes()
+        from: if before == 0 { 0 } else { before + 1 }
+        to: coded.len() - if padded.len() % 3 == 0 { 0 } else { 1 }
+        if from < to { forms.push(letters(coded[from..<to].copy())) }
+    }
+    ^pieces: [String]{}
+    all: bare.bytes()
+    ^at: 0
+    loop all.len() >= 24 && at + 12 <= all.len() {
+        pieces.push(String.from_bytes_lossy(all[at..<at + 12].copy()))
+        at += 12
+    }
+    Word{plain: text.copy(), small: text.to_lower(), forms: exact.concat([loop form in forms if form.len() >= 6 { form.copy() }]), pieces: pieces}
+}
+
+// Without the characters that steer a terminal.
+priv printable: fn(raw: [U8]) -> String {
+    text: String.from_bytes_lossy([loop byte in raw if (Int{byte} >= 32 && Int{byte} != 127) || Int{byte} == 10 { byte }])
+    // the same as two bytes
+    ^out: text
+    if raw.contains(U8{194}) {
+        loop code in 128..<160 {
+            out = out.replace(String.from_bytes_lossy([U8]{U8{194}, U8{code}}), "")
+        }
+    }
+    out
+}
+
+// Only the letters and digits, in lower case: quotes, line breaks and
+// separators in between hide nothing.
+priv letters: fn(raw: [U8]) -> String {
+    ^out: [U8]{}
+    loop byte in raw {
+        code: Int{byte}
+        if code >= 65 && code <= 90 {
+            out.push(U8{code + 32})
+        } else if (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code >= 128 {
+            out.push(byte)
+        }
+    }
+    String.from_bytes_lossy(out)
+}
+
+// The text as it stands, and with its escapes undone up to three times.
+priv readings: fn(text: String) -> [[U8]] {
+    ^raw: text.bytes()
+    ^out: [[U8]]{raw.copy()}
+    loop _ in 0..<3 {
+        if !raw.contains(U8{37}) && !raw.contains(U8{92}) && !raw.contains(U8{38}) { break }
+        next: unescaped(raw)
+        if next == raw { break }
+        out.push(next.copy())
+        raw = next
+    }
+    out
+}
+
+// What the text says if it is base64, in either alphabet. Nothing shows where
+// that starts, so it is read from each of four letters on.
+priv from_base64: fn(raw: [U8]) -> [String] {
+    [loop start in 0..<4 {
+        ^out: [U8]{}
+        ^at: -start
+        ^bits: 0
+        loop byte in raw {
+            // a long one can be broken into lines
+            if byte == U8{10} || byte == U8{13} { skip }
+            value: sextet(Int{byte})
+            if value < 0 {
+                at = -start
+                bits = 0
+                out.push(U8{0})
+                skip
+            }
+            if at >= 0 {
+                bits = ((bits & 255) << 6) | value
+                if at % 4 != 0 { out.push(U8{(bits >> (6 - 2 * (at % 4))) & 255}) }
+            }
+            at += 1
+        }
+        String.from_bytes_lossy(out)
+    }]
+}
+
+priv sextet: fn(code: Int) -> Int {
+    if code >= 65 && code <= 90 { return code - 65 }
+    if code >= 97 && code <= 122 { return code - 71 }
+    if code >= 48 && code <= 57 { return code + 4 }
+    if code == 43 || code == 45 { return 62 }
+    if code == 47 || code == 95 { return 63 }
+    -1
+}
+
+// `%41`, `\x41`, `\u0041`, `\n`, `&#65;`, `&#x41;` and `&amp;` as what they
+// stand for.
+priv unescaped: fn(raw: [U8]) -> [U8] {
+    ^out: [U8]{}
+    ^at: 0
+    loop at < raw.len() {
+        byte: Int{raw[at]}
+        next: if at + 1 < raw.len() { Int{raw[at + 1]} } else { 0 }
+        ^code: -1
+        ^size: 1
+        if byte == 37 {
+            code = in_hex(raw, at + 1, 2)
+            size = 3
+        } else if byte == 92 && next == 120 {
+            code = in_hex(raw, at + 2, 2)
+            size = 4
+        } else if byte == 92 && next == 117 {
+            code = in_hex(raw, at + 2, 4)
+            size = 6
+        } else if byte == 92 {
+            // a control character, which `letters` drops, or the next one itself
+            code = if next == 110 || next == 114 || next == 116 { 10 } else { next }
+            size = 2
+        } else if byte == 38 {
+            ^end: at + 1
+            loop end < raw.len() && end < at + 9 && raw[end] != U8{59} { end += 1 }
+            if end < raw.len() && raw[end] == U8{59} {
+                code = entity(raw[at + 1..<end].copy())
+                size = end + 1 - at
+            }
+        }
+        if code < 0 {
+            out.push(raw[at])
+            at += 1
+        } else {
+            put_character(^out, code, byte == 38 || size == 6)
+            at += size
+        }
+    }
+    out
+}
+
+priv entity: fn(raw: [U8]) -> Int {
+    name: String.from_bytes_lossy(raw.copy())
+    if name == {
+        "amp" -> return 38
+        "lt" -> return 60
+        "gt" -> return 62
+        "quot" -> return 34
+        "apos" -> return 39
+        else -> {}
+    }
+    if raw.len() < 2 || raw[0] != U8{35} { return -1 }
+    if raw[1] == U8{120} || raw[1] == U8{88} { return in_hex(raw, 2, raw.len() - 2) }
+    Int.parse(String.from_bytes_lossy(raw[1..<raw.len()].copy())) !! -1
+}
+
+// The number in `count` hexadecimal digits, -1 when it isn't one.
+priv in_hex: fn(raw: [U8], start: Int, count: Int) -> Int {
+    if count < 1 || start + count > raw.len() { return -1 }
+    ^value: 0
+    loop index in start..<start + count {
+        code: Int{raw[index]}
+        digit: if code >= 48 && code <= 57 {
+            code - 48
+        } else if code >= 97 && code <= 102 {
+            code - 87
+        } else if code >= 65 && code <= 70 {
+            code - 55
+        } else {
+            return -1
+        }
+        value = value * 16 + digit
+    }
+    value
+}
+
+// A byte, or a character of Unicode in UTF-8.
+priv put_character: fn(out: ^[U8], code: Int, unicode: Bool) {
+    if code < 128 || !unicode {
+        out.push(U8{code & 255})
+    } else if code < 2048 {
+        out.push(U8{192 | (code >> 6)})
+        out.push(U8{128 | (code & 63)})
+    } else if code < 65536 {
+        out.push(U8{224 | (code >> 12)})
+        out.push(U8{128 | ((code >> 6) & 63)})
+        out.push(U8{128 | (code & 63)})
+    }
+}
+
+#Test("Infra/no_secret_in_what_a_provider_says") {
+    word: "S3cr&t/value+42 \"x\""
+    pem: "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj\n-----END KEY-----\n"
+    ^known: Secrets{}
+    known.add(word)
+    known.add(pem)
+    known.add("ab")
+    assert_eq(known.hide("bad token {word}, says ab: {word}"), "bad token (secret), says (secret): (secret)")
+    assert_eq(known.hide("the name is too long"), "the name is too long")
+    assert_eq(known.hide("red \u{1b}[31mtext\u{7}\nnext"), "red [31mtext\nnext")
+    raw: word.bytes()
+    escaped: "S3cr\\u0026t/value+42 \\\"x\\\""
+    loop said in
+        [String]{
+        "x{base64.encode(raw)}",
+        "x{base64.encode("a{word}b".bytes())}",
+        "x{base64.encode("ab{word}".bytes())}",
+        base64.encode_url("user:{word}".bytes()),
+        hex.encode(raw),
+        hex.encode(raw, case: .Upper, separator: ":"),
+        "{raw:Debug}",
+        [loop byte in raw { "{Int{byte}}" }].join(" "),
+        escaped.copy(),
+        escaped.replace("\\", "\\\\"),
+        "S3cr%26t%2Fvalue%2B42%20%22x%22",
+        "S3cr%2526t%252Fvalue%252B42%2520%2522x%2522",
+        "S3cr&amp;t/value+42 &quot;x&quot;",
+        "S3cr&#38;t/value+42 &#x22;x&#34;",
+        "s3cr&t/VALUE+42 'x'",
+        "S3cr&t/\n    value+42 \"x\"",
+        "line 2: MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+        "ends in SjAgEAAoIBAQC7VJTUt9Us8cKj",
+        "S3cr\u{0}&t/value+42 \u{85}\"x\"",
+    } {
+        hidden: known.hide(said)
+        assert(hidden.starts_with("(the provider's words are left out") || !hidden.contains("value"), hidden)
+        assert(!hidden.contains(said) && !hidden.contains("MIIE") && !hidden.contains("AAoIB"), hidden)
+    }
+    assert(known.within("dsn://u:{word}@h") && known.within(base64.encode("#!/bin/sh\n{word}".bytes())) && known.within("ab"))
+    assert(!known.within("a tale") && !known.within("box-17"))
+    // a short one is found at any length, in every notation
+    ^short: Secrets{}
+    short.add("xy7")
+    loop text in
+        [String]{"db://u:xy7@host", "XY7", "u%3Ax%79%37", "787937", "12012155", base64.encode("xy7".bytes()), base64.encode("a:xy7".bytes()), base64.encode("ab:xy7".bytes()), base64.encode("abc:xy7".bytes()), "x-{base64.encode_url("??xy7".bytes())}"} {
+        assert(short.within(text), text)
+        assert(!short.hide("it says {text}").contains(text), text)
+    }
+    assert(!short.within("db://u@host") && !short.within("x y 7"))
+    long: known.hide("{"y".repeat(16380)}{word}")
+    assert(!long.contains("S3"), "kept the start of a secret at the end")
+}

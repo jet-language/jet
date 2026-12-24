@@ -1,0 +1,775 @@
+use {
+    files: core.files
+    gzip: core.compress.gzip
+    process: core.process
+    infra
+    msgpack: core.encoding.msgpack
+    registry
+    schema
+    wire
+}
+
+priv box: fn(label: String, name: String) -> infra.Resource {
+    ^fields: infra.fields()
+    fields.put("name", name)
+    infra.Resource{provider: "test/fake", version: "1.0.0", kind: "fake_box", label: label.copy(), fields: fields}
+}
+
+// Builds the deployment in Fixtures/Granted and runs it, or one of its cases.
+priv run_fixture: fn(case: String, deny: String{""}, more: [String]{[String]{}}, stops: Bool{false}) -> process.ProcessReceipt {
+    jet: process.env_nonempty("JET_BIN") ?? (process.env_nonempty("JET") ?? "jet")
+    here: if files.is_file("Jetpack/Provider/Batteries/infra/infra.jet") {
+        "Jetpack/Provider/Batteries/infra/Fixtures/Granted"
+    } else {
+        "Fixtures/Granted"
+    }
+    if deny != "" {
+        return process.cmd([String]{jet, "run", "--deny", deny.copy(), here}).run() !! panic("run the fixture: {err}")
+    }
+    folder: files.temp_dir("infra-fixture") !! panic("{err}")
+    program: if stops { stopping(here, folder.path) } else { here.copy() }
+    made: process.cmd([String]{jet, "build", program, "--output-dir", folder.path.copy()}).run() !! panic("build the fixture: {err}")
+    assert(made.success, made.errors)
+    process.cmd([String]{files.join(folder.path, "run"), case.copy()}.concat(more)).run() !! panic("run the fixture: {err}")
+}
+
+// A copy of the package in `folder` that stops right after an answer with three
+// private bytes is on record. Nothing from outside can end a program there.
+priv stopping: fn(here: String, folder: String) -> String {
+    copy: files.join(folder, "Infra")
+    inside: files.join(copy, "Fixtures/Granted")
+    files.create_dir_all(inside) !! panic("{err}")
+    loop pair in [[String]]{[files.join(here, "../.."), copy.copy()], [here.copy(), inside.copy()]} {
+        loop entry in files.list_dir(pair[0]) !! panic("{err}") {
+            if entry.name.ends_with(".jet") && entry.name != ".jet" && entry.name != "tests.jet" {
+                files.copy(files.join(pair[0], entry.name), files.join(pair[1], entry.name)) !! panic("{err}")
+            }
+        }
+    }
+    path: files.join(copy, "infra.jet")
+    source: files.read(path) !! panic("{err}")
+    before: "    schema.learn_value(kind.block, found.state, ^known)\n    ^said:"
+    assert_eq(source.split(before).to_list().len(), 2)
+    files.write(path, source.replace(before, "    if found.private.len() == 3 {{ panic(\"stopped after the answer\") }}\n{before}")) !! panic("{err}")
+    inside
+}
+
+#Test("Infra/plan_value_and_grants") {
+    db: box("db", "data")
+    app: box("app", "app for {infra.Ref{to: "fake_box.db", path: "id"}.text()}")
+    change: infra.compare([app, db]) !! panic("{err.message()}")
+    // the database first, because the app refers to it
+    assert_eq([loop step in change.steps { "{step.action:Debug} {step.address}" }].join(", "), "Create fake_box.db, Create fake_box.app")
+    assert_eq(change.text(), "+ create fake_box.db\n    name: \"data\"\n+ create fake_box.app\n    name: \"app for <fake_box.db.id>\"\n")
+    if infra.compare([box("a", "x"), box("a", "y")]) == .Err(.Duplicate(address)) {
+        assert_eq(address, "fake_box.a")
+    } else {
+        panic("two with one address")
+    }
+    if infra.compare([box("A b", "x")]) == .Err(.Label(_)) {} else { panic("a bad label") }
+    loop effect in [String]{"Net", "Secret"} {
+        denied: run_fixture("", effect)
+        assert(!denied.success && denied.output == "" && denied.errors.contains("Jet.ApplicationAuthorityDenied") && denied.errors.contains(effect), denied.errors)
+    }
+    granted: run_fixture("")
+    assert(granted.success, granted.errors)
+    assert(granted.output.contains("token: (secret)") && granted.output.contains("name: \"app for data-1\""), granted.output)
+    assert(!granted.output.contains("fixture-only-token") && !granted.errors.contains("fixture-only-token"))
+}
+
+#Test("Infra/references_are_checked") {
+    to: fn(label: String) -> String { infra.Ref{to: "fake_box.{label}", path: "id"}.text() }
+    if infra.compare([box("a", to("gone"))]) == .Err(.Missing(address, needs)) {
+        assert_eq("{address} {needs}", "fake_box.a fake_box.gone")
+    } else {
+        panic("a missing resource")
+    }
+    if infra.compare([box("a", to("b")), box("b", to("a"))]) == .Err(.Cycle(_)) {} else {
+        panic("a cycle")
+    }
+}
+
+#Test("Infra/a_misspelled_reference_is_found_offline") {
+    // as the generated file has it: no provider is asked
+    shape: "[\"object\",{{\"id\":\"string\",\"size\":\"number\",\"tags\":[\"map\",\"string\"],\"rule\":[\"list\",[\"object\",{{\"name\":\"string\",\"id\":\"string\"}}]],\"zones\":[\"set\",\"string\"],\"open\":\"dynamic\"}}]"
+    says: fn(path: String) -> String {
+        ^net: box("net", "net")
+        net.shape = shape.copy()
+        net.fields.put("tags", [String:String]{"team": "web"})
+        net.fields.put("rule", [Dyn.Object([{key: "name", value: Dyn.Text("ssh")}])])
+        change: infra.compare([net, box("app", "on {infra.Ref{to: "fake_box.net", path: path.copy()}.text()}")]) !! return err.message().replace("fake_box.app refers to fake_box.net.", "")
+        "{change.steps.len()} steps"
+    }
+    loop path in [String]{"id", "size", "tags.team", "rule[0].name", "rule[0].id", "zones[3]", "open.any.thing"} {
+        assert_eq("{path} {says(path)}", "{path} 2 steps")
+    }
+    assert_eq(says("sise"), "sise, but there is no `sise`; the nearest is `size`")
+    assert_eq(says("a|b"), "a|b, but there is no `a|b`; the nearest is `id`")
+    assert_eq(says("tags.taem"), "tags.taem, but there is no `taem`; the nearest is `team`")
+    assert_eq(says("rule[0].nmae"), "rule[0].nmae, but there is no `nmae`; the nearest is `name`")
+    assert_eq(says("rule[1].name"), "rule[1].name, but there is no `1`; the list has 1, counted from 0")
+    assert_eq(says("rule.name"), "rule.name, but there is no `name`; it is a list, so write an index such as `[0]`")
+    assert_eq(says("id.name"), "id.name, but there is no `name`; it is a string, which has no parts")
+}
+
+#Test("Infra/a_reference_never_becomes_empty") {
+    done: run_fixture("a_reference_never_becomes_empty")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/values_are_shown_as_they_are") {
+    done: run_fixture("values_are_shown_as_they_are")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/change_replace_and_delete") {
+    done: run_fixture("change_replace_and_delete")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_failed_apply_orphans_nothing") {
+    done: run_fixture("a_failed_apply_orphans_nothing")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_lost_answer_stops_the_next_plan") {
+    done: run_fixture("a_lost_answer_stops_the_next_plan")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/state_lock_hides_secrets") {
+    done: run_fixture("state_lock_hides_secrets")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_plan_knows_what_stays") {
+    done: run_fixture("a_plan_knows_what_stays")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/another_provider_is_a_change") {
+    done: run_fixture("another_provider_is_a_change")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_stale_plan_is_refused") {
+    done: run_fixture("a_stale_plan_is_refused")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_change_by_hand_is_put_back") {
+    done: run_fixture("a_change_by_hand_is_put_back")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_deletion_by_hand_is_made_again") {
+    done: run_fixture("a_deletion_by_hand_is_made_again")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/an_apply_in_between_makes_a_plan_stale") {
+    done: run_fixture("an_apply_in_between_makes_a_plan_stale")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/nothing_changed_is_an_empty_plan") {
+    done: run_fixture("nothing_changed_is_an_empty_plan")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/an_apply_cut_off_before") {
+    done: run_fixture("an_apply_cut_off_before")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/an_apply_cut_off_after") {
+    done: run_fixture("an_apply_cut_off_after")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_damaged_state_is_refused") {
+    done: run_fixture("a_damaged_state_is_refused")
+    assert(done.success, done.errors)
+}
+
+// A ZIP archive as an attacker can write one: every number is free.
+priv Zip: struct {
+    name: String{"terraform-provider-x_v1"},
+    // its name in front of the data
+    inner: String{"terraform-provider-x_v1"},
+    body: [U8]{"a provider ".repeat(400).bytes()},
+    method: Int{8},
+    flags: Int{8},
+    mode: Int{0x81ED},
+    // added to the numbers the directory gives
+    more_packed: Int{0},
+    more_whole: Int{0},
+    more_crc: Int{0},
+    more_header: Int{0},
+    more_name: Int{0},
+    more_directory: Int{0},
+    count: Int{1},
+    comment: Int{0},
+
+    bytes: fn(self) -> [U8] {
+        file: gzip.compress(self.body) !! panic("{err}")
+        packed: file[10..<file.len() - 8].copy()
+        ^out: number(0x04034B50, 4).concat(number(20, 2)).concat(number(self.flags, 2)).concat(number(self.method, 2)).concat(number(0, 16))
+        out = out.concat(number(self.inner.bytes().len(), 2)).concat(number(0, 2)).concat(self.inner.bytes()).concat(packed)
+        at: out.len()
+        loop _ in 0..<self.count {
+            out = out.concat(number(0x02014B50, 4)).concat(number(0x0314, 2)).concat(number(20, 2)).concat(number(self.flags, 2)).concat(number(self.method, 2)).concat(number(0, 4))
+            out = out.concat(number(crc_of(file) + self.more_crc, 4)).concat(number(packed.len() + self.more_packed, 4)).concat(number(self.body.len() + self.more_whole, 4))
+            out = out.concat(number(self.name.bytes().len() + self.more_name, 2)).concat(number(0, 8)).concat(number(0, 2)).concat(number(self.mode, 2)).concat(number(self.more_header, 4)).concat(self.name.bytes())
+        }
+        size: out.len() - at
+        out.concat(number(0x06054B50, 4)).concat(number(0, 4)).concat(number(self.count, 2)).concat(number(self.count, 2)).concat(number(size, 4)).concat(number(at + self.more_directory, 4)).concat(number(self.comment, 2))
+    }
+}
+
+priv crc_of: fn(file: [U8]) -> Int {
+    ^value: 0
+    loop index in 0..<4 { value += (Int{file[file.len() - 8 + index]}) << (8 * index) }
+    value
+}
+
+priv number: fn(value: Int, width: Int) -> [U8] {
+    [loop index in 0..<width { U8{(value >> (8 * index)) & 255} }]
+}
+
+// Unpacks into a folder inside another one; true when it is refused. Nothing
+// may appear beside the folder, and nothing but the program in it.
+priv unpack_refused: fn(raw: [U8]) -> Bool {
+    outer: files.temp_dir("infra-zip") !! panic("{err}")
+    target: files.join(outer.path, "in")
+    files.create_dir_all(target) !! panic("{err}")
+    ^refused: false
+    _: registry.unpack(raw, target) !! {
+        refused = true
+        ""
+    }
+    beside: files.list_dir(outer.path) !! panic("{err}")
+    assert_eq(beside.len(), 1)
+    inside: files.list_dir(target) !! panic("{err}")
+    assert(inside.len() <= 1, "more than the program")
+    loop entry in inside {
+        assert(files.is_file(files.join(target, entry.name)) && entry.name.starts_with("terraform-provider-"), entry.name)
+        size: files.filesize(files.join(target, entry.name)) !! panic("{err}")
+        assert(size < 1000000, "wrote {size} bytes")
+    }
+    refused
+}
+
+#Test("Infra/a_hostile_archive_is_refused") {
+    good: Zip{}.bytes()
+    folder: files.temp_dir("infra-zip-good") !! panic("{err}")
+    path: registry.unpack(good, folder.path) !! panic(err.reason)
+    assert_eq(files.read_bytes(path) !! panic("{err}"), Zip{}.body)
+    named: fn(name: String) -> Zip { Zip{name: name.copy(), inner: name.copy()} }
+    loop bad in
+        [Zip]{
+        named("terraform-provider-x/../../../y"),
+        named("../terraform-provider-x"),
+        named("/terraform-provider-x"),
+        named("terraform-provider-..\\..\\x"),
+        named("terraform-provider-x\u{0}y"),
+        named(""),
+        named("LICENSE"),
+        named("terraform-provider-{"x".repeat(5000)}/y"),
+        Zip{inner: "terraform-provider-x_v2"},
+        Zip{inner: "x"},
+        // a link, a folder, a device
+        Zip{mode: 0xA1FF},
+        Zip{mode: 0x41ED},
+        Zip{mode: 0x21ED},
+        // stored, unknown, encrypted
+        Zip{method: 0},
+        Zip{method: 99},
+        Zip{flags: 9},
+        // sizes that don't fit
+        Zip{more_packed: 1},
+        Zip{more_packed: -1},
+        Zip{more_packed: 0x7FFFFFFF},
+        Zip{more_whole: 1},
+        Zip{more_whole: -1},
+        Zip{more_whole: 0x7FFFFFFF},
+        Zip{more_crc: 1},
+        Zip{more_header: 1},
+        Zip{more_header: 0x7FFFFFFF},
+        Zip{more_name: 1},
+        Zip{more_name: 60000},
+        Zip{more_directory: 1},
+        Zip{more_directory: -1},
+        Zip{more_directory: 0x7FFFFFFF},
+        Zip{comment: 1},
+        Zip{count: 0},
+        Zip{count: 2},
+        Zip{count: 500, body: "x".bytes(), name: "y", inner: "y"},
+        Zip{body: [U8]{}},
+    } { assert(unpack_refused(bad.bytes()), "took {bad.name.len()} {bad:Debug}".slice(0, 300)) }
+    assert(unpack_refused([U8]{}))
+    assert(unpack_refused([loop _ in 0..<100000 { U8{0x50} }]))
+    // cut off anywhere, or with something behind it
+    loop part in 0..<60 {
+        cut: part * 7919 % good.len()
+        assert(unpack_refused(good[0..<cut].copy()), "took the first {cut} bytes")
+    }
+    loop less in 1..<70 {
+        assert(unpack_refused(good[0..<good.len() - less].copy()), "took all but {less} bytes")
+    }
+    assert(unpack_refused(good.concat([U8]{0})))
+}
+
+// 60 MB of zeros in 60 KB, announced as one byte: hardly any of it is written.
+#Test("Infra/an_archive_unpacks_to_what_it_announces") {
+    size: 60000000
+    assert(unpack_refused(Zip{body: [loop _ in 0..<size { U8{0} }], more_whole: 1 - size}.bytes()))
+}
+
+// Every single changed byte: refused, or the very same program.
+#Test("Infra/a_changed_byte_never_changes_the_program") {
+    sample: Zip{body: "a small provider, small provider".bytes()}
+    good: sample.bytes()
+    loop index in 0..<good.len() {
+        loop change in [Int]{1, 128, 255} {
+            ^bad: good.copy()
+            bad[index] = U8{(Int{good[index]}) ~ change}
+            folder: files.temp_dir("infra-zip-bit") !! panic("{err}")
+            if registry.unpack(bad, folder.path) == .Ok(path) {
+                assert_eq(files.read_bytes(path) !! panic("{err}"), sample.body)
+            }
+        }
+    }
+}
+
+// What a provider sends is read as whole messages or not at all.
+#Test("Infra/hostile_messages_are_refused") {
+    endless: [loop _ in 0..<11 { U8{255} }]
+    huge: [U8]{18, 255, 255, 255, 255, 255, 255, 255, 255, 127, 1}
+    loop raw in
+        [[U8]]{endless.copy(), huge, [U8]{18, 5, 1}, [U8]{8}, [U8]{9, 0}, [U8]{13, 0, 0}, [U8]{11}, [U8]{15, 1}} {
+        assert(wire.read(raw) == None)
+    }
+}
+
+#Test("Infra/a_question_needs_a_whole_answer") {
+    done: run_fixture("a_question_needs_a_whole_answer")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_spoiled_create_is_a_doubt") {
+    done: run_fixture("a_spoiled_create_is_a_doubt")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_spoiled_update_is_a_doubt") {
+    done: run_fixture("a_spoiled_update_is_a_doubt")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_spoiled_delete_is_a_doubt") {
+    done: run_fixture("a_spoiled_delete_is_a_doubt")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/no_provider_word_shows_a_secret") {
+    done: run_fixture("no_provider_word_shows_a_secret")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_state_too_large_is_not_saved") {
+    done: run_fixture("a_state_too_large_is_not_saved")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/two_applies_at_once") {
+    done: run_fixture("two_applies_at_once")
+    assert(done.success, done.errors)
+}
+
+priv departures: fn(block: schema.Block, config: Dyn, plan: Dyn, got: Dyn) -> String {
+    schema.differing(block, config, got, schema.Against{plan: Val(plan.copy()), loose: true}).join(" ")
+}
+
+priv while_planning: fn(block: schema.Block, plan: Dyn, wanted: Dyn, before: Dyn) -> String {
+    schema.differing(block, wanted, plan, schema.Against{plan: Val(Dyn.Null), before: Val(before.copy())}).join(" ")
+}
+
+// What a provider made is compared with its plan by meaning: 1 and 1.0, a set
+// in another order and an unknown part that is known now are no difference.
+#Test("Infra/a_result_is_held_against_its_plan") {
+    one: fn(name: String, type: String, computed: Bool) -> schema.Attribute {
+        schema.Attribute{name: name.copy(), type: schema.parse(type) ?? panic("a type"), nested: [schema.Nested]{}, description: "", required: false, optional: true, computed: computed, sensitive: false}
+    }
+    rule: schema.Block{attributes: [schema.Attribute]{one("port", "\"number\"", false), one("id", "\"string\"", true)}, blocks: [schema.Nested]{}, description: ""}
+    block: schema.Block{
+        attributes: [schema.Attribute]{
+            one("size", "\"number\"", false),
+            one("zones", "[\"set\",\"string\"]", false),
+            one("steps", "[\"list\",\"number\"]", false),
+            one("tags", "[\"map\",\"string\"]", false),
+            one("free", "\"dynamic\"", false),
+        },
+        blocks: [schema.Nested]{
+            schema.Nested{name: "rule", mode: schema.Mode.Set, block: rule.copy(), min: 0},
+            schema.Nested{name: "stage", mode: schema.Mode.List, block: rule, min: 0},
+        },
+        description: "",
+    }
+    value: fn(text: String) -> Dyn { schema.parse(text) ?? panic("no JSON: {text}") }
+    base: "{{\"size\":1,\"zones\":[\"a\",\"b\"],\"steps\":[1,2],\"tags\":{{\"k\":\"v\"}},\"free\":{{\"value\":[1],\"type\":[\"tuple\",[\"number\"]]}},\"rule\":[{{\"port\":1,\"id\":\"x\"}},{{\"port\":2,\"id\":\"y\"}}],\"stage\":[{{\"port\":1,\"id\":\"x\"}}]}}"
+    plan: value(base)
+    loop change in
+        [[String]]{
+        ["\"size\":1", "\"size\":1.0", ""],
+        ["[\"a\",\"b\"]", "[\"b\",\"a\"]", ""],
+        ["{{\"port\":1,\"id\":\"x\"}},{{\"port\":2,\"id\":\"y\"}}", "{{\"port\":2,\"id\":\"y\"}},{{\"port\":1,\"id\":\"x\"}}", ""],
+        ["\"size\":1", "\"size\":2", "size"],
+        ["\"size\":1", "\"size\":null", "size"],
+        ["[\"a\",\"b\"]", "[\"a\",\"c\"]", "zones"],
+        ["[\"a\",\"b\"]", "[\"a\",\"b\",\"c\"]", "zones"],
+        ["[1,2]", "[2,1]", "steps"],
+        ["[1,2]", "[1]", "steps"],
+        ["\"k\":\"v\"", "\"k\":\"w\"", "tags"],
+        ["\"k\":\"v\"", "\"k\":\"v\",\"l\":\"v\"", "tags"],
+        ["\"value\":[1]", "\"value\":[2]", "free"],
+        ["{{\"port\":2,\"id\":\"y\"}}", "{{\"port\":3,\"id\":\"y\"}}", "rule"],
+        ["\"stage\":[{{\"port\":1", "\"stage\":[{{\"port\":4", "stage"],
+        ["\"stage\":[{{\"port\":1,\"id\":\"x\"}}]", "\"stage\":[]", "stage"],
+    } {
+        old: change[0].copy()
+        new: change[1].copy()
+        assert(base.contains(old), old)
+        assert_eq("{new} {schema.differing(block, plan, value(base.replace(old, new))).join(" ")}", "{new} {change[2]}")
+    }
+    // while planning, the provider fills in what it computes and may keep an old value
+    asked: value(base.replace("\"id\":\"x\"", "\"id\":null").replace("\"size\":1", "\"size\":3"))
+    assert_eq(while_planning(block, plan, asked, Dyn.Null), "size")
+    assert_eq(while_planning(block, plan, asked, plan), "")
+    assert_eq(schema.differing(block, asked, plan).join(" "), "size rule stage")
+    // but not one that the config no longer has
+    assert_eq(while_planning(block, plan, value(base.replace("\"size\":1", "\"size\":null")), plan), "size")
+    asked_for: value(base.replace("\"id\":\"x\"", "\"id\":null").replace("\"id\":\"y\"", "\"id\":null"))
+    // held against the config, for a provider that isn't bound to its plan
+    loop change in
+        [[String]]{
+        ["\"size\":1", "\"size\":1.0", ""],
+        ["[\"a\",\"b\"]", "[\"b\",\"a\"]", ""],
+        ["{{\"port\":1,\"id\":\"x\"}}", "{{\"port\":1,\"id\":\"new\"}}", ""],
+        ["\"k\":\"v\"", "\"k\":\"v\\n\"", ""],
+        ["\"k\":\"v\"", "\"k\":\"v\",\"none\":\"\"", "tags"],
+        ["\"k\":\"v\"", "\"none\":\"v\"", "tags"],
+        ["\"size\":1", "\"size\":2", "size"],
+        ["\"k\":\"v\"", "\"k\":\"V\"", "tags"],
+        ["\"k\":\"v\"", "\"k\":\"v\",\"l\":\"x\"", "tags"],
+        ["\"value\":[1]", "\"value\":[2]", "free"],
+        ["{{\"port\":2,\"id\":\"y\"}}", "{{\"port\":3,\"id\":\"y\"}}", "rule"],
+        ["\"stage\":[{{\"port\":1,\"id\":\"x\"}}]", "\"stage\":[]", "stage"],
+    } {
+        got: value(base.replace(change[0], change[1]))
+        assert_eq("{change[1]} {departures(block, asked_for, plan, got)}", "{change[1]} {change[2]}")
+    }
+    // JSON in a text may be laid out anew; a default the plan had is no news
+    policy: value(base.replace("\"k\":\"v\"", "\"k\":\"{{\\\"a\\\":1,\\\"b\\\":[2]}}\""))
+    laid_out: value(base.replace("\"k\":\"v\"", "\"k\":\"{{ \\\"b\\\": [2], \\\"a\\\": 1.0 }}\""))
+    assert_eq(departures(block, policy, policy, laid_out), "")
+    // a key that is there twice has no meaning to compare
+    twice: fn(last: String) -> Dyn { value(base.replace("\"k\":\"v\"", "\"k\":\"{{\\\"a\\\":1,\\\"a\\\":{last}}}\"")) }
+    assert_eq(departures(block, twice("2"), twice("2"), twice("3")), "tags")
+    silent: value(base.replace("\"size\":1", "\"size\":null"))
+    assert_eq(departures(block, silent, plan, plan), "")
+    assert_eq(departures(block, silent, silent, plan), "size")
+    // an item that isn't known yet stands for one item, not for more
+    numbers: Dyn.Array([Dyn.Text("set"), Dyn.Text("number")])
+    two: Dyn.Array([Dyn.Int(1), schema.unknown()])
+    loop pair in
+        [[String]]{["[1]", "true"], ["[2,1]", "true"], ["[2]", "false"], ["[1,2,3]", "false"]} {
+        assert_eq("{pair[0]} {schema.alike(numbers, two, value(pair[0]))}", "{pair[0]} {pair[1]}")
+    }
+    // blocks a provider adds that were neither asked for nor planned
+    bare: value(base.replace("\"stage\":[{{\"port\":1,\"id\":\"x\"}}]", "\"stage\":[]"))
+    assert_eq(departures(block, bare, bare, plan), "stage")
+    assert_eq(departures(block, bare, plan, plan), "")
+    // a set item's default, and only that one's
+    open: value(base.replace("{{\"port\":2,\"id\":\"y\"}}", "{{\"port\":null,\"id\":null}}"))
+    assert_eq(departures(block, open, plan, plan), "")
+    assert_eq(departures(block, open, open, plan), "rule")
+    // infinity is no number, and doesn't get into a state
+    endless: 1.0e300 * 1.0e300
+    odd: Dyn.Object([{key: "size", value: Dyn.Float(endless)}])
+    only_size: schema.Block{attributes: [schema.Attribute]{one("size", "\"number\"", false)}, blocks: [schema.Nested]{}, description: ""}
+    assert_eq(schema.fault(only_size, odd), Val("`size`: it is no number"))
+    assert_eq(schema.json_of(odd), "{{\"size\":null}}")
+    // a number goes to a provider and into a lock with all its digits
+    loop digits in
+        [String]{"0", "-1", "9007199254740993", "9223372036854775807", "9223372036854775808", "-9223372036854775809", "123456789012345678901234567890", "0.1", "0.10000000000000000001", "1e400", "-2.5e-7"} {
+        sent: value("{{\"size\":{digits}}}")
+        packed: msgpack.encode(schema.to_wire(only_size, sent)) !! panic("{err}")
+        back: schema.from_wire(only_size, msgpack.decode<Dyn>(packed) !! panic("{err}"))
+        assert_eq("{digits} {schema.differing(only_size, sent, back).join("")}", "{digits} ")
+        kept: value(schema.json_of(back))
+        assert_eq("{digits} {schema.differing(only_size, sent, kept).join("")}", "{digits} ")
+    }
+}
+
+#Test("Infra/a_short_secret_is_sealed") {
+    done: run_fixture("a_short_secret_is_sealed")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/a_loose_provider_is_held_to_what_was_asked") {
+    done: run_fixture("a_loose_provider_is_held_to_what_was_asked")
+    assert(done.success, done.errors)
+}
+
+// 35 values of every kind, each asked for against each given back
+// (Fixtures/Granted/pairs.jet), in blocks that run side by side.
+priv pairs: fn(way: String, from: Int, to: Int) {
+    done: run_fixture(way, more: [String]{"{from}", "{to}"})
+    assert(done.success, done.errors)
+    // the table, with `--capture none`
+    print(done.output)
+}
+
+#Test("Infra/pairs_loose_0") {
+    pairs("loose", 0, 7)
+}
+
+#Test("Infra/pairs_loose_7") {
+    pairs("loose", 7, 14)
+}
+
+#Test("Infra/pairs_loose_14") {
+    pairs("loose", 14, 21)
+}
+
+#Test("Infra/pairs_loose_21") {
+    pairs("loose", 21, 28)
+}
+
+#Test("Infra/pairs_loose_28") {
+    pairs("loose", 28, 35)
+}
+
+#Test("Infra/pairs_strict_0") {
+    pairs("strict", 0, 5)
+}
+
+#Test("Infra/pairs_strict_5") {
+    pairs("strict", 5, 10)
+}
+
+#Test("Infra/pairs_strict_10") {
+    pairs("strict", 10, 15)
+}
+
+#Test("Infra/pairs_strict_15") {
+    pairs("strict", 15, 20)
+}
+
+#Test("Infra/pairs_strict_20") {
+    pairs("strict", 20, 25)
+}
+
+#Test("Infra/pairs_strict_25") {
+    pairs("strict", 25, 30)
+}
+
+#Test("Infra/pairs_strict_30") {
+    pairs("strict", 30, 35)
+}
+
+#Test("Infra/pairs_ahead_0") {
+    pairs("ahead", 0, 35)
+}
+
+// 320 changes that go wrong, each with every next request, once as it is and
+// once with a change made by hand between two plans: what exists then is as
+// asked for (Fixtures/Granted/histories.jet).
+priv histories: fn(from: Int, to: Int) {
+    done: run_fixture("histories", more: [String]{"{from}", "{to}"}, stops: true)
+    assert(done.success, "{done.output}{done.errors}")
+}
+
+#Test("Infra/histories_0") {
+    histories(0, 15)
+}
+
+#Test("Infra/histories_15") {
+    histories(15, 30)
+}
+
+#Test("Infra/histories_30") {
+    histories(30, 45)
+}
+
+#Test("Infra/histories_45") {
+    histories(45, 60)
+}
+
+#Test("Infra/histories_60") {
+    histories(60, 75)
+}
+
+#Test("Infra/histories_75") {
+    histories(75, 90)
+}
+
+#Test("Infra/histories_90") {
+    histories(90, 105)
+}
+
+#Test("Infra/histories_105") {
+    histories(105, 120)
+}
+
+#Test("Infra/histories_120") {
+    histories(120, 135)
+}
+
+#Test("Infra/histories_135") {
+    histories(135, 150)
+}
+
+#Test("Infra/histories_150") {
+    histories(150, 165)
+}
+
+#Test("Infra/histories_165") {
+    histories(165, 180)
+}
+
+#Test("Infra/histories_180") {
+    histories(180, 195)
+}
+
+#Test("Infra/histories_195") {
+    histories(195, 210)
+}
+
+#Test("Infra/histories_210") {
+    histories(210, 225)
+}
+
+#Test("Infra/histories_225") {
+    histories(225, 240)
+}
+
+#Test("Infra/histories_240") {
+    histories(240, 255)
+}
+
+#Test("Infra/histories_255") {
+    histories(255, 270)
+}
+
+#Test("Infra/histories_270") {
+    histories(270, 285)
+}
+
+#Test("Infra/histories_285") {
+    histories(285, 300)
+}
+
+#Test("Infra/histories_300") {
+    histories(300, 320)
+}
+
+// 180 changes of what refers to what, most with a failure or two, each with six
+// next requests, with and without a change by hand.
+priv switches: fn(from: Int, to: Int) {
+    done: run_fixture("switches", more: [String]{"{from}", "{to}"})
+    assert(done.success, "{done.output}{done.errors}")
+}
+
+#Test("Infra/switches_0") {
+    switches(0, 8)
+}
+
+#Test("Infra/switches_8") {
+    switches(8, 16)
+}
+
+#Test("Infra/switches_16") {
+    switches(16, 24)
+}
+
+#Test("Infra/switches_24") {
+    switches(24, 32)
+}
+
+#Test("Infra/switches_32") {
+    switches(32, 40)
+}
+
+#Test("Infra/switches_40") {
+    switches(40, 48)
+}
+
+#Test("Infra/switches_48") {
+    switches(48, 56)
+}
+
+#Test("Infra/switches_56") {
+    switches(56, 64)
+}
+
+#Test("Infra/switches_64") {
+    switches(64, 72)
+}
+
+#Test("Infra/switches_72") {
+    switches(72, 80)
+}
+
+#Test("Infra/switches_80") {
+    switches(80, 88)
+}
+
+#Test("Infra/switches_88") {
+    switches(88, 96)
+}
+
+#Test("Infra/switches_96") {
+    switches(96, 104)
+}
+
+#Test("Infra/switches_104") {
+    switches(104, 112)
+}
+
+#Test("Infra/switches_112") {
+    switches(112, 120)
+}
+
+#Test("Infra/switches_120") {
+    switches(120, 128)
+}
+
+#Test("Infra/switches_128") {
+    switches(128, 136)
+}
+
+#Test("Infra/switches_136") {
+    switches(136, 144)
+}
+
+#Test("Infra/switches_144") {
+    switches(144, 152)
+}
+
+#Test("Infra/switches_152") {
+    switches(152, 160)
+}
+
+#Test("Infra/switches_160") {
+    switches(160, 168)
+}
+
+#Test("Infra/switches_168") {
+    switches(168, 174)
+}
+
+#Test("Infra/switches_174") {
+    switches(174, 180)
+}

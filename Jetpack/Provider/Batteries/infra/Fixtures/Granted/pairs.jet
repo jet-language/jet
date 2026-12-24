@@ -1,0 +1,399 @@
+// Every kind of value asked for, against every other one given back: what an
+// apply keeps, says and plans next. `VALUES` says which of them are the same;
+// the package is held to that.
+use {
+    crypto: core.crypto
+    files: core.files
+    json: core.encoding.json
+    hostile
+    infra
+}
+
+// A value and the attribute that can hold it by itself. Two values with the
+// same `exact` are the same. A provider that has its own notation (`loose`) is
+// also right with one of the same `loosely`; `within` is for the attribute, a
+// set for the lists.
+priv Sample: struct {
+    name: String,
+    // None: the key isn't there at all
+    value: Dyn?,
+    slot: String,
+    exact: String,
+    loosely: String{""},
+    within: String{""},
+
+    class: fn(self, loose: Bool, inside: Bool{false}) -> String {
+        if inside && self.within != "" { return self.within.copy() }
+        if loose && self.loosely != "" { self.loosely.copy() } else { self.exact.copy() }
+    }
+}
+
+priv HUSH: "hush-word"
+
+priv number: fn(name: String, value: Dyn, exact: String) -> Sample {
+    Sample{name: name.copy(), value: Val(value.copy()), slot: "num", exact: exact.copy()}
+}
+
+// A number no Int or Float holds.
+priv digits: fn(text: String) -> Dyn { json.parse(text) !! panic("{err}") }
+
+priv wording: fn(name: String, value: String, loosely: String{""}) -> Sample {
+    Sample{name: name.copy(), value: Val(Dyn.Text(value.copy())), slot: "text", exact: name.copy(), loosely: loosely.copy()}
+}
+
+priv part: fn(key: String, value: Dyn) -> Dyn {
+    Dyn.Object([{key: key.copy(), value: value.copy()}])
+}
+
+priv samples: fn() -> [Sample] {
+    one: Dyn.Int(1)
+    two: Dyn.Int(2)
+    empty: Dyn.Object([])
+    [
+        Sample{name: "missing", value: None, slot: "", exact: "missing", within: "nothing"},
+        Sample{name: "null", value: Val(Dyn.Null), slot: "", exact: "null", within: "nothing"},
+        wording("empty text", ""),
+        Sample{name: "false", value: Val(Dyn.Bool(false)), slot: "flag", exact: "false"},
+        Sample{name: "true", value: Val(Dyn.Bool(true)), slot: "flag", exact: "true"},
+        number("0", Dyn.Int(0), "0"),
+        number("-0.0", Dyn.Float(-0.0), "0"),
+        number("1", one, "1"),
+        number("1.0", Dyn.Float(1.0), "1"),
+        number("10e-1", digits("10e-1"), "1"),
+        wording("text 1", "1"),
+        number("2^53", Dyn.Int(9007199254740992), "2^53"),
+        number("2^53+1", Dyn.Int(9007199254740993), "2^53+1"),
+        number("2^63-1", Dyn.Int(9223372036854775807), "2^63-1"),
+        number("2^63", Dyn.Int(9223372036854775808), "2^63"),
+        number("-2^63", Dyn.Int(-9223372036854775808), "-2^63"),
+        number("30 digits", Dyn.Int(123456789012345678901234567890), "30 digits"),
+        number("0.1", Dyn.Float(0.1), "0.1"),
+        number("0.1 and 1e-20", digits("0.10000000000000000001"), "0.1 and 1e-20"),
+        number("1e400", digits("1e400"), "1e400"),
+        wording("a", "a", "a"),
+        wording("A", "A"),
+        wording("a, line break", "a\n", "a"),
+        Sample{name: "[]", value: Val(Dyn.Array([])), slot: "zones", exact: "[]"},
+        Sample{name: "[1,2]", value: Val(Dyn.Array([one.copy(), two.copy()])), slot: "zones", exact: "[1,2]", within: "both"},
+        Sample{name: "[2,1]", value: Val(Dyn.Array([two.copy(), one.copy()])), slot: "zones", exact: "[2,1]", within: "both"},
+        Sample{name: "empty map", value: Val(empty.copy()), slot: "tags", exact: "empty map"},
+        Sample{name: "x: empty text", value: Val(part("x", Dyn.Text(""))), slot: "tags", exact: "x: empty text"},
+        Sample{name: "x: null", value: Val(part("x", Dyn.Null)), slot: "tags", exact: "x: null"},
+        Sample{name: "x: a", value: Val(part("x", Dyn.Text("a"))), slot: "tags", exact: "x: a"},
+        Sample{name: "x: empty map", value: Val(part("x", empty)), slot: "", exact: "x: empty map"},
+        Sample{name: "x: x: empty map", value: Val(part("x", part("x", empty))), slot: "", exact: "x: x: empty map"},
+        wording("JSON", "{{\"a\":1,\"b\":[2]}}", "JSON"),
+        wording("JSON, laid out", "{{ \"b\": [2],\n  \"a\": 1.0 }}", "JSON"),
+        Sample{name: "secret", value: Val(Dyn.Text(HUSH)), slot: "token", exact: "secret"},
+    ]
+}
+
+COUNT: 35
+
+// The attributes, in the schema's order, that `got` makes different from what
+// `asked` wants.
+priv expected: fn(asked: Sample, got: Sample, loose: Bool) -> [String] {
+    ^out: [String]{}
+    if asked.class(loose) != got.class(loose) { out.push("box") }
+    if asked.class(loose, true) != got.class(loose, true) {
+        slot: slot_of(asked, got)
+        if slot != "" { out.push(slot) }
+    }
+    out
+}
+
+// The attribute for one value in which the pair can differ. A value of another
+// type has no place there, so then the provider gives back what was asked for.
+priv slot_of: fn(asked: Sample, got: Sample) -> String {
+    if asked.slot == "" { return got.slot.copy() }
+    if got.within == "nothing" || got.slot == asked.slot { asked.slot.copy() } else { "" }
+}
+
+priv attribute: fn(name: String, type: Dyn, computed: Bool{false}, sensitive: Bool{false}) -> infra.Attribute {
+    infra.Attribute{
+        name: name.copy(),
+        type: type.copy(),
+        nested: [],
+        description: "",
+        required: false,
+        optional: !computed,
+        computed: computed,
+        sensitive: sensitive,
+    }
+}
+
+// How the provider behaves: `loose` or bound to its plans, blind to a
+// difference in what exists, or planning at once what it gives back.
+priv Pairs: struct {
+    loose: Bool,
+    blind: Bool{false},
+    ahead: Bool{false},
+
+    // What it makes of `wanted`: the values under `answer` in the config.
+    priv given: fn(self, wanted: Dyn, config: Dyn) -> Dyn {
+        answer: field(config, "answer")
+        if answer == Dyn.Null { return wanted.copy() }
+        ^out: hostile.with(wanted, "box", answer)
+        if field(config, "slot") == .Text(slot) {
+            if slot != "" { out = hostile.with(out, slot, field(field(answer, "value"), "k")) }
+        }
+        out
+    }
+
+    impl infra.Provider {
+        name: fn(self) -> String { "test/pairs" }
+
+        version: fn(self) -> String { "1.0.0" }
+
+        schema: fn(self) -> infra.Schema {
+            of: fn(kind: String, inner: String) -> Dyn { Dyn.Array([Dyn.Text(kind.copy()), Dyn.Text(inner.copy())]) }
+            infra.Schema{
+                provider: infra.Block{attributes: [], blocks: [], description: ""},
+                kinds: [
+                    infra.Kind{
+                        name: "pair",
+                        version: 0,
+                        block: infra.Block{
+                            attributes: [
+                                attribute("id", Dyn.Text("string"), computed: true),
+                                attribute("label", Dyn.Text("string")),
+                                attribute("answer", Dyn.Text("dynamic")),
+                                attribute("slot", Dyn.Text("string")),
+                                attribute("box", Dyn.Text("dynamic")),
+                                attribute("num", Dyn.Text("number")),
+                                attribute("text", Dyn.Text("string")),
+                                attribute("flag", Dyn.Text("bool")),
+                                attribute("zones", of("set", "number")),
+                                attribute("tags", of("map", "string")),
+                                attribute("token", Dyn.Text("string"), sensitive: true),
+                            ],
+                            blocks: [],
+                            description: "",
+                        },
+                    },
+                ],
+            }
+        }
+
+        validate: fn(^self, kind: String, config: Dyn) infra.Trouble! { Ok() }
+
+        upgrade: fn(^self, kind: String, version: Int, state: String) -> Dyn infra.Trouble! {
+            json.parse(state) !! return Err(infra.Trouble.Refused("a broken state"))
+        }
+
+        read: fn(^self, kind: String, state: Dyn, private: [U8]) -> infra.Outcome infra.Trouble! {
+            Ok(infra.Outcome{state: state.copy(), private: private.copy(), refusal: None})
+        }
+
+        plan: fn(^self, kind: String, prior: Dyn, proposed: Dyn, config: Dyn, private: [U8]) -> infra.Planned infra.Trouble! {
+            wanted: if prior == Dyn.Null {
+                hostile.with(proposed, "id", hostile.unknown())
+            } else {
+                proposed.copy()
+            }
+            state: if self.blind && prior != Dyn.Null {
+                prior.copy()
+            } else if self.ahead {
+                self.given(wanted, config)
+            } else {
+                wanted
+            }
+            Ok(infra.Planned{state: state, private: private.copy(), replaces: [], loose: self.loose})
+        }
+
+        apply: fn(^self, kind: String, prior: Dyn, planned: Dyn, config: Dyn, private: [U8]) -> infra.Outcome infra.Trouble! {
+            if planned == Dyn.Null {
+                return Ok(infra.Outcome{state: Dyn.Null, private: [], refusal: None})
+            }
+            ^state: self.given(planned, config)
+            if field(config, "label") == .Text(label) {
+                state = hostile.with(state, "id", Dyn.Text("id-of-{label}"))
+            }
+            Ok(infra.Outcome{state: state, private: [U8]{7}, refusal: None, loose: self.loose})
+        }
+    }
+}
+
+priv field: fn(value: Dyn, key: String) -> Dyn {
+    if value == .Object(entries) {
+        loop entry in entries {
+            if entry.key == key { return entry.value.copy() }
+        }
+    }
+    Dyn.Null
+}
+
+priv boxed: fn(sample: Sample) -> Dyn {
+    if sample.value == .Val(value) { part("k", value) } else { Dyn.Object([]) }
+}
+
+// Asks for `asked` and tells the provider to give back `got`.
+priv pair: fn(label: String, asked: Sample, got: Sample?) -> infra.Resource {
+    ^fields: infra.fields()
+    fields.put("label", label)
+    fields.any("box", Val(boxed(asked)))
+    if asked.slot == "token" {
+        fields.secret("token", Val(crypto.Secret.from_text(HUSH)))
+    } else if asked.slot != "" {
+        fields.put(asked.slot, asked.value.copy() ?? Dyn.Null)
+    }
+    if got == .Val(back) {
+        fields.any("answer", Val(boxed(back)))
+        fields.put("slot", slot_of(asked, back))
+    }
+    infra.Resource{provider: "test/pairs", version: "1.0.0", kind: "pair", label: label.copy(), fields: fields}
+}
+
+// Whether no attribute says that the secret is one: then it is a text like any.
+priv open_to: fn(asked: Sample) -> Bool { asked.slot != "" && asked.slot != "token" }
+
+priv label_of: fn(from: Int, to: Int) -> String { "v{from}_{to}" }
+
+priv seal: fn() -> crypto.Secret { crypto.Secret.from_text("lock key") }
+
+priv change_of: fn(wanted: ^^[infra.Described], prior: infra.State?{None}) -> infra.Plan {
+    if prior == .Val(state) { return infra.compare(wanted, state) !! panic("{err.message()}") }
+    infra.compare(wanted) !! panic("{err.message()}")
+}
+
+priv said: fn(done: infra.Applied) -> String {
+    if done.problem == .Val(problem) { problem.message() } else { "" }
+}
+
+// One line of the table: what was asked for, and for each value given back `=`
+// when nothing was said and `x` when the difference was named.
+priv line: fn(way: String, asked: Sample, cells: [String]) -[IO]> {
+    print("| {way} | {asked.name} | {cells.join("")} |")
+}
+
+// A provider with its own notation: one deployment for each value asked for,
+// with every value given back in it.
+loose_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    all: samples()
+    assert_eq(all.len(), COUNT)
+    loop row in from..<to {
+        asked: all[row].copy()
+        folder: files.temp_dir("infra-pairs") !! panic("{err}")
+        row_of: fn() -> [infra.Described] {
+            ^every: [infra.Described]{}
+            loop (index, got) in all {
+                every.push(pair(label_of(row, index), asked, Val(got.copy())))
+            }
+            every
+        }
+        wanted: fn(prior: infra.State) -> infra.Plan { change_of(row_of(), Val(prior)) }
+        ^workers: [infra.Provider]{Pairs{loose: true}}
+        ^blind: [infra.Provider]{Pairs{loose: true, blind: true}}
+        done: infra.apply(change_of(row_of()), ^workers, folder.path, seal())
+        assert_eq(said(done), "")
+        kept: infra.load(folder.path, seal()) !! panic("{err.message()}")
+        ^cells: [String]{}
+        ^told: [String]{}
+        ^next: [String]{}
+        ^standing: [String]{}
+        loop (index, got) in all {
+            address: "pair.{label_of(row, index)}"
+            here: "{asked.name} -> {got.name}"
+            assert_eq("{here} {kept.value(address, "id")}", "{here} {Val(Dyn.Text("id-of-{label_of(row, index)}"))}")
+            names: expected(asked, got, true).join(", ")
+            cells.push(if names == "" { "=" } else { "x" })
+            head: if names == "" { "{address}\n" } else { "{address} (not as asked: {names})\n" }
+            assert(kept.text().contains(head), "{here}: {head}")
+            if names == "" { skip }
+            told.push("{address}: the provider has another value than asked for in {names}; it may be the same in another notation")
+            next.push("~ update {address} because of another value than asked for in {names}\n")
+            standing.push("{address} ({names})")
+        }
+        told.sort()
+        next.sort()
+        standing.sort()
+        ^notes: done.notes.copy()
+        notes.sort()
+        assert_eq(notes, told)
+        assert(open_to(asked) || !kept.text().contains(HUSH), "the secret shows")
+        // the second plan has an update for each difference, and only for those
+        second: wanted(kept)
+        assert_eq(second.text(), next.join(""))
+        rest: if standing.len() == 0 { "" } else { ", still not as asked: {standing.join(", ")}" }
+        // the provider sees no difference: that isn't said twice
+        quiet: infra.plan(row_of(), kept, ^blind) !! panic("{err.message()}")
+        assert_eq(quiet.text(), "nothing to change{rest}\n")
+        // it tries once more and gives back the same: nor is that
+        again: infra.apply(second, ^workers, folder.path, seal())
+        assert_eq("{said(again)}{again.notes.join(" ")}", "")
+        last: infra.load(folder.path, seal()) !! panic("{err.message()}")
+        assert_eq(wanted(last).text(), "nothing to change{rest}\n")
+        line("loose", asked, cells)
+    }
+}
+
+// A provider bound to its plans that makes something else than planned. That
+// stops the apply, so each pair is a deployment of its own.
+strict_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    all: samples()
+    ^workers: [infra.Provider]{Pairs{loose: false}}
+    loop row in from..<to {
+        asked: all[row].copy()
+        folder: files.temp_dir("infra-pairs") !! panic("{err}")
+        ^cells: [String]{}
+        loop (index, got) in all {
+            label: label_of(row, index)
+            here: "{asked.name} -> {got.name}"
+            dir: files.join(folder.path, label)
+            wanted: fn(prior: infra.State) -> infra.Plan { change_of([pair(label, asked, Val(got.copy()))], Val(prior)) }
+            done: infra.apply(change_of([pair(label, asked, Val(got.copy()))]), ^workers, dir, seal())
+            lock: files.read(files.join(dir, "current")) !! panic("{err}")
+            saved: files.read(files.join(dir, "{lock.trim()}.lock")) !! panic("{err}")
+            assert(saved.contains("id-of-{label}") && (open_to(asked) || !saved.contains(HUSH)), "{here}: {saved}")
+            names: expected(asked, got, false)
+            if names.len() == 0 {
+                assert_eq("{here}: {said(done)}", "{here}: ")
+                assert_eq("{here}: {wanted(done.state).text()}", "{here}: nothing to change\n")
+                cells.push("=")
+            } else {
+                assert_eq("{here}: {said(done)}", "{here}: pair.{label}: the provider made something else than it had planned: `{names[0]}` is different")
+                assert("{wanted(done.state).text()}".starts_with("! replace pair.{label} because of a failed create\n"), here)
+                cells.push("x")
+            }
+        }
+        line("strict", asked, cells)
+    }
+}
+
+// Before anything is made: a provider bound to its plans that plans something
+// else than was asked for, and a deployment changed from one value to the
+// other, which has to reach the provider.
+ahead_pairs: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    all: samples()
+    ^workers: [infra.Provider]{Pairs{loose: false}}
+    ^early: [infra.Provider]{Pairs{loose: false, ahead: true}}
+    loop row in from..<to {
+        asked: all[row].copy()
+        folder: files.temp_dir("infra-pairs") !! panic("{err}")
+        made: infra.apply(change_of([pair("one", asked, None)]), ^workers, folder.path, seal())
+        assert_eq(said(made), "")
+        empty: infra.load(files.join(folder.path, "none"), seal()) !! panic("{err.message()}")
+        ^refused: [String]{}
+        ^moved: [String]{}
+        loop got in all {
+            here: "{asked.name} -> {got.name}"
+            names: expected(asked, got, false)
+            ^why: ""
+            if infra.plan([pair("one", asked, Val(got.copy()))], empty, ^early) == .Err(problem) {
+                why = problem.message()
+            }
+            if names.len() == 0 {
+                assert_eq("{here}: {why}", "{here}: ")
+            } else {
+                assert("{why}".contains("the provider's plan can't be used: `{names[0]}` isn't what was asked for"), "{here}: {why}")
+            }
+            refused.push(if why == "" { "=" } else { "x" })
+            change: infra.plan([pair("one", got, None)], made.state, ^workers) !! panic("{err.message()}")
+            same: asked.exact == got.exact
+            assert_eq("{here}: {change.steps.len()}", "{here}: {if same { 0 } else { 1 }}")
+            moved.push(if same { "=" } else { "x" })
+        }
+        line("plan", asked, refused)
+        line("change", asked, moved)
+    }
+}

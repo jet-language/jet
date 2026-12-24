@@ -1,0 +1,248 @@
+// Provider programs from the OpenTofu registry. A Source pins the SHA-256 of
+// the archive for every platform, so a later download is the same program.
+use {
+    crypto: core.crypto
+    files: core.files
+    http: core.http
+    client: core.http.client
+    gzip: core.compress.gzip
+    process: core.process
+    schema
+    sys: core.sys
+}
+
+Archive: struct {
+    platform: String,
+    sha256: String,
+}
+
+Source: struct {
+    // `namespace/type`
+    name: String,
+    version: String,
+    // the archive for each platform, such as `linux_amd64`
+    archives: [Archive],
+
+    priv hash: fn(self) -> String? {
+        here: platform()
+        loop archive in self.archives {
+            if archive.platform == here { return Val(archive.sha256.copy()) }
+        }
+        None
+    }
+}
+
+#Error
+Failure: struct {
+    reason: String,
+}
+
+priv LARGEST: 1073741824
+
+priv PART: 33554432
+
+priv fail: fn(reason: String) -> Failure { Failure{reason: reason.copy()} }
+
+platform: fn() -> String {
+    system: if sys.name() == "macos" { "darwin" } else { sys.name() }
+    machine: if sys.arch() == {
+        "x86_64" -> "amd64"
+        "aarch64" | "arm64" -> "arm64"
+        else -> sys.arch()
+    }
+    "{system}_{machine}"
+}
+
+// The client takes at most 64 MiB in one reply and a big provider is larger, so
+// a file comes in parts. A server that ignores the range sends it whole.
+priv download: fn(url: String) -[Net, Time, Rand, Env, FS, State]> [U8] Failure! {
+    ^all: [U8]{}
+    loop {
+        range: http.HeaderValue.parse("bytes={all.len()}-{all.len() + PART - 1}") !! return Err(fail("{err}"))
+        response: client.send(http.with_header(client.request("GET", url), "Range", range)) !! return Err(fail("{url}: {err}"))
+        whole: response.status == 200 && all.len() == 0
+        if !whole && response.status != 206 {
+            return Err(fail("{url}: HTTP status {response.status}"))
+        }
+        part: response.body(PART).bytes(PART) !! return Err(fail("{url}: {err}"))
+        empty: part.len() == 0
+        all.extend(part)
+        if whole { return Ok(all) }
+        // `bytes 0-99/1234`
+        sent: response.header("content-range") ?? ""
+        size: Int.parse(sent.split("/").to_list().last() ?? "") !! return Err(fail("{url}: no size in `{sent}`"))
+        if all.len() >= size { return Ok(all) }
+        if empty || all.len() > LARGEST {
+            return Err(fail("{url}: broken off after {all.len()} bytes"))
+        }
+    }
+}
+
+// What the registry says of this version for this platform.
+priv listing: fn(name: String, version: String) -[Net, Time, Rand, Env, FS, State]> Dyn Failure! {
+    parts: name.split("/").to_list()
+    safe: fn(text: String) -> Bool { text != "" && text.bytes().all(fn(byte: U8) -> Bool { "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+".bytes().contains(byte) }) }
+    if parts.len() != 2 || !safe(parts[0]) || !safe(parts[1]) || !safe(version) {
+        return Err(fail("`{name}` {version} is no provider: write it as `namespace/type` and a version"))
+    }
+    system: platform().replace("_", "/")
+    raw: download("https://registry.opentofu.org/v1/providers/{name}/{version}/download/{system}")!
+    schema.parse(String.from_bytes_lossy(raw)) ?? return Err(fail("the registry's answer for {name} {version} can't be read"))
+}
+
+priv text_at: fn(value: Dyn, key: String) -> String {
+    if schema.get(value, key) == .Text(text) { return text.copy() }
+    ""
+}
+
+priv plain_word: fn(text: String) -> Bool {
+    text != "" && text.bytes().all(fn(byte: U8) -> Bool { "abcdefghijklmnopqrstuvwxyz0123456789".bytes().contains(byte) })
+}
+
+// The hashes the publisher lists for every platform of a version.
+pin: fn(name: String, version: String) -[Net, Time, Rand, Env, FS, State]> Source Failure! {
+    listed: listing(name, version)!
+    sums: String.from_bytes_lossy(download(text_at(listed, "shasums_url"))!)
+    ^archives: [Archive]{}
+    loop line in sums.split("\n") {
+        words: line.split("  ").to_list()
+        if words.len() != 2 || !words[1].ends_with(".zip") { skip }
+        parts: words[1].replace(".zip", "").split("_").to_list()
+        if parts.len() < 3 { skip }
+        // these texts go into a source file
+        if words[0].len() != 64 || !plain_word(words[0]) || !plain_word(parts[parts.len() - 2]) || !plain_word(parts[parts.len() - 1]) {
+            return Err(fail("the publisher's list of hashes for {name} {version} is broken"))
+        }
+        archives.push(Archive{platform: "{parts[parts.len() - 2]}_{parts[parts.len() - 1]}", sha256: words[0].to_string()})
+    }
+    archives.sort_by(fn(a: Archive, b: Archive) { a.platform <=> b.platform })
+    source: Source{name: name.copy(), version: version.copy(), archives: archives}
+    if source.hash() != Val(text_at(listed, "shasum")) {
+        return Err(fail("the registry and the publisher disagree on the hash of {name} {version}"))
+    }
+    Ok(source)
+}
+
+// The path of the provider's program, downloaded and unpacked on first use.
+// A kept program runs only while it has the hash it was unpacked with.
+program: fn(source: Source, cache: String?) -[Net, Time, Rand, Env, FS, State]> String Failure! {
+    hash: source.hash() ?? return Err(fail("{source.name} {source.version} has no program for {platform()}"))
+    ^folder: files.join(process.env_nonempty("HOME") ?? ".", ".cache/jet-infra")
+    if process.env_nonempty("XDG_CACHE_HOME") == .Val(root) {
+        folder = files.join(root, "jet-infra")
+    }
+    if cache == .Val(chosen) { folder = chosen.copy() }
+    folder = files.join(folder, hash)
+    note: files.join(folder, "sha256")
+    known: (files.read(note) !! "").split("  ").to_list()
+    if known.len() == 2 && is_program(known[1]) {
+        path: files.join(folder, known[1])
+        body: files.read_bytes(path) !! [U8]{}
+        if crypto.sha256(body).hex() == known[0] { return Ok(path) }
+    }
+    listed: listing(source.name, source.version)!
+    raw: download(text_at(listed, "download_url"))!
+    if crypto.sha256(raw).hex() != hash {
+        return Err(fail("the download of {source.name} {source.version} isn't the pinned program"))
+    }
+    files.create_dir_all(folder) !! return Err(fail("{err}"))
+    files.set_mode(folder, 448) !! return Err(fail("{err}"))
+    work: files.temp_dir("jet-infra") !! return Err(fail("{err}"))
+    made: unpack(raw, work.path)!
+    name: files.basename(made)
+    path: files.join(folder, name)
+    body: files.read_bytes(made) !! return Err(fail("{err}"))
+    files.write_atomic(path, body) !! return Err(fail("{err}"))
+    files.set_mode(path, 448) !! return Err(fail("{err}"))
+    files.write_atomic(note, "{crypto.sha256(body).hex()}  {name}".bytes()) !! return Err(fail("{err}"))
+    Ok(path)
+}
+
+priv little_endian: fn(raw: [U8], start: Int, width: Int) -> Int {
+    ^value: 0
+    loop index in 0..<width {
+        if start + index < raw.len() { value += (Int{raw[start + index]}) << (8 * index) }
+    }
+    value
+}
+
+// Letters, digits and `-_.` only, so a name that stays in its folder.
+priv is_program: fn(name: String) -> Bool {
+    name.starts_with("terraform-provider-") && name.bytes().all(fn(byte: U8) -> Bool { "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.".bytes().contains(byte) })
+}
+
+// Writes the provider program in the ZIP archive `raw` to the folder `target`.
+// core.archive can't do this: it reads no entry whose sizes come after its
+// data, as Go writes them, and none over 64 MiB. An entry's deflated data
+// between a gzip header and its CRC and size is a gzip file, which Core
+// unpacks piece by piece, checking both.
+unpack: fn(raw: [U8], target: String) -[FS]> String Failure! {
+    broken: fail("the ZIP archive is broken")
+    // the end record, followed by exactly the comment it announces
+    ^end: raw.len() - 22
+    loop end >= 0 && !(little_endian(raw, end, 4) == 0x06054B50 && end + 22 + little_endian(raw, end + 20, 2) == raw.len()) {
+        end -= 1
+        if raw.len() - end > 65557 { end = -1 }
+    }
+    if end < 0 { return Err(fail("this is no ZIP archive")) }
+    directory: little_endian(raw, end + 16, 4)
+    ^at: directory
+    ^chosen: -1
+    loop _ in 0..<little_endian(raw, end + 10, 2) {
+        if at + 46 > end || little_endian(raw, at, 4) != 0x02014B50 { return Err(broken.copy()) }
+        after: at + 46 + little_endian(raw, at + 28, 2)
+        next: after + little_endian(raw, at + 30, 2) + little_endian(raw, at + 32, 2)
+        if next > end { return Err(broken.copy()) }
+        if is_program(String.from_bytes_lossy(raw[at + 46..<after].copy())) {
+            if chosen >= 0 { return Err(fail("the archive holds two providers")) }
+            chosen = at
+        }
+        at = next
+    }
+    if chosen < 0 { return Err(fail("the archive holds no provider")) }
+    entry: chosen
+    label: raw[entry + 46..<entry + 46 + little_endian(raw, entry + 28, 2)].copy()
+    // written on Unix, the upper half of the attributes has the file's type
+    type: little_endian(raw, entry + 40, 2) & 0xF000
+    if type != 0 && type != 0x8000 {
+        return Err(fail("the provider in the archive is no plain file"))
+    }
+    if little_endian(raw, entry + 8, 2) & 1 == 1 || little_endian(raw, entry + 10, 2) != 8 {
+        return Err(fail("the provider is packed in a way this can't read"))
+    }
+    header: little_endian(raw, entry + 42, 4)
+    if header + 30 + label.len() > directory || little_endian(raw, header, 4) != 0x04034B50 || little_endian(raw, header + 26, 2) != label.len() || raw[header + 30..<header + 30 + label.len()].copy() != label {
+        return Err(broken.copy())
+    }
+    from: header + 30 + label.len() + little_endian(raw, header + 28, 2)
+    size: little_endian(raw, entry + 20, 4)
+    whole: little_endian(raw, entry + 24, 4)
+    if from + size > directory { return Err(broken.copy()) }
+    if whole > LARGEST { return Err(fail("the provider is larger than 1 GiB")) }
+    path: files.join(target, String.from_bytes_lossy(label))
+    ^decoder: gzip.decoder()
+    decoder.feed([U8]{31, 139, 8, 0, 0, 0, 0, 0, 0, 255})
+    ^fed: from
+    ^written: 0
+    loop fed < from + size {
+        next: if from + size - fed > 65536 { fed + 65536 } else { from + size }
+        decoder.feed(raw[fed..<next].copy())
+        fed = next
+        if fed == from + size {
+            decoder.feed(raw[entry + 16..<entry + 20].copy())
+            decoder.feed(raw[entry + 24..<entry + 28].copy())
+        }
+        loop {
+            piece: decoder.read_bytes(4194304) !! return Err(fail("{err}"))
+            if piece.len() == 0 { break }
+            // a small archive can unpack to any size: stop at what it announced
+            if written + piece.len() > whole { return Err(broken.copy()) }
+            files.write_at(path, written, piece) !! return Err(fail("{err}"))
+            written += piece.len()
+        }
+    }
+    decoder.finish() !! return Err(fail("{err}"))
+    if written != whole || written == 0 { return Err(broken.copy()) }
+    files.set_mode(path, 448) !! return Err(fail("{err}"))
+    Ok(path)
+}

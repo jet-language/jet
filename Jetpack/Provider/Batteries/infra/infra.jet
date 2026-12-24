@@ -1,0 +1,2053 @@
+// Infrastructure as typed Jet. `bind` turns a Terraform or OpenTofu
+// provider's schema into Jet types. `compare` holds what a deployment wants
+// against what the last one left and gives the difference as a value. `plan`
+// first asks the providers what is really there, and `apply` makes it so. The
+// state comes back from every apply, a failed one included, and is kept as a
+// content-addressed lock.
+use {
+    args: core.args
+    base64: core.encoding.base64
+    crypto: core.crypto
+    expert: core.crypto.expert
+    files: core.files
+    json: core.encoding.json
+    random: core.crypto.random
+    bind
+    grpc
+    msgpack: core.encoding.msgpack
+    process: core.process
+    registry
+    schema
+    secrecy
+    wire
+}
+
+Schema: schema.Schema
+
+Kind: schema.Kind
+
+Block: schema.Block
+
+Attribute: schema.Attribute
+
+Source: registry.Source
+
+Held: schema.Held
+
+#Error
+Trouble: enum {
+    // The program didn't start or isn't a provider.
+    Start(String),
+    // The connection was lost during a call, so its outcome is unknown.
+    Lost(String),
+    // The provider refused, in its own words.
+    Refused(String),
+
+    message: fn(self) -> String {
+        if self == {
+            .Start(text) -> "the provider didn't start: {text}"
+            .Lost(text) -> "the provider's answer was lost: {text}"
+            .Refused(text) -> text
+        }
+    }
+
+    // The bare reason, to go into another message.
+    reason: fn(self) -> String {
+        if self == { .Start(text) | .Lost(text) | .Refused(text) -> text.copy() }
+    }
+}
+
+// What the provider made of a planned change.
+Planned: struct {
+    state: Dyn,
+    private: [U8],
+    // The attributes whose change needs a new resource in place of the old.
+    replaces: [String],
+    // The provider says that its answers don't keep to its plans, as those
+    // built on Terraform's old plugin kit do.
+    loose: Bool{false},
+}
+
+// A resource after a call. `refusal` comes with the state the provider still
+// reports, so that what a failed change left behind is known.
+Outcome: struct {
+    state: Dyn,
+    private: [U8],
+    refusal: String?,
+    // As in `Planned`.
+    loose: Bool{false},
+}
+
+// The part of a provider that planning and applying use. `Process` is a real
+// one; a test can implement a fake. An error from `apply` leaves open whether it
+// did its work; a plain no belongs in `Outcome.refusal`, with what exists now.
+//
+// What a provider returns is used only by the functions under "Asking a
+// provider", which check it and cut the secrets out of its words.
+Provider: trait {
+    // The secrets it was configured with, which its messages may repeat.
+    secrets: fn(self) -[]> [Held] {
+        [Held]{}
+    }
+    version: fn(self) -[]> String,
+    name: fn(self) -[]> String,
+    schema: fn(self) -[]> Schema,
+    validate: fn(^self, kind: String, config: Dyn) -[Net, Secret, Time.Wait]> Trouble!,
+    upgrade: fn(^self, kind: String, version: Int, state: String) -[Net, Time.Wait]> Dyn Trouble!,
+    read: fn(^self, kind: String, state: Dyn, private: [U8]) -[Net, Time.Wait]> Outcome Trouble!,
+    plan: fn(^self, kind: String, prior: Dyn, proposed: Dyn, config: Dyn, private: [U8]) -[Net, Secret, Time.Wait]> Planned Trouble!,
+    apply: fn(^self, kind: String, prior: Dyn, planned: Dyn, config: Dyn, private: [U8]) -[Net, Secret, Time.Wait]> Outcome Trouble!,
+}
+
+// A value another resource has once it exists, such as the id a cloud gives
+// it. In a text field write it with `text`, also as a part of a longer text.
+Ref: struct {
+    // `kind.label` of the resource
+    to: String,
+    // the attribute, such as `id` or `network[0].address`
+    path: String,
+
+    text: fn(self) -> String { "\u{2}{self.to}|{self.path}\u{3}" }
+
+    // For people.
+    priv shown: fn(self) -> String { "{self.to}.{self.path}" }
+}
+
+// What a resource or provider is configured with, field by field. Generated
+// types fill it; a None field stays out.
+Fields: struct {
+    priv open: [schema.Entry]{[schema.Entry]{}},
+    priv held: [schema.Held]{[schema.Held]{}},
+
+    put: fn<T: Encode>(^self, key: String, value: T) {
+        tree: value.encode()
+        if tree != Dyn.Null { self.place(key, tree) }
+    }
+
+    // A key set again has the last value.
+    priv place: fn(^self, key: String, value: ^^Dyn) {
+        self.open = [loop entry in self.open if entry.key != key { entry.copy() }]
+        self.open.push({key: key.copy(), value: value})
+    }
+
+    number: fn(^self, key: String, value: (Float | Int | Ref)?) {
+        if value == .Val(some) {
+            if some == {
+                .Int(n) -> { self.put(key, n) }
+                .Float(n) -> { self.put(key, n) }
+                .Ref(ref) -> self.put(key, ref.text())
+            }
+        }
+    }
+
+    flag: fn(^self, key: String, value: (Bool | Ref)?) {
+        if value == .Val(some) {
+            if some == {
+                .Bool(on) -> { self.put(key, on) }
+                .Ref(ref) -> self.put(key, ref.text())
+            }
+        }
+    }
+
+    // A sensitive attribute. One that isn't text takes its value as JSON.
+    secret: fn(^self, key: String, value: ^^(Ref | crypto.Secret)?, plain: Bool{true}) {
+        if value == .Val(some) {
+            if some == {
+                .Secret(secret) -> {
+                    self.held.push(schema.Held{path: [String]{key.copy()}, value: Shared{secret}, plain: plain})
+                }
+                .Ref(ref) -> self.put(key, ref.text())
+            }
+        }
+    }
+
+    // A value of any type, for an attribute the provider leaves open.
+    any: fn(^self, key: String, value: Dyn?) {
+        if value == .Val(some) { self.place(key, schema.dynamic(some)) }
+    }
+
+    nest: fn<T: Settings>(^self, key: String, part: ^^T) {
+        self.nested(key, Dyn.Null, [Fields]{part.fields()}, [String]{})
+    }
+
+    nest_list: fn<T: Settings>(^self, key: String, parts: ^^[T]) {
+        items: [loop part in parts { part.fields() }]
+        self.nested(key, Dyn.Array([loop item in items { item.tree() }]), items, [loop index in 0..<items.len() { "{index}" }])
+    }
+
+    nest_map: fn<T: Settings>(^self, key: String, parts: ^^[String:T]) {
+        ^left: parts
+        ^names: left.keys().to_list()
+        names.sort()
+        ^items: [Fields]{}
+        loop name in names {
+            if left.remove(name) == .Val(part) { items.push(part.fields()) }
+        }
+        ^entries: [schema.Entry]{}
+        loop (index, name) in names { entries.push({key: name.copy(), value: items[index].tree()}) }
+        self.nested(key, schema.object(entries), items, names)
+    }
+
+    priv nested: fn(^self, key: String, tree: Dyn, items: [Fields], names: [String]) {
+        self.place(key, if tree == Dyn.Null { items[0].tree() } else { tree.copy() })
+        loop (index, item) in items {
+            loop held in item.held {
+                ^path: [String]{key.copy()}
+                if names.len() > 0 { path.push(names[index].copy()) }
+                path.extend(held.path.copy())
+                self.held.push(schema.Held{path: path, value: held.value.copy(), plain: held.plain})
+            }
+        }
+    }
+
+    priv tree: fn(self) -> Dyn { schema.object(self.open.copy()) }
+
+    priv split: fn(self) -> schema.Split { schema.Split{open: self.tree(), held: self.held.copy()} }
+}
+
+// No fields yet, to fill one by one.
+fields: fn() -> Fields { Fields{} }
+
+// One thing a provider manages, as a deployment wants it.
+Resource: struct {
+    provider: String,
+    // The provider's version its type was made from.
+    version: String,
+    kind: String,
+    label: String,
+    fields: Fields,
+    // The attributes its kind has, as the provider's JSON for an object type, so
+    // that a misspelled reference shows without the provider. "" when unknown.
+    shape: String{""},
+
+    address: fn(self) -> String { "{self.kind}.{self.label}" }
+
+    impl Described {
+        resource: fn(^^self) -> Resource { self }
+    }
+}
+
+// What `compare` and `plan` take: every generated resource type is one.
+Described: trait {
+    resource: fn(^^self) -[]> Resource,
+}
+
+// A provider's own configuration, such as a region and credentials, or a part
+// of a resource.
+Settings: trait {
+    fields: fn(^^self) -> Fields,
+}
+
+// A resource as the last apply left it.
+priv Instance: struct {
+    address: String,
+    provider: String,
+    // the provider's version that was last asked for it
+    release: String,
+    kind: String,
+    // the version of the provider's schema for the kind
+    version: Int,
+    // What was last asked for, and whether `state` is what became of it. Only a
+    // change that ended well makes it so, and whatever else happens to the
+    // resource ends it: `doubted`. The next plan then asks the provider, also
+    // when the wish is the same.
+    config: schema.Split,
+    fits: Bool{true},
+    // What the references in `config` stood for when `state` was right, as one
+    // secret: a planned value too, before anyone knew whether it would come.
+    inputs: [schema.Held]{[schema.Held]{}},
+    // They stand for something else now. Never set by hand and never saved:
+    // `State.recheck` finds it out from the resources as they are.
+    stale: Bool{false},
+    state: schema.Split,
+    private: [U8],
+    needs: [String],
+    // The change that made it failed half-way, so it has to be replaced.
+    broken: Bool,
+    // What was under way when it was written. It is still there when the answer
+    // was lost or the program stopped, so nobody knows how that ended.
+    doing: Doing{.Nothing},
+    // The attributes the provider has another value for than was asked for.
+    departs: [String]{[String]{}},
+    // That was so before the last change too, and the user was told: another
+    // try wouldn't help.
+    again: Bool{false},
+    // What the provider said to the change under way, before anything looked at
+    // it: `state`, `private` and the `version` of its schema, as one secret.
+    reply: [schema.Held]{[schema.Held]{}},
+}
+
+priv doubted: fn(item: Instance) -> Instance {
+    ^out: item.copy()
+    out.fits = false
+    out.again = false
+    out
+}
+
+priv Doing: enum {
+    Nothing,
+    Making,
+    Changing,
+    Deleting,
+}
+
+// What exists, as far as the applies so far know.
+State: struct {
+    priv instances: [Instance]{[Instance]{}},
+    // The lock it was read from or written to, empty before the first apply.
+    priv lock: String{""},
+    // It says something else than its lock, after `refresh` or `forget`.
+    priv moved: Bool{false},
+    // Its lock is a step of the apply under way, which the next one replaces.
+    priv passing: Bool{false},
+    // How many secrets its open parts were searched for.
+    priv searched: Int{0},
+
+    // The addresses of everything that exists.
+    addresses: fn(self) -> [String] {
+        [loop item in self.instances if item.doing != .Making { item.address.copy() }]
+    }
+
+    // Takes a resource out of the state, not out of the world: for one whose
+    // making was cut off, once you have looked and it isn't there.
+    forget: fn(^self, address: String) { self.leave_out(address) }
+
+    // What the provider answered to the last change of a resource that is in
+    // doubt, as it is, with its secrets: for the id of one that was being made.
+    // None when no answer came.
+    answer: fn(self, address: String) -[Secret]> Dyn? {
+        item: self.find(address) ?? return None
+        loop held in item.reply {
+            return Val(schema.get(schema.parse(schema.held_text(held)) ?? Dyn.Null, "state"))
+        }
+        None
+    }
+
+    priv leave_out: fn(^self, address: String) {
+        self.instances = [loop item in self.instances if item.address != address { item.copy() }]
+        self.moved = true
+    }
+
+    // Holds what every resource was made from against what is there now. All
+    // states pass here, after a change, a refresh or a load, so a resource left
+    // out of a plan is trusted only when what the plan expected came true.
+    priv recheck: fn(^self) -[Secret]> {
+        ^all: [Instance]{}
+        loop item in self.instances {
+            ^next: item.copy()
+            next.stale = item.needs.len() > 0 && !same_inputs(item.inputs, inputs_of(schema.join(item.config), self))
+            all.push(next)
+        }
+        self.instances = all
+    }
+
+    // Records that `item` is about to be made, changed or deleted.
+    priv begin: fn(^self, item: Instance, doing: Doing, directory: String, sealed_by: Sealer) -[FS, Rand, Secret]> Problem! {
+        ^next: self.copy()
+        ^marked: doubted(item)
+        marked.doing = doing
+        next.set(marked)
+        next.write(directory, sealed_by)!
+        self.instances = next.instances.copy()
+        self.lock = next.lock.copy()
+        self.moved = false
+        self.passing = true
+        Ok()
+    }
+
+    // Keeps a provider's answer to the change under way. That comes before
+    // everything else: whatever is wrong with the answer, the new resource's id
+    // is on record. An answer too large for a state leaves its id alone. Gives
+    // what kept both from being written, "" when one was.
+    priv answered: fn(^self, address: String, version: Int, found: Outcome, directory: String, sealed_by: Sealer) -[FS, Rand, Secret]> String {
+        ^item: self.find(address) ?? return ""
+        ^trouble: ""
+        whole: schema.storable(found.state)
+        loop (index, state) in [Dyn]{whole.copy(), schema.only_key(whole, "id")} {
+            private: if index == 0 { base64.encode(found.private) } else { "" }
+            item.reply = [schema.sealed(schema.object([{key: "state", value: state.copy()}, {key: "private", value: Dyn.Text(private)}, {key: "version", value: Dyn.Int(version)}]))]
+            self.set(item.copy())
+            if self.write(directory, sealed_by) == .Err(problem) {
+                trouble = problem.message()
+            } else {
+                return ""
+            }
+        }
+        trouble
+    }
+
+    // Writes the state to a new lock in `directory` and makes that the current
+    // one. The caller holds the directory.
+    priv write: fn(^self, directory: String, sealed_by: Sealer) -[FS, Rand, Secret]> Problem! {
+        self.recheck()
+        ^hidden: [Dyn]{}
+        ^listed: [Dyn]{}
+        loop item in self.instances {
+            doing: if item.doing == {
+                .Nothing -> ""
+                .Making -> "making"
+                .Changing -> "changing"
+                .Deleting -> "deleting"
+            }
+            listed.push(
+                Dyn.Object(
+                    [
+                        {key: "address", value: Dyn.Text(item.address.copy())},
+                        {key: "provider", value: Dyn.Text(item.provider.copy())},
+                        {key: "release", value: Dyn.Text(item.release.copy())},
+                        {key: "kind", value: Dyn.Text(item.kind.copy())},
+                        {key: "version", value: Dyn.Int(item.version)},
+                        {key: "needs", value: item.needs.encode()},
+                        {key: "broken", value: Dyn.Bool(item.broken)},
+                        {key: "doing", value: Dyn.Text(doing)},
+                        {key: "fits", value: Dyn.Bool(item.fits)},
+                        {key: "departs", value: item.departs.encode()},
+                        {key: "again", value: Dyn.Bool(item.again)},
+                        {key: "config", value: item.config.open.copy()},
+                        {key: "state", value: item.state.open.copy()},
+                    ],
+                ),
+            )
+            ^secrets: [Dyn]{}
+            loop (index, part) in
+                [[schema.Held]]{item.config.held.copy(), item.state.held.copy(), item.reply.copy(), item.inputs.copy()} {
+                loop held in part {
+                    secrets.push(Dyn.Object([{key: "in", value: Dyn.Int(index)}, {key: "path", value: held.path.encode()}, {key: "plain", value: Dyn.Bool(held.plain)}, {key: "value", value: Dyn.Text(schema.held_text(held))}]))
+                }
+            }
+            hidden.push(Dyn.Object([{key: "private", value: Dyn.Text(base64.encode(item.private))}, {key: "secrets", value: Dyn.Array(secrets)}]))
+        }
+        plainly: schema.json_of(Dyn.Array(listed))
+        fits(plainly)!
+        resources: schema.parse(plainly) ?? return Err(Problem.Storage("the state can't be read again"))
+        nonce: random.bytes(24) !! return Err(Problem.Storage("{err}"))
+        box: expert.xchacha20poly1305_seal(sealed_by.bytes(), nonce, schema.json_of(Dyn.Array(hidden)).bytes(), bound_to(resources)) !! return Err(Problem.Storage("{err}"))
+        text: json.to_string_pretty(Dyn.Object([{key: "infra", value: Dyn.Int(2)}, {key: "resources", value: resources}, {key: "sealed", value: Dyn.Text(base64.encode(sealed_by.salt.concat(nonce).concat(box)))}])) !! return Err(Problem.Storage("{err}"))
+        fits(text)!
+        lock: crypto.sha256(text).hex()
+        // A lock is the only record of what exists, so it is opened once before
+        // it takes the place of the last one.
+        back: unsealed(lock, lock_tree(text) !! return Err(Problem.Storage("the state can't be read again")), sealed_by) !! return Err(Problem.Storage("the state can't be read again"))
+        if back.instances.len() != self.instances.len() {
+            return Err(Problem.Storage("the state can't be read again"))
+        }
+        files.write_atomic(lock_path(directory, lock), text.bytes()) !! return Err(Problem.Storage("{err}"))
+        files.write_atomic(files.join(directory, "current"), lock.bytes()) !! return Err(Problem.Storage("{err}"))
+        if self.passing {
+            files.remove(lock_path(directory, self.lock)).drop("one lock too many does no harm")
+        }
+        self.lock = lock
+        self.moved = false
+        self.passing = true
+        Ok()
+    }
+
+    // An attribute of a resource, None when it has none or it is secret.
+    value: fn(self, address: String, path: String) -> Dyn? {
+        item: self.find(address) ?? return None
+        found: at_path(item.state.open, path)
+        if found == Dyn.Null { None } else { Val(found) }
+    }
+
+    // The same without secrets, one line for each attribute.
+    text: fn(self) -> String {
+        ^lines: [String]{}
+        loop item in self.instances {
+            lines.push("{item.address}{condition(item)}\n")
+            describe(item.state, ^lines)
+        }
+        lines.join("")
+    }
+
+    // Seals what holds one of the secrets known by now, of whatever resource or
+    // provider. A new one can turn up in any answer.
+    priv seal_known: fn(^self, known: secrecy.Secrets) {
+        if self.searched == known.count() {
+            return
+        }
+        ^all: [Instance]{}
+        loop item in self.instances {
+            ^next: item.copy()
+            next.config = schema.seal_more(item.config, known)
+            next.state = schema.seal_more(item.state, known)
+            all.push(next)
+        }
+        self.instances = all
+        self.searched = known.count()
+    }
+
+    priv find: fn(self, address: String) -> Instance? {
+        loop item in self.instances {
+            if item.address == address { return Val(item.copy()) }
+        }
+        None
+    }
+
+    priv set: fn(^self, item: ^^Instance) {
+        self.leave_out(item.address)
+        self.instances.push(item)
+        self.instances.sort_by(fn(a: Instance, b: Instance) { a.address <=> b.address })
+    }
+}
+
+priv fits: fn(text: String) Problem! {
+    if text.len() <= schema.LARGEST { return Ok() }
+    Err(Problem.Storage("the state has {text.len()} bytes, and only {schema.LARGEST} can be read again"))
+}
+
+priv condition: fn(item: Instance) -> String {
+    if item.doing == {
+        .Nothing -> if item.broken {
+            " (half made)"
+        } else if item.departs.len() > 0 {
+            " (not as asked: {item.departs.join(", ")})"
+        } else {
+            ""
+        }
+        .Making -> " (may exist)"
+        .Changing -> " (may have changed)"
+        .Deleting -> " (may be deleted)"
+    }
+}
+
+Action: enum {
+    Create,
+    Update,
+    // Delete and create anew, because the provider can't change it in place.
+    Replace,
+    Delete,
+}
+
+Step: struct {
+    action: Action,
+    address: String,
+    // What asks for a replacement, once known: attributes the provider can't
+    // change in place, another provider, or a create that failed half-way. For
+    // an update, that the provider has another version or didn't do what was
+    // asked.
+    because: [String]{[String]{}},
+    // The attributes that aren't as they were asked for before, once a provider
+    // has looked.
+    priv outside: [String]{[String]{}},
+    priv wanted: Resource?{None},
+}
+
+// The difference between what is wanted and what exists, in the order it is
+// carried out. It fits only the state it was made from.
+Plan: struct {
+    steps: [Step],
+    priv prior: State,
+    // After `plan`: where a provider has or plans another value than was
+    // asked for. It may be the same one in the provider's own notation; that is
+    // for you to judge.
+    notes: [String]{[String]{}},
+
+    // One block for each step, without secrets.
+    text: fn(self) -> String {
+        known: [loop item in self.prior.instances if item.again && !self.steps.any(fn(step: Step) -> Bool { step.address == item.address }) { "{item.address} ({item.departs.join(", ")})" }]
+        rest: if known.len() == 0 { "" } else { ", still not as asked: {known.join(", ")}" }
+        if self.steps.len() == 0 && self.notes.len() == 0 { return "nothing to change{rest}\n" }
+        ^lines: [String]{}
+        loop step in self.steps {
+            sign: if step.action == {
+                .Create -> "+ create"
+                .Update -> "~ update"
+                .Replace -> "! replace"
+                .Delete -> "- delete"
+            }
+            lines.push("{sign} {step.address}{if step.because.len() > 0 { " because of {step.because.join(", ")}" } else { "" }}\n")
+            old: self.prior.find(step.address)
+            if step.wanted == .Val(wanted) {
+                fresh: wanted.fields.split()
+                if old == .Val(item) {
+                    differences(item.config, fresh, ^lines)
+                    loop name in step.outside {
+                        wish: schema.only(fresh, name)
+                        // a new wish has its line already
+                        if schema.same(schema.only(item.config, name), wish) {
+                            differences(schema.only(item.state, name), wish, ^lines)
+                        }
+                    }
+                } else {
+                    describe(fresh, ^lines)
+                }
+            }
+        }
+        loop remark in self.notes { lines.push("? {remark}\n") }
+        lines.join("")
+    }
+}
+
+#Error
+Problem: enum {
+    // A label is a lower-case name: letters, digits, `_`.
+    Label(String),
+    // Two resources have this address.
+    Duplicate(String),
+    // A reference to a resource the deployment doesn't have.
+    Missing(address: String, needs: String),
+    // A reference to something its resource can't have: a misspelled attribute,
+    // or an index past the end of a list. `hint` says what there is.
+    NoAttribute(address: String, reference: String, name: String, hint: String),
+    // What this reference stands for is empty, now that it is known. Nothing is
+    // made with an empty value nobody asked for.
+    Empty(address: String, reference: String),
+    // These resources need each other.
+    Cycle(String),
+    // The plan deletes or replaces this, and `apply` wasn't told it may.
+    WouldDestroy(String),
+    // The provider can only make this change by replacing the resource, which
+    // the plan doesn't say; `plan` puts it there.
+    ReplacementRequired(address: String, attributes: String),
+    // No provider with this name and version was given.
+    NoProvider(String),
+    // The state was changed since it was read for this plan, so the plan no
+    // longer fits: load the state and plan again.
+    Stale,
+    // Another apply is at work on this state.
+    Busy,
+    // The provider refused the change, in its own words.
+    Refused(address: String, reason: String),
+    // The provider gave no usable answer to a question. Asking changes nothing.
+    NoAnswer(address: String, reason: String),
+    // The provider's answer to a change was lost or makes no sense: whether the
+    // change was made is unknown. It stops every plan until `refresh` has
+    // looked, or `State.forget` for a resource that was being made.
+    Unknown(address: String, reason: String),
+    BadLock,
+    // The key is empty.
+    KeyNeeded,
+    Storage(String),
+
+    message: fn(self) -> String {
+        if self == {
+            .Label(label) -> "`{label}` is no label: use lower-case letters, digits and `_`"
+            .Duplicate(address) -> "{address} is there twice"
+            .Missing(address, needs) -> "{address} refers to {needs}, which isn't part of the deployment"
+            .NoAttribute(address, reference, name, hint) -> "{address} refers to {reference}, but there is no `{name}`{hint}"
+            .Empty(address, reference) -> "{address} refers to {reference}, which has no value; {address} is left as it was"
+            .Cycle(addresses) -> "these need each other: {addresses}"
+            .WouldDestroy(address) -> "this would destroy {address}; pass `destroy: true` if that is meant"
+            .ReplacementRequired(address, attributes) -> "{address} can only be replaced, because of {attributes}; `plan` shows it as a replacement"
+            .NoProvider(name) -> "no provider {name} was given"
+            .Refused(address, reason) -> "{address}: {reason}"
+            .NoAnswer(address, reason) -> "{address}: {reason}. This was only a question, so nothing was changed by it"
+            .Unknown(address, reason) -> "{address}: {reason}. Whether that was done is unknown. After a change or delete, `refresh` finds out. After a create, `State.answer` has what the provider said of it, if anything: look whether it exists and delete it there, then call `forget` with its address"
+            .Stale -> "the state was changed since this plan was made: load it and plan again"
+            .Busy -> "another apply is at work on this state"
+            .BadLock -> "the state's lock was changed, isn't one, or has another key"
+            .KeyNeeded -> "the state needs a key, and this one is empty"
+            .Storage(reason) -> reason.copy()
+        }
+    }
+}
+
+// Providers
+
+// A Terraform or OpenTofu provider as a process of its own. It is started the
+// way HashiCorp's go-plugin starts it, speaks plugin protocol 5 or 6, and ends
+// with `close`. Its socket is in a folder only this user can open.
+Process: struct {
+    priv source: Source,
+    priv speaks: Int,
+    priv child: ProcessChild,
+    priv _folder: files.TempDir,
+    priv channel: grpc.Channel,
+    priv offers: Schema,
+    priv given: [Held]{[Held]{}},
+
+    protocol: fn(self) -> Int { self.speaks }
+
+    priv call: fn(^self, name: String, request: [U8]) -[Net, Time.Wait]> [wire.Field] Trouble! {
+        reply: self.channel.call("/tfplugin{self.speaks}.Provider/{name}", request) !! return Err(trouble_of(name, err))
+        wire.read(reply) ?? return Err(Trouble.Lost("{name} gave a broken message"))
+    }
+
+    // Gives the provider its configuration, credentials included.
+    configure: fn(^self, config: Dyn) -[Net, Time.Wait]> Trouble! {
+        value: dynamic_value(self.offers.provider, config)
+        ^check: [U8]{}
+        wire.bytes(^check, 1, value)
+        old: self.speaks == 5
+        refused(self.call(if old { "PrepareProviderConfig" } else { "ValidateProviderConfig" }, check)!, 2)!
+        ^request: [U8]{}
+        wire.text(^request, 1, "1.12.0")
+        wire.bytes(^request, 2, value)
+        refused(self.call(if old { "Configure" } else { "ConfigureProvider" }, request)!, 1)!
+        Ok()
+    }
+
+    priv block: fn(self, kind: String) -> schema.Block {
+        if self.offers.kind(kind) == .Val(found) { found.block } else { schema.empty_block() }
+    }
+
+    impl Provider {
+        secrets: fn(self) -> [Held] { self.given.copy() }
+
+        name: fn(self) -> String { self.source.name.copy() }
+
+        version: fn(self) -> String { self.source.version.copy() }
+
+        schema: fn(self) -> Schema { self.offers.copy() }
+
+        validate: fn(^self, kind: String, config: Dyn) -[Net, Secret, Time.Wait]> Trouble! {
+            ^request: [U8]{}
+            wire.text(^request, 1, kind)
+            wire.bytes(^request, 2, dynamic_value(self.block(kind), config))
+            refused(
+                self.call(
+                    if self.speaks == 5 {
+                        "ValidateResourceTypeConfig"
+                    } else {
+                        "ValidateResourceConfig"
+                    },
+                    request,
+                )!,
+                1,
+            )!
+            Ok()
+        }
+
+        upgrade: fn(^self, kind: String, version: Int, state: String) -[Net, Time.Wait]> Dyn Trouble! {
+            ^raw: [U8]{}
+            wire.text(^raw, 1, state)
+            ^request: [U8]{}
+            wire.text(^request, 1, kind)
+            wire.int(^request, 2, version)
+            wire.bytes(^request, 3, raw)
+            reply: self.call("UpgradeResourceState", request)!
+            refused(reply, 2)!
+            Ok(state_in(reply, self.block(kind))!)
+        }
+
+        read: fn(^self, kind: String, state: Dyn, private: [U8]) -[Net, Time.Wait]> Outcome Trouble! {
+            ^request: [U8]{}
+            wire.text(^request, 1, kind)
+            wire.bytes(^request, 2, dynamic_value(self.block(kind), state))
+            wire.bytes(^request, 3, private)
+            reply: self.call("ReadResource", request)!
+            refused(reply, 2)!
+            Ok(Outcome{state: state_in(reply, self.block(kind))!, private: wire.bytes_of(reply, 3), refusal: None})
+        }
+
+        plan: fn(^self, kind: String, prior: Dyn, proposed: Dyn, config: Dyn, private: [U8]) -[Net, Secret, Time.Wait]> Planned Trouble! {
+            block: self.block(kind)
+            ^request: [U8]{}
+            wire.text(^request, 1, kind)
+            wire.bytes(^request, 2, dynamic_value(block, prior))
+            wire.bytes(^request, 3, dynamic_value(block, proposed))
+            wire.bytes(^request, 4, dynamic_value(block, config))
+            wire.bytes(^request, 5, private)
+            reply: self.call("PlanResourceChange", request)!
+            refused(reply, 4)!
+            Ok(Planned{state: state_in(reply, block)!, private: wire.bytes_of(reply, 3), replaces: [loop field in reply if field.number == 2 { path_text(field.bytes) }], loose: wire.int_of(reply, 5) == 1})
+        }
+
+        apply: fn(^self, kind: String, prior: Dyn, planned: Dyn, config: Dyn, private: [U8]) -[Net, Secret, Time.Wait]> Outcome Trouble! {
+            block: self.block(kind)
+            ^request: [U8]{}
+            wire.text(^request, 1, kind)
+            wire.bytes(^request, 2, dynamic_value(block, prior))
+            wire.bytes(^request, 3, dynamic_value(block, planned))
+            wire.bytes(^request, 4, dynamic_value(block, config))
+            wire.bytes(^request, 5, private)
+            // An error without the provider's own words can have come after the
+            // change was made.
+            reply: self.call("ApplyResourceChange", request) !! return Err(Trouble.Lost(err.reason()))
+            refusal: refusal_in(reply, 3)
+            state: state_in(reply, block) !! return Err(
+                Trouble.Lost(
+                    if refusal == .Val(text) { "{text}; {err.reason()}" } else { err.reason() },
+                ),
+            )
+            Ok(Outcome{state: state, private: wire.bytes_of(reply, 2), refusal: refusal, loose: wire.int_of(reply, 4) == 1})
+        }
+    }
+
+    // Ends the provider. It has no work left: every call was answered. It also
+    // happens by itself at the end of the program and of this value.
+    impl Close {
+        close: fn(^^self) -[Exec]> { stop(self.child) }
+    }
+}
+
+// A provider would outlive a program that ends without `close`, a crashed one
+// too. So a shell starts it and ends it once the pipe from here closes.
+priv KEEPER: "trap '' INT; \"$1\" & exec >&- 2>&-; cat >/dev/null; kill $!; wait"
+
+priv stop: fn(child: ProcessChild) -[Exec]> {
+    child.stdin.close()
+    child.wait().drop("how it ended says nothing about the work")
+}
+
+priv trouble_of: fn(name: String, fault: grpc.Fault) -> Trouble {
+    if fault == {
+        .Lost(text) -> Trouble.Lost("{name}: {text}")
+        .Refused(code, message) -> Trouble.Refused("{name}: {message} (gRPC status {code})")
+    }
+}
+
+priv dynamic_value: fn(block: schema.Block, value: Dyn) -> [U8] {
+    ^out: [U8]{}
+    wire.bytes(^out, 1, msgpack.encode(schema.to_wire(block, value)) !! panic("a provider value: {err}"))
+    out
+}
+
+// The state in field 1 of a reply. That a resource is gone has to be said: a
+// reply that leaves the state out, or has two, says nothing about it.
+priv state_in: fn(reply: [wire.Field], block: schema.Block) -> Dyn Trouble! {
+    given: [loop field in reply if field.number == 1 { field.bytes.copy() }]
+    if given.len() != 1 {
+        return Err(Trouble.Lost("its reply has {if given.len() == 0 { "no state" } else { "more than one state" }} in it"))
+    }
+    parts: wire.read(given[0]) ?? return Err(Trouble.Lost("the state in its reply is broken"))
+    packed: wire.bytes_of(parts, 1)
+    text: wire.bytes_of(parts, 2)
+    if packed.len() > 0 {
+        // the decoder's own words could quote the value
+        tree: msgpack.decode<Dyn>(packed) !! return Err(Trouble.Lost("the state in its reply is broken"))
+        return Ok(schema.from_wire(block, tree))
+    }
+    if text.len() == 0 { return Err(Trouble.Lost("the state in its reply is empty")) }
+    tree: schema.parse(String.from_bytes(text) !! return Err(Trouble.Lost("the state in its reply is broken"))) ?? return Err(Trouble.Lost("the state in its reply is broken"))
+    Ok(schema.from_wire(block, tree))
+}
+
+// The errors among the diagnostics in field `number`; warnings aren't.
+priv refusal_in: fn(reply: [wire.Field], number: Int) -> String? {
+    ^all: [String]{}
+    loop field in reply {
+        if field.number != number { skip }
+        parts: wire.read(field.bytes) ?? [wire.Field]{}
+        if wire.int_of(parts, 1) == 2 { skip }
+        at: path_text(wire.bytes_of(parts, 4))
+        ^text: if at == "" { "" } else { "{at}: " }
+        text += wire.text_of(parts, 2)
+        detail: wire.text_of(parts, 3)
+        if detail != "" { text += ": {detail}" }
+        all.push(text)
+    }
+    if all.len() == 0 { None } else { Val(all.join("\n")) }
+}
+
+priv refused: fn(reply: [wire.Field], number: Int) Trouble! {
+    if refusal_in(reply, number) == .Val(text) { return Err(Trouble.Refused(text)) }
+    Ok()
+}
+
+// An attribute path as `rule[0].name`.
+priv path_text: fn(raw: [U8]) -> String {
+    ^out: ""
+    path: wire.read(raw) ?? [wire.Field]{}
+    loop field in path {
+        step: wire.read(field.bytes) ?? [wire.Field]{}
+        loop part in step {
+            if part.number == {
+                1 -> {
+                    if out != "" { out += "." }
+                    out += String.from_bytes_lossy(part.bytes)
+                }
+                2 -> out += "[\"{String.from_bytes_lossy(part.bytes)}\"]"
+                else -> out += "[{part.value}]"
+            }
+        }
+    }
+    out
+}
+
+// Starts the provider program at `path` and asks what it offers.
+priv start_program: fn(source: Source, path: String) -[Exec, FS, State, Net, Time.Wait]> Process Trouble! {
+    folder: files.temp_dir("jet-infra") !! return Err(Trouble.Start("{err}"))
+    files.set_mode(folder.path, 448) !! return Err(Trouble.Start("{err}"))
+    child: process.cmd(["sh", "-c", KEEPER, "sh", path]).env("TF_PLUGIN_MAGIC_COOKIE", "d602bf8f470bc67ca7faa0386276bbdd4330efaf76d1a219cb4d6991ca9872b2").env("PLUGIN_PROTOCOL_VERSIONS", "5,6").env("PLUGIN_UNIX_SOCKET_DIR", folder.path).env("TMPDIR", folder.path).stdin(.Stream).stdout(.Stream).stderr(.Capture).spawn() !! return Err(Trouble.Start("{err}"))
+    ^line: [U8]{}
+    loop !line.contains(U8{10}) {
+        got: child.stdout.read_bytes(4096) !! return Err(Trouble.Start("{err}"))
+        if got.len() == 0 {
+            stop(child)
+            // The provider puts a socket there, `plugin` and up to ten digits.
+            // A system takes 103 or 107 bytes for its whole path.
+            longest: folder.path.len() + 17
+            return Err(
+                Trouble.Start(
+                    if longest > 103 {
+                        "it ended before its handshake. The path of its socket in {folder.path} can have {longest} bytes, and systems take no more than 103 to 107: set TMPDIR to a shorter folder"
+                    } else {
+                        "it ended before its handshake"
+                    },
+                ),
+            )
+        }
+        line.extend(got)
+    }
+    // core version | protocol | network | address | kind | certificate
+    parts: String.from_bytes_lossy(line).trim().split("|").to_list()
+    version: if parts.len() >= 5 { Int.parse(parts[1]) !! 0 } else { 0 }
+    if (version != 5 && version != 6) || parts[2] != "unix" || parts[4] != "grpc" {
+        stop(child)
+        return Err(Trouble.Start("it speaks neither plugin protocol 5 nor 6"))
+    }
+    ^link: grpc.connect(parts[3]) !! {
+        stop(child)
+        return Err(trouble_of("connect", err))
+    }
+    name: if version == 5 { "GetSchema" } else { "GetProviderSchema" }
+    reply: link.call("/tfplugin{version}.Provider/{name}", [U8]{}) !! {
+        stop(child)
+        return Err(trouble_of(name, err))
+    }
+    answer: wire.read(reply) ?? {
+        stop(child)
+        return Err(Trouble.Lost("the schema can't be read"))
+    }
+    refused(answer, 4) !! {
+        stop(child)
+        return Err(err)
+    }
+    offers: schema.read(reply) ?? {
+        stop(child)
+        return Err(Trouble.Lost("the schema can't be read"))
+    }
+    Ok(Process{source: source.copy(), speaks: version, child: child, _folder: folder, channel: link, offers: offers})
+}
+
+// Starts the provider a generated file was made from and gives it its
+// configuration. The program comes from the OpenTofu registry on first use,
+// is checked against the file's hashes and kept in `cache`, by default
+// ~/.cache/jet-infra. It sees this program's environment, where clouds keep
+// credentials.
+open: fn<T: Settings>(source: Source, settings: ^^T, cache: String?{None}) -[Env, Exec, FS, Net, Rand, Secret, State, Time]> Process Trouble! {
+    given: settings.fields()
+    ^refs: [String]{}
+    collect(given.tree(), ^refs)
+    if refs.len() > 0 { return Err(Trouble.Start("its configuration can't refer to {refs[0]}")) }
+    ^known: secrecy.Secrets{}
+    loop held in given.held { schema.learn(held, ^known) }
+    ^worker: launch(source, cache) !! return Err(without_secrets(known, err))
+    worker.given = given.held.copy()
+    worker.configure(schema.join(given.split())) !! {
+        worker.close()
+        return Err(without_secrets(known, err))
+    }
+    Ok(worker)
+}
+
+priv without_secrets: fn(known: secrecy.Secrets, trouble: Trouble) -> Trouble {
+    if trouble == {
+        .Start(text) -> Trouble.Start(known.hide(text))
+        .Lost(text) -> Trouble.Lost(known.hide(text))
+        .Refused(text) -> Trouble.Refused(known.hide(text))
+    }
+}
+
+// Jet source with a type for each resource of a provider, such as
+// `hashicorp/random` 3.7.2, for a file of its own. A provider with hundreds of
+// resource types is best cut down to the ones in `only`.
+bindings: fn(name: String, version: String, only: [String]{[String]{}}, cache: String?{None}) -[Env, Exec, FS, Net, Rand, State, Time]> String Trouble! {
+    source: registry.pin(name, version) !! return Err(Trouble.Start(err.reason.copy()))
+    worker: launch(source, cache)!
+    text: bind.write(source, worker.schema(), only)
+    worker.close()
+    Ok(text)
+}
+
+priv launch: fn(source: Source, cache: String?) -[Env, Exec, FS, Net, Rand, State, Time]> Process Trouble! {
+    program: registry.program(source, cache) !! return Err(Trouble.Start(err.reason.copy()))
+    start_program(source, program)!
+}
+
+// Planning
+
+// Whether the last apply ended with every answer. A plan goes no further
+// without: what was cut off is for `refresh`, or a person, to look at.
+priv nothing_open: fn(prior: State) Problem! {
+    loop item in prior.instances {
+        doing: if item.doing == {
+            .Nothing -> skip
+            .Making -> "making"
+            .Changing -> "changing"
+            .Deleting -> "deleting"
+        }
+        return Err(Problem.Unknown{address: item.address.copy(), reason: "an earlier apply was cut off while {doing} it"})
+    }
+    Ok()
+}
+
+// The steps from `prior` to `wanted`, from the record alone: no provider is
+// asked, so a `#Test` can check it, and a change made by hand doesn't show. A
+// resource that exists and isn't wanted any more becomes a delete.
+compare: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
+    compared(described(wanted), [String:Dyn]{}, prior)!
+}
+
+priv described: fn(wanted: ^^[Described]) -> [Resource] {
+    ^rest: wanted
+    ^out: [Resource]{}
+    loop rest.pop() == .Val(item) { out.push(item.resource()) }
+    out
+}
+
+// `types` has the types of the kinds a provider told of, by kind; for the others
+// the resource's own `shape` counts.
+priv compared: fn(wanted: [Resource], types: [String:Dyn], prior: State) -[]> Plan Problem! {
+    nothing_open(prior)!
+    ^resources: [String:Resource]{}
+    ^names: [String]{}
+    loop resource in wanted {
+        address: resource.address()
+        if !valid(resource.label) { return Err(Problem.Label(resource.label.copy())) }
+        if resources.has_key(address) { return Err(Problem.Duplicate(address.copy())) }
+        names.push(address.copy())
+        resources[address] = resource.copy()
+    }
+    names.sort()
+    loop name in names {
+        loop need in needs_of(resources[name]) {
+            if !resources.has_key(need) {
+                return Err(Problem.Missing{address: name.copy(), needs: need.copy()})
+            }
+        }
+        ^refs: [Ref]{}
+        refs_in(resources[name].fields.tree(), ^refs)
+        loop ref in refs {
+            target: resources[ref.to].copy()
+            type: types.get(target.kind) ?? (schema.parse(target.shape) ?? Dyn.Null)
+            if schema.stray(type, target.fields.tree(), ref.path) == .Val(stray) {
+                return Err(Problem.NoAttribute{address: name.copy(), reference: ref.shown(), name: stray.name.copy(), hint: hint_for(stray)})
+            }
+        }
+    }
+    gone: [loop item in prior.instances if !resources.has_key(item.address) { item.address.copy() }]
+    ^steps: [Step]{}
+    // What nothing that stays was made from goes first, so that its name is
+    // free again; the rest once nothing refers to it any more.
+    still: [loop item in prior.instances if resources.has_key(item.address) { item.copy() }]
+    order: backwards(prior, gone)
+    loop address in order {
+        if !needed(address, still, prior, gone) {
+            steps.push(Step{action: .Delete, address: address.copy()})
+        }
+    }
+    ^changed: [String]{}
+    ^done: [String]{}
+    loop done.len() < names.len() {
+        before: done.len()
+        loop name in names {
+            if done.contains(name) { skip }
+            needs: needs_of(resources[name])
+            if needs.any(fn(need: String) -> Bool { !done.contains(need) }) { skip }
+            done.push(name.copy())
+            wish: resources[name].copy()
+            if prior.find(name) == .Val(old) {
+                moved: needs.any(fn(need: String) -> Bool { changed.contains(need) })
+                if old.broken {
+                    steps.push(Step{action: .Replace, address: name.copy(), because: ["a failed create"], wanted: Val(wish)})
+                } else if old.provider != wish.provider {
+                    steps.push(Step{action: .Replace, address: name.copy(), because: ["another provider: {old.provider} -> {wish.provider}"], wanted: Val(wish)})
+                } else if old.release != wish.version {
+                    steps.push(Step{action: .Update, address: name.copy(), because: ["another version of {old.provider}: {old.release} -> {wish.version}"], wanted: Val(wish)})
+                } else if moved || !schema.same(old.config, wish.fields.split()) {
+                    steps.push(Step{action: .Update, address: name.copy(), wanted: Val(wish)})
+                } else if old.stale {
+                    steps.push(Step{action: .Update, address: name.copy(), because: ["another value of what it refers to"], wanted: Val(wish)})
+                } else if !old.fits {
+                    steps.push(Step{action: .Update, address: name.copy(), because: ["an earlier change or a change from outside"], wanted: Val(wish)})
+                } else if old.departs.len() > 0 && !old.again {
+                    steps.push(Step{action: .Update, address: name.copy(), because: ["another value than asked for in {old.departs.join(", ")}"], wanted: Val(wish)})
+                } else {
+                    skip
+                }
+            } else {
+                steps.push(Step{action: .Create, address: name.copy(), wanted: Val(wish)})
+            }
+            changed.push(name.copy())
+        }
+        if done.len() == before {
+            return Err(Problem.Cycle([loop name in names if !done.contains(name) { name.copy() }].join(", ")))
+        }
+    }
+    loop address in order {
+        if needed(address, still, prior, gone) {
+            steps.push(Step{action: .Delete, address: address.copy()})
+        }
+    }
+    Ok(Plan{steps: steps, prior: prior.copy()})
+}
+
+priv hint_for: fn(stray: schema.Stray) -> String {
+    ^near: ""
+    ^least: 0
+    loop name in stray.names {
+        distance: args.edit_distance(name, stray.name)
+        if near == "" || distance < least {
+            near = name.copy()
+            least = distance
+        }
+    }
+    if near != "" { "; the nearest is `{near}`" } else { "; {stray.why}" }
+}
+
+priv valid: fn(label: String) -> Bool {
+    raw: label.bytes()
+    loop (index, byte) in raw {
+        b: Int{byte}
+        letter: (b >= 97 && b <= 122) || b == 95
+        if !letter && (index == 0 || b < 48 || b > 57) { return false }
+    }
+    raw.len() > 0
+}
+
+// Whether something that stays was made from `address`, directly or through
+// others that go.
+priv needed: fn(address: String, still: [Instance], prior: State, gone: [String]) -> Bool {
+    loop item in still {
+        if item.needs.contains(address) { return true }
+    }
+    loop item in prior.instances {
+        if gone.contains(item.address) && item.needs.contains(address) && needed(item.address, still, prior, gone) {
+            return true
+        }
+    }
+    false
+}
+
+// `gone` with each resource before the ones it was made from.
+priv backwards: fn(prior: State, gone: [String]) -> [String] {
+    ^order: [String]{}
+    ^left: gone.copy()
+    loop left.len() > 0 {
+        free: [loop address in left if !prior.instances.any(fn(item: Instance) -> Bool { left.contains(item.address) && item.address != address && item.needs.contains(address) }) { address.copy() }]
+        if free.len() == 0 { return order.concat(left) }
+        left = [loop address in left if !free.contains(address) { address.copy() }]
+        order.extend(free)
+    }
+    order
+}
+
+// References
+
+priv Piece: struct {
+    before: String,
+    to: String,
+    path: String,
+    after: String,
+}
+
+// The first reference in `text`.
+priv first_ref: fn(text: String) -> Piece? {
+    start: text.find("\u{2}") ?? return None
+    raw: text.bytes()
+    rest: String.from_bytes_lossy(raw[start + 1..<raw.len()].copy())
+    end: rest.find("\u{3}") ?? return None
+    inside: rest.bytes()
+    // an address has no `|`, a misspelled path can
+    parts: String.from_bytes_lossy(inside[0..<end].copy()).split("|").to_list()
+    if parts.len() < 2 { return None }
+    Val(Piece{before: String.from_bytes_lossy(raw[0..<start].copy()), to: parts[0].copy(), path: parts[1..<parts.len()].copy().join("|"), after: String.from_bytes_lossy(inside[end + 1..<inside.len()].copy())})
+}
+
+priv needs_of: fn(resource: Resource) -> [String] {
+    ^found: [String]{}
+    collect(resource.fields.tree(), ^found)
+    found.sort()
+    found
+}
+
+priv collect: fn(value: Dyn, found: ^[String]) {
+    if value == .Text(text) {
+        ^rest: text.copy()
+        loop {
+            piece: first_ref(rest) ?? break
+            if !found.contains(piece.to) { found.push(piece.to.copy()) }
+            rest = piece.after.copy()
+        }
+    }
+    loop key in schema.keys(value) { collect(schema.get(value, key), ^found) }
+}
+
+// The part of `value` at `path`, such as `network[0].address`.
+priv at_path: fn(value: Dyn, path: String) -> Dyn {
+    ^part: value.copy()
+    loop key in schema.path_keys(path) {
+        if schema.is_unknown(part) { return part }
+        part = schema.get(part, key)
+    }
+    part
+}
+
+// A config with every reference replaced, by an unknown value where only the
+// apply will tell. The texts that came from secret attributes are added to
+// `secrets`.
+priv resolve: fn(value: Dyn, state: State, secrets: ^[String]) -[Secret]> Dyn {
+    if value == .Text(text) {
+        piece: first_ref(text) ?? return value.copy()
+        ^found: Dyn.Null
+        if state.find(piece.to) == .Val(item) {
+            found = at_path(item.state.open, piece.path)
+            if found == Dyn.Null {
+                found = at_path(schema.join(item.state), piece.path)
+                if found == .Text(word) { secrets.push(word.copy()) }
+            }
+        }
+        if schema.is_unknown(found) || (piece.before == "" && piece.after == "") { return found }
+        rest: resolve(Dyn.Text(piece.after), state, ^secrets)
+        return if schema.is_unknown(rest) {
+            rest
+        } else {
+            Dyn.Text("{piece.before}{as_text(found)}{as_text(rest)}")
+        }
+    }
+    ^out: value.copy()
+    loop key in schema.keys(value) {
+        out = schema.put(out, [String]{key.copy()}, resolve(schema.get(value, key), state, ^secrets))
+    }
+    out
+}
+
+// Every reference in `config` with what it stands for in `state`. Nothing when
+// a part of that is still unknown: then it can't be held against anything.
+priv inputs_of: fn(config: Dyn, state: State) -[Secret]> [schema.Held] {
+    ^refs: [Ref]{}
+    refs_in(config, ^refs)
+    ^entries: [schema.Entry]{}
+    loop ref in refs {
+        ^_secrets: [String]{}
+        found: resolve(Dyn.Text(ref.text()), state, ^_secrets)
+        if schema.has_unknown(found) { return [schema.Held]{} }
+        entries.push({key: ref.text(), value: found})
+    }
+    [schema.sealed(schema.object(entries))]
+}
+
+priv refs_in: fn(value: Dyn, found: ^[Ref]) {
+    if value == .Text(text) {
+        ^rest: text.copy()
+        loop {
+            piece: first_ref(rest) ?? break
+            if !found.any(fn(ref: Ref) -> Bool { ref.to == piece.to && ref.path == piece.path }) {
+                found.push(Ref{to: piece.to.copy(), path: piece.path.copy()})
+            }
+            rest = piece.after.copy()
+        }
+    }
+    loop key in schema.keys(value) { refs_in(schema.get(value, key), ^found) }
+}
+
+priv same_inputs: fn(a: [schema.Held], b: [schema.Held]) -[Secret]> Bool {
+    if a.len() != 1 || b.len() != 1 { return false }
+    schema.alike(Dyn.Null, schema.parse(schema.held_text(a[0])) ?? Dyn.Null, schema.parse(schema.held_text(b[0])) ?? Dyn.Null)
+}
+
+priv as_text: fn(value: Dyn) -> String {
+    if value == .Text(text) { return text.copy() }
+    if value == {
+        .Null -> ""
+        .Int(_) | .Float(_) | .Number(_) -> schema.written(value)
+        .Text(_) | .Bool(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> schema.json_of(value)
+    }
+}
+
+// Texts for people
+
+// The lines for a value: one for each attribute that is set.
+priv describe: fn(value: schema.Split, lines: ^[String]) {
+    loop key in schema.keys(value.open) {
+        part: schema.get(value.open, key)
+        if part != Dyn.Null { lines.push("    {key}: {shown(part)}\n") }
+    }
+    loop held in value.held { lines.push("    {held.path.join(".")}: (secret)\n") }
+}
+
+priv differences: fn(old: schema.Split, wanted: schema.Split, lines: ^[String]) {
+    fresh: schema.cut_like(wanted, old)
+    ^names: schema.keys(old.open)
+    loop key in schema.keys(fresh.open) {
+        if !names.contains(key) { names.push(key.copy()) }
+    }
+    loop key in names {
+        was: schema.get(old.open, key)
+        now: schema.get(fresh.open, key)
+        if !schema.alike(Dyn.Null, was, now) {
+            lines.push("    {key}: {shown(was)} -> {shown(now)}\n")
+        }
+    }
+    if schema.same(schema.Split{open: Dyn.Null, held: old.held.copy()}, schema.Split{open: Dyn.Null, held: fresh.held.copy()}) {
+        return
+    }
+    loop held in fresh.held {
+        lines.push("    {held.path.join(".")}: (secret, may have changed)\n")
+    }
+}
+
+priv shown: fn(value: Dyn) -> String { if value == Dyn.Null { "(none)" } else { schema.json_of(readable(value)) } }
+
+// `value` with each reference as the address it points to, and everything else
+// as it is.
+priv readable: fn(value: Dyn) -> Dyn {
+    if value == .Text(text) {
+        ^out: ""
+        ^rest: text.copy()
+        loop {
+            piece: first_ref(rest) ?? break
+            out += "{piece.before}<{piece.to}.{piece.path}>"
+            rest = piece.after.copy()
+        }
+        return Dyn.Text("{out}{rest}")
+    }
+    ^out: value.copy()
+    loop key in schema.keys(value) { out = schema.put(out, [String]{key.copy()}, readable(schema.get(value, key))) }
+    out
+}
+
+// Applying
+
+// How an apply ended: the state is what exists now, also when a `problem`
+// stopped it, so keep it either way.
+Applied: struct {
+    state: State,
+    problem: Problem?,
+    // What doesn't stop an apply but isn't what was asked for: where a provider
+    // has another value now. The next plan has an update for it.
+    notes: [String]{[String]{}},
+}
+
+priv Reach: struct {
+    before: Dyn,
+    config: Dyn,
+    planned: Planned,
+    secrets: [String],
+    inputs: [schema.Held],
+    kind: schema.Kind,
+    old: Instance?,
+}
+
+// The provider for `name`. What a deployment wants needs the very version its
+// types came from; what exists can be read and deleted by another one.
+priv index_of: fn(providers: [Provider], name: String, version: String{""}) -> Int Problem! {
+    loop (index, item) in providers {
+        if item.name() == name && (version == "" || item.version() == version) { return Ok(index) }
+    }
+    Err(Problem.NoProvider(if version == "" { name.copy() } else { "{name} {version}" }))
+}
+
+// The provider that looks at `item` or deletes it. Of several versions it is one
+// that knows the form its state is in, if it can be the one that made it.
+priv index_for: fn(providers: [Provider], item: Instance) -> Int Problem! {
+    named: [loop (index, worker) in providers if worker.name() == item.provider { index }]
+    ^best: index_of(providers, item.provider)!
+    if named.len() == 1 { return Ok(best) }
+    ^found: false
+    loop index in named {
+        kind: providers[index].schema().kind(item.kind) ?? skip
+        if kind.version != item.version { skip }
+        if providers[index].version() == item.release { return Ok(index) }
+        if !found { best = index }
+        found = true
+    }
+    Ok(best)
+}
+
+// Asking a provider
+
+// Everything a provider says passes here, and nowhere else: its values are used
+// only when they are whole and of the schema's types, and its words reach a
+// problem only through `Secrets.hide`.
+
+// Every secret of a deployment.
+priv known_secrets: fn(state: State, steps: [Step], providers: [Provider]) -[Secret]> secrecy.Secrets {
+    ^known: secrecy.Secrets{}
+    loop item in state.instances {
+        loop held in item.config.held.concat(item.state.held) { schema.learn(held, ^known) }
+    }
+    loop step in steps {
+        if step.wanted == .Val(wanted) {
+            loop held in wanted.fields.held { schema.learn(held, ^known) }
+        }
+    }
+    loop worker in providers {
+        loop held in worker.secrets() { schema.learn(held, ^known) }
+    }
+    known
+}
+
+priv no_answer: fn(known: secrecy.Secrets, address: String, trouble: Trouble) -> Problem {
+    if trouble == {
+        .Lost(_) | .Start(_) -> Problem.NoAnswer{address: address.copy(), reason: known.hide(trouble.message())}
+        .Refused(reason) -> Problem.Refused{address: address.copy(), reason: known.hide(reason)}
+    }
+}
+
+priv kind_in: fn(worker: Provider, name: String, address: String) -> schema.Kind Problem! {
+    worker.schema().kind(name) ?? return Err(Problem.Refused{address: address.copy(), reason: "the provider has no {name}"})
+}
+
+priv sound: fn(kind: schema.Kind, state: Dyn, unknowns: Bool, address: String, question: String) Problem! {
+    if schema.fault(kind.block, state, unknowns) == .Val(why) {
+        return Err(Problem.NoAnswer{address: address.copy(), reason: "the provider's reply to {question} can't be used: {why}"})
+    }
+    Ok()
+}
+
+// The recorded state of `item` in the form this version of the provider uses.
+priv ask_upgrade: fn(worker: ^Provider, item: Instance, kind: schema.Kind, known: ^secrecy.Secrets) -[Net, Secret, Time.Wait]> Dyn Problem! {
+    state: worker.upgrade(item.kind, item.version, schema.json_of(schema.join(item.state))) !! return Err(no_answer(known, item.address, err))
+    schema.learn_value(kind.block, state, ^known)
+    sound(kind, state, false, item.address, "`upgrade`")!
+    Ok(state)
+}
+
+// What is there now: a null state says that the resource is gone.
+priv ask_read: fn(worker: ^Provider, item: Instance, kind: schema.Kind, state: Dyn, known: ^secrecy.Secrets) -[Net, Secret, Time.Wait]> Outcome Problem! {
+    found: worker.read(item.kind, state, item.private) !! return Err(no_answer(known, item.address, err))
+    schema.learn_value(kind.block, found.state, ^known)
+    if found.refusal == .Val(reason) {
+        return Err(Problem.Refused{address: item.address.copy(), reason: known.hide(reason)})
+    }
+    if found.state != Dyn.Null { sound(kind, found.state, false, item.address, "`read`")! }
+    Ok(found)
+}
+
+// The planned change. Passed on, a null state would delete the resource.
+priv ask_plan: fn(worker: ^Provider, kind: schema.Kind, address: String, before: Dyn, config: Dyn, private: [U8], known: ^secrecy.Secrets) -[Net, Secret, Time.Wait]> Planned Problem! {
+    planned: worker.plan(kind.name, before, proposal(kind.block, before, config), config, private) !! return Err(no_answer(known, address, err))
+    schema.learn_value(kind.block, planned.state, ^known)
+    sound(kind, planned.state, true, address, "`plan`")!
+    if !planned.loose {
+        if schema.differing(kind.block, config, planned.state, schema.Against{plan: Val(Dyn.Null), before: Val(before.copy())}).first() == .Val(name) {
+            return Err(Problem.NoAnswer{address: address.copy(), reason: "the provider's plan can't be used: `{name}` isn't what was asked for"})
+        }
+    }
+    ^names: [String]{}
+    loop path in planned.replaces {
+        // by the schema's names: a key in the path is the provider's text
+        name: schema.top_name(kind.block, path)
+        if !names.contains(name) { names.push(name) }
+    }
+    Ok(Planned{state: planned.state.copy(), private: planned.private.copy(), replaces: names})
+}
+
+// How a change ended.
+priv Ending: enum {
+    // Done; the resource is now like this, or gone when it was to be deleted.
+    Done(Outcome),
+    // Refused, with what exists now: a null state after a create that made
+    // nothing. The refusal is fit to be shown.
+    Refused(Outcome),
+    // Nobody knows, for this reason. The parts of a new resource that are known.
+    Unclear(reason: String, part: Dyn, private: [U8]),
+}
+
+priv ask_apply: fn(worker: ^Provider, kind: schema.Kind, before: Dyn, planned: Dyn, config: Dyn, private: [U8], known: ^secrecy.Secrets, state: ^State, address: String, directory: String, sealed_by: Sealer) -[FS, Net, Rand, Secret, Time.Wait]> Ending {
+    found: worker.apply(kind.name, before, planned, config, private) !! return Ending.Unclear{reason: known.hide(err.message()), part: Dyn.Null, private: [U8]{}}
+    unsaved: if found.state == Dyn.Null {
+        ""
+    } else {
+        state.answered(address, kind.version, found, directory, sealed_by)
+    }
+    schema.learn_value(kind.block, found.state, ^known)
+    ^said: if found.refusal == .Val(text) { known.hide(text) } else { "" }
+    creates: before == Dyn.Null
+    deletes: planned == Dyn.Null
+    ^why: schema.fault(kind.block, found.state)
+    clear: String?{None}
+    ^part: Dyn.Null
+    if found.state == Dyn.Null {
+        // the only two changes after which nothing can be there
+        if (deletes && found.refusal == None) || (creates && found.refusal != None) {
+            why = clear
+        } else {
+            why = Val(if creates {
+                "it says the new resource isn't there"
+            } else {
+                "it says the resource is gone"
+            })
+        }
+    } else if deletes && found.refusal == None {
+        why = Val("the resource is still there")
+    } else if why != None && schema.fault(kind.block, found.state, true) == None {
+        part = schema.storable(found.state)
+    }
+    if why == .Val(text) {
+        reason: "the provider's reply to `apply` can't be right: {text}{if unsaved == "" { "" } else { "; nor can it be kept: {unsaved}" }}"
+        return Ending.Unclear{reason: if said == "" { reason } else { "{said}; {reason}" }, part: part, private: found.private.copy()}
+    }
+    if found.refusal == None {
+        strayed: if found.loose || deletes {
+            None
+        } else {
+            schema.differing(kind.block, planned, found.state).first()
+        }
+        if strayed == .Val(name) {
+            // it is there, only not as planned: a new one is replaced, a changed
+            // one changed again
+            said = "the provider made something else than it had planned: `{name}` is different"
+        } else {
+            return Ending.Done(found)
+        }
+    }
+    Ending.Refused(Outcome{state: found.state.copy(), private: found.private.copy(), refusal: Val(said)})
+}
+
+// The provider's plan for one resource; `old` is None for a new one.
+priv reach: fn(worker: ^Provider, wanted: Resource, old: Instance?, state: State, known: ^secrecy.Secrets) -[Net, Secret, Time.Wait]> Reach Problem! {
+    address: wanted.address()
+    kind: kind_in(worker, wanted.kind, address)!
+    ^own: [String]{}
+    ^refs: [Ref]{}
+    refs_in(wanted.fields.tree(), ^refs)
+    loop ref in refs {
+        if resolve(Dyn.Text(ref.text()), state, ^own) == Dyn.Null {
+            return Err(Problem.Empty{address: address.copy(), reference: ref.shown()})
+        }
+    }
+    config: schema.complete(kind.block, resolve(schema.join(wanted.fields.split()), state, ^own))
+    loop held in wanted.fields.held { own.push(schema.held_text(held)) }
+    worker.validate(wanted.kind, config) !! return Err(no_answer(known, address, err))
+    ^private: [U8]{}
+    ^before: Dyn.Null
+    if old == .Val(item) {
+        private = item.private.copy()
+        before = ask_upgrade(^worker, item, kind, ^known)!
+    }
+    planned: ask_plan(^worker, kind, address, before, config, private, ^known)!
+    Ok(Reach{before: before, config: config, planned: planned, secrets: own, inputs: inputs_of(schema.join(wanted.fields.split()), state), kind: kind, old: old.copy()})
+}
+
+// The config, with what the provider computed earlier where the config is
+// silent.
+priv proposal: fn(block: schema.Block, before: Dyn, config: Dyn) -> Dyn {
+    if before == Dyn.Null { return config.copy() }
+    ^out: config.copy()
+    loop attribute in block.attributes {
+        if attribute.computed && schema.get(config, attribute.name) == Dyn.Null {
+            out = schema.put(out, [String]{attribute.name.copy()}, schema.get(before, attribute.name))
+        }
+    }
+    out
+}
+
+// Whether the plan leaves the resource as it is.
+priv no_change: fn(seen: Reach) -> Bool {
+    schema.differing(seen.kind.block, seen.before, seen.planned.state).len() == 0
+}
+
+// The steps from what is really there to `wanted`. Every resource in `prior` is
+// read first, so one changed by hand is put back and one deleted by hand made
+// again. One that can't be read is a problem, never a plan from old facts.
+//
+// The providers have their word on every update: one a provider can only make by
+// replacing becomes a replace, one without effect is left out. What a provider
+// wouldn't accept is a problem already here. Nothing is changed: what was read
+// is in the plan, and `apply` saves it.
+plan: fn(wanted: ^^[Described], prior: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
+    nothing_open(prior)!
+    resources: described(wanted)
+    ^types: [String:Dyn]{}
+    loop resource in resources {
+        // a provider that isn't there is a problem only for a step that needs it
+        index: index_of(providers, resource.provider, resource.version) !! skip
+        if providers[index].schema().kind(resource.kind) == .Val(kind) { types[resource.kind.copy()] = schema.block_type(kind.block) }
+    }
+    // a misspelled reference is found before the first question to a provider
+    _: compared(resources, types, prior)!
+    with_answers(compared(resources, types, refresh(prior, ^providers)!)!, ^providers)!
+}
+
+// What the providers say to a comparison. `apply` asks once more.
+priv with_answers: fn(change: Plan, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
+    ^steps: [Step]{}
+    ^notes: [String]{}
+    // The state as it will be, with unknown values in it: what a change leaves
+    // alone stays known to the resources that refer to it.
+    ^expected: change.prior.copy()
+    ^prior: change.prior.copy()
+    ^known: known_secrets(change.prior, change.steps, providers)
+    loop step in change.steps {
+        ^kept: step.copy()
+        wanted: step.wanted.copy() ?? {
+            expected.leave_out(step.address)
+            steps.push(kept)
+            skip
+        }
+        index: index_of(providers, wanted.provider, wanted.version)!
+        old: if step.action == .Update { change.prior.find(step.address) } else { None }
+        ^seen: reach(^providers[index], wanted, old, expected, ^known)!
+        if old == .Val(item) {
+            if !item.fits {
+                kept.outside = [loop name in schema.differing(seen.kind.block, seen.before, seen.planned.state) if !schema.has_unknown(schema.get(seen.planned.state, name)) { name.copy() }]
+            }
+        }
+        if step.action == .Update {
+            if seen.planned.replaces.len() > 0 {
+                kept.action = Action.Replace
+                kept.because = seen.planned.replaces.copy()
+                seen = reach(^providers[index], wanted, None, expected, ^known)!
+            } else if no_change(seen) {
+                note(step.address, news(seen, wanted, seen.before), ^notes)
+                if old == .Val(item) {
+                    if item.release != wanted.version {
+                        steps.push(kept)
+                    } else {
+                        // the next apply records that this is settled
+                        prior.set(instance(wanted, seen, seen.before, seen.planned.private, known))
+                    }
+                }
+                skip
+            }
+        }
+        note(step.address, news(seen, wanted, seen.planned.state), ^notes)
+        expected.set(instance(wanted, seen, seen.planned.state, seen.planned.private, known))
+        steps.push(kept)
+    }
+    // what was read can hold a secret that only the wish has told of
+    prior.searched = 0
+    prior.seal_known(known)
+    Ok(Plan{steps: steps, prior: prior, notes: notes})
+}
+
+// The attributes in which `state` isn't what was asked for. What nobody asked
+// for and the user was told of stays one: that the provider plans to keep it
+// doesn't make it right.
+priv departs: fn(seen: Reach, wanted: Resource, state: Dyn) -> [String] {
+    if state == Dyn.Null { return [String]{} }
+    found: schema.differing(seen.kind.block, seen.config, state, schema.Against{plan: Val(seen.planned.state.copy()), loose: true})
+    unasked: schema.differing(seen.kind.block, seen.config, state, schema.Against{plan: Val(Dyn.Null), loose: true})
+    old: [loop name in familiar(seen, wanted, state) if unasked.contains(name) { name.copy() }]
+    [loop name in schema.names_of(seen.kind.block) if found.contains(name) || old.contains(name) { name.copy() }]
+}
+
+// Those the user was told of, and neither what is asked for nor the value has
+// changed since.
+priv familiar: fn(seen: Reach, wanted: Resource, state: Dyn) -> [String] {
+    old: seen.old.copy() ?? return [String]{}
+    if !old.fits || old.stale { return [String]{} }
+    moved: schema.differing(seen.kind.block, seen.before, state)
+    config: wanted.fields.split()
+    [loop name in old.departs if !moved.contains(name) && schema.same(schema.only(old.config, name), schema.only(config, name)) { name.copy() }]
+}
+
+// The attributes to tell the user of.
+priv news: fn(seen: Reach, wanted: Resource, state: Dyn) -> [String] {
+    old: familiar(seen, wanted, state)
+    [loop name in departs(seen, wanted, state) if !old.contains(name) { name.copy() }]
+}
+
+priv note: fn(address: String, names: [String], notes: ^[String]) {
+    if names.len() > 0 {
+        notes.push("{address}: the provider has another value than asked for in {names.join(", ")}; it may be the same in another notation")
+    }
+}
+
+priv instance: fn(wanted: Resource, seen: Reach, state: Dyn, private: [U8], known: secrecy.Secrets) -> Instance {
+    names: departs(seen, wanted, state)
+    Instance{
+        address: wanted.address(),
+        provider: wanted.provider.copy(),
+        release: wanted.version.copy(),
+        kind: wanted.kind.copy(),
+        version: seen.kind.version,
+        config: schema.seal_more(wanted.fields.split(), known),
+        inputs: seen.inputs.copy(),
+        state: schema.split(seen.kind.block, state, seen.secrets, known),
+        private: private.copy(),
+        needs: needs_of(wanted),
+        broken: false,
+        departs: names.copy(),
+        again: names.len() > 0 && news(seen, wanted, state).len() == 0,
+    }
+}
+
+// Carries out `change` step by step, once the providers have accepted all of
+// it. The state is kept in `directory`, sealed with `key`: it is written before
+// and after each thing a provider does, so nothing is forgotten if the program
+// itself is stopped. A plan made from another state than the one there is
+// refused, and so is a second apply while one is at work. Deleting and replacing
+// needs `destroy: true`; without it nothing is changed at all.
+apply: fn(change: Plan, providers: ^[Provider], directory: String, key: crypto.Secret, destroy: Bool{false}) -[Env, FS, Net, Rand, Secret, Time.Wait]> Applied {
+    unchanged: fn(problem: Problem) -> Applied { Applied{state: change.prior.copy(), problem: Val(problem.copy())} }
+    files.create_dir_all(directory) !! return unchanged(Problem.Storage("{err}"))
+    held: files.try_lock(files.join(directory, "apply.busy")) !! return unchanged(Problem.Storage("{err}"))
+    if held == .Val(mine) {
+        ^done: apply_held(change, ^providers, directory, key, destroy)
+        done.state.passing = false
+        done.state.recheck()
+        loop step in change.steps {
+            if done.state.find(step.address) == .Val(item) {
+                if !item.again { note(item.address, item.departs, ^done.notes) }
+            }
+        }
+        loop item in done.state.instances {
+            if item.stale && done.problem == None {
+                done.notes.push("{item.address}: what it refers to has another value than planned; the next plan updates it")
+            }
+        }
+        mine.close()
+        return done
+    }
+    unchanged(Problem.Busy)
+}
+
+priv apply_held: fn(change: Plan, providers: ^[Provider], directory: String, key: crypto.Secret, destroy: Bool) -[FS, Net, Rand, Secret, Time.Wait]> Applied {
+    ^state: change.prior.copy()
+    salt: current_salt(directory) !! return Applied{state: state, problem: Val(err)}
+    sealed_by: sealer(key, salt) !! return Applied{state: state, problem: Val(err)}
+    there: opened(directory, sealed_by) !! return Applied{state: state, problem: Val(err)}
+    if there.lock == "" {
+        // from here on a directory without this file is a damaged one
+        files.write_atomic(files.join(directory, "current"), NOTHING.bytes()) !! return Applied{state: state, problem: Val(Problem.Storage("{err}"))}
+    }
+    if there.lock != state.lock { return Applied{state: there, problem: Val(Problem.Stale)} }
+    refusal: obstacle(change, ^providers, destroy)
+    if refusal != None { return Applied{state: state, problem: refusal} }
+    ^known: known_secrets(change.prior, change.steps, providers)
+    state.searched = 0
+    state.seal_known(known)
+    if state.moved {
+        state.write(directory, sealed_by) !! return Applied{state: state, problem: Val(err)}
+    }
+    loop step in change.steps {
+        carry_out(step, ^providers, ^state, ^known, directory, sealed_by) !! return Applied{state: state, problem: Val(err)}
+    }
+    Applied{state: state, problem: None}
+}
+
+// What stops the whole plan before its first step.
+priv obstacle: fn(change: Plan, providers: ^[Provider], destroy: Bool) -[Net, Secret, Time.Wait]> Problem? {
+    loop step in change.steps {
+        if step.action != .Delete && step.action != .Replace { skip }
+        if !destroy { return Val(Problem.WouldDestroy(step.address.copy())) }
+        old: change.prior.find(step.address) ?? return Val(Problem.BadLock)
+        if index_of(providers, old.provider) == .Err(problem) { return Val(problem) }
+    }
+    asked: with_answers(change, ^providers) !! return Val(err)
+    loop step in asked.steps {
+        if step.action != .Replace { skip }
+        loop meant in change.steps {
+            if meant.address == step.address && meant.action == .Update {
+                return Val(Problem.ReplacementRequired{address: step.address.copy(), attributes: step.because.join(", ")})
+            }
+        }
+    }
+    None
+}
+
+priv carry_out: fn(step: Step, providers: ^[Provider], state: ^State, known: ^secrecy.Secrets, directory: String, sealed_by: Sealer) -[FS, Net, Rand, Secret, Time.Wait]> Problem! {
+    old: state.find(step.address)
+    if old == .Val(item) {
+        if step.action == .Delete || step.action == .Replace {
+            remove(^providers[index_for(providers, item)!], item, ^state, ^known, directory, sealed_by)!
+        }
+    }
+    wanted: step.wanted.copy() ?? return Ok()
+    index: index_of(providers, wanted.provider, wanted.version)!
+    prior: if step.action == .Update { old } else { None }
+    seen: reach(^providers[index], wanted, prior, state, ^known)!
+    state.seal_known(known)
+    if prior == .Val(before) {
+        if seen.planned.replaces.len() > 0 {
+            return Err(Problem.ReplacementRequired{address: step.address.copy(), attributes: seen.planned.replaces.join(", ")})
+        }
+        if no_change(seen) {
+            state.set(instance(wanted, seen, seen.before, seen.planned.private, known))
+            return state.write(directory, sealed_by)!
+        }
+        state.begin(state.find(step.address) ?? before, .Changing, directory, sealed_by)!
+    } else {
+        state.begin(instance(wanted, seen, Dyn.Null, [U8]{}, known), .Making, directory, sealed_by)!
+    }
+    ending: ask_apply(^providers[index], seen.kind, seen.before, seen.planned.state, seen.config, seen.planned.private, ^known, ^state, step.address, directory, sealed_by)
+    state.seal_known(known)
+    if ending == {
+        .Done(found) -> {
+            state.set(instance(wanted, seen, found.state, found.private, known))
+            save(^state, step.address, directory, sealed_by)!
+            Ok()
+        }
+        .Refused(found) -> {
+            // A refused create can still have made something: what the provider
+            // reports is kept, to be replaced by the next apply.
+            if found.state == Dyn.Null {
+                state.leave_out(step.address)
+            } else if prior == .Val(before) {
+                state.set(turned_down(before, state, wanted.version, seen.kind, seen.before, found, departs(seen, wanted, found.state), seen.secrets, known))
+            } else {
+                ^kept: instance(wanted, seen, found.state, found.private, known)
+                kept.broken = true
+                state.set(kept)
+            }
+            save(^state, step.address, directory, sealed_by)!
+            Err(Problem.Refused{address: step.address.copy(), reason: found.refusal.copy() ?? ""})
+        }
+        .Unclear(reason, part, private) -> {
+            // The mark stays, on the old state for a change. Of a new resource
+            // the parts that are known help to find it.
+            if prior == None && part != Dyn.Null {
+                ^kept: instance(wanted, seen, part, private, known)
+                kept.doing = Doing.Making
+                if state.find(step.address) == .Val(marked) { kept.reply = marked.reply.copy() }
+                state.set(kept)
+                save(^state, step.address, directory, sealed_by)!
+            }
+            Err(Problem.Unknown{address: step.address.copy(), reason: reason.copy()})
+        }
+    }
+}
+
+// `item` after a refused change or delete: nothing of what was asked for counts,
+// and all that was known about it still does when it is as it was. When it isn't,
+// `names` has the attributes that aren't as asked for.
+priv turned_down: fn(item: Instance, state: State, release: String, kind: schema.Kind, before: Dyn, found: Outcome, names: [String], secrets: [String], known: secrecy.Secrets) -> Instance {
+    ^back: item.copy()
+    // sealed again since, with the secrets known by now
+    back.config = (state.find(item.address) ?? item).config.copy()
+    back.release = release.copy()
+    back.version = kind.version
+    back.state = schema.split(kind.block, found.state, secrets, known)
+    back.private = found.private.copy()
+    if item.release != release || schema.differing(kind.block, before, found.state).len() > 0 {
+        back.departs = names.copy()
+        return doubted(back)
+    }
+    back
+}
+
+// Writes the state after a provider's answer. The last lock stays when that
+// fails, and in it the mark that the change was under way.
+priv save: fn(state: ^State, address: String, directory: String, sealed_by: Sealer) -[FS, Rand, Secret]> Problem! {
+    state.write(directory, sealed_by) !! return Err(Problem.Unknown{address: address.copy(), reason: "the provider has answered, but that can't be kept: {err.message()}"})
+    Ok()
+}
+
+priv remove: fn(worker: ^Provider, item: Instance, state: ^State, known: ^secrecy.Secrets, directory: String, sealed_by: Sealer) -[FS, Net, Rand, Secret, Time.Wait]> Problem! {
+    kind: kind_in(worker, item.kind, item.address)!
+    before: ask_upgrade(^worker, item, kind, ^known)!
+    state.seal_known(known)
+    state.begin(state.find(item.address) ?? item, .Deleting, directory, sealed_by)!
+    ending: ask_apply(^worker, kind, before, Dyn.Null, Dyn.Null, item.private, ^known, ^state, item.address, directory, sealed_by)
+    state.seal_known(known)
+    if ending == {
+        .Done(_) -> {
+            state.leave_out(item.address)
+            save(^state, item.address, directory, sealed_by)!
+            Ok()
+        }
+        .Refused(found) -> {
+            state.set(turned_down(item, state, worker.version(), kind, before, found, item.departs, [String]{}, known))
+            save(^state, item.address, directory, sealed_by)!
+            Err(Problem.Refused{address: item.address.copy(), reason: found.refusal.copy() ?? ""})
+        }
+        .Unclear(reason, _, _) -> {
+            Err(Problem.Unknown{address: item.address.copy(), reason: reason.copy()})
+        }
+    }
+}
+
+// `item` as the provider's last answer had it, None when that isn't on record or
+// can't be used.
+priv as_answered: fn(item: Instance, kind: schema.Kind) -[Secret]> Instance? {
+    loop held in item.reply {
+        said: schema.parse(schema.held_text(held)) ?? skip
+        state: schema.get(said, "state")
+        if schema.get(said, "version") != Dyn.Int(kind.version) || schema.fault(kind.block, state) != None {
+            skip
+        }
+        ^out: item.copy()
+        out.version = kind.version
+        out.state = schema.Split{open: state, held: [schema.Held]{}}
+        out.private = base64.decode(as_text(schema.get(said, "private"))) !! skip
+        return Val(out)
+    }
+    None
+}
+
+// The state as the providers find it now: what was deleted behind Jet's back
+// is gone from it. `plan` does this by itself; alone it settles an apply that
+// was cut off, or shows what is there.
+refresh: fn(state: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> State Problem! {
+    ^out: state.copy()
+    ^known: known_secrets(state, [Step]{}, providers)
+    loop item in state.instances {
+        making: item.doing == .Making
+        // Without any known part nothing tells the provider which one it was.
+        blank: item.state.open == Dyn.Null && item.state.held.len() == 0
+        if making && blank && item.reply.len() == 0 { skip }
+        index: index_for(providers, item)!
+        kind: kind_in(providers[index], item.kind, item.address)!
+        answer: as_answered(item, kind)
+        last: answer.copy() ?? item.copy()
+        if making && last.state.open == Dyn.Null && last.state.held.len() == 0 { skip }
+        before: ask_upgrade(^providers[index], last, kind, ^known)!
+        found: ask_read(^providers[index], last, kind, before, ^known)!
+        if found.state == Dyn.Null {
+            // Not finding it by a part of what it is doesn't say that it is gone.
+            // Nor does it after a change without a usable answer: that can have
+            // given it another id. The mark stays, until someone has looked.
+            lost: item.doing == .Changing && answer == None
+            if !making && !lost { out.leave_out(item.address) }
+            skip
+        }
+        moved: schema.differing(kind.block, before, found.state).len() > 0
+        if !moved && found.private == item.private && item.doing == .Nothing { skip }
+        // Changed from outside: planned as an update, which puts it right. Its
+        // `release` stays the one that was asked for it: this one only looked.
+        ^fresh: if moved { doubted(item) } else { item.copy() }
+        fresh.doing = .Nothing
+        fresh.reply = [schema.Held]{}
+        if making { fresh.broken = true }
+        fresh.version = kind.version
+        fresh.state = schema.split(kind.block, found.state, [String]{}, known)
+        fresh.private = found.private.copy()
+        out.set(fresh)
+    }
+    out.searched = 0
+    out.seal_known(known)
+    out.recheck()
+    Ok(out)
+}
+
+// Locks
+
+// What `current` says before the first lock.
+priv NOTHING: "nothing yet"
+
+// The key for a directory's locks, stretched from the user's once: that takes
+// a while on purpose. Every lock has a new nonce.
+priv Sealer: struct {
+    salt: [U8],
+    key: crypto.Secret,
+
+    bytes: fn(self) -[Secret]> [U8] {
+        view: expert.reveal(self.key)
+        view[0..<view.len()].copy()
+    }
+}
+
+priv sealer: fn(key: crypto.Secret, salt: [U8]) -[Secret]> Sealer Problem! {
+    if expert.reveal(key).len() == 0 { return Err(Problem.KeyNeeded) }
+    stretched: expert.argon2id(key, salt, 65536, 3, 1, 32) !! return Err(Problem.Storage("the key can't be used: {err}"))
+    Ok(Sealer{salt: salt.copy(), key: stretched.move()})
+}
+
+// What the sealed part vouches for: the open part it was written with.
+priv bound_to: fn(resources: Dyn) -> [U8] {
+    "jet infra lock {crypto.sha256(schema.json_of(resources)).hex()}".bytes()
+}
+
+priv lock_path: fn(directory: String, lock: String) -> String {
+    files.join(directory, "{lock}.lock")
+}
+
+// A small or large file as text, None when there is none. A device, a pipe or
+// a folder in its place is refused, not waited for.
+priv read_text: fn(path: String, largest: Int) -[FS]> String? Problem! {
+    if files.is_symlink(path) { return Err(Problem.BadLock) }
+    if !files.exists(path) { return Ok(None) }
+    if !files.is_file(path) { return Err(Problem.BadLock) }
+    size: files.filesize(path) !! return Err(Problem.Storage("{err}"))
+    if size > largest { return Err(Problem.BadLock) }
+    raw: files.read_bytes(path) !! return Err(Problem.Storage("{err}"))
+    Ok(Val(String.from_bytes(raw) !! return Err(Problem.BadLock)))
+}
+
+// The state kept in `directory`, the empty one before the first apply. The file
+// `current` there names its lock, `<SHA-256 of the content>.lock`; earlier
+// locks stay beside it. Secrets, and what providers keep for themselves, are
+// sealed with `key`, and a lock written without that key is refused.
+load: fn(directory: String, key: crypto.Secret) -[FS, Rand, Secret]> State Problem! {
+    opened(directory, sealer(key, current_salt(directory)!)!)!
+}
+
+// The current lock's name and content, None before the first one.
+priv current_lock: fn(directory: String) -[FS]> {name: String, tree: Dyn}? Problem! {
+    named: read_text(files.join(directory, "current"), 64)!
+    if named == None {
+        // Taking lost locks for an empty state would make everything again.
+        if !files.exists(directory) { return Ok(None) }
+        left: files.list_dir(directory, "*.lock") !! return Err(Problem.Storage("{err}"))
+        if left.len() > 0 { return Err(Problem.BadLock) }
+        return Ok(None)
+    }
+    lock: named
+    if lock == NOTHING { return Ok(None) }
+    if lock.len() != 64 || lock.bytes().any(fn(byte: U8) -> Bool { !"0123456789abcdef".bytes().contains(byte) }) {
+        return Err(Problem.BadLock)
+    }
+    text: read_text(lock_path(directory, lock), schema.LARGEST)! ?? return Err(Problem.BadLock)
+    if crypto.sha256(text).hex() != lock { return Err(Problem.BadLock) }
+    Ok(Val({name: lock, tree: lock_tree(text)!}))
+}
+
+priv lock_tree: fn(text: String) -> Dyn Problem! {
+    tree: schema.parse(text) ?? return Err(Problem.BadLock)
+    if schema.get(tree, "infra") != Dyn.Int(2) { return Err(Problem.BadLock) }
+    Ok(tree)
+}
+
+priv sealed_part: fn(tree: Dyn) -> [U8] Problem! {
+    raw: base64.decode(as_text(schema.get(tree, "sealed"))) !! return Err(Problem.BadLock)
+    if raw.len() < 40 { return Err(Problem.BadLock) }
+    Ok(raw)
+}
+
+priv current_salt: fn(directory: String) -[FS, Rand]> [U8] Problem! {
+    if current_lock(directory)! == .Val(lock) { return Ok(sealed_part(lock.tree)![0..<16].copy()) }
+    random.bytes(16) !! return Err(Problem.Storage("{err}"))
+}
+
+priv opened: fn(directory: String, sealed_by: Sealer) -[FS, Secret]> State Problem! {
+    lock: current_lock(directory)! ?? return Ok(State{})
+    unsealed(lock.name, lock.tree, sealed_by)!
+}
+
+priv unsealed: fn(name: String, tree: Dyn, sealed_by: Sealer) -[Secret]> State Problem! {
+    resources: schema.get(tree, "resources")
+    raw: sealed_part(tree)!
+    body: expert.xchacha20poly1305_open(sealed_by.bytes(), raw[16..<40].copy(), raw[40..<raw.len()].copy(), bound_to(resources)) !! return Err(Problem.BadLock)
+    hidden: schema.parse(String.from_bytes_lossy(body)) ?? return Err(Problem.BadLock)
+    ^state: State{lock: name.copy()}
+    loop place in schema.keys(resources) {
+        item: schema.get(resources, place)
+        ^parts: [schema.Split]{schema.Split{open: schema.get(item, "config"), held: [schema.Held]{}}, schema.Split{open: schema.get(item, "state"), held: [schema.Held]{}}, schema.Split{open: Dyn.Null, held: [schema.Held]{}}, schema.Split{open: Dyn.Null, held: [schema.Held]{}}}
+        // the sealed part has one entry for each resource, in the same order
+        box: schema.get(hidden, place)
+        private: base64.decode(as_text(schema.get(box, "private"))) !! return Err(Problem.BadLock)
+        secrets: schema.get(box, "secrets")
+        loop at in schema.keys(secrets) {
+            secret: schema.get(secrets, at)
+            which: if schema.get(secret, "in") == .Int(n) { n } else { 1 }
+            if which < 0 || which > 3 { return Err(Problem.BadLock) }
+            parts[which].held.push(schema.Held{path: words(schema.get(secret, "path")), value: Shared{crypto.Secret.from_text(as_text(schema.get(secret, "value")))}, plain: schema.get(secret, "plain") == Dyn.Bool(true)})
+        }
+        doing: if as_text(schema.get(item, "doing")) == {
+            "" -> Doing.Nothing
+            "making" -> Doing.Making
+            "changing" -> Doing.Changing
+            "deleting" -> Doing.Deleting
+            else -> return Err(Problem.BadLock)
+        }
+        state.instances.push(Instance{
+            address: as_text(schema.get(item, "address")),
+            provider: as_text(schema.get(item, "provider")),
+            release: as_text(schema.get(item, "release")),
+            kind: as_text(schema.get(item, "kind")),
+            version: if schema.get(item, "version") == .Int(n) { n } else { 0 },
+            config: parts[0].copy(),
+            state: parts[1].copy(),
+            private: private,
+            needs: words(schema.get(item, "needs")),
+            broken: schema.get(item, "broken") == Dyn.Bool(true),
+            doing: doing,
+            fits: schema.get(item, "fits") == Dyn.Bool(true),
+            departs: words(schema.get(item, "departs")),
+            again: schema.get(item, "again") == Dyn.Bool(true),
+            reply: parts[2].held.copy(),
+            inputs: parts[3].held.copy(),
+        })
+    }
+    state.recheck()
+    Ok(state)
+}
+
+priv words: fn(value: Dyn) -> [String] {
+    [loop key in schema.keys(value) { as_text(schema.get(value, key)) }]
+}
