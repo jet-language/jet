@@ -202,11 +202,11 @@ This holds for a secret of any length. A password of one or two letters is in
 many harmless texts too, and all of those are sealed: `value` gives None for
 them, and messages of the provider can be left out. A longer password avoids
 that. A secret you also write as ordinary text is ordinary text in the plan; in
-the state it is sealed. Yes and no can't be recognised in other texts.
+the state it is sealed. Yes and no can't be recognized in other texts.
 
 What a provider says is shown only after every secret of the deployment was cut
 out of it. Its message is left out as a whole when it holds one in another form,
-such as base64, or a piece of one with 24 letters or more. Two secrets Jet can't recognise: one the
+such as base64, or a piece of one with 24 letters or more. Two secrets Jet can't recognize: one the
 provider took from the environment itself, and one that a provider scrambles in
 its own way.
 
