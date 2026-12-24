@@ -22,6 +22,7 @@ use {
     exec: jet_testkit.exec
     verbs: jet_driver.verbs
     environment_names: jet_environment_names
+    hex: core.encoding.hex
     evidence_io: jet_foundation.evidence_io
     package_errors: jet_pkg_model.package_errors
     testkit: jet_testkit.common
@@ -32,6 +33,7 @@ use {
     expect: jet_testkit.expect
     golden: jet_testkit.golden
     kit: jet_testkit.kit
+    reuse: jet_testkit.reuse
     shared4: jet_foundation.shared4
     shared4_mod: jet_pkg_model.shared4
     test_profiles: jet_pkg_model.test_profiles
@@ -51,6 +53,17 @@ TEST_SUITE_FILTER_ENV: environment_names.ENV_JET_TEST_SUITE_FILTER
 // one is set: the budget the suite sizes its own runs from (Compiler/test.jet
 // pool_runs and fuzz_jobs), as the corpus pool sizes its entries.
 TEST_SUITE_MEMORY_ENV: environment_names.ENV_JET_TEST_SUITE_MEMORY
+
+// Set in a code suite's child, when the profile's `reuse` is on, to the jet
+// that records the suite's own runs (Compiler/test.jet pool_runs).
+TEST_SUITE_REUSE_ENV: environment_names.ENV_JET_TEST_SUITE_REUSE
+
+// The code suites whose runs are each reused on their own, inside the suite.
+TEST_SUITES_OF_RUNS: ["packages", "core"]
+
+// The code suites that measure a clock or count what the compiler did: they
+// always run.
+TEST_SUITES_MEASURED: ["perf", "inline_census"]
 
 // A code suite's rows, the `id: detail` line of each row that fails the run,
 // and each row's `results` verdict.
@@ -157,6 +170,7 @@ corpus2: fn(profile: String, root: String, settings: [test_settings.TestSetting]
     // A profile with #Tests beside its corpora runs a filter that matches only #Tests.
     options.others_selected = chosen.suites.contains(test_profiles.TEST_SUITE_TESTS)
     options.allow_empty = test_settings.settings_on(settings, "allow_empty")
+    options.reuse = test_settings.settings_on(settings, "reuse")
     options.shard_index = test_settings.shard_index(settings)
     options.shard_count = test_settings.shard_count(settings)
     options.sharded = options.shard_count > 1
@@ -177,6 +191,7 @@ corpus2: fn(profile: String, root: String, settings: [test_settings.TestSetting]
     }
     if update {
         options.bless.all = true
+        options.reuse = false
         options.bless.reason = "jet test -u --profile {profile}"
         if test_settings.settings_get(settings, "allow_shrink") == .Val(rows) {
             options.bless.allow_shrink = ([loop row in rows.split(",").to_list() { row.trim() }])
@@ -269,6 +284,29 @@ test_common_dir: fn(a: String, b: String) -> String {
 // (shard, filter or member selection) never records a baseline and
 // compares only the rows it holds. The summary goes to stderr after every
 // run's own output.
+// A kept run of a whole suite: what its child printed, and its report
+// (`bin`) or its rows (`rows`).
+TestMemberKept: struct {
+    kind: String,
+    output: String,
+    errors: String,
+    report: [U8],
+}
+
+// How a run of the profile ended, or how its kept run did.
+TestMemberEnd: struct {
+    done: Bool,
+    code: Int,
+    output: String,
+    errors: String,
+}
+
+test_member_kept: fn(text: String) -> TestMemberKept? {
+    fields: text.split("\t").to_list()
+    if fields.len() != 4 { return None }
+    Val(TestMemberKept{kind: fields[0].copy(), output: reuse.text_read(fields[1]), errors: reuse.text_read(fields[2]), report: hex.decode(fields[3]) !! return None})
+}
+
 runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], runs: [shared5.Run3], update: Bool, quiet: Bool, known: [String:String], results: ^[testkit.CaseResult]) -> verbs.VerbOutput Err! {
     scratch: cli_files.temp_dir("jet-test-profile") !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't create a scratch directory: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     executable: test_settings.settings_get(settings, "compiler") ?? cli_sys.executable()
@@ -278,7 +316,19 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
     ^labels: [String]{}
     ^argvs: [[String]]{}
     ^envs: [[String]]{}
+    // Runs that reuse their results whole: the child's folder then holds its
+    // report or rows, and `kept` a result that stands for the run.
+    reusing: test_settings.settings_on(settings, "reuse") && !update && !listing
+    ^store: if !reusing { reuse.store_off() } else { reuse.store_open(kit.state_dir(root) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't open the kept results: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}, "suites-{profile}") }
+    ^wholes: [String]{}
+    ^kept: [TestMemberKept?]{}
     loop (index, run) in runs {
+        whole: reusing && !TEST_SUITES_OF_RUNS.contains(run.suite) && !TEST_SUITES_MEASURED.contains(run.suite)
+        if whole {
+            cli_files.create_dir_all(shared5.rooted_join(scratch.path, "{index}")) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't create a scratch directory: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        }
+        // Where this run's child writes its report or its rows.
+        place: if whole { "{index}/out" } else { "{index}" }
         labels.push(run.label.copy())
         handoff: if run.suite != "" {
             evidence_io.handoff_encode([evidence_io.HandoffEntry]{
@@ -288,14 +338,25 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
         } else {
             evidence_io.handoff_encode([evidence_io.HandoffEntry]{
                 evidence_io.HandoffEntry{key: test_settings.KEY, value: "{inherited}"},
-                evidence_io.HandoffEntry{key: evidence_io.EVIDENCE_REPORT_KEY, value: shared5.rooted_join(scratch.path, "{index}.bin")},
+                evidence_io.HandoffEntry{key: evidence_io.EVIDENCE_REPORT_KEY, value: shared5.rooted_join(scratch.path, "{place}.bin")},
             })
         }
         ^argv: [String]{executable.copy(), evidence_io.HANDOFF_FLAG, handoff}
         loop argument in run.args { argv.push(argument.copy()) }
-        argvs.push(argv)
+        // The scratch folder is new in every run; nothing else is left out.
+        id: "{run.suite} {run.label}"
+        settled: "{argv.join("\n")}\n{root}\n{profile}\n{filter ?? ""}\n{test_settings.settings_number(settings, "memory")}\n{run.suite}\n{executable}".replace(scratch.path, "@")
+        wholes.push(if whole { settled.copy() } else { "" })
+        ^stands: TestMemberKept?{None}
+        if whole {
+            found: reuse.store_find(^store, id, settled)
+            if found.output == .Val(text) { stands = test_member_kept(text) }
+            if !quiet { shared5.write_notice("jet test: profile `{profile}`, `{run.label}`: {found.note}\n") }
+        }
+        kept.push(stands)
+        argvs.push(if whole { reuse.recorded_argv(cli_sys.executable(), argv, shared5.rooted_join(scratch.path, "{index}.inputs"), root, [String]{shared5.rooted_join(scratch.path, "{index}")}) } else { argv })
         if run.suite != "" {
-            ^env: [String]{shared5.ENV, profile, shared5.TEST_SUITE_ENV, run.suite.copy(), TEST_SUITE_ROWS_ENV, shared5.rooted_join(scratch.path, "{index}.rows"), shared5.TEST_SUITE_JET_ENV, executable.copy()}
+            ^env: [String]{shared5.ENV, profile, shared5.TEST_SUITE_ENV, run.suite.copy(), TEST_SUITE_ROWS_ENV, shared5.rooted_join(scratch.path, "{place}.rows"), shared5.TEST_SUITE_JET_ENV, executable.copy()}
             if filter == .Val(text) {
                 env.push(TEST_SUITE_FILTER_ENV)
                 env.push(text.copy())
@@ -305,13 +366,29 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
                 env.push(TEST_SUITE_MEMORY_ENV)
                 env.push("{memory}")
             }
+            if reusing && TEST_SUITES_OF_RUNS.contains(run.suite) {
+                env.push(TEST_SUITE_REUSE_ENV)
+                env.push(cli_sys.executable())
+            }
             envs.push(^^env)
             skip
         }
         envs.push([String]{shared5.ENV, profile, shared5.TEST_SUITE_JET_ENV, executable.copy()})
     }
     width: if test_settings.settings_on(settings, "serial") || test_settings.settings_on(settings, "measure") { 1 } else { shared5.native_test_width(cli_sys.cpu_count(), shared5.memory_available2(), shared5.JET_TEST_MEMBER_MEMORY) }
-    finished: shared5.test_members_run("test: profile `{profile}`, run", labels, argvs, envs, width, quiet)!
+    waiting: [loop index in 0..<runs.len() if kept[index] == None { index }]
+    ran: shared5.test_members_run("test: profile `{profile}`, run", [loop index in waiting { labels[index].copy() }], [loop index in waiting { argvs[index].copy() }], [loop index in waiting { envs[index].copy() }], width, quiet)!
+    ^finished: [loop _ in runs { TestMemberEnd{done: true, code: verbs.EXIT_OK2, output: "", errors: ""} }]
+    loop (at, index) in waiting {
+        finished[index] = TestMemberEnd{done: ran[at].done, code: ran[at].code, output: ran[at].output.copy(), errors: ran[at].errors.copy()}
+    }
+    loop index in 0..<runs.len() {
+        if kept[index] == .Val(result) {
+            finished[index].output = result.output.copy()
+            finished[index].errors = result.errors.copy()
+            cli_files.write_bytes(shared5.rooted_join(scratch.path, "{index}/out.{result.kind}"), result.report) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't restore a kept result: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
+        }
+    }
     ^exit_code: verbs.EXIT_OK2
     ^summary: ""
     loop (index, run) in runs {
@@ -321,6 +398,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
             if child.code > exit_code { exit_code = child.code }
             skip
         }
+        place: if wholes[index] != "" { "{index}/out" } else { "{index}" }
         site: "jet test: profile `{profile}`, `{run.label}`"
         ^rows: [String]{}
         // The status a recorded run keeps.
@@ -328,7 +406,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
         if {
             run.suite != "" -> {
                 // A suite that wrote no row leaves no file: it has no rows.
-                text: cli_files.read(shared5.rooted_join(scratch.path, "{index}.rows")) !! ""
+                text: cli_files.read(shared5.rooted_join(scratch.path, "{place}.rows")) !! ""
                 stopped: if child.code == verbs.EXIT_OK2 { String?{None} } else { Val(test_stop_reason(child.errors, child.code)) }
                 code: test_code_rows(text, stopped, known)
                 rows = code.rows.move()
@@ -355,7 +433,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
                 if child.code != verbs.EXIT_OK2 && child.code != verbs.EXIT_USER_ERROR2 && child.code > exit_code {
                     exit_code = child.code
                 }
-                report_path: shared5.rooted_join(scratch.path, "{index}.bin")
+                report_path: shared5.rooted_join(scratch.path, "{place}.bin")
                 if !cli_files.exists(report_path) {
                     // The child stopped before its tests ran; its own stderr says why.
                     if verbs.EXIT_USER_ERROR2 > exit_code {
@@ -375,6 +453,17 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
                 loop result in shared5.test_record_results(report.records, test_profiles.TEST_SUITE_TESTS, run.label) {
                     results.push(result)
                 }
+            }
+        }
+        if wholes[index] != "" && kept[index] == None {
+            id: "{run.suite} {run.label}"
+            // A failed row reruns the whole, and so does a skipped one.
+            if status == verbs.EXIT_OK2 && rows.len() > 0 && !rows.any(fn(row) { test_row_state(row) != TEST_ROW_PASSED }) {
+                kind: if run.suite == "" { "bin" } else { "rows" }
+                report: cli_files.read_bytes(shared5.rooted_join(scratch.path, "{place}.{kind}")) !! [U8]{}
+                ^_: reuse.store_keep(^store, id, wholes[index], shared5.rooted_join(scratch.path, "{index}.inputs"), [kind, reuse.text_line(child.output), reuse.text_line(child.errors), hex.encode(report)].join("\t"))
+            } else {
+                reuse.store_forget(^store, id)
             }
         }
         // The run's own verdict stands with or without a baseline.
@@ -422,6 +511,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
         }
         summary = "{summary}{test_rows_report(site, shown, rows.len(), diff, quiet)}"
     }
+    reuse.store_save(^store)
     verbs.VerbOutput{stdout: "", stderr: summary, exit_code: exit_code}
 }
 

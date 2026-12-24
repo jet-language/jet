@@ -7,6 +7,11 @@ use {
     sys: core.sys
     time: core.time
     environment_names: jet_environment_names
+    evidence_io: jet_foundation.evidence_io
+    exec: "Exec.jet"
+    input_state: jet_foundation.input_state
+    reuse: "Reuse.jet"
+    ui: "UI.jet"
 }
 
 // An entry's memory claim in bytes, which its rows' runs raise (KitEnv.peak).
@@ -287,7 +292,18 @@ execute_suites: fn(options: common.Options, root: String, selected_suites: [Stri
     schedule: execute_schedule(entries, history, jobs, execute_budget(options.memory, available), available)
     ^results: [common.CaseResult]{}
     ^ran_suites: [String]{}
-    loop run in execute_entries(entries, schedule, options, env, common.kit_known_load(options.ledger), root, run_scratch)! {
+    ^store: if !options.reuse {
+        reuse.store_off()
+    } else {
+        env.stage = execute_stage(entries, options, root)
+        reuse.store_open(state, if options.sharded { "corpora-{options.shard_index}-of-{options.shard_count}" } else { "corpora" })
+    }
+    runs: execute_entries(entries, schedule, options, env, common.kit_known_load(options.ledger), root, run_scratch, ^store)!
+    if options.reuse {
+        reuse.store_save(^store)
+        print(reuse.store_summary(store))
+    }
+    loop run in runs {
         if run.ran && !common.kit_expect_named(ran_suites, run.suite) { ran_suites.push(run.suite.copy()) }
         loop result in run.results { results.push(result) }
     }
@@ -548,25 +564,203 @@ execute_admits: fn(schedule: Schedule, running: Int, claimed: Int, weight: Int, 
 // entries run; 0, no live gate, when none does, since the first always starts.
 execute_room: fn(running: Int) -> Int { if running > 0 { common.kit_exec_available_memory() } else { 0 } }
 
+// The digest of what the run stages once for all its ui rows (kit_ui_stage):
+// every file of the ui corpora. A row that reads the stage rests on all of
+// it. "" when the run stages nothing.
+execute_stage: fn(entries: [Selected], options: common.Options, root: String) -> String {
+    if !entries.any(fn(item) { item.suite == "ui" && item.entry.mode != "coverage" }) { return "" }
+    ^digests: [String]{}
+    ^folders: [loop corpus in options.ui_corpora { files.join(root, corpus) }]
+    loop {
+        folder: folders.pop() ?? break
+        loop child in files.list_dir(folder) !! [] {
+            if child.is_dir {
+                folders.push(child.path.copy())
+            } else {
+                digests.push("{child.path} {input_state.input_digest(child.path, input_state.InputForm.Contents) ?? "unread"}")
+            }
+        }
+    }
+    digests.sort()
+    input_state.input_digest_of(digests.join("\n").bytes())
+}
+
+// Whether an entry runs as a recorded child of its own. A coverage entry
+// checks the whole corpus, and `--checked-alloc` compares witnesses only this
+// process holds. A case that turns reuse on needs the recorder for its own
+// runs: the kernel gives a program only one.
+execute_recorded: fn(item: Selected, options: common.Options, root: String) -> Bool {
+    if !options.reuse || item.entry.mode == "coverage" || options.checked_alloc { return false }
+    item.suite != "cases" || !(files.read(files.join(root, item.entry.path)) !! "").contains("--reuse")
+}
+
+// Everything of a run one entry's rows can depend on besides the files they
+// read. The paths of this run's own scratch are left out.
+unit_settings: fn(item: Selected, options: common.Options, env: common.Env2, known: [String:String], root: String) -> String {
+    entry: item.entry
+    fixed: ui.kit_ui_fixed_path(entry.path)
+    [
+        item.suite.copy(),
+        entry.path.copy(),
+        entry.expected.copy(),
+        entry.project.copy(),
+        entry.suite.copy(),
+        entry.mode.copy(),
+        options.tiers.join(","),
+        "{options.opt_in}",
+        "{options.cases != "" || options.filter == entry.path}",
+        common.kit_known_ledger(known, entry.path),
+        common.kit_known_ledger(known, fixed),
+        root.copy(),
+        env.jet.copy(),
+        env.jetpack.copy(),
+        "{env.timeout.ns}",
+        "{if env.cpu_limit == .Val(limit) { limit.ns } else { 0 }}",
+        "{env.scratch_memory}",
+        env.version.copy(),
+        env.version_display.copy(),
+        env.version_error.copy(),
+        env.cc_pack.copy(),
+        if item.suite == "ui" { env.stage.copy() } else { "" },
+    ].join(evidence_io.HANDOFF_RECORD_SEP)
+}
+
+// Runs one entry as the private command `test.unit` of this jet, recorded.
+// Its folder `<run>/unit-<index>` holds the settings, the rows and the inputs.
+execute_unit: fn(index: Int, item: Selected, settings: String, root: String, run_scratch: String, guard: Int, claim: Int) -> EntryRun {
+    ^run: EntryRun{index: index, suite: item.suite.copy(), ran: true, done: true, results: [common.CaseResult]{}}
+    folder: files.join(run_scratch, "unit-{index}")
+    unit: files.join(folder, "unit")
+    argv: [String]{sys.executable(), evidence_io.HANDOFF_FLAG, evidence_io.handoff_push("", reuse.UNIT_KEY, unit)}
+    own: [String]{folder.copy(), files.join(run_scratch, "{index}"), files.join(run_scratch, "ui-source"), files.join(run_scratch, "ui-support")}
+    failed: fn(why: String) -> common.CaseResult {
+        common.CaseResult{suite: item.entry.suite.copy(), case: item.entry.path.copy(), tier: "-", status: "ERROR", detail: why.copy(), exit: -1}
+    }
+    files.create_dir_all(folder) !! {
+        run.results.push(failed("unit folder: {err:Debug}"))
+        return run
+    }
+    files.write(unit, [settings.copy(), "{index}", run_scratch.copy(), "{guard}", "{claim}"].join(evidence_io.HANDOFF_RECORD_SEP)) !! {
+        run.results.push(failed("unit settings: {err:Debug}"))
+        return run
+    }
+    receipt: process.cmd(reuse.recorded_argv(sys.executable(), argv, files.join(folder, "inputs"), root, own)).run() !! {
+        run.results.push(failed("unit: {err:Debug}"))
+        return run
+    }
+    run.results = unit_rows(files.read(files.join(folder, "rows")) !! "") ?? [common.CaseResult]{failed("the entry's process stopped (exit {receipt.code}) before it reported: {receipt.errors}")}
+    run
+}
+
+// The private command `test.unit`: one entry of a run with reused results, as
+// the settings in the file `unit` say; its rows go beside it.
+unit_command: fn(unit: String) -> Int {
+    fields: (files.read(unit) !! return 2).split(evidence_io.HANDOFF_RECORD_SEP).to_list()
+    if fields.len() != 26 { return 2 }
+    number: fn(at: Int) -> Int { Int.parse(fields[at]) !! panic("the unit's field {at} is no number") }
+    entry: common.Entry{path: fields[1].copy(), expected: fields[2].copy(), project: fields[3].copy(), suite: fields[4].copy(), mode: fields[5].copy()}
+    ^options: exec.kit_exec_defaults()
+    options.tiers = [loop tier in fields[6].split(",") if tier != "" { "{tier}" }]
+    options.opt_in = fields[7] == "true"
+    if fields[8] == "true" { options.filter = entry.path.copy() }
+    known: [String:String]{entry.path.copy(): fields[9].copy(), ui.kit_ui_fixed_path(entry.path): fields[10].copy()}
+    root: fields[11].copy()
+    env: common.Env2{
+        root: root.copy(),
+        scratch: fields[23].copy(),
+        jet: fields[12].copy(),
+        jetpack: fields[13].copy(),
+        timeout: Duration{ns: number(14)},
+        cpu_limit: if number(15) > 0 { Val(Duration{ns: number(15)}) } else { None },
+        memory_limit: 0,
+        scratch_memory: fields[16] == "true",
+        version: fields[17].copy(),
+        version_display: fields[18].copy(),
+        version_error: fields[19].copy(),
+        cc_pack: fields[20].copy(),
+    }
+    options.jet = env.jet.copy()
+    options.jetpack = env.jetpack.copy()
+    if common.kit_exec_stack_limit() != None { return 2 }
+    ^run: execute_entry(number(22), Selected{entry: entry, suite: fields[0].copy()}, options, env, known, root, fields[23], number(24), number(25)) !! return 2
+    // The witnesses stay in this process, so it judges them.
+    common.kit_report_enforce_witnesses(^run.results)
+    files.write(files.join(files.dirname(unit), "rows"), unit_text(run.results)) !! return 2
+    0
+}
+
+// Rows as text, one a line, and back.
+unit_text: fn(results: [common.CaseResult]) -> String {
+    ^lines: [String]{}
+    loop row in results {
+        lines.push([row.suite.copy(), row.case.copy(), row.tier.copy(), row.status.copy(), reuse.text_line(row.detail), "{row.exit}", reuse.text_line(row.diff), "{row.wall_ms}", "{row.peak_kib}"].join("\t"))
+    }
+    lines.push("end")
+    lines.join("\n")
+}
+
+unit_rows: fn(text: String) -> [common.CaseResult]? {
+    lines: text.split("\n").to_list()
+    if lines.len() < 2 || lines[lines.len() - 1] != "end" { return None }
+    ^rows: [common.CaseResult]{}
+    loop at in 0..<lines.len() - 1 {
+        fields: lines[at].split("\t").to_list()
+        if fields.len() != 9 { return None }
+        rows.push(common.CaseResult{suite: fields[0].copy(), case: fields[1].copy(), tier: fields[2].copy(), status: fields[3].copy(), detail: reuse.text_read(fields[4]), exit: Int.parse(fields[5]) !! return None, diff: reuse.text_read(fields[6]), wall_ms: Int.parse(fields[7]) !! return None, peak_kib: Int.parse(fields[8]) !! return None})
+    }
+    Val(rows)
+}
+
 // Runs the corpus in schedule order: an entry starts once fewer than `jobs` run and its
 // memory claim fits beside the running ones' (the first always starts). As each entry
 // finishes, its verdict diffs and rows print at once. Returns one run per entry in corpus
 // order for the report file; a serial (`--jobs 1`) run prints in schedule order.
-execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Options, env: common.Env2, known: [String:String], root: String, run_scratch: String) -> [EntryRun] Err! {
+// With `store` on, an entry whose kept result stands reports it instead.
+execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Options, env: common.Env2, known: [String:String], root: String, run_scratch: String, store: ^reuse.Store) -> [EntryRun] Err! {
     ^runs: [EntryRun]{}
+    ^order: [Int]{}
+    ^settings: [String]{}
+    ^notes: [String]{}
     loop (index, item) in entries {
         runs.push(EntryRun{index: index, suite: item.suite.copy(), ran: false, done: false, results: [common.CaseResult]{}})
+        recorded: execute_recorded(item, options, root)
+        settings.push(if recorded { unit_settings(item, options, env, known, root) } else { "" })
+        notes.push(
+            if options.reuse && !recorded { "ran: never reused, it can't be recorded" } else { "" },
+        )
+        if recorded {
+            found: reuse.store_find(^store, history_key(item.suite, item.entry.path), settings[index])
+            notes[index] = found.note.copy()
+            if found.output == .Val(text) {
+                if unit_rows(text) == .Val(rows) {
+                    runs[index].results = rows
+                    runs[index].ran = true
+                    runs[index].done = true
+                }
+            }
+        }
+    }
+    loop index in schedule.order {
+        if !runs[index].done { order.push(index) }
+    }
+    // Kept rows first, in report order: they cost no time.
+    loop index in 0..<runs.len() {
+        if runs[index].done {
+            // A kept row measured nothing now, so the history keeps its last.
+            execute_note(^runs[index].results, notes[index], measured: false)
+            loop result in runs[index].results { common.kit_report_row(result) }
+        }
     }
     { sender: done, receiver: finished }: channel<EntryRun>()
     pool: #Task(.Group, limit: schedule.jobs) {
         ^started: 0
         ^running: 0
         ^claimed: 0
-        loop started < schedule.order.len() || running > 0 {
-            if started < schedule.order.len() {
-                index: schedule.order[started]
+        loop started < order.len() || running > 0 {
+            if started < order.len() {
+                index: order[started]
                 if execute_admits(schedule, running, claimed, schedule.weights[index], execute_room(running)) {
-                    #Task execute_report(index, entries[index], options, env, known, root, run_scratch, schedule.guards[index], schedule.weights[index], done.copy())!
+                    #Task execute_report(index, entries[index], settings[index], options, env, known, root, run_scratch, schedule.guards[index], schedule.weights[index], done.copy())!
                     started += 1
                     running += 1
                     claimed += schedule.weights[index]
@@ -584,6 +778,18 @@ execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Opt
             }
             common.kit_report_enforce_witnesses(^run.results)
             common.kit_golden_mark_tier_splits(^run.results)
+            if settings[run.index] != "" {
+                item: entries[run.index]
+                id: history_key(item.suite, item.entry.path)
+                folder: files.join(run_scratch, "unit-{run.index}")
+                if run.results.len() > 0 && !run.results.any(fn(result) { result.status != "PASS" }) {
+                    ^_: reuse.store_keep(^store, id, settings[run.index], files.join(folder, "inputs"), unit_text(run.results))
+                } else {
+                    reuse.store_forget(^store, id)
+                }
+                common.kit_exec_remove_tree(folder).drop("the run's own cleanup reports what stays")
+            }
+            execute_note(^run.results, notes[run.index], measured: true)
             loop result in run.results {
                 if result.diff != "" { print(result.diff) }
                 common.kit_report_row(result)
@@ -594,8 +800,24 @@ execute_entries: fn(entries: [Selected], schedule: Schedule, options: common.Opt
     runs
 }
 
+// Say on each passed row why it ran or that it was reused. A row's own words
+// stay first.
+execute_note: fn(results: ^[common.CaseResult], note: String, measured: Bool) {
+    loop at in 0..<results.len() {
+        if !measured { results[at].wall_ms = 0 }
+        if note == "" || results[at].status != "PASS" { skip }
+        detail: results[at].detail.copy()
+        results[at].detail = if detail == "" { note.copy() } else { "{detail}; {note}" }
+    }
+}
+
 // Runs one entry in its own task, so a panic in it still reports the entry, as not done.
-execute_report: fn(index: Int, item: Selected, options: common.Options, env: common.Env2, known: [String:String], root: String, run_scratch: String, guard: Int, claim: Int, done: Sender<EntryRun>) Err! {
+// With `settings`, the entry is a recorded child process.
+execute_report: fn(index: Int, item: Selected, settings: String, options: common.Options, env: common.Env2, known: [String:String], root: String, run_scratch: String, guard: Int, claim: Int, done: Sender<EntryRun>) Err! {
+    if settings != "" {
+        execute_send(done, execute_unit(index, item, settings, root, run_scratch, guard, claim)).drop("nobody collects a stopped run")
+        return
+    }
     entry_task: #Task execute_entry(index, item.copy(), options.copy(), env.copy(), known.copy(), root.copy(), run_scratch.copy(), guard, claim)!
     run: entry_task.join() !! EntryRun{index: index, suite: item.suite.copy(), ran: true, done: false, results: [common.CaseResult]{}}
     execute_send(done, run).drop("nobody collects a stopped run")
@@ -611,6 +833,10 @@ PoolRun: struct {
     receipt: ProcessReceipt?,
     error: String,
     wall_ms: Int,
+    // The output of a kept result that stands for this child, which then
+    // never ran (Reuse.jet), and what `reuse` says about it.
+    kept: String?{None},
+    note: String{""},
 }
 
 // Runs `specs` as kit_execute_entries runs the corpus: in schedule order, each child
@@ -773,6 +999,8 @@ Env2: struct {
     own_network: Bool{false},
     // Forward `--checked-alloc` to native `jet run`/`build`/`test` invocations.
     checked_alloc: Bool{false},
+    // With reused results on, the digest of the run's shared ui stage.
+    stage: String{""},
 }
 
 EnvVar: struct {
@@ -850,6 +1078,9 @@ Options: struct {
     others_selected: Bool{false},
     // `--allow-empty`: a selection that matches no corpus entry is no rows.
     allow_empty: Bool{false},
+    // Report an entry's kept result while every input of it is unchanged
+    // (Reuse.jet).
+    reuse: Bool{false},
     // Forward `--checked-alloc` to native `jet run`/`build`/`test` invocations.
     checked_alloc: Bool{false},
 }

@@ -49,6 +49,8 @@ TraceState: struct {
     // `own`, belongs to other projects too.
     root: String,
     inputs: [TraceInput]{[TraceInput]{}},
+    // What the command changed among jet's products (trace_product).
+    made: [String]{[String]{}},
     seen: [String:Bool]{[String:Bool]{}},
     // Each folder outside `own` whose links were followed, by its path as
     // written: where it really is.
@@ -141,7 +143,10 @@ trace_command: fn(path: String, argv: [String], env: [String], root: String, own
     }
     status: state.recorder.status
     input_recorder.recorder_close(^state.recorder)
-    InputTrace{status: status, inputs: state.inputs.copy(), refusal: state.refusal.copy()}
+    // A product the command itself changed, or a folder that holds one, is its
+    // own: jet makes it again from the sources, whose reads are recorded.
+    inputs: [loop input in state.inputs if !trace_product(input.path) || !state.made.any(fn(made) { trace_within(input.path, [made.copy()]) || trace_within(made, [input.path.copy()]) }) { input.copy() }]
+    InputTrace{status: status, inputs: inputs, refusal: state.refusal.copy()}
 }
 
 trace_refuse: fn(state: ^TraceState, why: String) {
@@ -394,7 +399,7 @@ trace_folder: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: 
         .Outside(path) -> {
             trace_keep(^state, path, trace_form(input_state.input_stamp(path, input_state.InputForm.Target).kind))
         }
-        .Missing(path) -> trace_refuse(^state, "it wrote {path}, outside its own folders")
+        .Missing(path) -> trace_wrote(^state, path, "wrote")
         .Own | .Settled -> {}
     }
 }
@@ -407,17 +412,22 @@ trace_change: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: 
         if !held.starts_with("/") || held.starts_with("/memfd:") {
             return
         }
-        if trace_seen(^state, call, held) == .Outside(path) {
-            trace_refuse(^state, "it changed {path}, outside its own folders")
-        }
+        if trace_seen(^state, call, held) == .Outside(path) { trace_wrote(^state, path, "changed") }
         return
     }
     place: trace_place(^state, call, folder, address, true)
     if place == {
-        .Outside(path) | .Missing(path) -> {
-            trace_refuse(^state, "it wrote {path}, outside its own folders")
-        }
+        .Outside(path) | .Missing(path) -> trace_wrote(^state, path, "wrote")
         .Own | .Settled -> {}
+    }
+}
+
+// The command changed `path`: allowed among jet's products alone.
+trace_wrote: fn(state: ^TraceState, path: String, how: String) {
+    if !trace_product(path) {
+        trace_refuse(^state, "it {how} {path}, outside its own folders")
+    } else if !state.made.contains(path) {
+        state.made.push(path.copy())
     }
 }
 
@@ -656,11 +666,14 @@ trace_within: fn(path: String, folders: [String]) -> Bool {
     folders.any(fn(folder) { path == folder || path.starts_with("{folder}/") })
 }
 
-// Whether `path` is the command's own: in one of its folders, or in what jet
-// builds beside a package or in its cache. Jet proves each of those files
-// against the sources, whose reads are recorded.
-trace_owned: fn(state: TraceState, path: String) -> Bool {
-    trace_within(path, state.own) || TRACE_PRODUCTS.any(fn(folder) { path.contains("{folder}/") || path.ends_with(folder) })
+// Whether `path` is in one of the command's own folders.
+trace_owned: fn(state: TraceState, path: String) -> Bool { trace_within(path, state.own) }
+
+// Whether `path` is among what jet builds beside a package or in its cache.
+// The command may write there, but what it finds there is an input: a
+// compiler or a tool may have been built into it.
+trace_product: fn(path: String) -> Bool {
+    TRACE_PRODUCTS.any(fn(folder) { path.contains("{folder}/") || path.ends_with(folder) })
 }
 
 TRACE_PRODUCTS: ["/.jet/build", "/.jet/records", "/.jet/receipts", "/.jet/evidence", "/.cache/jet"]
@@ -686,7 +699,10 @@ trace_seen: fn(state: ^TraceState, call: input_recorder.RecorderCall, text: Stri
     if state.places.get(key) == .Val(known) { return known.copy() }
     place: trace_walk(^state, call, text, follow, same)
     if place == {
-        .Outside(_) | .Missing(_) -> { state.places[key] = place.copy() }
+        // The command may change a product meanwhile.
+        .Outside(path) | .Missing(path) -> {
+            if !trace_product(path) { state.places[key] = place.copy() }
+        }
         .Own | .Settled -> {}
     }
     place
@@ -982,6 +998,15 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert(traced("(read x < /proc/1/stat); exit 0").refusal.contains("another program"))
     // An orphan ends the trace, or can't be looked into any more.
     assert(traced("sleep 3 >/dev/null 2>&1 & exit 0").refusal != "")
+    // What lies among jet's products counts too, unless the command wrote it.
+    products: "{root}/tree/.jet/build"
+    trace_files.create_dir_all(products) !! panic("{err}")
+    trace_files.write("{products}/tool", "#!/bin/sh\nexit 0\n") !! panic("{err}")
+    trace_files.chmod("{products}/tool", 0o755) !! panic("{err}")
+    started: traced("{products}/tool; [ -e {products}/none ]; echo x > {products}/made; read line < {products}/made")
+    assert_eq(started.refusal, "")
+    assert(has(started, "contents", "{products}/tool") && has(started, "contents", "{products}/none"), "{started.inputs:Debug}")
+    assert(!has(started, "contents", "{products}/made"), "{started.inputs:Debug}")
     trace_files.write("{own}/tool", "#! /bin/env x\n") !! panic("{err}")
     assert_eq(trace_interpreter("{own}/tool"), Val("/bin/env"))
 }

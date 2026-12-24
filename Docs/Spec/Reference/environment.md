@@ -329,6 +329,7 @@ undocumented user controls.
 | `JET_TEST_SUITE` | `Compiler/JetCLI` | suite name |  |  | The code suite a child `jet test` of a profile run runs. |
 | `JET_TEST_SUITE_FILTER` | `Compiler/JetCLI` | filter text |  |  | The filter a code suite's rows are selected by. |
 | `JET_TEST_SUITE_MEMORY` | `Compiler/JetCLI` | byte count |  |  | The profile's memory budget in bytes, which a code suite sizes its own runs from. |
+| `JET_TEST_SUITE_REUSE` | `Compiler/JetCLI` | path |  |  | The `jet` that records a code suite's runs, set when the profile's `reuse` is on: the suite reports a run's kept result while everything the run read is unchanged. |
 | `JET_TEST_SUITE_ROWS` | `Compiler/JetCLI` | path |  |  | The file a code suite's rows append `id<TAB>state<TAB>detail` lines to. |
 | `JET_TEST_TRACE_TIERS` | `Compiler/JetCLI` | `1` |  |  | With `1`, a test program traces its tiers. |
 | `JET_TOOLCHAIN_EXEC` | `Compiler/JetFoundation` | any non-empty value |  |  | Marks a child that a pinned toolchain re-executed, so it runs natively instead of re-executing again. |

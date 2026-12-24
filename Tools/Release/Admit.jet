@@ -1,7 +1,7 @@
 // `admit COMMIT`: the release gate of the a0.0.N compiler train.
 //
 //   jet run Tools/Release/Main.jet -- admit COMMIT [--summary TEXT] [--dispositions FILE] [--min-gains N]
-//        [--shards N] [--jobs N] [--timeout SEC] [--filter SUBSTR] [--reuse ROWS] [--seeds DIR] [--work DIR] [--check-gate]
+//        [--shards N] [--jobs N] [--timeout SEC] [--filter SUBSTR] [--reuse ROWS] [--reuse-results] [--seeds DIR] [--work DIR] [--check-gate]
 //   jet run Tools/Release/Main.jet -- rows COMMIT --source IDENTITY --compiler IDENTITY --out FILE RESULTS...
 //
 // COMMIT is a commit on dev whose JET_VERSION (Jetpack/PackageModel Manifest.jet)
@@ -117,6 +117,10 @@
 // of rerunning everything); the release column follows as in a full run. Otherwise the
 // gate stops, and nothing is reused. ROWS must not lie in COMMIT's own work directory,
 // which the gate clears first.
+// --reuse-results runs the candidate's suites with `jet test --reuse`: a row this machine
+// passed before, for this COMMIT's s2 with every input unchanged, isn't run again, and
+// REPORT.md counts such rows by suite (reused-results). A row run again on its own (a
+// retry) never takes a kept result. Off by default.
 // `rows` writes the row file of a corpora run by another compiler than s2 (a train's,
 // built from the source IDENTITY its census receipt records, whose binary identity is
 // --compiler): RESULTS are the `jet test --results` files of that run on COMMIT's export.
@@ -155,7 +159,7 @@ REGISTRY_SUITE: "registries"
 // test` peaks near 5G, so three fit the release slot's 16G).
 REGISTRY_SHARDS: 3
 
-ADMISSION_USAGE: "usage: jet run Tools/Release/Main.jet -- admit COMMIT [--summary TEXT] [--dispositions FILE] [--min-gains N] [--shards N] [--jobs N] [--timeout SEC] [--filter SUBSTR] [--reuse ROWS] [--seeds DIR] [--work DIR] [--check-gate]\n       jet run Tools/Release/Main.jet -- rows COMMIT --source IDENTITY --compiler IDENTITY --out FILE RESULTS..."
+ADMISSION_USAGE: "usage: jet run Tools/Release/Main.jet -- admit COMMIT [--summary TEXT] [--dispositions FILE] [--min-gains N] [--shards N] [--jobs N] [--timeout SEC] [--filter SUBSTR] [--reuse ROWS] [--reuse-results] [--seeds DIR] [--work DIR] [--check-gate]\n       jet run Tools/Release/Main.jet -- rows COMMIT --source IDENTITY --compiler IDENTITY --out FILE RESULTS..."
 
 // The jet sources that embed each pinned release asset (file, SHA-256, size):
 // the C toolchain packs of each host in CC_PACK_ASSETS.
@@ -179,6 +183,7 @@ AdmissionOptions: struct {
     timeout: Int,
     filter: String,
     reuse: String,
+    reuse_results: Bool,
     seeds: String,
     work: String,
     check_gate: Bool,
@@ -196,7 +201,7 @@ is_count: fn(text: String) -> Bool {
 
 // The options of `admit`; every problem is collected at once.
 parse_admit_args: fn(args: [String]) -> AdmissionOptions {
-    ^options: AdmissionOptions{commit: "", summary: "", dispositions: "", min_gains: 10, shards: 8, jobs: 0, timeout: 0, filter: "", reuse: "", seeds: "", work: "", check_gate: false, errors: [String]{}}
+    ^options: AdmissionOptions{commit: "", summary: "", dispositions: "", min_gains: 10, shards: 8, jobs: 0, timeout: 0, filter: "", reuse: "", reuse_results: false, seeds: "", work: "", check_gate: false, errors: [String]{}}
     values: [String]{"--summary", "--dispositions", "--filter", "--reuse", "--seeds", "--work"}
     counts: [String]{"--min-gains", "--shards", "--jobs", "--timeout"}
     ^index: 0
@@ -227,7 +232,7 @@ parse_admit_args: fn(args: [String]) -> AdmissionOptions {
                     }
                 }
             }
-        } else if flag == "--check-gate" { options.check_gate = true } else if flag.starts_with("-") {
+        } else if flag == "--check-gate" { options.check_gate = true } else if flag == "--reuse-results" { options.reuse_results = true } else if flag.starts_with("-") {
             options.errors.push("unknown option {flag}")
         } else if options.commit != "" {
             options.errors.push("one commit, not {options.commit} and {flag}")
@@ -1435,6 +1440,7 @@ suite_batch: fn(ctx: Ctx, side: String, profile: String, label_tag: String, extr
         argv.extend(shard_pool(ctx.options, count, sys.get("SLOT_MEMORY_MAX") ?? "", sys.get("SLOT_CPUS") ?? ""))
         if ctx.options.filter != "" && !listed { argv.extend([String]{"--filter", ctx.options.filter.copy()}) }
         if ctx.options.timeout > 0 { argv.extend([String]{"--time-limit", "{ctx.options.timeout}s"}) }
+        if ctx.options.reuse_results && !release && !listed { argv.push("--reuse") }
         argv.extend(extra.copy())
         out.labels.push(label.copy())
         out.jobs.push(Job{argv: argv, cwd: ctx.tree.copy(), vars: vars, log: files.join(kit, "{label}.log"), seconds: 12 * 3600})
@@ -2050,6 +2056,16 @@ reused_suites: fn(ctx: ^Ctx) -[Env, Exec, FS, IO, Time, Time.Wait]> {
     disposition_note(^ctx)
 }
 
+// How many of a suite's rows stand on a kept result of an earlier run, which
+// `jet test --reuse` names in the row's detail.
+reused_results: fn(suite: String, rows: [SuiteRow]) -> String {
+    ^count: 0
+    loop item in rows {
+        if item.status == "PASS" && (item.detail.starts_with("reused (") || item.detail.contains("; reused (")) { count += 1 }
+    }
+    "{suite}: {count} of {rows.len()} rows reused"
+}
+
 // Each kit suite's verdict from both sides' rows: `release[i]` and
 // `candidate[i]` are `kit[i]`'s, the release's the rows it ran, judged as
 // judged_release completes them. The retry runs every lost row and every
@@ -2080,6 +2096,11 @@ judge_suites: fn(ctx: ^Ctx, kit: [String], release: [SuiteRun], candidate: [Suit
             seen[item.id.copy()] = true
             lines.push(item.id.copy())
         }
+    }
+    if ctx.options.reuse_results {
+        ^counts: [String]{}
+        loop (index, suite) in kit { counts.push(reused_results(suite, candidate[index].rows)) }
+        record_row(^ctx, "reused-results", "NOTE", counts.join("; "))
     }
     ^again: SuiteRun{rows: [SuiteRow]{}, error: ""}
     if lines.len() > 0 {
