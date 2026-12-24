@@ -1,0 +1,32 @@
+// Which files below a folder are source of the workspace it holds: one answer
+// for the notes list and the language server.
+use source_io: core.files
+
+// The folders that hold no source of the workspace they lie in: tools' own
+// records, fetched packages and build output. Every other folder is walked.
+SOURCELESS_DIRS: [String]{".git", ".jet", "node_modules", "target"}
+
+// The sources `target` names: itself, or every one below it when it is a folder.
+files_below: fn(target: String) -[FS]> [String] IOError! {
+    if !source_io.is_dir(target) { return Ok([String]{target.copy()}) }
+    ^found: [String]{}
+    // The walk follows no link, so a linked folder is walked at its own path.
+    loop item in source_io.walk_files(source_io.realpath(target) !! target.copy(), skip: SOURCELESS_DIRS) {
+        entry: item!
+        if entry.relative.ends_with(".jet") { found.push(source_io.join(target, entry.relative)) }
+    }
+    Ok(found)
+}
+
+#Test("every folder of a project is read but those that hold no source of it") {
+    scratch: source_io.temp_dir("source-files") !! panic("{err:Debug}")
+    root: "{scratch.path}"
+    loop folder in [String]{"Tests/Cases", "vendor", "build", "node_modules", ".jet"} {
+        source_io.create_dir_all("{root}/{folder}") !! panic("{err}")
+        source_io.write("{root}/{folder}/a.jet", "") !! panic("{err}")
+    }
+    source_io.write("{root}/vendor/a.txt", "") !! panic("{err}")
+    found: files_below(root) !! panic("{err}")
+    assert_eq([loop file in found { file.removeprefix("{root}/") }], [String]{"Tests/Cases/a.jet", "build/a.jet", "vendor/a.jet"})
+    assert_eq(files_below("{root}/vendor/a.jet") !! panic("{err}"), [String]{"{root}/vendor/a.jet"})
+}

@@ -44,7 +44,9 @@ total: fn(prices: [Int]) -> Int {
 
 `jet inspect notes [TARGET] [--tag NAME] [--module NAME] [--json]` lists the
 notes of the project, or of the file or folder `TARGET`, each with its file and
-line. `--tag` and `--module` narrow the list, and the two combine:
+line. It reads every folder but `.git`, `.jet`, `node_modules` and `target`, as
+the editor's workspace search does. `--tag` and `--module` narrow the list, and
+the two combine:
 
 ```text
 $ jet inspect notes --tag owner
@@ -54,9 +56,9 @@ $ jet inspect notes --tag owner
 
 The command compiles nothing, so it also answers for a program that doesn't
 check. In an editor, the file outline shows a file's notes and the workspace
-search finds them by tag. Notes are plain comments: they change nothing in the
-built program but the fingerprint of the source file that its debug information
-holds.
+search finds them by tag. Notes are plain comments: added to lines that are
+already there, they change no byte of the built program, its debug information
+included.
 
 ### Build options
 
