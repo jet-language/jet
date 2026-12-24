@@ -1494,6 +1494,18 @@ foreign_boundary_effect: fn(module_identity: names_mod.ModuleID, registered: sha
     true
 }
 
+// A written `FfiCallbackRegistration` import needs its module's `unsubscribe`:
+// a dropped registration closes through it.
+foreign_callback_closes: fn(graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, registered: shared3.RegistrationForeignFunction, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if registered.declaration.generated || registered.abi.callback_transport != Val("managed") { return true }
+    loop other in module_row.foreign_functions {
+        if other.abi.callback_transport == Val("managed-close") { return true }
+    }
+    name: shared3.graph_name_text(graph, registered.declaration.name)
+    diagnostics.push(foreign_provider_error(registered.declaration.name_span, "Callback import `{name}` has no `unsubscribe` beside it", "the registration it returns ends when it is dropped, and that calls the C function that stops the callback", "import it in the same module: `unsubscribe: fn(subscription: ^^FfiCallbackRegistration) -> Task<Err!> = \"…\"`"))
+    false
+}
+
 foreign_row2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, registered: shared3.RegistrationForeignFunction, providers: [shared3.ForeignProvider], diagnostics: ^[foundation.Diagnostic]) -> shared3.ForeignFunction? {
     ^valid: true
     ^handles: [shared3.ForeignHandle]{}
@@ -1511,6 +1523,7 @@ foreign_row2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registr
     if !foreign_boundary_effect(module_row.module_identity, registered, scoped_providers, ^diagnostics) {
         valid = false
     }
+    if !foreign_callback_closes(graph, module_row, registered, ^diagnostics) { valid = false }
     if !valid { return None }
     module_identity: module_row.module_identity
     module_name: names_mod.module_text(graph.module_table, module_identity)

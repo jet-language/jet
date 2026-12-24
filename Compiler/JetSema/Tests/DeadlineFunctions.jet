@@ -23,3 +23,31 @@ use verbs: jet_driver.verbs
     assert_eq(codes.len(), 2)
     assert(codes.contains("E2429") && codes.contains("E2404"), codes.join(", "))
 }
+
+// The errors `file` gives, each as its code, what & why.
+deadline_errors: fn(file: String) -> [String] Err! {
+    checked: shared5.compile_file(file, false, None, shared4.CompileMode.Program)!
+    ^errors: [String]{}
+    if checked == {
+        .Refused(refusal) -> { panic("{file}: {refusal.stderr}") }
+        .Compiled(result, snapshot) -> {
+            if result.internal_problem != None { panic("{file}: internal compiler failure") }
+            loop diagnostic in verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files) {
+                if diagnostic.severity != diagnostic_mod.ERROR { skip }
+                errors.push("{diagnostic.code}: {diagnostic.what} | {diagnostic.why}")
+            }
+        }
+    }
+    errors
+}
+
+#Test("a handled deadline takes its limit from a call") {
+    errors: deadline_errors("Tests/Cases/Deadline/ACallGivesTheLimitOfAHandledDeadline.fixture/main.jet")!
+    assert_eq(errors.join("\n"), "")
+}
+
+#Test("a refused change through .para().each names the method, not its helper") {
+    errors: deadline_errors("Tests/UI/para_each_names_the_method_not_its_helper.jet")!
+    assert(errors.len() == 1, errors.join("\n"))
+    assert(errors[0].contains("`.para().each` changes this input") && !errors[0].contains("__para_put"), errors[0])
+}
