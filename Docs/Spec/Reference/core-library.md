@@ -954,7 +954,7 @@ part include:
   for consuming scanners;
 - [`Examples/Systems/Files/Files.jet`](../../../Examples/Systems/Files/Files.jet)
   and [`Examples/Systems/CLI/CLIArgs.jet`](../../../Examples/Systems/CLI/CLIArgs.jet)
-  for capability-bound I/O;
+  for authority-bound I/O;
 - [`Examples/Data/JSON/JSONIntegerFidelity.jet`](../../../Examples/Data/JSON/JSONIntegerFidelity.jet)
   for typed encoding behavior;
 - [`Examples/Concurrency/ServiceWorkers.jet`](../../../Examples/Concurrency/ServiceWorkers.jet)
