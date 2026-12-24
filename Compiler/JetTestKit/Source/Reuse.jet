@@ -35,6 +35,10 @@ OWN_KEY: "test.record.own"
 
 UNIT_KEY: "test.unit"
 
+// Set in the recorded child of a plain `jet test --reuse`, which runs the
+// tests itself.
+PLAIN_KEY: "test.reuse.child"
+
 TRACE_HEAD: "jet inputs 1"
 
 // A unit's kept result: digests of its settings, environment and machine, when it
@@ -292,6 +296,18 @@ recorded_argv: fn(recorder: String, argv: [String], trace: String, root: String,
     words
 }
 
+// Whether what a `jet test` printed says that every test of it passed: no
+// failed one, and no skipped one, which runs again.
+all_passed: fn(output: String) -> Bool {
+    ^summaries: 0
+    loop line in output.split("\n") {
+        if !line.contains(" passed, ") || !line.contains(" failed, ") { skip }
+        if !line.contains(" passed, 0 failed, 0 skipped") { return false }
+        summaries += 1
+    }
+    summaries > 0
+}
+
 store_summary: fn(store: Store) -> String {
     "reuse: {store.reused} of {store.reused + store.ran} runs reused, {store.ran} ran"
 }
@@ -334,6 +350,8 @@ store_summary: fn(store: Store) -> String {
     whole: files.read("{root}/reuse/s.tsv") !! panic("{err}")
     write_text("{root}/reuse/s.tsv", whole.removesuffix("end"))
     assert_eq(find("O0").note, "ran: no kept result")
+    assert(all_passed("a: pass\n2 passed, 0 failed, 0 skipped\n") && !all_passed("a: pass\n"))
+    assert(!all_passed("1 passed, 0 failed, 1 skipped\n2 passed, 0 failed, 0 skipped\n"))
     assert_eq(rows_line([5, 1, 2, 3]), "1-3,5")
     assert_eq(rows_read("1-3,5", 6), Val([1, 2, 3, 5]))
     assert_eq(rows_read("1-3,5", 5), None)
