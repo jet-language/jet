@@ -3,6 +3,7 @@
 // builds exactly as one without. The lexer finds the comments, so `//@` inside
 // a string or a block comment is no note.
 use {
+    note_crypto: core.crypto
     foundation: jet_foundation.common
     syntax_registry: jet_foundation.syntax_registry
     terminators
@@ -42,6 +43,21 @@ note_of: fn(comment: String, span: foundation.Span, line: Int) -> shared.SourceN
     Val(shared.SourceNote{tag: foundation.byte_text(bytes, start, end), value: value, text: text, span: span, line: line})
 }
 
+// A blank or a line end.
+note_blank: fn(byte: U8) -> Bool { byte == 32 || byte == 9 || byte == 10 || byte == 13 }
+
+// Adds a byte that stands between two tokens; a line end drops the blanks
+// before it.
+note_keep: fn(kept: ^[U8], held: Int, byte: U8) {
+    if byte == 13 || byte == 10 { note_trim(^kept, held) }
+    kept.push(byte)
+}
+
+// Drops the blanks at the end of `kept`, none before `held`.
+note_trim: fn(kept: ^[U8], held: Int) {
+    loop kept.len() > held && (kept[kept.len() - 1] == 32 || kept[kept.len() - 1] == 9) { _: kept.pop() }
+}
+
 tag_byte: fn(byte: U8) -> Bool {
     (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95 || byte == 45
 }
@@ -75,5 +91,48 @@ source_notes: fn(source: String) -> [SourceNote] {
         found.push(note_of(foundation.byte_text(bytes, token.span.start, token.span.end), token.span, line) ?? skip)
     }
     found
+}
+
+// The sha256 by which an image names a source it was compiled from, and by
+// which `jet debug` and a crash dump tell whether the file still reads so. It
+// is taken of `code_text`, so a note behind a line changes neither.
+source_digest: fn(source: [U8]) -> [U8] {
+    text: String.from_bytes(source) !! return note_crypto.sha256(source).as_bytes()
+    if is_code_text(text) { return note_crypto.sha256(source).as_bytes() }
+    note_crypto.sha256(code_text(text)).as_bytes()
+}
+
+// Whether `source` surely is its own `code_text`: it holds no note and no
+// blank before a line's end. Needs no lexer, and most files pass.
+is_code_text: fn(source: String) -> Bool {
+    !(source.contains(NOTE_PREFIX) || source.contains(" \n") || source.contains("\t\n") || source.contains(" \r") || source.contains("\t\r") || source.ends_with(" ") || source.ends_with("\t"))
+}
+
+// `source` without its notes and without the blanks that end a line outside
+// strings and comments, which a note's removal couldn't tell from its own.
+code_text: fn(source: String) -> String {
+    bytes: source.bytes()
+    ^kept: [U8]{}
+    // `kept` up to here is a token's text, whose blanks stay.
+    ^held: 0
+    ^from: 0
+    lexed: terminators.lex(bytes)
+    loop token in lexed.tokens {
+        start: token.span.start
+        end: token.span.end
+        if end <= start || start < from || note_blank(bytes[start]) { skip }
+        loop at in from..<start { note_keep(^kept, held, bytes[at]) }
+        from = end
+        if token.kind == TOKEN_LINE_COMMENT && note_of(foundation.byte_text(bytes, start, end), token.span, 0) != None {
+            // The comment's text ends before a Windows line end, not after its CR.
+            if bytes[end - 1] == 13 { from = end - 1 }
+            skip
+        }
+        kept.extend(bytes[start..<end].copy())
+        held = kept.len()
+    }
+    loop at in from..<bytes.len() { note_keep(^kept, held, bytes[at]) }
+    note_trim(^kept, held)
+    String.from_bytes(kept) !! source.copy()
 }
 }

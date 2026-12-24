@@ -6,6 +6,7 @@ use {
     casing: jet_foundation.casing
     cli_files: core.files
     lexer: jet_lexer.shared
+    syntax_registry: jetpack_foundation.syntax_registry
     verbs: jet_driver.verbs
 }
 use status
@@ -23,6 +24,17 @@ note_option: fn(options: [String], flag: String) -> String? {
         if options[index] == flag { found = Val(options[index + 1].copy()) }
     }
     found
+}
+
+// The module `file` holds: its own name, or its folder's for the `run.jet` of a
+// folder inside the project. A program's own `run.jet`, in `target`, `cwd` or
+// beside a package file, is `run`.
+note_module: fn(file: String, target: String, cwd: String) -[FS]> String {
+    name: casing.file_module_name(file)
+    folder: cli_files.dirname(file)
+    if cli_files.basename(file) != syntax_registry.DEFAULT_ENTRY_FILE || folder == "" || folder == "." || folder == target || folder == cwd { return name }
+    if cli_files.exists(cli_files.join(folder, syntax_registry.PACKAGE_FILE)) { return name }
+    casing.file_module_name("{folder}.jet")
 }
 
 notes_text: fn(rows: [NoteRow]) -> String {
@@ -66,11 +78,12 @@ inspect_notes: fn(request: Request2, color: Bool{false}, json: Bool{false}) -[FS
     }
     ^files: [String]{}
     if cli_files.is_dir(target) { fmt_walk(target, ^files) } else { files.push(target.copy()) }
-    tag: note_option(request.options, "--tag")
+    // `@owner`, as the list shows a tag, or `owner`.
+    tag: if note_option(request.options, "--tag") == .Val(asked) { Val(asked.removeprefix("@")) } else { String?{None} }
     module_name: note_option(request.options, "--module")
     ^rows: [NoteRow]{}
     loop file in files {
-        name: casing.file_module_name(file)
+        name: note_module(file, target, cwd)
         if module_name == .Val(wanted) { if name != wanted { skip } }
         source: cli_files.read(file) !! return fail2("E2105", "can't read `{file}`: {io_error_text(err)}", why3("E2105"), "check the path, then run the command again", color, verbs.EXIT_USER_ERROR2)
         loop note in lexer.source_notes(source) {
