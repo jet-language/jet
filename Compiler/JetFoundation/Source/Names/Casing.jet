@@ -300,11 +300,25 @@ folders_spell: fn(path: String, segments: [String]) -> Bool {
 
 // Whether the source file `name` in the folder `folder` ("" for the root) is
 // one the module path `segments` names: its stem and folders spell the path
-// (`App/Net/HTTPClient.jet` for `net.http_client`), or it is the entry file of
-// the folder that does (`HTTPClient/run.jet` for `http_client`).
+// Whether a file's name spells the whole module path, its dots included:
+// `net.http_client.jet` for `net.http_client`, in any folder.
+dotted_file_answers: fn(name: String, segments: [String]) -> Bool {
+    if segments.len() < 2 { return false }
+    parts: name.split(".").to_list()
+    if parts.len() != segments.len() + 1 || parts[segments.len()] != "jet" { return false }
+    loop (at, segment) in segments {
+        if file_module_name("{parts[at]}.jet") != file_module_name("{segment}.jet") { return false }
+    }
+    true
+}
+
+// (`App/Net/HTTPClient.jet` for `net.http_client`), it is the entry file of
+// the folder that does (`HTTPClient/run.jet` for `http_client`), or its name
+// holds the whole path (`net.http_client.jet`).
 file_answers_module: fn(folder: String, name: String, segments: [String]) -> Bool {
     if segments.len() == 0 { return false }
     if name == "run.jet" && folder != "" && folders_spell(folder, segments) { return true }
+    if dotted_file_answers(name, segments) { return true }
     last: segments.len() - 1
     file_module_name(name) == file_module_name("{segments[last]}.jet") && folders_spell(folder, segments[0..<last])
 }
@@ -451,6 +465,9 @@ sema_casing_marker_qualifier: fn(path: String) -> String {
     assert(file_answers_module("App/Net/HTTPClient", "run.jet", [String]{"net", "http_client"}))
     assert(!file_answers_module("HTTPClient", "main.jet", http) && !file_answers_module("", "run.jet", http))
     assert(!file_answers_module("", "HTTPClient.jet", [String]{"net", "http_client"}), "a longer path needs its folders")
+    assert(file_answers_module("", "net.http_client.jet", [String]{"net", "http_client"}), "a dotted file name spells the whole path")
+    assert(file_answers_module("Other", "Net.HTTPClient.jet", [String]{"net", "http_client"}))
+    assert(!file_answers_module("", "net.http_client.jet", http) && !file_answers_module("", "web.http_client.jet", [String]{"net", "http_client"}))
 }
 
 common: module {
