@@ -43,6 +43,7 @@ change: infra.preview(infra.plan([data, logs], before)!, ^providers)!
 print(change.text())
 done: infra.apply(change, ^providers, "infra-state", key)
 loop note in done.notes { print(note) }
+if done.problem == .Val(problem) { panic(problem.message()) }
 ```
 
 - `before` is what the last apply left in the folder `infra-state`, and empty
@@ -72,11 +73,16 @@ The state is written before and after everything a provider does, so this also
 holds when the program is killed or the provider's answer is lost. What was
 under way then is marked, and every plan stops with `Problem.Unknown`:
 
-- After a change or a delete, `infra.refresh` looks and settles it.
+- After a change or a delete, `infra.refresh` looks and settles it. One case is
+  left to you: no usable answer came to a change, and the resource can't be found by its
+  old id. It may have a new one, so look for it, then call `state.forget(address)`.
 - What you asked for last counts as done only after a change that ended well.
   After any other end the next plan asks the provider again, also when you go
   back to the old deployment: `~ update … because of an earlier change or a change
   from outside`. `infra.preview` leaves that out where nothing is different.
+- A resource that refers to another one is held against what that one really is,
+  not what the plan expected of it. When the two differ, `done.notes` says so and
+  the next plan has `because of another value of what it refers to`.
 - After a create, `state.answer(address)` has what the provider said of the new
   resource, its id included. Look for it and delete it there, then call
   `state.forget(address)`; the next plan makes it again. If the answer is good

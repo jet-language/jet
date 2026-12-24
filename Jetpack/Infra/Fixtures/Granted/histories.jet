@@ -4,6 +4,7 @@
 // package has said that they aren't.
 //
 // Two resources, `b` made from parts of `a`. The change goes wrong at either.
+// After them come `switches`: three resources, whose references change.
 use {
     crypto: core.crypto
     files: core.files
@@ -87,41 +88,62 @@ priv place_of: fn(trial: Trial, label: String, request: Int) -> String {
     }
 }
 
-priv thing: fn(trial: Trial, label: String, first: String, second: String, request: Int) -> infra.Resource {
-    ^fields: infra.fields()
-    fields.put("label", label)
-    fields.put("first", first)
-    fields.put("second", second)
-    fields.put("place", place_of(trial, label, request))
-    infra.Resource{provider: "test/truth", version: "1.0.0", kind: "thing", label: label.copy(), fields: fields}
+// A resource of a request. `<a.first>` in a text refers to another one.
+priv Thing: struct {
+    label: String,
+    first: String,
+    second: String,
+    place: String,
 }
 
-priv asked: fn(trial: Trial, request: Int) -> [infra.Described] {
-    if request < 0 { return [infra.Described]{} }
-    of: fn(path: String) -> String { infra.Ref{to: "thing.a", path: path.copy()}.text() }
-    [thing(trial, "a", word(request), word(request), request), thing(trial, "b", "of {of("first")}", "at {of("id")}", request)]
+priv described: fn(want: [Thing]) -> [infra.Described] {
+    ^out: [infra.Described]{}
+    loop thing in want {
+        ^fields: infra.fields()
+        loop pair in
+            [[String]]{["label", thing.label.copy()], ["first", thing.first.copy()], ["second", thing.second.copy()], ["place", thing.place.copy()]} {
+            ^text: pair[1].copy()
+            loop other in want {
+                loop part in [String]{"first", "second", "id"} {
+                    text = text.replace("<{other.label}.{part}>", infra.Ref{to: "thing.{other.label}", path: part.copy()}.text())
+                }
+            }
+            fields.put(pair[0], text)
+        }
+        out.push(infra.Resource{provider: "test/truth", version: "1.0.0", kind: "thing", label: thing.label.copy(), fields: fields})
+    }
+    out
+}
+
+priv wanted: fn(trial: Trial, request: Int) -> [Thing] {
+    if request < 0 { return [Thing]{} }
+    [Thing]{
+        Thing{label: "a", first: word(request), second: word(request), place: place_of(trial, "a", request)},
+        Thing{label: "b", first: "of <a.first>", second: "at <a.id>", place: place_of(trial, "b", request)},
+    }
 }
 
 // The request that goes wrong, by operation.
 priv wish_of: fn(trial: Trial) -> Int { if trial.operation == "delete" { -1 } else { 1 } }
 
 // How the real things differ from the request, "" when they don't.
-priv untrue: fn(trial: Trial, request: Int, real: [Dyn]) -> String {
-    if request < 0 { return if real.len() == 0 { "" } else { "{real.len()} still there" } }
-    if real.len() != 2 { return "{real.len()} things" }
-    a: named(real, "a")
-    b: named(real, "b")
+priv untrue: fn(want: [Thing], real: [Dyn]) -> String {
+    if real.len() != want.len() { return "{real.len()} things for {want.len()}" }
     ^out: [String]{}
-    loop (index, pair) in
-        [[String]]{
-        [value(a, "first"), word(request)],
-        [value(a, "second"), word(request)],
-        [value(a, "place"), place_of(trial, "a", request)],
-        [value(b, "first"), "of {word(request)}"],
-        [value(b, "second"), "at {value(a, "id")}"],
-        [value(b, "place"), place_of(trial, "b", request)],
-    } {
-        if pair[0] != pair[1] { out.push("{index}: {pair[0]} for {pair[1]}") }
+    loop thing in want {
+        there: named(real, thing.label)
+        loop pair in
+            [[String]]{["first", thing.first.copy()], ["second", thing.second.copy()], ["place", thing.place.copy()]} {
+            ^text: pair[1].copy()
+            loop other in want {
+                loop part in [String]{"first", "second", "id"} {
+                    text = text.replace("<{other.label}.{part}>", value(named(real, other.label), part))
+                }
+            }
+            if value(there, pair[0]) != text {
+                out.push("{thing.label}.{pair[0]}: {value(there, pair[0])} for {text}")
+            }
+        }
     }
     out.join(", ")
 }
@@ -147,6 +169,8 @@ priv real_in: fn(path: String) -[FS]> [Dyn] {
 priv Truth: struct {
     path: String,
     loose: Bool,
+    // an update gives the thing another id, and it says so only afterwards
+    renames: Bool{false},
     trial: Trial?{None},
 
     priv keep: fn(self, real: [Dyn]) {
@@ -222,7 +246,11 @@ priv Truth: struct {
                 }
             }
             real: real_in(self.path)
-            ^after: if call == "create" { made(planned, real) } else { planned.copy() }
+            ^after: if call == "create" || (call == "update" && self.renames) {
+                made(planned, real)
+            } else {
+                planned.copy()
+            }
             if effect == "nothing" { after = prior.copy() }
             if effect == "a part" {
                 after = if call == "create" {
@@ -239,7 +267,11 @@ priv Truth: struct {
             if ending == "no answer" { return Err(infra.Trouble.Lost("the line went dead")) }
             if ending == "stopped before" { process.exit(9) }
             Ok(infra.Outcome{
-                state: after,
+                state: if ending == "garbled" {
+                    hostile.with(after, "first", Dyn.Int(7))
+                } else {
+                    after
+                },
                 private: if ending == "stopped after" { STOP } else { [U8]{1} },
                 refusal: if ending == "refusal" { Val("no: not today") } else { None },
                 loose: self.loose,
@@ -297,42 +329,57 @@ go_wrong: fn(folder: String, number: Int) -[Env, FS, IO, Net, Rand, Secret, Stat
     dir: files.join(folder, "state")
     prior: infra.load(dir, seal()) !! panic("{err.message()}")
     ^workers: honest(folder, trial)
-    change: infra.preview(infra.plan(asked(trial, wish_of(trial)), prior) !! panic("{err.message()}"), ^workers) !! panic("{err.message()}")
+    change: infra.preview(infra.plan(described(wanted(trial, wish_of(trial))), prior) !! panic("{err.message()}"), ^workers) !! panic("{err.message()}")
     ^wrong: [infra.Provider]{Truth{path: files.join(folder, "real"), loose: trial.loose, trial: Val(trial.copy())}}
     infra.apply(change, ^wrong, dir, seal(), destroy: true).problem.drop("what it says is on record too")
 }
 
-// What the package makes of `request` after that, "" when it is the truth.
-priv ask_next: fn(trial: Trial, request: Int, prior: infra.State, folder: String) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> String {
-    path: files.join(folder, "real")
-    ^workers: honest(folder, trial)
+// The state after a `refresh`, where a plan needs one. What was being made and
+// nobody knows of is deleted by hand, as the README says.
+priv settled: fn(want: [Thing], prior: infra.State, always: Bool, workers: ^[infra.Provider], path: String) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> infra.State infra.Problem! {
     ^state: prior.copy()
-    if trial.operation == OUTSIDE || infra.plan(asked(trial, request), state) == .Err(.Unknown(_, _)) {
-        state = infra.refresh(state, ^workers) !! return "refresh: {err.message()}"
+    if always || infra.plan(described(want), state) == .Err(.Unknown(_, _)) {
+        state = infra.refresh(state, ^workers)!
     }
-    if infra.plan(asked(trial, request), state) == .Err(.Unknown(address, _)) {
-        // It was being made and nobody knows: the package has said so. The user
-        // looks, deletes what has no record and says that it is gone.
+    if infra.plan(described(want), state) == .Err(.Unknown(address, _)) {
         known: [loop item in state.addresses() { "{state.value(item, "id") ?? Dyn.Null:Debug}" }]
         kept: [loop item in real_in(path) if known.contains("{hostile.part(item, "id"):Debug}") { item.copy() }]
         files.write(path, json.dumps(Dyn.Array(kept)) !! panic("{err}")) !! panic("{err}")
         state.forget(address)
     }
-    before: untrue(trial, request, real_in(path))
-    change: infra.plan(asked(trial, request), state) !! return "plan: {err.message()}"
-    if change.steps.len() == 0 && before != "" { return "`nothing to change`, but {before}" }
-    exact: infra.preview(change, ^workers) !! return "preview: {err.message()}"
-    if exact.steps.len() == 0 && before != "" { return "a preview without a step, but {before}" }
-    if before == "" && exact.steps.any(fn(step: infra.Step) -> Bool { step.action != infra.Action.Replace }) {
-        return "it is as asked for, but there is a step"
-    }
+    Ok(state)
+}
+
+// What the package makes of `want` after that, "" when it is the truth. A
+// provider that renames things needs an apply more for each one that refers to
+// them: then the package has to have said so.
+priv ask_next: fn(want: [Thing], prior: infra.State, folder: String, always: Bool, worker: Truth) -[Env, FS, Net, Rand, Secret, State, Time.Wait]> String {
+    path: files.join(folder, "real")
     dir: files.join(folder, "state")
-    done: infra.apply(exact, ^workers, dir, seal(), destroy: true)
-    if done.problem != None { return "apply: {said(done)}" }
-    after: untrue(trial, request, real_in(path))
-    if after != "" { return "after the apply {after}" }
-    last: infra.load(dir, seal()) !! return "load: {err.message()}"
-    again: infra.plan(asked(trial, request), last) !! return "the plan after it: {err.message()}"
+    ^workers: [infra.Provider]{worker.copy()}
+    ^state: settled(want, prior, always, ^workers, path) !! return "refresh: {err.message()}"
+    ^rounds: 0
+    loop {
+        before: untrue(want, real_in(path))
+        change: infra.plan(described(want), state) !! return "plan: {err.message()}"
+        if change.steps.len() == 0 && before != "" { return "`nothing to change`, but {before}" }
+        exact: infra.preview(change, ^workers) !! return "preview: {err.message()}"
+        if exact.steps.len() == 0 && before != "" {
+            return "a preview without a step, but {before}"
+        }
+        if before == "" && exact.steps.any(fn(step: infra.Step) -> Bool { step.action != infra.Action.Replace }) {
+            return "it is as asked for, but there is a step"
+        }
+        done: infra.apply(exact, ^workers, dir, seal(), destroy: true)
+        if done.problem != None { return "apply: {said(done)}" }
+        after: untrue(want, real_in(path))
+        state = infra.load(dir, seal()) !! return "load: {err.message()}"
+        if after == "" { break }
+        if done.notes.len() == 0 { return "after the apply {after}" }
+        rounds += 1
+        if rounds > 3 { return "after {rounds} applies {after}" }
+    }
+    again: infra.plan(described(want), state) !! return "the plan after it: {err.message()}"
     if again.steps.len() > 0 { return "the plan after it still has a step" }
     ""
 }
@@ -346,7 +393,7 @@ run_histories: fn(from: Int, to: Int) -[Env, Exec, FS, IO, Net, Rand, Secret, St
     first: all[from].copy()
     ^workers: honest(base.path, first)
     state_dir: files.join(base.path, "state")
-    ready: infra.apply(infra.plan(asked(first, 0)) !! panic("{err.message()}"), ^workers, state_dir, seal())
+    ready: infra.apply(infra.plan(described(wanted(first, 0))) !! panic("{err.message()}"), ^workers, state_dir, seal())
     assert_eq(said(ready), "")
     ^wrong: [String]{}
     ^count: 0
@@ -375,7 +422,167 @@ run_histories: fn(from: Int, to: Int) -[Env, Exec, FS, IO, Net, Rand, Secret, St
         loop request in requests {
             place: files.join(folder.path, "next{request + 1}")
             copy_tree(start, place)
-            trouble: ask_next(trial, request, left, place)
+            trouble: ask_next(wanted(trial, request), left, place, trial.operation == OUTSIDE, Truth{path: files.join(place, "real"), loose: trial.loose})
+            count += 1
+            cells.push(if trouble == "" { "=" } else { "x" })
+            if trouble != "" { wrong.push("{trial.title()}, then {request}: {trouble}") }
+        }
+        print("| {number} | {trial.title()} | {cells.join("")} |")
+    }
+    loop line in wrong { print("WRONG {line}") }
+    print("histories: {count}, wrong: {wrong.len()}")
+    assert_eq(wrong.len(), 0)
+}
+
+// Where the references themselves change. `b` is made from `a`, and `c` from
+// `b`. What `b.first` says goes from one form to another while `a` changes, and
+// the texts are what the references will stand for, so that a preview finds
+// nothing to do for `b`.
+priv Switch: struct {
+    before: String,
+    after: String,
+    replaces: Bool,
+    // `b.second` refers to a's id
+    by_id: Bool,
+    // a provider of the old kind, which gives a thing a new id with an update
+    renames: Bool,
+    faults: [String],
+
+    title: fn(self) -> String {
+        "{if self.replaces { "replace" } else { "update" }} a, b from {self.before} to {self.after}{if self.by_id { " and by id" } else { "" }}, {if self.renames { "renames" } else { "strict" }}, {if self.faults.len() == 0 { "no failure" } else { self.faults.join(" then ") }}"
+    }
+}
+
+priv switches: fn() -> [Switch] {
+    ^all: [Switch]{}
+    loop forms in
+        [[String]]{["text", "<a.first>"], ["<a.first>", "text"], ["<a.first>", "<a.second>"]} {
+        loop replaces in [Bool]{false, true} {
+            loop by_id in [Bool]{false, true} {
+                loop renames in [Bool]{false, true} {
+                    loop faults in
+                        [[String]]{[], ["a refused"], ["a lost"], ["b refused"], ["c refused"], ["a refused", "a refused"], ["a lost", "b refused"]} {
+                        all.push(Switch{before: forms[0].copy(), after: forms[1].copy(), replaces: replaces, by_id: by_id, renames: renames, faults: faults.copy()})
+                    }
+                }
+            }
+        }
+        // done only in part, which a provider of the old kind may; then someone
+        // asks for something else instead, is refused, and goes back
+        loop by_id in [Bool]{false, true} {
+            all.push(Switch{before: forms[0].copy(), after: forms[1].copy(), replaces: false, by_id: by_id, renames: true, faults: ["a partly", "a refused"]})
+        }
+    }
+    // to a text that is news to `b`
+    loop by_id in [Bool]{false, true} {
+        loop renames in [Bool]{false, true} {
+            all.push(Switch{before: "<a.first>", after: "news", replaces: false, by_id: by_id, renames: renames, faults: ["b refused"]})
+        }
+    }
+    // an answer that can't be used, and the old id is gone
+    loop by_id in [Bool]{false, true} {
+        all.push(Switch{before: "text", after: "<a.first>", replaces: false, by_id: by_id, renames: true, faults: ["a garbled"]})
+    }
+    all
+}
+
+SWITCHES: 180
+
+// 0 is what there was, 1 the change, 2 the change with only `a` as it was, 3
+// the change with only the references as they were, 4 another `a`, 5 yet
+// another `a`, that takes the part not done as it is, -1 nothing.
+priv switched: fn(trial: Switch, request: Int) -> [Thing] {
+    if request < 0 { return [Thing]{} }
+    source: [Int]{0, 1, 0, 1, 2, 1}[request]
+    form: if request == 0 || request == 3 { trial.before.copy() } else { trial.after.copy() }
+    first: if form == "news" {
+        "of four"
+    } else if form != "text" {
+        "of {form}"
+    } else if trial.before == "text" {
+        "of two"
+    } else {
+        "of one"
+    }
+    [Thing]{
+        Thing{
+            label: "a",
+            first: if request == 5 { "three" } else { word(source) },
+            second: if request == 5 { "one" } else { word(source) },
+            place: if source == 1 && trial.replaces { "there" } else { "here" },
+        },
+        Thing{label: "b", first: first, second: if trial.by_id { "at <a.id>" } else { "at home" }, place: "here"},
+        Thing{label: "c", first: "then <b.first>", second: "with <b.id>", place: "here"},
+    }
+}
+
+priv fault_of: fn(trial: Switch, name: String) -> Trial {
+    parts: name.split(" ").to_list()
+    lost: parts[1] == "lost"
+    operation: if parts[0] != "a" || !trial.replaces {
+        "update"
+    } else if lost {
+        "create"
+    } else {
+        "delete"
+    }
+    partly: parts[1] == "partly"
+    garbled: parts[1] == "garbled"
+    Trial{
+        operation: operation,
+        target: parts[0].to_string(),
+        effect: if partly {
+            "a part"
+        } else if lost || garbled {
+            "all"
+        } else {
+            "nothing"
+        },
+        ending: if partly {
+            "success"
+        } else if garbled {
+            "garbled"
+        } else if lost {
+            "no answer"
+        } else {
+            "refusal"
+        },
+        loose: trial.renames,
+    }
+}
+
+// The same as `run_histories`, for the switches from `from` to `to`.
+run_switches: fn(from: Int, to: Int) -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    all: switches()
+    assert_eq(all.len(), SWITCHES)
+    ^wrong: [String]{}
+    ^count: 0
+    loop number in from..<to {
+        trial: all[number].copy()
+        folder: files.temp_dir("infra-switch") !! panic("{err}")
+        start: files.join(folder.path, "start")
+        dir: files.join(start, "state")
+        files.create_dir_all(dir) !! panic("{err}")
+        honest_one: Truth{path: files.join(start, "real"), loose: trial.renames, renames: trial.renames}
+        ^workers: [infra.Provider]{honest_one.copy()}
+        ready: infra.apply(infra.plan(described(switched(trial, 0))) !! panic("{err.message()}"), ^workers, dir, seal())
+        assert_eq(said(ready), "")
+        faults: if trial.faults.len() == 0 { [String]{""} } else { trial.faults.copy() }
+        loop (index, fault) in faults {
+            want: switched(trial, if index == 1 && faults[0] == "a partly" { 5 } else { 1 })
+            ^bad: honest_one.copy()
+            if fault != "" { bad.trial = Val(fault_of(trial, fault)) }
+            prior: settled(want, infra.load(dir, seal()) !! panic("{err.message()}"), false, ^workers, honest_one.path) !! panic("{trial.title()}: {err.message()}")
+            change: infra.preview(infra.plan(described(want), prior) !! panic("{err.message()}"), ^workers) !! panic("{err.message()}")
+            ^failing: [infra.Provider]{bad}
+            infra.apply(change, ^failing, dir, seal(), destroy: true).problem.drop("what it says is on record too")
+        }
+        left: infra.load(dir, seal()) !! panic("{err.message()}")
+        ^cells: [String]{}
+        loop request in [Int]{1, 0, 2, 3, 4, -1} {
+            place: files.join(folder.path, "next{request + 1}")
+            copy_tree(start, place)
+            trouble: ask_next(switched(trial, request), left, place, false, Truth{path: files.join(place, "real"), loose: trial.renames, renames: trial.renames})
             count += 1
             cells.push(if trouble == "" { "=" } else { "x" })
             if trouble != "" { wrong.push("{trial.title()}, then {request}: {trouble}") }
