@@ -47,3 +47,20 @@ priv check_order_reports: fn() -> [foundation.Diagnostic] {
     assert_eq(out.exit_code, 0)
     assert_eq(out.stderr, "OK: `demo.jet` has no errors (1 warning hidden by `--errors`)\n")
 }
+
+// L0101 is a tidy error: it fails a check that has no other error, and beside
+// one it is still on the list.
+#Test("check_outcome_lists_a_tidy_error_before_the_errors") {
+    source: "run: fn() {{\n    unused: 1\n    pirnt(1)\n}}\n"
+    error: diagnostics.diagnostic_from_registry("E0102", Val(foundation.Span{start: 30, end: 35}), "Nothing named `pirnt` exists here", "why e", "fix e")
+    tidy: diagnostics.diagnostic_from_registry("L0101", Val(foundation.Span{start: 16, end: 22}), "Local binding `unused` is never read.", "why t", "fix t")
+    assert(diagnostics.diagnostic_is_tidy(tidy), "L0101 is a tidy error")
+    reports: [foundation.Diagnostic]{error, tidy}
+    both: verbs.check_outcome("demo.jet", source, reports, false, false)
+    assert_eq(both.exit_code, 1)
+    tidy_at: both.stderr.find("Local binding `unused`") ?? panic("the tidy error prints:\n{both.stderr}")
+    error_at: both.stderr.find("Nothing named `pirnt`") ?? panic("the error prints:\n{both.stderr}")
+    assert(error_at > tidy_at, "the tidy error prints before the error:\n{both.stderr}")
+    only: verbs.check_outcome("demo.jet", source, reports, false, false, "warnings")
+    assert(only.stderr.contains("1 warning found; 1 error hidden by `--warnings`"), "the tidy error is counted:\n{only.stderr}")
+}

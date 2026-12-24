@@ -507,6 +507,13 @@ note_field2: fn(field: foundation.TFieldRef, uses: ^shared3.MemberUses) -[Mem.Al
     ^_: names_mod.name_intern(^uses.field_names, field.name)
 }
 
+// The fields a literal part of a field path's text (`steps[`, `].title`) names.
+path_fields: fn(text: String, names: ^names_mod.NameTable) -[Mem.Alloc]> {
+    loop field in text.replace("[", ".").replace("]", ".").split(".") {
+        if field != "" { ^_: names_mod.name_intern(^names, field) }
+    }
+}
+
 // The case `case_name` of the type `type_name` is built by name.
 note_case: fn(uses: ^shared3.MemberUses, type_name: String, case_name: String) -[Mem.Alloc]> {
     slot: names_mod.name_pair_slot(^uses.spellings, type_name, case_name)
@@ -1401,6 +1408,15 @@ member_body_uses: fn(interner: foundation.Interner, function: foundation.FnBody,
         if tree.nodes[node_row].kind == .Print(value) {
             node_type_names(interner, type_delta, tree, value, ^uses.read_types)
         }
+        // A `FieldPath<T>` (`at: .steps[i].title`) keeps only its text, so the
+        // fields it names are read there: removing one breaks the path.
+        if tree.nodes[node_row].kind == .StructLit(fields) && fields.len() == 1 && fields[0].field.name == "path_name" {
+            if tree.nodes[body.node_index(tree, fields[0].value)].kind == .StrLit(parts) {
+                loop part in parts {
+                    if part == .Literal(text) { path_fields(text, ^uses.field_names) }
+                }
+            }
+        }
         if tree.nodes[node_row].kind == .StrLit(parts) {
             loop part in parts {
                 if part == .Interpolation(value, _) {
@@ -1444,4 +1460,11 @@ member_body_uses: fn(interner: foundation.Interner, function: foundation.FnBody,
     assert(field_read(all, low, "size"))
     assert(field_read(all, low, "name"))
     assert(!field_read(all, high, "name"))
+}
+
+#Test("a field path names each of its fields, never its index steps") {
+    ^names: names_mod.name_table()
+    loop part in [String]{"order.steps[", "].title"} { path_fields(part, ^names) }
+    assert_eq(names_mod.name_count(names), 3)
+    loop field in [String]{"order", "steps", "title"} { assert(names_mod.name_find(names, field) != None, field) }
 }

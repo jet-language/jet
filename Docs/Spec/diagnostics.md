@@ -111,8 +111,9 @@ The closing hint reads "Run `jet explain Jet.Name` to learn more". Multiple diag
 separated by one blank line. A lint on the `.Error` tier does not block
 compilation by default. A tidy error never stops `jet run`, `jet dev` or
 `jet test`, which show it only under `--verbose`; `jet check` and `jet build`
-list every tidy error of the checked package and fail. Like a warning, a tidy
-error is reported only once the errors are fixed: a check or build with errors
+list every tidy error of the checked package and fail. A check with errors
+prints its warnings and tidy errors first and its errors last, so one check
+shows the whole list and the output ends with the errors; a build with errors
 lists only its errors. `jet check --deny-warnings` and `jet build
 --deny-warnings` also fail, with the summary "N warnings denied by
 `--deny-warnings`", when the check has no errors but shows a warning, so CI
@@ -156,7 +157,8 @@ that fails to check or in a `.skip` reason. A struct field no code reads is
 the warning L0106 and an enum case no code builds is the warning L0107
 (D-MEMBER-LIVE1=A): writing a field never reads it and matching a case never
 builds it, while printing the value (`print`, an interpolation, `display`,
-`debug`, `to_string`) reads every field it shows, and encoding or decoding,
+`debug`, `to_string`) reads every field it shows, a field path (`at: .email`)
+reads the fields it names, and encoding or decoding,
 derived equality, hashing or ordering, reflection (a user marker or derive on
 the type counts, and a marker type's own fields are read), generic code the
 type is handed to, a C layout, a foreign signature and an effect row (which
