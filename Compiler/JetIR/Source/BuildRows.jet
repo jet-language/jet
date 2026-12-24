@@ -448,11 +448,21 @@ rows_row_assign: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, 
 // ends it once. Then the fields leave for their columns with no poll in
 // between (`assign_at`'s `settled`), and the husk is retired.
 rows_scatter: fn(m: ^Module, p: Program, b: ^Builder, held: Int, info: RowsColumns, addresses: [Int], span: foundation.Span) {
-    val: own3(^m, p, ^b, held)
+    named: held >= 0 && !b.fresh[held]
+    ^val: own3(^m, p, ^b, held)
     if failed2(b) || val < 0 { return }
     // A row with nothing to drop is not made fresh by `own3`, but its Close
     // duty (a drop-free Close field) still leaves the variable.
     if b.fresh[val] || closes2(b, held) { close_handed(^m, p, ^b, held, val) }
+    // The variable `held` hands its row to a temporary: the fields leave from
+    // there, and the variable itself has moved on every path.
+    if named && val == held && b.fresh[val] {
+        handed: temp2(m, ^b, b.f.slot_type[val])
+        emit2(^b.f, Op2.Move, handed, val, -1, -1, b.line)
+        b.fresh[val] = false
+        b.fresh[handed] = true
+        val = handed
+    }
     guard: ir_guard_pending(^m, p, ^b, val, span)
     row: b.f.slot_type[val]
     moving: !has_drop2(m, b, val) || (name2(m, m.types[row].drop) == drop_key2(m, row) && inline_members(^m, p, row) != None)

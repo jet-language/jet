@@ -5,6 +5,7 @@
 use {
     foundation: jet_foundation.common
     shared3: jet_ir.shared3
+    threads: jet_foundation.threads
     types: jet_foundation.types
 }
 
@@ -196,4 +197,31 @@ priv rows_stop_edges: fn(m: shared3.Module, f: shared3.Function) -> [[Int]] {
         clean: rows_stop_findings(m, b.f)
         assert_eq(clean.len(), 0)
     }
+}
+
+#Test("a row assigned from a variable leaves it on every path") {
+    span: foundation.Span{start: 0, end: 0}
+    p: rows_stop_program()
+    ^m: rows_stop_module()
+    ^b: shared3.builder_new(shared3.function_new(^m, "write", "test:rows.write", "", "rows.jet", 1))
+    _: rows_stop_table(^m, p, ^b, false)
+    // `held: given.copy()`, a variable of its own.
+    pair: shared3.intern_tid(^m, p, foundation.Type.Named{name: "Pair"})
+    row: shared3.value_type2(^m, p, pair) ?? panic("missing Pair row")
+    given: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "given"))
+    b.f.param_moved.push(false)
+    held: foundation.user_local("held", span, pair)
+    copied: shared3.copy_value(^m, p, ^b, given, span)
+    shared3.bind_local(^m, p, ^b, held, copied, span)
+    base: rows_stop_list_node(^m, p, ^b)
+    index: shared3.node2(^m, p, ^b, foundation.TYPE_ID_I64, foundation.NodeKind.IntLit{value: 0, width: None}, span)
+    read: shared3.node2(^m, p, ^b, pair, foundation.NodeKind.Local{local: held}, span)
+    moved: shared3.node2(^m, p, ^b, pair, foundation.NodeKind.Move{value: read}, span)
+    assert(shared3.rows_row_assign(^m, p, ^b, base, index, None, moved, span))
+    assert_eq(b.error, "")
+    assert(!b.bindings[b.bindings.len() - 1].owned)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, 1)
+    m.functions.push(b.f.move())
+    shared3.drop_glues(^m, p)
+    assert_eq([loop finding in shared3.module4(^m, "ir.build", threads.compiler_threads_single()) { finding.message.copy() }], [String]{})
 }
