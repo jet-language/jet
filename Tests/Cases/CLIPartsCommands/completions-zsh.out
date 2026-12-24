@@ -5,7 +5,7 @@ local -a commands flags
 commands=(
         'registry:Publish and manage packages'
         'inspect:Explore code, builds, packages, and bindings'
-        'bind:Resolve and record a checked foreign binding plan'
+        'bind:Generate Jet types from a data schema'
         'project:Inspect project files and modules'
         'self:Manage the Jet installation and editor tools'
         'diff:Compare two Jet programs by meaning'
@@ -85,6 +85,7 @@ flags=(
         '(--no-json)--json[Emit machine-readable facts or diagnostics]' '(--json)--no-json[Emit machine-readable facts or diagnostics]'
         '--topic[With inspect digest\: Emit one digest topic]'
         '(--no-list-topics)--list-topics[With inspect digest\: List digest topics]' '(--list-topics)--no-list-topics[With inspect digest\: List digest topics]'
+        '--module[With inspect notes\: Show only the notes in this module]'
         '--kind[With inspect gates/facts\: Filter one gate, bundle, or fact kind]'
         '--store[With inspect facts\: Read facts from one store (schema, or program SOURCE)]'
         '(--no-quiet)--quiet[Suppress non-error status output]' '(--quiet)--no-quiet[Suppress non-error status output]'
@@ -103,11 +104,11 @@ flags=(
         '(--no-execute)--execute[With remote\: Allow executing build actions on the remote builder]' '(--execute)--no-execute[With remote\: Allow executing build actions on the remote builder]'
         '(--no-fallback-local)--fallback-local[With remote\: Fall back to local execution when the remote builder is unavailable]' '(--fallback-local)--no-fallback-local[With remote\: Fall back to local execution when the remote builder is unavailable]'
         '--apply[With new\: Apply the verified artifact or planned source writes]'
-        '(--no-preview)--preview[With new\: Preview source writes, a binding plan, or an imported build graph without applying them; with dev\: render named previews once and exit]' '(--preview)--no-preview[With new\: Preview source writes, a binding plan, or an imported build graph without applying them; with dev\: render named previews once and exit]'
+        '(--no-preview)--preview[With new\: Preview source writes or an imported build graph without applying them; with dev\: render named previews once and exit]' '(--preview)--no-preview[With new\: Preview source writes or an imported build graph without applying them; with dev\: render named previews once and exit]'
         '--remove[With new\: Remove only unchanged outputs recorded by the scaffold receipt]'
         '--path[With new\: Route or output path, defaulting to `/<name>`; with add\: Local path of the dependency to add]'
         '--git[With add\: Git repository URL of the dependency to add]'
-        '--tag[With add\: Git tag to pin for a Git dependency]'
+        '--tag[With add\: Git tag to pin for a Git dependency; with inspect notes\: Show only the notes with this tag]'
         '--branch[With add\: Git branch to track for a Git dependency]'
         '--rev[With add\: Git revision to pin for a Git dependency]'
         '--model[With new\: Model name recorded beside the route source]'
@@ -136,8 +137,6 @@ flags=(
         '(--no-sign)--sign[With publish\: Add the optional author signature, on by default (registry metadata is always signed)]' '(--sign)--no-sign[With publish\: Add the optional author signature, on by default (registry metadata is always signed)]'
         '--message[With yank\: Reason for yanking this published version]'
         '--registry[With keygen/key\: Registry name to generate or manage a signing key for]'
-        '--pkg[With bind\: Library name for the generated binding module]'
-        '--overlay[With bind\: Path to a Jet handle overlay file for C header bindings]'
         '--type[With bind\: Root Jet type name for generated schema bindings]'
         '--before[With schema squash\: Re-baseline migrations before this version]'
         '--advisory-db[With audit\: Path to advisory database file]'
@@ -310,6 +309,8 @@ flags=(
         '(--no-opt-verify)--opt-verify[With build/run/test/inspect decisions\: Check each function with IR Lint after every optimizer pass]' '(--opt-verify)--no-opt-verify[With build/run/test/inspect decisions\: Check each function with IR Lint after every optimizer pass]'
         '(--no-opt-ssa-stress)--opt-ssa-stress[With build/run/test/inspect decisions\: Move every SSA value out of SSA through a fresh slot]' '(--opt-ssa-stress)--no-opt-ssa-stress[With build/run/test/inspect decisions\: Move every SSA value out of SSA through a fresh slot]'
         '--memory-ledger[With audit memory/fix memory\: Read the memory ledger at PATH]'
+        '(--no-incremental)--incremental[With build/run/check/test/emit\: Reuse cached parses, checked bodies and x64 functions]' '(--incremental)--no-incremental[With build/run/check/test/emit\: Reuse cached parses, checked bodies and x64 functions]'
+        '--incremental-dir[With build/run/check/test/emit\: Store incremental cache entries in DIR instead of the default path]'
         '--listen[With check/build/test/run/dev\: Serve the compiler session protocol on standard input and output (--listen -)]'
         '(--no-serve)--serve[With dev/lsp\: Own or join the workspace compiler session endpoint]' '(--serve)--no-serve[With dev/lsp\: Own or join the workspace compiler session endpoint]'
         '--session[With check/build/test/run\: Workspace session attachment policy (auto, off, or required)]'
@@ -348,6 +349,7 @@ flags=(
         '--yes[With budget update\: Apply a valid non-interactive plan; with env/trust/image/bridge/services/config/search/split/fold/clean/add/update/explain/import/logs/info/outdated/dev\: Bypass confirmation prompts]'
         '-y[Short form of --yes]'
         '(--no-prelude)--prelude[With check\: Check a Compiler/Prelude file as the compiler embeds it]' '(--prelude)--no-prelude[With check\: Check a Compiler/Prelude file as the compiler embeds it]'
+        '(--no-bootstrap-builtin-core)--bootstrap-builtin-core[With build/run/check/test/emit\: Compile against built-in Core even inside a toolchain checkout]' '(--bootstrap-builtin-core)--no-bootstrap-builtin-core[With build/run/check/test/emit\: Compile against built-in Core even inside a toolchain checkout]'
         '(--no-errors)--errors[With check\: Show only the errors]' '(--errors)--no-errors[With check\: Show only the errors]'
         '(--no-warnings)--warnings[With check\: Show only the warnings]' '(--warnings)--no-warnings[With check\: Show only the warnings]'
         '(--no-deny-warnings)--deny-warnings[With check/build/test\: Fail on any warning, as CI gates do (no profile, --release included, does this on its own)]' '(--deny-warnings)--no-deny-warnings[With check/build/test\: Fail on any warning, as CI gates do (no profile, --release included, does this on its own)]'
@@ -379,7 +381,7 @@ _describe -t job_names 'job' job_names
 if (( CURRENT == 3 )); then
 case $words[2] in
             registry) _values 'action' 'publish:Publish the current package' 'login:Log in for an hour to publish from this machine' 'yank:Stop new installs of a published version' 'keygen:Create a package-signing key' 'key:Manage the package-signing key' 'vendor:Copy dependencies into vendor/' ;;
-            inspect) _values 'action' 'types:Show registered type and operator facts' 'rights:Show required and granted rights' 'claims:Show receipt-backed claims' 'shapes:Show semantic shapes and projections' 'decisions:Show compiler decisions and their evidence' 'structure:Show structure and lifecycle facts' 'build:Show build identity, provenance, and coverage' 'gates:Show the complete compile-time gate ledger' 'memory:Show worst-case stack per entry point' 'choices:Show automatic compiler choices and their reasons' 'exports:List a package'\''s public exported names and their signatures' 'live:Watch the task tree, channels, deadlines and effects of a running program' 'target:List target machines or show the dossier of one' 'events:Print the JSON Schema of compiler events' 'code:Read the machine code a build or an observed run retained, without building' 'graph:Show the build graph' 'query:Search code and build information' 'explain-build:Explain why a target, action, or file is rebuilt' 'compiler:Read compiler facts as versioned JSON' 'facts:Query typed compiler facts by store and kind' 'impact:Show code affected by a symbol' 'footprint:Show what a block or line range reads, writes, and takes' 'provenance:Read dependency provenance' 'digest:Write the one-file LLM surface digest' 'env:List typed environment reads in a config surface' 'semindex:Search the code index' 'output:Inspect one selected Output' 'expand:Show expanded meaning of Jet code (use --json for canonical facts)' 'schema:Inspect saved data schema versions' 'codemod:Preview or apply code changes' 'audit:Inspect implicit copies, exercised memory witnesses, or dependencies' 'bind:Generate Jet bindings from a foreign header' 'logs:Show recent package build logs' 'info:Show package details' 'outdated:List dependencies with available updates' 'reserved:List reserved words and sigils' ;;
+            inspect) _values 'action' 'types:Show registered type and operator facts' 'rights:Show required and granted rights, foreign-function (FFI) calls included' 'claims:Show receipt-backed claims' 'shapes:Show semantic shapes and projections' 'decisions:Show compiler decisions and their evidence' 'structure:Show structure and lifecycle facts' 'build:Show build identity, provenance, and coverage' 'gates:Show the complete compile-time gate ledger' 'guarantees:Show effective package guarantees, policy rules, containment and trust posture' 'memory:Show worst-case stack per entry point' 'choices:Show automatic compiler choices and their reasons' 'exports:List a package'\''s public exported names and their signatures' 'notes:List the `//@name` notes in a project'\''s source' 'live:Watch the task tree, channels, deadlines and effects of a running program' 'target:List target machines or show the dossier of one' 'events:Print the JSON Schema of compiler events' 'code:Read the machine code a build or an observed run retained, without building' 'graph:Show the build graph' 'query:Search code and build information' 'explain-build:Explain why a target, action, or file is rebuilt' 'compiler:Read compiler facts as versioned JSON' 'facts:Query typed compiler facts by store and kind' 'impact:Show code affected by a symbol' 'footprint:Show what a block or line range reads, writes, and takes' 'provenance:Read dependency provenance' 'digest:Write the one-file LLM surface digest' 'env:List typed environment reads in a config surface' 'semindex:Search the code index' 'output:Inspect one selected Output' 'expand:Show expanded meaning of Jet code (use --json for canonical facts)' 'schema:Inspect saved data schema versions' 'codemod:Preview or apply code changes' 'audit:Inspect implicit copies, exercised memory witnesses, or dependencies' 'bind:Generate Jet types from a data schema' 'logs:Show recent package build logs' 'info:Show package details' 'outdated:List dependencies with available updates' 'reserved:List reserved words and sigils' ;;
             project) _values 'action' 'parts:List loaded and skipped project modules' ;;
             self) _values 'action' 'toolchain:Show the Jet version selected for this project' 'doctor:Find and fix toolchain problems' 'completions:Print shell completions' 'man:Print the Jet manual' 'devtools:Run Jet maintenance tools' 'lsp:Start the language server' ;;
             audit) _values 'action' 'retention:List stores that can grow without a bound' ;;
