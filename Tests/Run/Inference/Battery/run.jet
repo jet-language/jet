@@ -1,0 +1,157 @@
+// A program that uses the `inference` package as its user would: it trains two
+// networks, keeps one in a file, searches embeddings, runs on a device, and
+// talks to a chat service. The service here is a small one in this program,
+// so nothing leaves the machine.
+use {
+    inference
+    compute: core.compute
+    http_server: core.http.server
+    json: core.encoding.json
+    math: core.math
+    testing: core.testing
+    web: core.web
+}
+
+numbers: fn(values: [Float]) -> String {
+    shown: [loop value in values { "{Float{math.round(value * 1000.0)} / 1000.0}" }]
+    shown.join(" ")
+}
+
+fails: fn<T>(label: String, result: T inference.Failure!) {
+    _: result !! {
+        print("{label}: {err}")
+        return
+    }
+    print("{label}: accepted")
+}
+
+// Exclusive or: no straight line parts it, so a network needs a layer between.
+learn_xor: fn() -> inference.Network inference.Failure! {
+    inputs: inference.table([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], 2)!
+    targets: inference.table([0.0, 1.0, 1.0, 0.0], 1)!
+    ^network: inference.Network.new([2, 6, 1], .Tanh, .Sigmoid, seed: 3)!
+    losses: network.train(inputs, targets, inference.Training{epochs: 1500, rate: 1.0})!
+    print("xor learned: {losses[0] > 0.2} {losses[losses.len() - 1] < 0.01}")
+    answers: compute.to_list(network.run(inputs)!)
+    print("xor: {[loop share in answers { if share > 0.5 { 1 } else { 0 } }]}")
+    Ok(network)
+}
+
+// Three groups of points; each answer row holds a share for each group.
+learn_groups: fn() inference.Failure! {
+    ^points: [Float]{}
+    ^groups: [Float]{}
+    loop at in 0..<30 {
+        group: at % 3
+        angle: Float{group} * 2.1 + Float{at} * 0.01
+        points.push(math.cos(angle) * (1.0 + Float{at % 5} * 0.1))
+        points.push(math.sin(angle) * (1.0 + Float{at % 5} * 0.1))
+        loop each in 0..<3 { groups.push(if each == group { 1.0 } else { 0.0 }) }
+    }
+    inputs: inference.table(points, 2)!
+    ^network: inference.Network.new([2, 8, 3], .Relu, .Softmax, seed: 5)!
+    losses: network.train(inputs, inference.table(groups, 3)!, inference.Training{epochs: 60, batch: 10, rate: 0.3, loss: .CrossEntropy})!
+    print("groups learned: {losses[losses.len() - 1] < losses[0] * 0.2}")
+    shares: compute.to_list(network.run(inputs)!)
+    ^right: 0
+    loop at in 0..<30 {
+        ^best: 0
+        loop each in 1..<3 {
+            if shares[at * 3 + each] > shares[at * 3 + best] { best = each }
+        }
+        if best == at % 3 { right += 1 }
+    }
+    print("groups right: {right} of 30")
+    print("shares add up: {numbers([shares[0] + shares[1] + shares[2]])}")
+}
+
+// A device a program brings along. This one counts on the CPU.
+Bench: struct {
+    impl compute.Accelerator {
+        name: fn(self) -> String { "Bench" }
+
+        kind: fn(self) -> String { "cpu-sim" }
+
+        caps: fn(self) -> [String] { [String]{"kernel-ir-v1", "matmul"} }
+
+        launch: fn(self, _kernel: String, buffers: [[Float]], shapes: [[Int]]) -[GPU]> [Float] compute.ComputeError! {
+            ^out: [Float]{}
+            loop row in 0..<shapes[0][0] {
+                loop column in 0..<shapes[1][1] {
+                    ^sum: 0.0
+                    loop at in 0..<shapes[0][1] {
+                        sum += buffers[0][row * shapes[0][1] + at] * buffers[1][at * shapes[1][1] + column]
+                    }
+                    out.push(sum)
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+reuse: fn(network: inference.Network) inference.Failure! {
+    path: Path.from(testing.temp_dir("inference")).join("xor.json").to_string()
+    network.save(path)!
+    back: inference.Network.open(path)!
+    inputs: inference.table([0.0, 1.0, 1.0, 1.0], 2)!
+    here: compute.to_list(network.run(inputs)!)
+    print("file: the same answers: {compute.to_list(back.run(inputs)!) == here}")
+    print("device: the same answers: {compute.to_list(back.run_on(Bench{}, inputs)!) == here}")
+    print("missing file: refused: {inference.Network.open("{path}.none") == .Err(.File(_))}")
+    fails<Tensor>("three inputs", back.run(inference.table([1.0, 2.0, 3.0], 3)!))
+}
+
+// What the service sends: a tool call first, then text once it has the
+// tool's answer; a stream in pieces; and an embedding for each text.
+serve: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
+    if req.header("authorization") != Val("Bearer local-key") {
+        return Ok(http_server.response(401, "no key"))
+    }
+    body: req.text() !! return Err(err)
+    if req.path() == "/v1/embeddings" {
+        return Ok(http_server.response(200, "{{\"data\":[{{\"index\":1,\"embedding\":[0.0,2.0]}},{{\"index\":0,\"embedding\":[3.0,1.0]}}]}}"))
+    }
+    if body.contains("\"stream\":true") {
+        pieces: [loop word in ["Blue", " sky", " — ", "clear"] { "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{word}\"}}}}]}}\n\n" }]
+        return Ok(http_server.response(200, "{pieces.join("")}data: [DONE]\n\n"))
+    }
+    if body.contains("\"role\":\"tool\"") {
+        said: if body.contains("21 C in Oslo") { "It is 21 C." } else { "I don't know." }
+        return Ok(http_server.response(200, "{{\"choices\":[{{\"message\":{{\"role\":\"assistant\",\"content\":\"{said}\"}}}}]}}"))
+    }
+    Ok(http_server.response(200, "{{\"choices\":[{{\"message\":{{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{{\"id\":\"c1\",\"type\":\"function\",\"function\":{{\"name\":\"weather\",\"arguments\":\"{{\\\"city\\\":\\\"Oslo\\\"}}\"}}}}]}}}}]}}"))
+}
+
+talk: fn(address: String) inference.Failure! {
+    service: inference.Service{url: "http://{address}/v1", model: "local", key: "local-key", patience: 10s}
+    heard: Shared{[String]{}}
+    whole: service.stream([inference.Message{role: "user", content: "The sky?"}], fn(piece: String) { heard.guard_edit().value.push(piece.copy()) })!
+    print("stream: {heard.guard_read().value.len()} pieces, {whole}")
+    weather: inference.Tool{name: "weather", description: "The weather in a city", parameters: json.parse("{{\"type\":\"object\"}}") !! Dyn.Null}
+    reply: service.use_tools("How warm is it?", [weather], fn(call: inference.ToolCall) { "21 C in Oslo, asked with {call.arguments}" })!
+    print("tools: {reply}")
+
+    places: inference.EmbeddingIndex.new(["east", "north", "north-east", "west"], inference.table([5.0, 0.0, 0.0, 2.0, 1.0, 1.0, -1.0, 0.0], 2)!)!
+    texts: compute.to_list(service.embed(["mostly east", "north"])!)
+    query: compute.from_list([texts[0], texts[1]])!
+    nearest: places.nearest(query, 3)!
+    print("nearest: {[loop found in nearest { "{found.name} {numbers([found.score])}" }].join(", ")}")
+    fails<inference.Message>("wrong key", inference.Service{url: "http://{address}/v1", model: "local", key: "no", patience: 10s}.chat([inference.Message{role: "user", content: "Hello"}]))
+}
+
+run: fn() {
+    network: learn_xor() !! panic("{err}")
+    learn_groups() !! panic("{err}")
+    reuse(network) !! panic("{err}")
+
+    router: web.app()
+    router.post("/v1/chat/completions", serve)
+    router.post("/v1/embeddings", serve)
+    bound: router.bind("127.0.0.1:0", deadline: 2s) !! panic("bind")
+    address: bound.local_addr() !! panic("address")
+    serving: #Task { bound.serve()! }
+    talk(address) !! panic("{err}")
+    _: bound.shutdown(100ms) !! panic("shutdown")
+    _: serving.join() !! panic("join")
+}

@@ -1,0 +1,646 @@
+// AI outside Core: a small neural network that trains, runs, saves and loads,
+// a search over embeddings, and a client for chat services. Every number sits
+// in a core.compute Tensor, and training differentiates the layers it runs.
+use {
+    compute: core.compute
+    files: core.files
+    http: core.http
+    client: core.http.client
+    json: core.encoding.json
+    math: core.math
+    random: core.math.random
+}
+
+inference: module {
+}
+
+/// Why a network, a search or a service gave no answer.
+#Error
+Failure: enum {
+    /// Two sizes that must match don't.
+    Shape(String),
+    /// core.compute refused the numbers.
+    Compute(compute.ComputeError),
+    /// A saved network could not be read, written or understood.
+    File(String),
+    /// The service could not be reached, or refused with a status.
+    Service(String),
+    /// The service's answer isn't what its protocol promises.
+    Answer(String),
+
+    impl From(compute.ComputeError) {
+        from: fn(failed: compute.ComputeError) -> Failure { Failure.Compute(failed) }
+    }
+
+    impl Display {
+        display: fn(self) -> String {
+            if self == {
+                .Shape(why) -> "sizes don't match: {why}"
+                .Compute(why) -> "{why}"
+                .File(why) -> "the saved network can't be used: {why}"
+                .Service(why) -> "the service gave no answer: {why}"
+                .Answer(why) -> "the service's answer can't be read: {why}"
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- networks
+
+/// What a layer does to its sums.
+#Codable
+Activation: enum {
+    Identity,
+    Relu,
+    Sigmoid,
+    Tanh,
+    /// Each row becomes shares that add up to 1.
+    Softmax,
+}
+
+/// How far an answer is from its target.
+Loss: enum {
+    /// The mean of the squared differences.
+    MeanSquared,
+    /// For classes: pair it with a Softmax output.
+    CrossEntropy,
+}
+
+/// One layer: `inputs` times `weights`, plus `bias`, through `activation`.
+#Codable
+Layer: struct {
+    weights: Tensor,
+    bias: Tensor,
+    activation: Activation,
+}
+
+priv dense: fn(weights: Tensor, bias: Tensor, inputs: Tensor) -> Tensor {
+    product: compute.matmul(inputs, weights) !! panic("dense")
+    compute.add(product, bias) !! panic("dense")
+}
+
+priv relu: fn(inputs: Tensor) -> Tensor {
+    zero: compute.sub(inputs, inputs) !! panic("relu")
+    compute.maximum(inputs, zero) !! panic("relu")
+}
+
+priv sigmoid: fn(inputs: Tensor) -> Tensor {
+    zero: compute.sub(inputs, inputs) !! panic("sigmoid")
+    one: compute.exp(zero) !! panic("sigmoid")
+    negative: compute.negate(inputs) !! panic("sigmoid")
+    falling: compute.exp(negative) !! panic("sigmoid")
+    below: compute.add(one, falling) !! panic("sigmoid")
+    compute.div(one, below) !! panic("sigmoid")
+}
+
+priv tanh: fn(inputs: Tensor) -> Tensor {
+    rising: compute.exp(inputs) !! panic("tanh")
+    negative: compute.negate(inputs) !! panic("tanh")
+    falling: compute.exp(negative) !! panic("tanh")
+    above: compute.sub(rising, falling) !! panic("tanh")
+    below: compute.add(rising, falling) !! panic("tanh")
+    compute.div(above, below) !! panic("tanh")
+}
+
+priv softmax: fn(inputs: Tensor) -> Tensor {
+    raised: compute.exp(inputs) !! panic("softmax")
+    totals: compute.sum_axis(raised, 1) !! panic("softmax")
+    column: compute.reshape(totals, [compute.numel(totals), 1]) !! panic("softmax")
+    compute.div(raised, column) !! panic("softmax")
+}
+
+// The same steps counted by `pull`, how much each result matters to the loss.
+// The gradient of a counted step is its share of the loss's gradient, so a
+// network of any depth is differentiated one layer after another.
+priv dense_counted: fn(weights: Tensor, bias: Tensor, inputs: Tensor, pull: Tensor) -> Tensor {
+    compute.mul(dense(weights, bias, inputs), pull) !! panic("dense")
+}
+
+priv relu_counted: fn(inputs: Tensor, pull: Tensor) -> Tensor {
+    compute.mul(relu(inputs), pull) !! panic("relu")
+}
+
+priv sigmoid_counted: fn(inputs: Tensor, pull: Tensor) -> Tensor {
+    compute.mul(sigmoid(inputs), pull) !! panic("sigmoid")
+}
+
+priv tanh_counted: fn(inputs: Tensor, pull: Tensor) -> Tensor {
+    compute.mul(tanh(inputs), pull) !! panic("tanh")
+}
+
+priv softmax_counted: fn(inputs: Tensor, pull: Tensor) -> Tensor {
+    compute.mul(softmax(inputs), pull) !! panic("softmax")
+}
+
+priv squared: fn(outputs: Tensor, targets: Tensor) -> Tensor {
+    gap: compute.sub(outputs, targets) !! panic("loss")
+    compute.mul(gap, gap) !! panic("loss")
+}
+
+priv surprise: fn(outputs: Tensor, targets: Tensor) -> Tensor {
+    shares: compute.log(outputs) !! panic("loss")
+    counted: compute.mul(targets, shares) !! panic("loss")
+    compute.negate(counted) !! panic("loss")
+}
+
+priv activate: fn(kind: Activation, sums: Tensor) -> Tensor Failure! {
+    // exp of a large sum is no number, so softmax counts from the row's top.
+    level: if kind == .Softmax { level_rows(sums)! } else { sums.copy() }
+    out: if kind == {
+        .Identity -> level
+        .Relu -> relu(level)
+        .Sigmoid -> sigmoid(level)
+        .Tanh -> tanh(level)
+        .Softmax -> softmax(level)
+    }
+    Ok(out)
+}
+
+// Each row less its largest value: softmax gives the same shares for it.
+priv level_rows: fn(sums: Tensor) -> Tensor Failure! {
+    size: compute.shape(sums)
+    ^values: compute.to_list(sums)
+    loop row in 0..<size[0] {
+        ^top: values[row * size[1]]
+        loop column in 0..<size[1] {
+            if values[row * size[1] + column] > top { top = values[row * size[1] + column] }
+        }
+        loop column in 0..<size[1] { values[row * size[1] + column] -= top }
+    }
+    grid(values, size[0], size[1])!
+}
+
+priv grid: fn(values: [Float], rows: Int, columns: Int) -> Tensor Failure! {
+    flat: compute.from_list(values)!
+    compute.reshape(flat, [rows, columns])!
+}
+
+/// `values`, row after row, as a Tensor of `columns` columns.
+table: fn(values: [Float], columns: Int) -> Tensor Failure! {
+    if columns < 1 || values.len() % columns != 0 {
+        return Err(Failure.Shape("{values.len()} values don't fill rows of {columns}"))
+    }
+    grid(values, values.len() /% columns, columns)!
+}
+
+/// How `Network.train` learns.
+Training: struct {
+    epochs: Int{100},
+    /// Rows a step; 0 takes all of them.
+    batch: Int{0},
+    rate: Float{0.1},
+    loss: Loss{Loss.MeanSquared},
+    /// The same seed gives the same order of rows.
+    seed: Int{1},
+}
+
+/// A feed-forward neural network.
+#Codable
+Network: struct {
+    layers: [Layer],
+
+    /// A network with `sizes[0]` inputs and a layer for each further size:
+    /// `inner` on every layer but the last, `outer` on that one. The same
+    /// `seed` gives the same weights.
+    new: fn(sizes: [Int], inner: Activation, outer: Activation, seed: Int{1}) -> Network Failure! {
+        if sizes.len() < 2 || sizes.any(fn(size) { size < 1 }) {
+            return Err(Failure.Shape("a network needs an input and an output size of at least 1"))
+        }
+        ^rng: random.rng(seed)
+        ^layers: [Layer]{}
+        loop at in 1..<sizes.len() {
+            count: sizes[at - 1] * sizes[at]
+            // Glorot's range keeps a layer's sums as wide as its inputs.
+            reach: math.sqrt(6.0 / Float{sizes[at - 1] + sizes[at]})
+            ^start: [Float]{}
+            loop _ in 0..<count { start.push(rng.float_range(-reach, reach)) }
+            layers.push(Layer{
+                weights: grid(start, sizes[at - 1], sizes[at])!,
+                bias: compute.zeros([sizes[at]])!,
+                activation: if at == sizes.len() - 1 { outer } else { inner },
+            })
+        }
+        Ok(Network{layers: layers})
+    }
+
+    /// The network's answer: a row for each row of `inputs`.
+    run: fn(self, inputs: Tensor) -> Tensor Failure! {
+        self.fits(inputs)!
+        ^now: inputs.copy()
+        loop layer in self.layers {
+            sums: compute.add(compute.matmul(now, layer.weights)!, layer.bias)!
+            now = activate(layer.activation, sums)!
+        }
+        Ok(now)
+    }
+
+    /// The same answer with every matrix product computed by `device`, an
+    /// accelerator this program or a package provides.
+    run_on: fn<A: compute.Accelerator>(self, device: A, inputs: Tensor) -[GPU]> Tensor Failure! {
+        self.fits(inputs)!
+        ^now: inputs.copy()
+        loop layer in self.layers {
+            placed: compute.launch(device, "matmul", [now.copy(), layer.weights.copy()])!
+            size: compute.shape(placed)
+            back: grid(compute.to_list(placed), size[0], size[1])!
+            now = activate(layer.activation, compute.add(back, layer.bias)!)!
+        }
+        Ok(now)
+    }
+
+    /// Learns `targets`, a row for each row of `inputs`, and gives the mean
+    /// loss of each epoch. It leaves the network as it was when a step fails.
+    train: fn(^self, inputs: Tensor, targets: Tensor, plan: Training{Training{}}) -> [Float] Failure! {
+        self.fits(inputs)!
+        size: compute.shape(inputs)
+        goal: compute.shape(targets)
+        width: compute.shape(self.layers[self.layers.len() - 1].bias)[0]
+        if goal != [size[0], width] {
+            return Err(Failure.Shape("the targets are {goal}, but {[size[0], width]} answers come out"))
+        }
+        if plan.epochs < 0 || plan.batch < 0 || !(plan.rate > 0.0) {
+            return Err(Failure.Shape("epochs and batch can't be negative, and rate must be above 0"))
+        }
+        batch: if plan.batch == 0 { size[0] } else { plan.batch }
+        shown: compute.to_list(inputs)
+        wanted: compute.to_list(targets)
+        ^order: [loop row in 0..<size[0] { row }]
+        ^rng: random.rng(plan.seed)
+        ^layers: self.layers.copy()
+        ^history: [Float]{}
+        loop _ in 0..<plan.epochs {
+            if batch < size[0] { rng.shuffle(^order) }
+            ^total: 0.0
+            ^start: 0
+            loop start < size[0] {
+                stop: if start + batch > size[0] { size[0] } else { start + batch }
+                rows: [loop at in start..<stop { order[at] }]
+                total += learn(^layers, pick(shown, size[1], rows)!, pick(wanted, width, rows)!, plan)! * Float{rows.len()}
+                start = stop
+            }
+            history.push(total / Float{size[0]})
+        }
+        self.layers = layers
+        Ok(history)
+    }
+
+    /// Writes the network as JSON.
+    save: fn(self, path: String) -[FS.Replace]> Failure! {
+        text: json.to_string(self) !! return Err(Failure.File("{err}"))
+        files.write(path, text) !! return Err(Failure.File("{err}"))
+    }
+
+    /// Reads a network `save` wrote.
+    open: fn(path: String) -[FS.Read]> Network Failure! {
+        text: files.read(path) !! return Err(Failure.File("{err}"))
+        network: json.decode<Network>(text) !! return Err(Failure.File("{err}"))
+        ^before: 0
+        loop (at, layer) in network.layers {
+            size: compute.shape(layer.weights)
+            if size.len() != 2 || compute.shape(layer.bias) != [size[1]] || (at > 0 && size[0] != before) {
+                return Err(Failure.File("layer {at + 1} doesn't fit the one before it"))
+            }
+            before = size[1]
+        }
+        if network.layers.len() == 0 { return Err(Failure.File("it has no layers")) }
+        Ok(network)
+    }
+
+    priv fits: fn(self, inputs: Tensor) Failure! {
+        size: compute.shape(inputs)
+        width: compute.shape(self.layers[0].weights)[0]
+        if size.len() != 2 || size[1] != width {
+            return Err(Failure.Shape("the inputs are {size}, but the network takes rows of {width}"))
+        }
+    }
+}
+
+priv pick: fn(values: [Float], width: Int, rows: [Int]) -> Tensor Failure! {
+    ^chosen: [Float]{}
+    loop row in rows {
+        loop column in 0..<width { chosen.push(values[row * width + column]) }
+    }
+    grid(chosen, rows.len(), width)!
+}
+
+// `pull` on what `kind` gives, taken back to the sums it was given.
+priv bend: fn(kind: Activation, sums: Tensor, pull: Tensor) -> Tensor Failure! {
+    if kind == .Identity { return Ok(pull.copy()) }
+    raw: if kind == .Softmax { level_rows(sums)! } else { sums.copy() }
+    back: if kind == {
+        .Identity -> pull.copy()
+        .Relu -> compute.gradient(relu_counted, raw.copy(), pull.copy()).inputs
+        .Sigmoid -> compute.gradient(sigmoid_counted, raw.copy(), pull.copy()).inputs
+        .Tanh -> compute.gradient(tanh_counted, raw.copy(), pull.copy()).inputs
+        .Softmax -> compute.gradient(softmax_counted, raw.copy(), pull.copy()).inputs
+    }
+    Ok(back)
+}
+
+// One step down the gradient on one batch: the batch's mean loss before it.
+priv learn: fn(layers: ^[Layer], inputs: Tensor, targets: Tensor, plan: Training) -> Float Failure! {
+    ^taken: [Tensor]{inputs.copy()}
+    ^sums: [Tensor]{}
+    loop layer in layers {
+        sum: compute.add(compute.matmul(taken[taken.len() - 1], layer.weights)!, layer.bias)!
+        taken.push(activate(layer.activation, sum)!)
+        sums.push(sum)
+    }
+    outputs: taken[taken.len() - 1].copy()
+    judged: judge(plan.loss, outputs, targets)!
+    ^pull: judged.pull.copy()
+    ^at: layers.len() - 1
+    loop at >= 0 {
+        pull = bend(layers[at].activation, sums[at], pull)!
+        moved: descend(layers[at], taken[at], pull, plan.rate)!
+        layers[at] = moved.layer.copy()
+        pull = moved.pull.copy()
+        at -= 1
+    }
+    Ok(judged.mean)
+}
+
+// The mean loss of `outputs`, and how each of them moves it. The mean is over
+// all numbers, or over the rows for classes.
+priv judge: fn(loss: Loss, outputs: Tensor, targets: Tensor) -> {mean: Float, pull: Tensor} Failure! {
+    count: Float{
+        if loss == .MeanSquared { compute.numel(outputs) } else { compute.shape(outputs)[0] }
+    }
+    judged: if loss == .MeanSquared {
+        compute.value_and_gradient(squared, outputs.copy(), targets.copy())
+    } else {
+        compute.value_and_gradient(surprise, outputs.copy(), targets.copy())
+    }
+    Ok({mean: compute.sum(judged.value)! / count, pull: compute.div(judged.gradients.outputs, compute.full([1], count)!)!})
+}
+
+// `layer` one step down its gradient, and `pull` taken back to its inputs.
+priv descend: fn(layer: Layer, inputs: Tensor, pull: Tensor, rate: Float) -> {layer: Layer, pull: Tensor} Failure! {
+    steps: compute.gradient(dense_counted, layer.weights.copy(), layer.bias.copy(), inputs.copy(), pull.copy())
+    scale: compute.full([1], rate)!
+    weights: compute.sub(layer.weights, compute.mul(steps.weights, scale)!)!
+    bias: compute.sub(layer.bias, compute.mul(steps.bias, scale)!)!
+    Ok({layer: Layer{weights: weights, bias: bias, activation: layer.activation}, pull: steps.inputs.copy()})
+}
+
+// -------------------------------------------------------------- embeddings
+
+/// A name and how alike it is to what was searched for: 1 is the same
+/// direction, 0 has nothing in common, -1 is the opposite.
+Match: struct {
+    name: String,
+    score: Float,
+}
+
+/// Names with an embedding each, searched by likeness.
+#Codable
+EmbeddingIndex: struct {
+    names: [String],
+    vectors: Tensor,
+
+    /// `vectors` holds a row for each name.
+    new: fn(names: [String], vectors: Tensor) -> EmbeddingIndex Failure! {
+        size: compute.shape(vectors)
+        if size.len() != 2 || size[0] != names.len() {
+            return Err(Failure.Shape("{names.len()} names need as many rows, but the vectors are {size}"))
+        }
+        Ok(EmbeddingIndex{names: names.copy(), vectors: unit_rows(vectors)!})
+    }
+
+    /// The `count` names most like `query`, the best first. Names that are
+    /// equally alike keep their order.
+    nearest: fn(self, query: Tensor, count: Int) -> [Match] Failure! {
+        width: compute.shape(self.vectors)[1]
+        if compute.numel(query) != width {
+            return Err(Failure.Shape("the query has {compute.numel(query)} numbers, the index {width}"))
+        }
+        row: unit_rows(compute.reshape(query, [1, width])!)!
+        column: compute.reshape(row, [width, 1])!
+        scores: compute.to_list(compute.matmul(self.vectors, column)!)
+        ^best: [Match]{}
+        loop (at, score) in scores {
+            if best.len() >= count && (count < 1 || score <= best[best.len() - 1].score) { skip }
+            ^place: best.len()
+            loop place > 0 && score > best[place - 1].score { place -= 1 }
+            best.insert(place, Match{name: self.names[at].copy(), score: score})
+            if best.len() > count { _: best.pop() }
+        }
+        Ok(best)
+    }
+}
+
+// Each row at length 1, so that a product is the cosine of the angle.
+priv unit_rows: fn(vectors: Tensor) -> Tensor Failure! {
+    squares: compute.sum_axis(compute.mul(vectors, vectors)!, 1)!
+    lengths: compute.sqrt(squares)!
+    if compute.to_list(lengths).any(fn(length) { length == 0.0 }) {
+        return Err(Failure.Shape("an embedding of zeros points nowhere"))
+    }
+    column: compute.reshape(lengths, [compute.numel(lengths), 1])!
+    compute.div(vectors, column)!
+}
+
+// ---------------------------------------------------------- chat services
+
+/// One turn of a chat: `role` is "system", "user", "assistant" or "tool".
+Message: struct {
+    role: String,
+    content: String,
+    /// The tools an assistant turn asked for.
+    calls: [ToolCall]{[ToolCall]{}},
+    /// The call a tool turn answers.
+    call_id: String?{None},
+}
+
+/// A tool the service may ask for; `parameters` is a JSON schema.
+Tool: struct {
+    name: String,
+    description: String,
+    parameters: Dyn,
+}
+
+/// The service asks for `name` with `arguments`, JSON text.
+ToolCall: struct {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// A service that speaks the common chat protocol (`/chat/completions` and
+/// `/embeddings` under `url`): a hosted one, or one on this machine.
+Service: struct {
+    url: String,
+    model: String,
+    /// Sent as a bearer token when it isn't "".
+    key: String{""},
+    /// How long one answer may take.
+    patience: Duration{60s},
+
+    /// The service's next turn.
+    chat: fn(self, messages: [Message], tools: [Tool]{[Tool]{}}) -[Net, Time, Rand, Env.Read, FS.Read, State]> Message Failure! {
+        reply: self.ask("chat/completions", chat_body(self.model, messages, tools, false))!
+        tree: reply.json<Dyn>(ANSWER_LIMIT) !! return Err(Failure.Answer("{err}"))
+        read_turn(tree)!
+    }
+
+    /// The service's next turn, each piece of text handed to `on_text` as it
+    /// arrives, and the whole text at the end.
+    stream: fn(self, messages: [Message], on_text: fn(String)) -[Net, Time, Rand, Env.Read, FS.Read, State, State.Replace]> String Failure! {
+        reply: self.ask("chat/completions", chat_body(self.model, messages, [Tool]{}, true))!
+        ^text: ""
+        ^line: [U8]{}
+        loop piece in reply.body(ANSWER_LIMIT).chunks() {
+            bytes: piece !! return Err(Failure.Service("{err}"))
+            loop byte in bytes {
+                if byte != U8{10} {
+                    line.push(byte)
+                    skip
+                }
+                event: String.from_bytes(line) !! return Err(Failure.Answer("a line isn't UTF-8"))
+                line = [U8]{}
+                if !event.starts_with("data:") { skip }
+                data: event.removeprefix("data:").trim()
+                if data == "[DONE]" { return Ok(text) }
+                tree: json.parse(data) !! return Err(Failure.Answer("{err}"))
+                said: stream_text(tree)
+                if said != "" {
+                    on_text(said)
+                    text += said
+                }
+            }
+        }
+        Err(Failure.Answer("the stream ended before its [DONE]"))
+    }
+
+    /// Lets the service use `tools` until it answers in text: `work` runs a
+    /// call and gives its result. More than `limit` turns is an error.
+    use_tools: fn(self, question: String, tools: [Tool], work: fn(ToolCall) -> String, limit: Int{8}) -[Net, Time, Rand, Env.Read, FS.Read, State]> String Failure! {
+        ^messages: [Message]{Message{role: "user", content: question.copy()}}
+        loop _ in 0..<limit {
+            turn: self.chat(messages, tools)!
+            if turn.calls.len() == 0 { return Ok(turn.content.copy()) }
+            messages.push(turn.copy())
+            loop call in turn.calls {
+                messages.push(Message{role: "tool", content: work(call), call_id: Val(call.id.copy())})
+            }
+        }
+        Err(Failure.Answer("no text after {limit} turns"))
+    }
+
+    /// The embeddings of `texts`, a row each.
+    embed: fn(self, texts: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> Tensor Failure! {
+        if texts.len() == 0 { return Err(Failure.Shape("there is no text to embed")) }
+        body: object([{key: "model", value: Dyn.Text(self.model.copy())}, {key: "input", value: Dyn.Array([loop text in texts { Dyn.Text(text.copy()) }])}])
+        reply: self.ask("embeddings", body)!
+        answer: reply.json<EmbeddingAnswer>(ANSWER_LIMIT) !! return Err(Failure.Answer("{err}"))
+        if answer.data.len() != texts.len() {
+            return Err(Failure.Answer("{texts.len()} texts, but {answer.data.len()} embeddings"))
+        }
+        width: answer.data[0].embedding.len()
+        ^rows: [[Float]?]{}
+        loop _ in texts { rows.push(None) }
+        loop entry in answer.data {
+            if entry.index < 0 || entry.index >= rows.len() || entry.embedding.len() != width {
+                return Err(Failure.Answer("the embeddings don't line up with the texts"))
+            }
+            rows[entry.index] = Val(entry.embedding.copy())
+        }
+        ^values: [Float]{}
+        loop row in rows {
+            values.extend(row.copy() ?? return Err(Failure.Answer("a text has no embedding")))
+        }
+        table(values, width)!
+    }
+
+    priv ask: fn(self, path: String, body: Dyn) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse Failure! {
+        text: json.to_string(body) !! return Err(Failure.Answer("{err}"))
+        ^request: client.request("POST", "{self.url.removesuffix("/")}/{path}").header("content-type", http.HeaderValue.parse("application/json") !! return Err(Failure.Service("{err}"))).body(text).read_timeout(self.patience).first_byte_timeout(self.patience).total_timeout(self.patience)
+        if self.key != "" {
+            request = request.header("authorization", http.HeaderValue.parse(http.bearer_auth(self.key)) !! return Err(Failure.Service("the key can't be sent")))
+        }
+        reply: request.send() !! return Err(Failure.Service("{err}"))
+        if reply.status() != 200 {
+            why: reply.text(4096) !! ""
+            return Err(Failure.Service("status {reply.status()}{if why == "" { "" } else { ": {why}" }}"))
+        }
+        Ok(reply)
+    }
+}
+
+// The largest answer taken from a service.
+priv ANSWER_LIMIT: 67108864
+
+#Codable
+priv EmbeddingAnswer: struct {
+    data: [EmbeddingRow],
+}
+
+#Codable
+priv EmbeddingRow: struct {
+    index: Int,
+    embedding: [Float],
+}
+
+priv object: fn(entries: [{key: String, value: Dyn}]) -> Dyn { Dyn.Object(entries.copy()) }
+
+priv chat_body: fn(model: String, messages: [Message], tools: [Tool], stream: Bool) -> Dyn {
+    ^fields: [{key: String, value: Dyn}]{
+        {key: "model", value: Dyn.Text(model.copy())},
+        {key: "messages", value: Dyn.Array([loop message in messages { message_tree(message) }])},
+        {key: "stream", value: Dyn.Bool(stream)},
+    }
+    if tools.len() > 0 {
+        fields.push({key: "tools", value: Dyn.Array([loop tool in tools { tool_tree(tool) }])})
+    }
+    object(fields)
+}
+
+priv message_tree: fn(message: Message) -> Dyn {
+    ^fields: [{key: String, value: Dyn}]{{key: "role", value: Dyn.Text(message.role.copy())}, {key: "content", value: Dyn.Text(message.content.copy())}}
+    if message.calls.len() > 0 {
+        fields.push({key: "tool_calls", value: Dyn.Array([loop call in message.calls { call_tree(call) }])})
+    }
+    if message.call_id == .Val(id) {
+        fields.push({key: "tool_call_id", value: Dyn.Text(id.copy())})
+    }
+    object(fields)
+}
+
+priv call_tree: fn(call: ToolCall) -> Dyn {
+    target: object([{key: "name", value: Dyn.Text(call.name.copy())}, {key: "arguments", value: Dyn.Text(call.arguments.copy())}])
+    object([{key: "id", value: Dyn.Text(call.id.copy())}, {key: "type", value: Dyn.Text("function")}, {key: "function", value: target}])
+}
+
+priv tool_tree: fn(tool: Tool) -> Dyn {
+    target: object([{key: "name", value: Dyn.Text(tool.name.copy())}, {key: "description", value: Dyn.Text(tool.description.copy())}, {key: "parameters", value: tool.parameters.copy()}])
+    object([{key: "type", value: Dyn.Text("function")}, {key: "function", value: target}])
+}
+
+// `tree.name`, or Null where there is none.
+priv part: fn(tree: Dyn, name: String) -> Dyn { tree.field(name) !! Dyn.Null }
+
+priv words: fn(tree: Dyn, name: String) -> String { part(tree, name).text() !! "" }
+
+priv first_choice: fn(tree: Dyn) -> Dyn {
+    if part(tree, "choices") == .Array(items) {
+        if items.len() > 0 { return items[0].copy() }
+    }
+    Dyn.Null
+}
+
+priv stream_text: fn(tree: Dyn) -> String { words(part(first_choice(tree), "delta"), "content") }
+
+priv read_turn: fn(tree: Dyn) -> Message Failure! {
+    message: part(first_choice(tree), "message")
+    if message == .Null { return Err(Failure.Answer("it holds no message")) }
+    ^calls: [ToolCall]{}
+    if part(message, "tool_calls") == .Array(items) {
+        loop item in items {
+            target: part(item, "function")
+            call: ToolCall{id: words(item, "id"), name: words(target, "name"), arguments: words(target, "arguments")}
+            if call.name == "" { return Err(Failure.Answer("a tool call has no name")) }
+            calls.push(call)
+        }
+    }
+    Ok(Message{role: "assistant", content: words(message, "content"), calls: calls})
+}

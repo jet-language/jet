@@ -1416,6 +1416,22 @@ value_and_gradient: fn()
 vjp: fn()
 ```
 
+A `Tensor` is one value to every codec. `json.to_string(tensor)`,
+`cbor.to_bytes(tensor)` and a `#Codable` record that holds one write the same
+five fields: `tag` ("tensor"), `shape`, `layout` ("row-major"), `scalar`
+("F64" or "F32") and `data`. `json.decode<compute.Tensor>` and its CBOR twin
+read them back onto the CPU, and refuse a missing field, any other tag, layout
+or scalar type, values that don't fill the shape and a value the scalar type
+doesn't hold. `serialize` is that JSON text, and `deserialize` reads it. Where a
+tensor was placed isn't part of it. See
+[`Examples/Serde/TensorCodec.jet`](../../../Examples/Serde/TensorCodec.jet).
+
+Networks, embeddings and chat services are a library on top of this module, not
+part of Core: the toolchain ships it as the `inference` package
+([`Jetpack/Provider/Batteries/inference`](../../../Jetpack/Provider/Batteries/inference/inference.jet)),
+and [`Tests/Run/Inference/Battery`](../../../Tests/Run/Inference/Battery/run.jet)
+uses it from training to a tool call.
+
 ### `core.compute.solve`
 
 ```text

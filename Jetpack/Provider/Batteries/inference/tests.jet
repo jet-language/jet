@@ -1,0 +1,99 @@
+use {
+    compute: core.compute
+    files: core.files
+    inference
+    json: core.encoding.json
+    math: core.math
+    testing: core.testing
+}
+
+mean_loss: fn(network: inference.Network, inputs: Tensor, targets: Tensor, loss: inference.Loss) -> Float {
+    ^same: network.copy()
+    // A rate too small to move anything leaves only the loss.
+    history: same.train(inputs, targets, inference.Training{epochs: 1, rate: 1.0e-300, loss: loss}) !! panic("{err}")
+    history[0]
+}
+
+// What one step moves a weight by is the rate times the loss's slope there,
+// which two losses a little apart measure without any autodiff.
+slope_holds: fn(inner: inference.Activation, outer: inference.Activation, loss: inference.Loss) {
+    inputs: inference.table([0.3, -0.7, 1.1, 0.4, -0.5, 0.9], 2) !! panic("{err}")
+    targets: inference.table([1.0, 0.0, 0.0, 1.0, 1.0, 0.0], 2) !! panic("{err}")
+    start: inference.Network.new([2, 3, 2], inner, outer, seed: 4) !! panic("{err}")
+    ^moved: start.copy()
+    _: moved.train(inputs, targets, inference.Training{epochs: 1, rate: 0.001, loss: loss}) !! panic("{err}")
+    loop (at, layer) in start.layers {
+        size: compute.shape(layer.weights)
+        loop row in 0..<size[0] {
+            loop column in 0..<size[1] {
+                here: compute.get(layer.weights, [row, column]) !! panic("{err}")
+                there: compute.get(moved.layers[at].weights, [row, column]) !! panic("{err}")
+                ^above: start.copy()
+                compute.set(^above.layers[at].weights, [row, column], here + 0.00001) !! panic("{err}")
+                ^below: start.copy()
+                compute.set(^below.layers[at].weights, [row, column], here - 0.00001) !! panic("{err}")
+                slope: (mean_loss(above, inputs, targets, loss) - mean_loss(below, inputs, targets, loss)) / 0.00002
+                taken: (here - there) / 0.001
+                assert(math.abs(slope - taken) < 0.0001, "layer {at} [{row}, {column}]: {taken}, measured {slope}")
+            }
+        }
+    }
+}
+
+#Test("Inference: a training step follows the measured slope through every activation and loss") {
+    slope_holds(.Tanh, .Identity, .MeanSquared)
+    slope_holds(.Relu, .Sigmoid, .MeanSquared)
+    slope_holds(.Sigmoid, .Tanh, .MeanSquared)
+    slope_holds(.Tanh, .Softmax, .CrossEntropy)
+    slope_holds(.Softmax, .Softmax, .MeanSquared)
+}
+
+#Test("Inference: softmax keeps large sums apart instead of losing them") {
+    one: inference.table([1.0, 0.0, 0.0, 1.0], 2) !! panic("{err}")
+    none: compute.zeros([2]) !! panic("{err}")
+    network: inference.Network{layers: [inference.Layer{weights: one, bias: none, activation: .Softmax}]}
+    shares: network.run(inference.table([1000.0, 1000.0, -900.0, 900.0], 2) !! panic("{err}")) !! panic("{err}")
+    assert_eq(compute.to_list(shares), [0.5, 0.5, 0.0, 1.0])
+}
+
+#Test("Inference: a failed training leaves the network as it was") {
+    ^network: inference.Network.new([1, 1], .Tanh, .Identity) !! panic("{err}")
+    before: network.copy()
+    inputs: inference.table([1.0e150, 1.0], 1) !! panic("{err}")
+    targets: inference.table([0.0, 0.0], 1) !! panic("{err}")
+    failed: network.train(inputs, targets, inference.Training{epochs: 3, rate: 1.0e10}) == .Err(_)
+    assert(failed, "a loss past every number must fail")
+    assert_eq(compute.to_list(network.layers[0].weights), compute.to_list(before.layers[0].weights))
+}
+
+#Test("Inference: sizes that don't match are refused") {
+    network: inference.Network.new([2, 1], .Tanh, .Identity) !! panic("{err}")
+    three: inference.table([1.0, 2.0, 3.0], 3) !! panic("{err}")
+    assert(network.run(three) == .Err(.Shape(_)))
+    assert(inference.table([1.0, 2.0, 3.0], 2) == .Err(.Shape(_)))
+    assert(inference.Network.new([2], .Tanh, .Identity) == .Err(.Shape(_)))
+    assert(inference.EmbeddingIndex.new(["one"], inference.table([0.0, 0.0], 2) !! panic("{err}")) == .Err(.Shape(_)))
+}
+
+#Test("Inference: a saved network and index come back whole, and a damaged file is refused") {
+    path: Path.from(testing.temp_dir("inference-tests")).join("network.json").to_string()
+    network: inference.Network.new([3, 4, 2], .Relu, .Softmax, seed: 9) !! panic("{err}")
+    network.save(path) !! panic("{err}")
+    back: inference.Network.open(path) !! panic("{err}")
+    loop (at, layer) in network.layers {
+        assert_eq(compute.to_list(back.layers[at].weights), compute.to_list(layer.weights))
+        assert(back.layers[at].activation == layer.activation)
+    }
+    text: files.read(path) !! panic("{err}")
+    loop damaged in
+        [text.replace("[3,4]", "[4,3]"), text.replace("Softmax", "Hardmax"), text.slice(0..<40), "{{\"layers\":[]}}"] {
+        files.write(path, damaged) !! panic("{err}")
+        assert(inference.Network.open(path) == .Err(.File(_)), damaged)
+    }
+
+    index: inference.EmbeddingIndex.new(["a", "b"], inference.table([3.0, 4.0, 1.0, 0.0], 2) !! panic("{err}")) !! panic("{err}")
+    again: json.decode<inference.EmbeddingIndex>(json.to_string(index) !! panic("{err}")) !! panic("{err}")
+    found: again.nearest(compute.from_list([3.0, 4.0]) !! panic("{err}"), 5) !! panic("{err}")
+    assert_eq(found.len(), 2)
+    assert_eq(found[0].name, "a")
+}

@@ -1,0 +1,77 @@
+// A Tensor is one value to every codec: its tag, shape, row-major layout,
+// scalar type and values come back from JSON, CBOR and `compute.serialize`,
+// alone or inside a record. A damaged or foreign payload is refused.
+package: {
+    name: "tensor_codec"
+    authority: { allow: [GPU, IO] }
+}
+
+use {
+    compute: core.compute
+    cbor: core.encoding.cbor
+    json: core.encoding.json
+}
+
+#Codable
+Layer: struct {
+    name: String,
+    weights: compute.Tensor,
+}
+
+describe: fn(label: String, t: compute.Tensor) {
+    scalar: if compute.placement(t).contains("profile=F32") { "F32" } else { "F64" }
+    print("{label}: shape={compute.shape(t)} data={compute.to_list(t)} scalar={scalar}")
+}
+
+refused: fn(label: String, text: String) {
+    _: json.decode<compute.Tensor>(text) !! {
+        print("{label}: refused: {err}")
+        return
+    }
+    print("{label}: accepted")
+}
+
+run: fn() {
+    flat: compute.from_list([1.0, 0.1, 3.0, 4.0, 5.0, 6.25]) !! panic("from_list")
+    matrix: compute.reshape(flat, [2, 3]) !! panic("reshape")
+    describe("source", matrix)
+    print("element [1, 0]: {compute.get(matrix, [1, 0]) !! panic("get")}")
+    small: compute.from_list([1.5]) !! panic("from_list")
+    seed: compute.reshape(small, [1, 1]) !! panic("reshape")
+    single: compute.matmul_f32_tile(seed, seed) !! panic("tile")
+
+    text: json.to_string(matrix) !! panic("JSON encode")
+    print("json: {text}")
+    describe("json back", json.decode<compute.Tensor>(text) !! panic("JSON decode"))
+    single_text: json.to_string(single) !! panic("JSON encode")
+    describe("json F32 back", json.decode<compute.Tensor>(single_text) !! panic("JSON decode"))
+
+    bytes: cbor.to_bytes(matrix) !! panic("CBOR encode")
+    describe("cbor back", cbor.decode<compute.Tensor>(bytes) !! panic("CBOR decode"))
+    single_bytes: cbor.to_bytes(single) !! panic("CBOR encode")
+    describe("cbor F32 back", cbor.decode<compute.Tensor>(single_bytes) !! panic("CBOR decode"))
+
+    print("serialize writes the same text: {(compute.serialize(matrix) !! "") == text}")
+    describe("serialize back", compute.deserialize(text) !! panic("deserialize"))
+
+    layer: json.to_string(Layer{name: "dense", weights: matrix}) !! panic("JSON encode")
+    back: json.decode<Layer>(layer) !! panic("JSON decode")
+    describe(back.name, back.weights)
+
+    refused("too few values", text.replace("6.25", "").replace(",]", "]"))
+    refused("another layout", text.replace("row-major", "column-major"))
+    refused("another scalar type", text.replace("F64", "F16"))
+    refused("another tag", text.replace("\"tensor\"", "\"image\""))
+    refused("a value F32 doesn't hold", single_text.replace("2.25", "0.1"))
+
+    // RFC 8746 arrays from other programs: tag 40 over [[2, 3], [1..6]], and
+    // tag 85, little-endian float32, over 4 bytes.
+    _: cbor.parse([U8]{216, 40, 130, 130, 2, 3, 134, 1, 2, 3, 4, 5, 6}) !! {
+        print("cbor tag 40: refused: {err.reason}")
+        Dyn.Null
+    }
+    _: cbor.parse([U8]{216, 85, 68, 0, 0, 192, 63}) !! {
+        print("cbor tag 85: refused: {err.reason}")
+        Dyn.Null
+    }
+}

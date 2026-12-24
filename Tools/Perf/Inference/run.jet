@@ -1,0 +1,65 @@
+// The `inference` package's half of a timed pair: numpy_peer.py does the same
+// work from the same start, so the losses must agree and the times compare.
+use {
+    inference
+    compute: core.compute
+    math: core.math
+    time: core.time
+}
+
+ROWS: 1000
+
+// The best time of this many is shown: other work on the machine only adds.
+REPEATS: 5
+
+// Numbers any program can make again: spread over -0.5..0.5.
+spread: fn(count: Int, step: Int) -> [Float] {
+    [loop at in 0..<count { Float{(at * step + 17) % 1009} / 1009.0 - 0.5 }]
+}
+
+layer: fn(from: Int, to: Int, step: Int, activation: inference.Activation) -> inference.Layer inference.Failure! {
+    weights: inference.table([loop value in spread(from * to, step) { value * 0.2 }], to)!
+    Ok(inference.Layer{weights: weights, bias: compute.zeros([to])!, activation: activation})
+}
+
+milliseconds: fn(from: time.Instant) -> Float { Float{from.elapsed().ns} / 1000000.0 }
+
+work: fn() inference.Failure! {
+    inputs: inference.table(spread(ROWS * 64, 7919), 64)!
+    ^groups: [Float]{}
+    loop row in 0..<ROWS {
+        loop each in 0..<10 { groups.push(if each == row * 7 % 10 { 1.0 } else { 0.0 }) }
+    }
+    targets: inference.table(groups, 10)!
+    start: inference.Network{layers: [layer(64, 128, 31, .Relu)!, layer(128, 10, 57, .Softmax)!]}
+    names: [loop at in 0..<20000 { "{at}" }]
+    index: inference.EmbeddingIndex.new(names, inference.table(spread(20000 * 64, 7919), 64)!)!
+    ^best: [1.0e9, 1.0e9, 1.0e9]
+    ^loss: 0.0
+    ^sum: 0.0
+    ^found: 0.0
+    loop _ in 0..<REPEATS {
+        ^network: start.copy()
+        training: time.instant()
+        losses: network.train(inputs, targets, inference.Training{epochs: 10, rate: 0.5, loss: .CrossEntropy})!
+        best[0] = math.min_float(best[0], milliseconds(training))
+        loss = losses[9]
+
+        running: time.instant()
+        sum = 0.0
+        loop _ in 0..<20 { sum += compute.to_list(network.run(inputs)!)[0] }
+        best[1] = math.min_float(best[1], milliseconds(running))
+
+        searching: time.instant()
+        found = 0.0
+        loop at in 0..<20 {
+            query: compute.from_list(spread(64, 101 + at))!
+            loop near in index.nearest(query, 10)! { found += near.score }
+        }
+        best[2] = math.min_float(best[2], milliseconds(searching))
+    }
+    print("loss {math.round(loss * 1.0e9)} answer {math.round(sum * 1.0e9)} scores {math.round(found * 1.0e9)}")
+    print("train_ms {best[0]} run_ms {best[1]} search_ms {best[2]}")
+}
+
+run: fn() { work() !! panic("{err}") }

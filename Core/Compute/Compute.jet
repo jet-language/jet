@@ -10,13 +10,13 @@ package: {
 }
 
 // core.compute publishes the ranked compute vocabulary, and this source is
-// its CPU oracle (core-library.md `core.compute`). The registered `Tensor`
+// its CPU oracle (core-library.md `core.compute`). The `Tensor`
 // record is the one storage carrier: row-major `data` of `shape`, the
 // selected `device`, its `numeric_profile`, the `requested` device, the
 // placement `reason` ("" derives it from the placement) and the last
-// `transfer` receipt ("" when none); no second storage record exists. The
-// record is private to Core (core-library.md:4307-4309): user code builds
-// and reads tensors only through the functions here. Every operation
+// `transfer` receipt ("" when none); no second storage record exists. Its
+// fields are private: user code builds and reads tensors only through the
+// functions here and carries them through any codec as one value. Every operation
 // validates its inputs, builds a fresh row-major tensor and reports a
 // failure as a ComputeError. `Auto` selects the CPU oracle; a tensor on any
 // other device is rejected with ComputeError.Device rather than computed on
@@ -28,6 +28,8 @@ use {
     core.compiler.lang.[KernelMode]
     core.compute.[VJPRun]
     autodiff.[ad_backward, ad_backward_seeded, ad_binary, ad_depth, ad_fill, ad_record, ad_tape, ad_unary]
+    core.encoding.[Decode, Dyn, Encode]
+    json: core.encoding.json
     math: core.math
     rt: jet.runtime.sys
     core.prelude.[Transient]
@@ -386,7 +388,7 @@ device: fn(tensor: Tensor) -> String { tensor.device.copy() }
 
 /// The placement receipt: the requested and selected device, the backend
 /// that owns the storage, its numeric profile and abilities, and the reason
-/// it sits there: the reason a transfer or deserialize recorded, else the
+/// it sits there: the reason a transfer or decode recorded, else the
 /// policy that selected it.
 ///
 /// ```jet
@@ -699,20 +701,78 @@ matmul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     out_shape: [Int]{rows, cols}
     ^_: storage_len(out_shape)!
     f32: a.numeric_profile == PROFILE_F32
-    ^data: [Float]{}
+    data: if f32 { matmul_f32_rows(a.data, b.data, rows, inner, cols)! } else { matmul_rows(a.data, b.data, rows, inner, cols) }
+    // A sum that left the numbers never comes back to them.
+    if !f32 && !all_finite(data) { return Err(ComputeError.Arithmetic) }
+    ^out: like(a, out_shape.copy(), data)
+    if a.node >= 0 || b.node >= 0 { out.node = ad_record("matmul", [Tensor]{a.copy(), b.copy()}, 0) }
+    Ok(out)
+}
+
+// The matrix product, four results at a time: their sums stay in registers and
+// share each walk down `b`. Every sum takes its products in the order of the
+// inner axis, as one result after another would, so the bits are the same.
+priv matmul_rows: fn(a: [Float], b: [Float], rows: Int, inner: Int, cols: Int) -> [Float] {
+    ^out: [Float]{}
+    whole: cols /% 4 * 4
+    loop i in 0..<rows {
+        row: i * inner
+        ^j: 0
+        loop j < whole {
+            ^first: 0.0
+            ^second: 0.0
+            ^third: 0.0
+            ^fourth: 0.0
+            ^at: j
+            loop t in 0..<inner {
+                factor: a[row + t]
+                first += factor * b[at]
+                second += factor * b[at + 1]
+                third += factor * b[at + 2]
+                fourth += factor * b[at + 3]
+                at += cols
+            }
+            out.push(first)
+            out.push(second)
+            out.push(third)
+            out.push(fourth)
+            j += 4
+        }
+        loop j < cols {
+            ^total: 0.0
+            loop t in 0..<inner { total += a[row + t] * b[t * cols + j] }
+            out.push(total)
+            j += 1
+        }
+    }
+    out
+}
+
+#Test("matmul's four sums at a time give the bits of one after another") {
+    loop cols in 1..<10 {
+        a: [loop i in 0..<21 { Float{i * 37 % 11} / 7.0 - 0.6 }]
+        b: [loop i in 0..<7 * cols { Float{i * 53 % 13} / 9.0 - 0.7 }]
+        ^expected: [Float]{}
+        loop i in 0..<3 {
+            loop j in 0..<cols {
+                ^total: 0.0
+                loop t in 0..<7 { total += a[i * 7 + t] * b[t * cols + j] }
+                expected.push(total)
+            }
+        }
+        assert_eq(matmul_rows(a, b, 3, 7, cols), expected)
+    }
+}
+
+priv matmul_f32_rows: fn(a: [Float], b: [Float], rows: Int, inner: Int, cols: Int) -> [Float] ComputeError! {
+    ^out: [Float]{}
     loop i in 0..<rows {
         loop j in 0..<cols {
             ^total: Float{0.0}
-            loop t in 0..<inner {
-                product: a.data[i * inner + t] * b.data[t * cols + j]
-                total = if f32 { narrow(narrow(product, true)! + total, true)! } else { total + product }
-                if !math.is_finite(total) { return Err(ComputeError.Arithmetic) }
-            }
-            data.push(total)
+            loop t in 0..<inner { total = narrow(narrow(a[i * inner + t] * b[t * cols + j], true)! + total, true)! }
+            out.push(total)
         }
     }
-    ^out: like(a, out_shape.copy(), data)
-    if a.node >= 0 || b.node >= 0 { out.node = ad_record("matmul", [Tensor]{a.copy(), b.copy()}, 0) }
     Ok(out)
 }
 
@@ -1158,90 +1218,111 @@ transfer_show: fn(tensor: Tensor) -> String {
     placement(tensor)
 }
 
-/// The canonical text form (core-library.md:4349, 4355-4357):
-/// `shape=<axes>;data=<values>;profile=<profile>;checksum=<hex>`. Axes and
-/// values are comma-separated in their shortest round-tripping spelling, and
-/// the checksum is the FNV-1a 64 hash of the text before `;checksum=`, as 16
-/// lowercase hex digits.
+/// Numbers in a row-major shape, on a device. Its storage is private: the
+/// functions here build a Tensor and read it.
+Tensor: struct {
+    priv shape: [Int],
+    priv data: [Float],
+    priv device: String,
+    priv numeric_profile: String,
+    priv requested: String,
+    priv reason: String,
+    priv transfer: String,
+    priv node: Int,
+
+    impl Encode {
+        /// The Tensor as one tree for JSON, CBOR and every other codec: its tag,
+        /// shape, layout, scalar type and values. Where it was placed isn't part
+        /// of it.
+        ///
+        /// ```jet
+        /// row: from_list([1.0, 2.5]) !! panic("tensor refused")
+        /// json.to_string(row) !! "" // => {"tag":"tensor","shape":[2],"layout":"row-major","scalar":"F64","data":[1.0,2.5]}
+        /// ```
+        encode: fn(self) -> Dyn {
+            TensorWire{tag: "tensor", shape: self.shape.copy(), layout: "row-major", scalar: if self.numeric_profile == PROFILE_F32 { "F32" } else { "F64" }, data: self.data.copy()}.encode()
+        }
+    }
+
+    impl Decode {
+        /// The Tensor `tree` holds, on the CPU. A missing field, another tag,
+        /// layout or scalar type, values that don't fill the shape, and an F32
+        /// value that F32 doesn't hold are refused.
+        ///
+        /// ```jet
+        /// row: from_list([1.0, 2.5]) !! panic("tensor refused")
+        /// back: Tensor.decode(row.encode()) !! panic("tensor refused")
+        /// to_list(back) // => [1.0, 2.5]
+        /// ```
+        decode: fn(tree: Dyn) -> Tensor [FieldError]! {
+            wire: TensorWire.decode(tree)!
+            tensor: tensor_from_wire(wire) !! return Err([FieldError{path: "", reason: if err == .Shape { "the values don't fill the tensor's shape" } else { "expected a row-major F64 or F32 tensor of finite values" }}])
+            Ok(tensor)
+        }
+    }
+}
+
+// A Tensor as every codec carries it: `tag` names the kind of value, `shape`
+// and `layout` say how `data` is laid out, and `scalar` which numbers it holds.
+#Codable
+priv TensorWire: struct {
+    tag: String,
+    shape: [Int],
+    layout: String,
+    scalar: String,
+    data: [Float],
+}
+
+// The Tensor `wire` describes. It sits on the CPU, and its placement reason
+// says that it was decoded.
+priv tensor_from_wire: fn(wire: TensorWire) -> Tensor ComputeError! {
+    if wire.tag != "tensor" || wire.layout != "row-major" { return Err(ComputeError.Serialization) }
+    profile: if wire.scalar == {
+        "F64" -> PROFILE_F64
+        "F32" -> PROFILE_F32
+        else -> { return Err(ComputeError.Serialization) }
+    }
+    if storage_len(wire.shape)! != wire.data.len() { return Err(ComputeError.Shape) }
+    if !all_finite(wire.data) { return Err(ComputeError.Serialization) }
+    if profile == PROFILE_F32 {
+        loop value in wire.data {
+            if !f32_exact(value) { return Err(ComputeError.Serialization) }
+        }
+    }
+    Ok(Tensor{shape: wire.shape.copy(), data: wire.data.copy(), device: "CPU", numeric_profile: profile, requested: "CPU", reason: "decoded Tensor", transfer: "", node: -1})
+}
+
+/// The Tensor as JSON text, the same text `json.to_string` writes for it, once
+/// it is known to be a valid CPU tensor.
 ///
 /// ```jet
 /// row: from_list([1.0, 2.5]) !! panic("tensor refused")
-/// serialize(row) !! panic("tensor refused") // => shape=2;data=1.0,2.5;profile=F64Strict+Reproducible;checksum=215f09a0168869e8
+/// serialize(row) !! panic("tensor refused") // => {"tag":"tensor","shape":[2],"layout":"row-major","scalar":"F64","data":[1.0,2.5]}
 /// ```
 #Recorded
 serialize: fn(tensor: Tensor) -> String ComputeError! {
     ^_: checked(tensor)!
-    axes: [loop dim in tensor.shape { "{dim}" }]
-    values: [loop value in tensor.data { "{value}" }]
-    body: "shape={axes.join(",")};data={values.join(",")};profile={tensor.numeric_profile}"
-    Ok("{body};checksum={wire_checksum(body)}")
+    text: json.to_string(tensor) !! return Err(ComputeError.Serialization)
+    Ok(text)
 }
 
-/// A Tensor from its canonical text form. A payload with fewer than four
-/// fields is ComputeError.Shape, as is a shape no storage holds; any other
-/// departure from the form serialize writes (extra or misnamed fields, an
-/// empty or non-canonical axis or value, a non-finite value, an unknown
-/// profile, a value the F32 profile does not hold, a checksum that does not
-/// match, or data that does not fill the shape) is ComputeError.Serialization.
-/// The result is a CPU tensor whose placement reason records that it was
-/// deserialized.
+/// A Tensor from the JSON text `serialize` writes. Values that don't fill the
+/// shape are ComputeError.Shape; anything else that isn't such a tensor is
+/// ComputeError.Serialization. The result is a CPU tensor whose placement
+/// reason records that it was decoded.
 ///
 /// ```jet
-/// back: deserialize("shape=2;data=1.0,2.5;profile=F64Strict+Reproducible;checksum=215f09a0168869e8") !! panic("tensor refused")
+/// row: from_list([1.0, 2.5]) !! panic("tensor refused")
+/// text: serialize(row) !! panic("tensor refused")
+/// back: deserialize(text) !! panic("tensor refused")
 /// to_list(back) // => [1.0, 2.5]
-/// deserialize("shape=2;data=1.0,2.5;profile=F64Strict+Reproducible;checksum=0000000000000000") == .Err(.Serialization) // => true
-/// deserialize("shape=2") == .Err(.Shape) // => true
+/// deserialize("[]") == .Err(.Serialization) // => true
 /// ```
 deserialize: fn(payload: String) -> Tensor ComputeError! {
-    fields: payload.split(";").to_list()
-    if fields.len() < 4 { return Err(ComputeError.Shape) }
-    if fields.len() > 4 || !fields[0].starts_with("shape=") || !fields[1].starts_with("data=") || !fields[2].starts_with("profile=") || !fields[3].starts_with("checksum=") {
-        return Err(ComputeError.Serialization)
-    }
-    axes_text: fields[0].removeprefix("shape=")
-    if axes_text == "" { return Err(ComputeError.Serialization) }
-    ^dims: [Int]{}
-    loop axis_text in axes_text.split(",") {
-        axis: Int.parse(axis_text) !! return Err(ComputeError.Serialization)
-        if "{axis}" != axis_text { return Err(ComputeError.Serialization) }
-        dims.push(axis)
-    }
-    values_text: fields[1].removeprefix("data=")
-    ^data: [Float]{}
-    if values_text != "" {
-        loop value_text in values_text.split(",") {
-            value: Float.parse(value_text) !! return Err(ComputeError.Serialization)
-            if !math.is_finite(value) || "{value}" != value_text {
-                return Err(ComputeError.Serialization)
-            }
-            data.push(value)
-        }
-    }
-    profile: fields[2].removeprefix("profile=")
-    if profile != PROFILE_F64 && profile != PROFILE_F32 { return Err(ComputeError.Serialization) }
-    if profile == PROFILE_F32 {
-        loop value in data {
-            if !f32_exact(value) { return Err(ComputeError.Serialization) }
-        }
-    }
-    if fields[3].removeprefix("checksum=") != wire_checksum("{fields[0]};{fields[1]};{fields[2]}") {
-        return Err(ComputeError.Serialization)
-    }
-    if storage_len(dims)! != data.len() { return Err(ComputeError.Serialization) }
-    Ok(Tensor{shape: dims, data: data, device: "CPU", numeric_profile: profile.copy(), requested: "CPU", reason: "deserialized canonical Tensor", transfer: "", node: -1})
-}
-
-// The FNV-1a 64 hash of `body`'s bytes as 16 lowercase hex digits.
-priv wire_checksum: fn(body: String) -> String {
-    ^hash: U64{14695981039346656037}
-    loop byte in body.bytes() { hash = wrapping((hash ~ U64{byte}) * U64{1099511628211}) }
-    digits: "0123456789abcdef".bytes()
-    ^out: [U8]{}
-    loop index in 0..<16 {
-        nibble: Int{(hash >> (60 - index * 4)) & U64{15}}
-        out.push(digits[nibble])
-    }
-    String.from_bytes(out) !! panic("core.compute.compute.wire_checksum: Core-built text is not UTF-8: {err:Debug}")
+    tree: json.parse(payload) !! return Err(ComputeError.Serialization)
+    wire: TensorWire.decode(tree) !! return Err(ComputeError.Serialization)
+    tensor: tensor_from_wire(wire)!
+    Ok(tensor)
 }
 
 /// A stream orders work on its device. The CPU oracle runs each operation to
