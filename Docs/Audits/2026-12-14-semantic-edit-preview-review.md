@@ -290,7 +290,7 @@ The orchestrator applies these when it lands that review; workers do not edit it
 | `Compiler/JetCLI/Source/CLI/LSP.jet:27-197` | `JetCLILSPChecker.compiler_identity`: identity, else executable sha256, else None | A2 |
 | `Compiler/JetCanvas/Source/Host/CanvasEdit.jet:167-195` | No receipt for a preview answer (fixes F1). The preview test reads the engine answer's `preview`/`writes`, not the op prefix. | A2 |
 | `Compiler/JetCLI/Source/CLI/CanvasDev.jet:299-344` | Doc comments match the fixed receipt rule. No logic change beyond what the host fix needs. | A2 |
-| `Tools/CanvasTest/Run.jet:158-166`, `Tools/CanvasTest/EditScenarios.jet` | New mode `native-preview-history` (wave A). Later waves add modes in sequence, never concurrently. | A2 |
+| `Tools/CanvasTest/run.jet:158-166`, `Tools/CanvasTest/EditScenarios.jet` | New mode `native-preview-history` (wave A). Later waves add modes in sequence, never concurrently. | A2 |
 | `Tests/Cases/CanvasCLILifecycle/jet_dev_canvas_project_preview_keeps_no_receipt.case` (new) | Negative case for F1 | A2 |
 | `Compiler/JetDevServer/Source/Canvas/EditActions.jet:33-243, 293-391` | One commit point. Handlers return `CanvasCandidate`. `record_canvas_rename` filtered to the edited module (fixes F2). | A3 |
 | `Compiler/JetDevServer/Source/Canvas/EditActions02.jet` (the `write_candidate` call at `:335` and its handler) | Return a candidate | A3 |
@@ -302,7 +302,7 @@ The orchestrator applies these when it lands that review; workers do not edit it
 | `Compiler/JetDevServer/Source/Canvas/ActionResponses.jet:111-118, 221-233` | `preview_ok`, `canvas_action_preview_ok` and `project_edit_ok_with_audit` take a `semantic_preview: String` fragment (empty = omit, so the bytes are unchanged). New `project_edit_stale_preview(current_plan_json)` and `edit_stale_preview(current_plan_json)`. | B2 |
 | `Compiler/JetDevServer/Source/Canvas/QueryActions.jet:234-262, 412-431` | `preview_rename` answers replace `"impact":null` with `semantic_preview` | B2 |
 | `Compiler/JetDevServer/Tests/Canvas/ProjectTransactions.jet`, `Compiler/JetDevServer/Tests/Canvas/QueryActions.jet` | Negative tests | B2 |
-| `Tools/CanvasTest/Run.jet`, `Tools/CanvasTest/EditScenarios.jet`, `Tests/Cases/CanvasCLILifecycle/*.case` (new cases) | End-to-end bound-apply cases | B2 |
+| `Tools/CanvasTest/run.jet`, `Tools/CanvasTest/EditScenarios.jet`, `Tests/Cases/CanvasCLILifecycle/*.case` (new cases) | End-to-end bound-apply cases | B2 |
 | `Docs/Spec/Reference/canvas-protocol.md:108-160` | `semantic_preview`, the digest's meaning and non-meaning, `stale_preview`. Correct the publish-seam claim at `:156-158` to what the code does. | B2 |
 | `Compiler/JetDevServer/Source/Canvas/EditActions.jet` (commit point only), `EditActions02.jet`, `TaskActions.jet` | Single-file preview and bound apply through `EditPreview` (after ballot O2 is ratified for the request flag) | B3 |
 | `Compiler/JetLSP/Source/LSP/SignatureChange.jet:357-560`, `ExtractInline.jet:671-746`, `Navigation.jet:614-706`, `Commands.jet:80-91` | `semantic_preview` in the two commands. Rename `changeAnnotations`. `lsp_rename_semantic_op` calls the one op builder's identity logic. No new command unless O4 = B. | C1 |
@@ -342,7 +342,7 @@ Scheduling: at most 3 workers at once.
   - A1-N5: changing one `semantic_ops` byte, or `op`, changes the digest.
   - A1-N6: `closure_revision: None` versus `Val(x)` must differ.
 
-**A2 — Identity seam and preview-history defect.** Files: `Compiler/JetLSP/Source/LSP/Check.jet:101-108`, `Compiler/JetCLI/Source/CLI/LSP.jet:27-197`, `Compiler/JetCanvas/Source/Host/CanvasEdit.jet:167-195`, `Compiler/JetCLI/Source/CLI/CanvasDev.jet:299-344`, `Tools/CanvasTest/Run.jet`, `Tools/CanvasTest/EditScenarios.jet`, `Tests/Cases/CanvasCLILifecycle/jet_dev_canvas_project_preview_keeps_no_receipt.case` (new).
+**A2 — Identity seam and preview-history defect.** Files: `Compiler/JetLSP/Source/LSP/Check.jet:101-108`, `Compiler/JetCLI/Source/CLI/LSP.jet:27-197`, `Compiler/JetCanvas/Source/Host/CanvasEdit.jet:167-195`, `Compiler/JetCLI/Source/CLI/CanvasDev.jet:299-344`, `Tools/CanvasTest/run.jet`, `Tools/CanvasTest/EditScenarios.jet`, `Tests/Cases/CanvasCLILifecycle/jet_dev_canvas_project_preview_keeps_no_receipt.case` (new).
 - Acceptance:
   - A2-T1: every existing `Compiler/JetLSP/Tests/LSP/*` fake compiles unchanged, which proves the default method works.
   - A2-T2: with `JET_COMPILER_IDENTITY=x`, `JetCLILSPChecker{}.compiler_identity()` gives `Val("x")`.
@@ -386,7 +386,7 @@ canvas_rename_op: fn(index_before: SemIndex, edited_modules: [String], from: Str
   - B1-N6: an unchanged imported module edited between two previews changes `closure_revision`.
   - B1-N7 (agreement): for the fixtures in `Tests/Cases/Review/`, the preview's `review` member equals `jet review --json base head`'s `review` member, with path fields normalized.
 
-**B2 — Project transactions, responses, queries, protocol doc, end-to-end.** Files: `ProjectTransactions.jet`, `ActionResponses.jet`, `QueryActions.jet`, their two test files, `Tools/CanvasTest/Run.jet`, `Tools/CanvasTest/EditScenarios.jet`, new `Tests/Cases/CanvasCLILifecycle/*` cases, `Docs/Spec/Reference/canvas-protocol.md:108-160`. Field names follow ballot O1; until it is ratified, they are behind no flag and do not ship.
+**B2 — Project transactions, responses, queries, protocol doc, end-to-end.** Files: `ProjectTransactions.jet`, `ActionResponses.jet`, `QueryActions.jet`, their two test files, `Tools/CanvasTest/run.jet`, `Tools/CanvasTest/EditScenarios.jet`, new `Tests/Cases/CanvasCLILifecycle/*` cases, `Docs/Spec/Reference/canvas-protocol.md:108-160`. Field names follow ballot O1; until it is ratified, they are behind no flag and do not ship.
 - Acceptance:
   - B2-T1: preview, then bound apply with the returned digest, writes exactly the previewed bytes and the receipt op equals `plan.semantic_ops`.
   - B2-T2: `preview_rename` answers carry `semantic_preview` and no `"impact":null`.

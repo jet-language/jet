@@ -188,8 +188,8 @@ checkout-tool switches a maintainer or CI run sets.
 | `JET_AGENT_WORKLOAD_*` | `Tools/CI` | path | the checkout's baseline and report, and `TMPDIR` |  | The agent workload gate's files (`Tools/CI/AgentWorkloads.jet`): `BASELINE` the baseline it compares against, `REPORT` the report it writes, `SCRATCH_DIR` its scratch. |
 | `JET_BASE_ROOT` | `Tools/Agent` | path | `$JET_SCRATCH_ROOT/discovery/base` |  | Checkout tool root (`Tools/Agent/roots.env`): the published compilers. |
 | `JET_BUILD_LINE` | `Tools/Gauntlet/Kit` | text | the receipt records none |  | The build line the gauntlet's performance receipt records. |
-| `JET_CANVAS_BROWSER` | `Tools/CanvasTest` | `chromium` or `firefox` | `chromium` | `Tools/CanvasTest/Run.jet --browser` | The browser of a `Tools/CanvasTest/Run.jet` scenario when `--browser` names none. |
-| `JET_CANVAS_PORT` | `Tools/CanvasTest` | port | the scenario serves its own program (`--source`, else `JET_SOURCE`) with `jet dev --canvas` for its length | `Tools/CanvasTest/Run.jet --port` | The `jet dev --canvas` port a `Tools/CanvasTest/Run.jet` scenario drives when `--port` names none. |
+| `JET_CANVAS_BROWSER` | `Tools/CanvasTest` | `chromium` or `firefox` | `chromium` | `Tools/CanvasTest/run.jet --browser` | The browser of a `Tools/CanvasTest/run.jet` scenario when `--browser` names none. |
+| `JET_CANVAS_PORT` | `Tools/CanvasTest` | port | the scenario serves its own program (`--source`, else `JET_SOURCE`) with `jet dev --canvas` for its length | `Tools/CanvasTest/run.jet --port` | The `jet dev --canvas` port a `Tools/CanvasTest/run.jet` scenario drives when `--port` names none. |
 | `JET_CFFI_ABI` | `Tests/Cases/CffiNativeMatrix` | ABI name |  |  | Selects the C-ABI matrix row. Companion `JET_CFFI_CC`, `JET_CFFI_AR`, `JET_CFFI_RUST_TARGET`, `JET_CFFI_RUST_LINKER`, and `JET_CFFI_RUNNER` name that row's tools and target. |
 | `JET_CHECK_MEM` | `Tools/Agent` | a size such as `20G`, `512M` or `4096K`, or `off` | `20G` |  | The address-space cap of each compiler check `Tools/Agent/LaneCheck.jet` runs; `off` runs it uncapped. |
 | `JET_CHECK_SLOTS` | `Tools/Agent` | count | 2 |  | How many compiler checks of `Tools/Agent/LaneCheck.jet` run at once on the machine; the rest wait for a slot. |
@@ -215,7 +215,7 @@ checkout-tool switches a maintainer or CI run sets.
 | `JET_SEED` | `Tools/Agent` | path | `$JET_SEEDS/current` |  | Checkout tool root (`Tools/Agent/roots.env`): the admitted seed compiler's directory. |
 | `JET_SEEDS` | `Tools/Agent` | path | `${XDG_DATA_HOME:-~/.local/share}/jet-seeds` |  | Checkout tool root (`Tools/Agent/roots.env`): the seed store. |
 | `JET_SELFHOST_SCRATCH` | `Tools/Perf/Selfhost/Run` | path | `$JET_STATE_ROOT/selfhost` |  | The directory the self-host study (`Tools/Perf/Selfhost`) makes its run directories in. |
-| `JET_SOURCE` | `Tools/CanvasTest` | path | `Examples/Tooling/CanvasBlueprintDemo.jet` |  | The program `Tools/CanvasTest/Run.jet native-lifecycle` serves with `jet dev --canvas`, and a `scenario` serves when neither `--port` nor `--source` names one. |
+| `JET_SOURCE` | `Tools/CanvasTest` | path | `Examples/Tooling/CanvasBlueprintDemo.jet` |  | The program `Tools/CanvasTest/run.jet native-lifecycle` serves with `jet dev --canvas`, and a `scenario` serves when neither `--port` nor `--source` names one. |
 | `JET_STATE_ROOT` | `Tools/Agent` | path | `${XDG_CACHE_HOME:-~/.cache}/jet-dev` |  | Checkout tool root (`Tools/Agent/roots.env`): per-user dev state and caches. Each root is read from the environment, else from `${XDG_CONFIG_HOME:-~/.config}/jet/env`. |
 | `JET_STREAM_BENCH_COMMAND` | `Tools/Perf/StreamBench` | command line | `Tools/Agent/JetEnv.jet jet` |  | The Jet command `Tools/Perf/StreamBench/run.jet` runs, split as a shell splits it. |
 | `JET_TARGET_ROOT` | `Tools/Agent` | path | `$JET_SCRATCH_ROOT/targets` |  | Checkout tool root (`Tools/Agent/roots.env`): the build target directories. |

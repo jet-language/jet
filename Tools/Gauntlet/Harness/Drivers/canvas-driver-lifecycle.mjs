@@ -1,6 +1,6 @@
 // The gauntlet driver of Tools/CanvasTest/driver-lifecycle.mjs (#5072 c3),
 // the isolated Chromium lifecycle check, with the command line of its twin,
-// Tools/CanvasTest/Run.jet; Tools/Gauntlet/Entries/CanvasDriverLifecycle/
+// Tools/CanvasTest/run.jet; Tools/Gauntlet/Entries/CanvasDriverLifecycle/
 // driver/run.jet is the twin's driver.
 //
 //   node canvas-driver-lifecycle.mjs driver-lifecycle [COUNT]
