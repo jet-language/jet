@@ -208,6 +208,22 @@ expression_module_record_field: fn(type_delta: ^[foundation.InternerDelta], reco
     !field.shared_field && field.name != None
 }
 
+// `#here.file` & `#here.dir`: the file the root is written in & that file's
+// directory, from the package root as `#here` shows it, each a `Path`. The
+// text is a constant of the site; `RunningProgram.__written` (Core/Files/
+// Files.jet) makes it a Path, so a program's own `Path` type is never meant.
+expression_here_path: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, member: String, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    location: shared3.expression_panic_location(environment, program, check.scopes, span)
+    shown: if member == "dir" { location.file.rpartition("/").head } else { location.file.copy() }
+    text: shared3.intern_name(program, ^check.context, shown)
+    literal: views.ast_add_expr_str(^check.tables_own, [foundation.StrPart]{foundation.StrPart.Lit{text: text}}, span, foundation.AST_NODE_GENERATED)
+    argument: foundation.CallArg{convention: foundation.AccessConvention.Read, expr: literal, span: span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+    owner: foundation.ast_add_expr_ident(^check.tables_own, shared3.intern_name(program, ^check.context, "RunningProgram"), span, foundation.AST_NODE_GENERATED)
+    built: foundation.ast_add_expr_method_call(^check.tables_own, owner, shared3.intern_name(program, ^check.context, "__written"), span, [foundation.Type]{}, [foundation.Type]{}, [foundation.CallArg]{argument}, foundation.AST_NODE_GENERATED)
+    shared3.sync_own_names(^check)
+    shared3.check_expression(^type_delta, tables, built, expected, program, environment, ^check)
+}
+
 // `context.<field>`: a read of the current task context, an implicit input of
 // every function. Its site records `Context.Read`, which every program holds
 // and a row, ceiling or denial names like any effect; what depends on the
@@ -1694,6 +1710,9 @@ expression_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
             ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, base)
             root: ident_view.name
             root_span: ident_view.span
+            if (member == "file" || member == "dir") && name_text2(program, check.context, root) == "#here" {
+                return expression_here_path(^type_delta, tables, member, span, expected, program, environment, ^check)
+            }
             if context_root(^type_delta, name_text2(program, check.context, root), root_span, program, environment, ^check) {
                 return expression_context_read(^type_delta, member, member_span, span, expected, program, environment, ^check)
             }

@@ -1233,6 +1233,25 @@ that keeps `.Preparation` while the program reads it. Do not confuse that langua
 `CompilerStage`, which contains `Parsed`, `Resolved`, `Typed`, `Prepared`,
 and `Emitted` and describes when a checked fact becomes available.
 
+`#program` is where the running program lives, a `RunningProgram` value
+(`core.files`) with two `Path` fields: `#program.path` is the program's own
+file and `#program.dir` its directory. Under `jet run`, `jet dev` or as a script
+that is the entry source file with its links followed; a built program names
+its executable. It is read when the code runs, which needs `Env`, and no path
+of the build machine is stored. So `#program.dir.join("config.toml")` finds the
+file beside the program from any working directory.
+
+`#here` is where the code is written: the `SourceLocation` of the site, with
+`#here.line`, `#here.column`, `#here.function` and `#here.module`. `#here.file`
+and `#here.dir` are `Path` values: the source file and its directory, relative
+to the package root (`tools/gen.jet` and `tools`; the directory of a file at
+the root is the empty path). They are constants of the site and read nothing,
+so they work in every program and store no path of the build machine. They
+name the source for logs and reports. They open a file only while the working
+directory is the package root: for a file kept beside the source, use
+`embed_file("name")`, which resolves from the source file while building, and
+for one kept beside the running program use `#program.dir`.
+
 Metadata queries use typed records and typed failure. The closed failure
 variants are:
 

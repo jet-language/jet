@@ -457,4 +457,159 @@ report_inclusive_range_eq_habit: fn(state: ^State, dot_dot: lexer.Token, eq: lex
     span: foundation.Span{start: dot_dot.span.start, end: eq.span.end}
     add_habit(^state, span, "`..=` is not a Jet range operator — Jet's `..` is already inclusive", "Jet writes inclusive ranges as `a..b` (both ends included) and half-open ranges as `a..<b` (`b` excluded)", "write `..` for an inclusive range or `..<` for an exclusive end", foundation.TextEdit{span: span, new_text: ".."}, [foundation.TextEdit]{})
 }
+
+// `m[key, or: start]`, read past its `]` (`close`): the retired spelling of a
+// map entry with a starting value. A write into a missing entry starts it
+// empty, and a read names its fallback with `??`, so the fix is the bare entry
+// for a write that started empty and `m.get(key) ?? start` for a read. A write
+// from any other start keeps it: a compound update reads that way before it
+// stores, and a changing call starts the entry on a line before. The fix
+// carries no edit where a line before could change what the program does.
+map_start_habit: fn(state: ^State, base: foundation.Span, key: foundation.Span, start: foundation.Span, close: foundation.Span) {
+    base_text: source_slice(state, base.start, base.end)
+    key_text: source_slice(state, key.start, key.end)
+    start_text: source_slice(state, start.start, start.end)
+    whole: foundation.Span{start: base.start, end: close.end}
+    what: "`{base_text}[key, or: start]` is not a Jet form"
+    why: "a write into a missing map entry starts it empty by itself, and a read names its fallback with `??`"
+    bare: "{base_text}[{key_text}]"
+    drop_start: foundation.TextEdit{span: foundation.Span{start: key.end, end: close.start}, new_text: ""}
+
+    // The tokens around the entry say whether it is read or written.
+    ^before: state.position - 1
+    loop before >= 0 && state.tokens[before].span.start >= base.start { before -= 1 }
+    before_kind: if before >= 0 { state.tokens[before].kind } else { lexer.TOKEN_EOF }
+    leads: base.start == state.statement_start && before_kind != lexer.TOKEN_UNIFIED_ARROW
+    ^after: state.position
+    ^method: ""
+    loop after + 1 < state.tokens.len() && state.tokens[after].kind == lexer.TOKEN_DOT && method == "" {
+        called: after + 2 < state.tokens.len() && state.tokens[after + 2].kind == lexer.TOKEN_LPAREN
+        if called { method = text2(state, state.tokens[after + 1]) } else { after += 2 }
+    }
+    after_kind: if after < state.tokens.len() { state.tokens[after].kind } else { lexer.TOKEN_EOF }
+    assigns: base.start == state.statement_start && is_assignment_operator(after_kind)
+    if assigns && after == state.position && after_kind == lexer.TOKEN_EQ {
+        return add_habit(^state, whole, what, "a plain `=` stores its value whether or not the entry exists", "write `{bare} = …`", drop_start, [foundation.TextEdit]{})
+    }
+    ^walked: before_kind == lexer.TOKEN_KW_IN
+    if walked {
+        name: before - 1
+        ^mark: name - 1
+        if name >= 0 && state.tokens[name].kind == lexer.TOKEN_RPAREN { mark = name - 2 }
+        walked = mark >= 0 && write_mark(state.tokens[mark].kind)
+    }
+    changes: MAP_START_WRITES.contains(method) && !(method == "replace" && start_text.starts_with("\""))
+    writes: assigns || changes || walked || write_mark(before_kind) || take_mark(before_kind)
+    empty: map_start_empty(start_text)
+    if writes && empty {
+        return add_habit(^state, whole, what, why, "write `{bare}`; the entry starts empty", drop_start, [foundation.TextEdit]{})
+    }
+    if !writes {
+        // `??` binds looser than what may stand around the entry.
+        next: state.position
+        next_kind: if next < state.tokens.len() { state.tokens[next].kind } else { lexer.TOKEN_EOF }
+        ends: [lexer.TOKEN_EOF, lexer.TOKEN_COMMA, lexer.TOKEN_RPAREN, lexer.TOKEN_RBRACKET, lexer.TOKEN_RBRACE, lexer.TOKEN_SEMI].contains(next_kind) || state.tokens[next].span.start > line_end_of(state, close.end)
+        opens: [lexer.TOKEN_EOF, lexer.TOKEN_COMMA, lexer.TOKEN_COLON, lexer.TOKEN_EQ, lexer.TOKEN_LPAREN, lexer.TOKEN_LBRACKET, lexer.TOKEN_LBRACE, lexer.TOKEN_UNIFIED_ARROW, lexer.TOKEN_RETURN].contains(before_kind)
+        fallback: if start_simple(state, start) { start_text } else { "({start_text})" }
+        read: "{base_text}.get({key_text}) ?? {fallback}"
+        written: if ends && opens { read } else { "({read})" }
+        return add_habit(^state, whole, what, why, "write `{written}`", foundation.TextEdit{span: whole, new_text: written}, [foundation.TextEdit]{})
+    }
+    // A write that starts from something else.
+    calls_key: span_holds(state, key, lexer.TOKEN_LPAREN)
+    calls_start: span_holds(state, start, lexer.TOKEN_LPAREN)
+    steady: leads && !span_holds(state, base, lexer.TOKEN_LPAREN)
+    line: "write `if !{base_text}.has_key({key_text}) {{ {bare} = {start_text} }}` first, then use `{bare}`"
+    if assigns && after == state.position {
+        right: assigned_span(^state)
+        calls_right: span_holds(state, right, lexer.TOKEN_LPAREN) || span_holds(state, right, lexer.TOKEN_LBRACE)
+        if steady && !calls_key && !(calls_start && calls_right) {
+            sign: text2(state, state.tokens[after])
+            plain: start_simple(state, right)
+            right_text: source_slice(state, right.start, right.end)
+            value: if plain { right_text } else { "({right_text})" }
+            total: "{bare} = ({base_text}.get({key_text}) ?? {start_text}) {sign.slice(0, sign.len() - 1)} {value}"
+            return add_habit(^state, whole, what, why, "write `{total}`", foundation.TextEdit{span: foundation.Span{start: base.start, end: right.end}, new_text: total}, [foundation.TextEdit]{})
+        }
+    }
+    fails: span_holds(state, foundation.Span{start: close.end, end: line_end_of(state, close.end)}, lexer.TOKEN_QUESTION) || span_holds(state, foundation.Span{start: close.end, end: line_end_of(state, close.end)}, lexer.TOKEN_BANG)
+    if steady && changes && !fails {
+        ^head: ""
+        ^name: key_text.copy()
+        ^more: [foundation.TextEdit]{drop_start}
+        if calls_key {
+            // The key is worked out once, as it was.
+            name = "key_{base.start}"
+            head = "{name}: {key_text}\n"
+            more = [foundation.TextEdit]{foundation.TextEdit{span: foundation.Span{start: key.start, end: close.start}, new_text: name.copy()}}
+        }
+        first: foundation.Span{start: base.start, end: base.start}
+        return add_habit(^state, whole, what, why, line, foundation.TextEdit{span: first, new_text: "{head}if !{base_text}.has_key({name}) {{ {base_text}[{name}] = {start_text} }}\n"}, ^^more)
+    }
+    if !aborting(^state) {
+        state.diagnostics.push(diagnostics.diagnostic_from_registry("E0003", Val(whole), what, why, line))
+    }
+}
+}
+
+// Methods that change the number, text, list, map or set they are called on.
+MAP_START_WRITES: [String]{
+    "add", "add_new", "append", "clear", "difference_update", "discard", "extend", "fill", "in_place", "insert",
+    "intersection_update", "pop", "pop_first", "pop_last", "push", "push_byte", "push_str", "remove", "replace",
+    "reserve", "retain", "reverse", "sort", "sort_by", "sort_by_key", "sort_desc", "swap",
+    "symmetric_difference_update", "take", "truncate", "truncate_bytes", "try_insert", "try_push", "try_reserve",
+    "update",
+}
+
+// Whether `text` writes the empty value of a number, text, list, map or set:
+// what a write into a missing map entry starts from by itself.
+map_start_empty: fn(text: String) -> Bool {
+    if text == "0" || text == "0.0" || text == "\"\"" || text == "[]" { return true }
+    at: text.find("{{") ?? return text.ends_with("].new()") || (text.starts_with("Set<") && text.ends_with(">.new()"))
+    head: text.slice(0, at)
+    held: text.slice(at, text.len())
+    if held == "{{0}}" || held == "{{0.0}}" { return ["Int", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "F32", "Float"].contains(head) }
+    held == "{{}}" && ((head.starts_with("[") && head.ends_with("]") && !head.contains("#")) || head.starts_with("Set<") || head.starts_with("Map<"))
+}
+
+// Whether a token of `kind` lies inside `span`.
+span_holds: fn(state: shared.State, span: foundation.Span, kind: Int) -> Bool {
+    loop token in state.tokens {
+        if token.span.start >= span.start && token.span.end <= span.end && token.kind == kind { return true }
+    }
+    false
+}
+
+// Whether `span` is one literal, name or bracketed form, which any operator
+// may stand beside: no operator lies outside its brackets.
+start_simple: fn(state: shared.State, span: foundation.Span) -> Bool {
+    ^level: 0
+    ^first: true
+    loop token in state.tokens {
+        // A line's end is a token without width, right after its last word.
+        if token.span.start < span.start || token.span.start >= span.end || token.span.end > span.end { skip }
+        opens: token.kind == lexer.TOKEN_LPAREN || token.kind == lexer.TOKEN_LBRACKET || token.kind == lexer.TOKEN_LBRACE
+        closes: token.kind == lexer.TOKEN_RPAREN || token.kind == lexer.TOKEN_RBRACKET || token.kind == lexer.TOKEN_RBRACE
+        if closes { level -= 1 }
+        named: [lexer.TOKEN_IDENT, lexer.TOKEN_INT, lexer.TOKEN_FLOAT, lexer.TOKEN_STRING, lexer.TOKEN_CHAR, lexer.TOKEN_TRUE, lexer.TOKEN_FALSE, lexer.TOKEN_SELF, lexer.TOKEN_DOT].contains(token.kind)
+        // A leading `-` belongs to its number.
+        if level == 0 && !opens && !closes && !named && !(first && token.kind == lexer.TOKEN_MINUS) { return false }
+        if opens { level += 1 }
+        first = false
+    }
+    true
+}
+
+// The span of the value after the assignment sign at the cursor, read ahead
+// and undone.
+assigned_span: fn(state: ^shared.State) -> foundation.Span {
+    position: state.position
+    reported: state.diagnostics.len()
+    blocks: state.block_spans.len()
+    else_arms: state.else_arms.len()
+    shared.bump(^state)
+    value: shared.parse_expression(^state, 1, 0)
+    span: value.span.copy()
+    shared.rewind(^state, position, reported, blocks, else_arms)
+    span
 }

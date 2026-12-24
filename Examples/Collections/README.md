@@ -32,7 +32,7 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [MapMerge](MapMerge.jet) — Map.merge - right wins by default; optional conflict callback.
 - [MapOwnedItems](MapOwnedItems.jet) — A mapper over an iterator's owned items may take each one.
 - [MapSetMethods](MapSetMethods.jet) — Every Map and Set method once, the in-place `update` forms among them (`m.update(other)`, `s.update(t)`, `s.difference_update(t)` and so on).
-- [MapSlot](MapSlot.jet) — `counts[w, or: 0] += 1` counts with one lookup: `or:` names the value a missing key starts with, and only a missing key runs it.
+- [MapSlot](MapSlot.jet) — `counts[w] += 1` counts with one lookup: a write into a missing map entry starts it empty (0 here, `[]` for a list); only a read of a missing entry stops.
 - [MapsNested](MapsNested.jet)
 - [MemberSpread](MemberSpread.jet) — Member spread expands a shared prefix into field reads.
 - [NamedTupleOrder](NamedTupleOrder.jet) — Named tuples order member by member in written order.

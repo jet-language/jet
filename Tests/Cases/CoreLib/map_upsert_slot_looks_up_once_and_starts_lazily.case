@@ -1,22 +1,51 @@
-# `m[k, or: start]` is a writable map slot. `counts[w, or: 0] += 1` counts
-# words and `groups[n, or: fresh(n)].push(w)` groups them, each with one
-# lookup; `fresh` runs once per missing key, never for a present one. A
-# string slot appends to its start. A present key's compound assignment and
-# a plain set never run the start. As a value the slot reads the stored
-# value or the start and adds no entry, on an immutable map too. The same
-# lines on O0, O1 and O2.
+# A write into a missing map entry starts it empty: `counts[w] += 1` counts from
+# 0 and `groups[n].push(w)` starts an empty list, for numbers, text, lists,
+# maps and sets, with a `KeyBy` key and under a shared guard. When the pushed
+# value fails, the entry it started stays, empty. A read of a missing entry
+# stops, and so does a write into a struct entry, which has no empty value.
+# The checked heap traps a value freed twice or never.
 fixture: Fixtures/MapUpsertSlotLooksUpOnceAndStartsLazily
 env: NO_COLOR=1
 env: JETPACK_ROOT={work}/jetpack
-step: jet run -O0 main.jet
+step: jet run --checked-alloc -O0 main.jet
 exit: 0
 stdout: = map_upsert_slot_looks_up_once_and_starts_lazily.out
 stderr: empty
-step: jet run -O1 main.jet
+step: jet run --checked-alloc -O0 fails.jet
+exit: 0
+stdout: = "second failed\n2 1 0\n"
+stderr: empty
+step: jet run -O0 read.jet
+exit: 70
+stderr: ~ "the map has no entry for key \"z\"" # a read stops
+step: jet run -O0 struct.jet
+exit: 70
+stderr: ~ "the map has no entry for key \"z\", and a write can't start one" # a struct has no empty value
+step: jet run --checked-alloc -O1 main.jet
 exit: 0
 stdout: = map_upsert_slot_looks_up_once_and_starts_lazily.out
 stderr: empty
-step: jet run -O2 main.jet
+step: jet run --checked-alloc -O1 fails.jet
+exit: 0
+stdout: = "second failed\n2 1 0\n"
+stderr: empty
+step: jet run -O1 read.jet
+exit: 70
+stderr: ~ "the map has no entry for key \"z\"" # a read stops
+step: jet run -O1 struct.jet
+exit: 70
+stderr: ~ "the map has no entry for key \"z\", and a write can't start one" # a struct has no empty value
+step: jet run --checked-alloc -O2 main.jet
 exit: 0
 stdout: = map_upsert_slot_looks_up_once_and_starts_lazily.out
 stderr: empty
+step: jet run --checked-alloc -O2 fails.jet
+exit: 0
+stdout: = "second failed\n2 1 0\n"
+stderr: empty
+step: jet run -O2 read.jet
+exit: 70
+stderr: ~ "the map has no entry for key \"z\"" # a read stops
+step: jet run -O2 struct.jet
+exit: 70
+stderr: ~ "the map has no entry for key \"z\", and a write can't start one" # a struct has no empty value

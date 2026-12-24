@@ -639,41 +639,12 @@ expression_char_codepoint: fn(text: String) -> Int? {
     Val(value)
 }
 
-// `map[key, or: start]`: the value under `key`, which starts as `start` when
-// the key is missing. The index is the key and the starting value as one
-// pair (TIndexKind.MapOr), so every walk of the node reaches both; the
-// lowering finds the key once and runs `start` only on a miss.
-expression_map_slot: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, base: foundation.ExprNode, key: foundation.ExprNode, start: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
-    checked_base: shared3.check_expression(^type_delta, tables, base, foundation.type_none(), program, environment, ^check) ?? return None
-    map_ty: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_base.ty)
-    if foundation.types_view(program.registration_graph.interner, type_delta, map_ty) == .Map(key_ty, _, value_ty) {
-        checked_key: shared3.check_expression(^type_delta, tables, key, key_ty, program, environment, ^check) ?? return None
-        checked_start: shared3.check_expression(^type_delta, tables, start, value_ty, program, environment, ^check) ?? return None
-        owned_start: shared3.expr_expected_owned(^type_delta, checked_start, value_ty, environment, program, ^check.diagnostics) ?? return None
-        pair_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "key", ty: key_ty}, foundation.TypeIDTupleField{name: "start", ty: value_ty}}})
-        key_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, checked_key)
-        start_row: shared3.arena_adopt(program.registration_graph.interner, ^check.context, owned_start)
-        pair: shared3.node2(program.registration_graph.interner, ^check.context, pair_ty, foundation.NodeKind.Tuple{values: [Int]{key_row, start_row}}, span)
-        slot: shared3.tree_node(program.registration_graph.interner, type_delta, value_ty, shared3.TExprKind.Index{base: checked_base, index: pair, kind: foundation.TIndexKind.MapOr, access: foundation.AccessConvention.Read, checked_call: None, location: shared3.expression_panic_location(environment, program, check.scopes, span)}, span)
-        return shared3.expr_expected(^type_delta, slot, expected, environment, program, ^check.diagnostics)
-    }
-    check.diagnostics.push(shared3.error2("E0505", span, "only a map slot takes a starting value, not an index of {foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, checked_base.ty))}", "`or:` names the value a missing map key starts with; other collections have no missing keys", "drop `, or: …`, or index a Map"))
-    None
-}
-
 expression_index_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, base: foundation.ExprNode, index: foundation.ExprNode, ast_kind: foundation.IndexKind, read_only: Bool, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     // A Link index is only the `?` of a `link?.field` write target, which
     // sema_stmt_check_link_assignment checks as the `if` it means.
     if ast_kind == foundation.IndexKind.Link {
         shared3.check_unsupported(^check.context, "the `?` write step at offset {span.start} outside an assignment target")
         return None
-    }
-    if foundation.ast_over_expr_kind(tables, check.tables_own, index) == .Call {
-        call_view: foundation.ast_over_expr_call(tables, check.tables_own, index)
-        call: call_view.call
-        if expressions.expr_is_map_slot_or(call) {
-            return expression_map_slot(^type_delta, tables, base, call.args[0].expr, call.args[1].expr, span, expected, program, environment, ^check)
-        }
     }
     ^checked_base: shared3.check_expression(^type_delta, tables, base, foundation.type_none(), program, environment, ^check) ?? return None
     ^base_ty: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked_base.ty)

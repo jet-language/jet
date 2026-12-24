@@ -1,33 +1,75 @@
-// The map slot `m[k, or: start]`: one lookup, and `start` runs only for a
-// missing key.
-fresh: fn(size: Int) -> [String] {
-    print("fresh group {size}")
-    [String]{}
+// A write into a missing map entry starts it empty: 0, "", [], [:] or an empty
+// set. Only a read of a missing entry stops.
+Tag: struct {
+    text: String,
+
+    impl KeyBy {
+        Key: String,
+
+        key: fn(self) -> String { self.text.to_lower() }
+    }
 }
 
-noisy: fn() -> Int {
-    print("noisy start ran")
-    0
+Totals: struct {
+    counts: [String:Int],
+    names: [String:[String]],
 }
 
 run: fn() {
     ^counts: [String:Int]{}
     ^groups: [Int:[String]]{}
     loop w in "a bb a ccc bb a".split(" ") {
-        counts[w, or: 0] += 1
-        groups[w.len(), or: fresh(w.len())].push(w)
+        counts[w] += 1
+        groups[w.len()].push(w)
     }
     print("a {counts["a"]} bb {counts["bb"]} ccc {counts["ccc"]} entries {counts.len()}")
     print("1: {groups[1].join(",")} 2: {groups[2].join(",")} 3: {groups[3].join(",")}")
+
+    // Text, floats, exact numbers, narrow integers.
     ^tags: [String:String]{}
-    tags["x", or: "<"] += "x"
-    tags["x", or: "<"] += "y"
-    print("tags {tags["x"]}")
-    // A present key never runs its start; a plain set never does either.
-    counts["a", or: noisy()] += 10
-    counts["d", or: noisy()] = 9
-    print("a {counts["a"]} d {counts["d"]}")
-    // As a value the slot adds no entry, so an immutable map reads it too.
-    frozen: [String:Int]{"k": 1}
-    print("read {frozen["k", or: 5]} {frozen["z", or: 5]} entries {frozen.len()}")
+    tags["x"] += "x"
+    tags["x"] += "y"
+    ^sums: [String:Float]{}
+    sums["f"] += 1.5
+    ^prices: [String:Decimal]{}
+    prices["d"] += Decimal{1.25}
+    ^bytes: [String:U8]{}
+    bytes["b"] += U8{7}
+    ^down: [String:Int]{}
+    down["n"] -= 4
+    print("{tags["x"]} {sums["f"]} {prices["d"]} {bytes["b"]} {down["n"]}")
+
+    // Maps & sets as values, one inside the other.
+    ^nested: [String:[String:Int]]{}
+    nested["fruit"]["apple"] += 2
+    nested["fruit"]["pear"] = 1
+    ^seen: [String:Set<Int>]{}
+    seen["s"].add(3)
+    seen["s"].add(3)
+    ^deep: [String:[Int:[String]]]{}
+    deep["d"][7].push("in")
+    print("{nested["fruit"]["apple"]} {nested["fruit"].len()} {seen["s"].len()} {deep["d"][7].join(",")}")
+
+    // A key that is equal by a computed key.
+    ^by_tag: [Tag:Int]{}
+    by_tag[Tag{text: "Red"}] += 1
+    by_tag[Tag{text: "RED"}] += 1
+    print("red {by_tag[Tag{text: "red"}]} entries {by_tag.len()}")
+
+    // Under a shared guard, inside & outside a transaction.
+    store: Shared{Totals{counts: [String:Int]{}, names: [String:[String]]{}}}
+    store.counts["hits"] += 1
+    store.names["all"].push("ann")
+    #Transact {
+        store.counts["hits"] += 2
+        store.names["all"].push("bob")
+    }
+    guard: store.guard_edit()
+    guard.value.counts["guard"] += 5
+    print("{guard.value.counts["hits"]} {guard.value.counts["guard"]} {guard.value.names["all"].join(",")}")
+
+    // Growing keeps every entry, and each number arrives once.
+    ^many: [Int:Int]{}
+    loop i in 0..<3000 { many[i % 1000] += i }
+    print("{many.len()} {many[0]} {many[999]}")
 }

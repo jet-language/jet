@@ -300,7 +300,7 @@ perf_outside_phases: fn(file: String) -[FS.Read]> [PerfOutsidePhase] {
         kind: perf_outside_span(line) ?? skip
         lane: shared5.trace_field(line, "tid") ?? skip
         key: "{lane.value}\n{kind.name}"
-        ^starts: open[key, or: [Int]{}].copy()
+        ^starts: (open.get(key) ?? [Int]{}).copy()
         if kind.begins {
             starts.push(at)
             open[key] = starts
@@ -518,9 +518,9 @@ perf_outside_read: fn(fold: ^PerfOutsideFold, pid: Int) -[FS.Read]> Int {
 // before the process's last execve, its slot from before it; else its
 // current one, read now when it has none.
 perf_outside_slot: fn(fold: ^PerfOutsideFold, pid: Int, time: Int) -[FS.Read]> Int {
-    exec: fold.execs[pid, or: -1]
-    if exec >= 0 && time < exec { return fold.before[pid, or: -1] }
-    slot: fold.slots[pid, or: -1]
+    exec: fold.execs.get(pid) ?? -1
+    if exec >= 0 && time < exec { return fold.before.get(pid) ?? -1 }
+    slot: fold.slots.get(pid) ?? -1
     if slot >= 0 { return slot }
     perf_outside_read(^fold, pid)
 }
@@ -529,7 +529,7 @@ perf_outside_slot: fn(fold: ^PerfOutsideFold, pid: Int, time: Int) -[FS.Read]> I
 // a drain, for a frame they missed: code the process mapped since they
 // were read. Whether they were read again.
 perf_outside_reread: fn(fold: ^PerfOutsideFold, pid: Int, slot: Int) -[FS.Read]> Bool {
-    if fold.slots[pid, or: -1] != slot || fold.read_at[slot] >= fold.drains { return false }
+    if (fold.slots.get(pid) ?? -1) != slot || fold.read_at[slot] >= fold.drains { return false }
     fold.read_at[slot] = fold.drains
     recorded: perf_outside_recorded(^fold, pid)
     if recorded.len() > 0 {
@@ -554,7 +554,7 @@ perf_outside_recorded: fn(fold: ^PerfOutsideFold, pid: Int) -[FS.Read]> [PerfOut
     ^owner: pid
     // Each step goes to a parent, so a pid reused as an ancestor's ends it.
     loop _ in 0..<fold.parents.len() + 1 {
-        since: fold.execs[owner, or: -1]
+        since: fold.execs.get(owner) ?? -1
         loop mapping in fold.mappings {
             if mapping.pid != owner || mapping.time < since { skip }
             if !perf_outside_known(^fold.images, ^fold.unreadable, mapping.path) { skip }
@@ -563,7 +563,7 @@ perf_outside_recorded: fn(fold: ^PerfOutsideFold, pid: Int) -[FS.Read]> [PerfOut
         }
         // An execve replaced all its parent's code.
         if since >= 0 { break }
-        owner = fold.parents[owner, or: -1]
+        owner = fold.parents.get(owner) ?? -1
         if owner < 0 { break }
     }
     ranges
@@ -573,7 +573,7 @@ perf_outside_recorded: fn(fold: ^PerfOutsideFold, pid: Int) -[FS.Read]> [PerfOut
 // earlier mapping's were, unless the file is `unreadable`, as it is once
 // its own image can't be read.
 perf_outside_known: fn(images: ^[PerfOutsideImage], unreadable: ^[String:Bool], path: String) -[FS.Read]> Bool {
-    if unreadable[path, or: false] { return false }
+    if (unreadable.get(path) ?? false) { return false }
     if perf_outside_load(^images, path, path) != "" {
         unreadable[path] = true
         return false
@@ -591,7 +591,7 @@ perf_outside_take: fn(fold: ^PerfOutsideFold, taken: ^loader.X64Samples) -[FS.Re
     ^at: 0
     loop at + 1 < taken.execs.len() {
         pid: taken.execs[at]
-        fold.before[pid] = fold.slots[pid, or: -1]
+        fold.before[pid] = fold.slots.get(pid) ?? -1
         fold.slots[pid] = -1
         fold.execs[pid] = taken.execs[at + 1]
         at += 2
@@ -635,9 +635,9 @@ perf_outside_take: fn(fold: ^PerfOutsideFold, taken: ^loader.X64Samples) -[FS.Re
                 skip
             }
             // The pid's listing, when the listing names the frame.
-            codes: fold.listed[pid, or: -1]
+            codes: fold.listed.get(pid) ?? -1
             name: if listed >= 0 { "{fold.listings[codes][listed].name}" } else { "{fold.images[image].functions[index].name}" }
-            row: fold.named[name, or: fold.rows.len()]
+            row: fold.named.get(name) ?? fold.rows.len()
             if row == fold.rows.len() {
                 fold.named[name] = row
                 fold.rows.push(if listed >= 0 { perf_outside_placed(name, fold.listings[codes][listed].file, fold.listings[codes][listed].line) } else { perf_outside_row(name, fold.images[image].lines, link) })
@@ -662,7 +662,7 @@ perf_outside_take: fn(fold: ^PerfOutsideFold, taken: ^loader.X64Samples) -[FS.Re
                 break
             }
         }
-        fold.working[package] = fold.working[package, or: 0] + 1
+        fold.working[package] = (fold.working.get(package) ?? 0) + 1
         node: perf_outside_tree_add(^fold.tree, chain)
         if {
             fold.timeline.len() < PERF_OUTSIDE_TIMELINE -> {
@@ -804,7 +804,7 @@ perf_outside_phase_samples: fn(timeline: [PerfOutsideMoment], phases: [PerfOutsi
         }
         loop open.len() > kept { _: open.pop() }
         phase: if innermost < 0 { "" } else { "{order[innermost].phase}" }
-        counts[phase] = counts[phase, or: 0] + 1
+        counts[phase] = (counts.get(phase) ?? 0) + 1
     }
     ^shares: [{phase: String, samples: Int}]{}
     loop (phase, samples) in counts { shares.push({phase: "{phase}", samples: samples}) }
@@ -868,7 +868,7 @@ perf_outside_cpu: fn(sampled: [loader.X64SampleRing], family: [Int], owner: [Int
     ^threads: [Int:U64]{}
     ^total: U64{0}
     loop each in sampled {
-        process: family[owner[each.thread, or: 0]]
+        process: family[owner.get(each.thread) ?? 0]
         text: perf_files.read("/proc/{process}/task/{each.thread}/schedstat") !! skip
         words: shared5.words3(text)
         if words.len() == 0 { skip }
@@ -929,7 +929,7 @@ perf_outside_placed: fn(name: String, file: String, line: Int) -> PerfOutsideRow
 // read is listed by then.
 perf_outside_listed: fn(fold: ^PerfOutsideFold, pid: Int, pc: Int) -[FS.Read]> Int {
     if fold.code == "" { return -1 }
-    ^slot: fold.listed[pid, or: -1]
+    ^slot: fold.listed.get(pid) ?? -1
     if slot < 0 {
         slot = fold.listings.len()
         fold.listings.push([PerfOutsideCode]{})
@@ -1013,7 +1013,7 @@ perf_outside_tree_add: fn(tree: ^PerfOutsideTree, chain: [Int]) -> Int {
     loop at > 0 {
         at -= 1
         key: (node + 1) * PERF_OUTSIDE_ROW_KEY + chain[at]
-        ^child: tree.children[key, or: -1]
+        ^child: tree.children.get(key) ?? -1
         if child < 0 {
             child = tree.rows.len()
             tree.children[key] = child
@@ -1356,7 +1356,7 @@ priv jet_cli_perf_timeline_edges: fn(trace: canonical_json.CanonicalJSON, want_c
         owner_idx: if want_callers { callee_idx } else { caller_idx }
         target_idx: if want_callers { caller_idx } else { callee_idx }
         key: owner_idx * fn_count + target_idx
-        pos: positions[key, or: -1]
+        pos: positions.get(key) ?? -1
         if {
             pos >= 0 -> {
                 edge_counts[pos] = edge_counts[pos] + count
@@ -1401,7 +1401,7 @@ priv jet_cli_perf_stack_edges_dir: fn(trace: canonical_json.CanonicalJSON, want_
             owner: if want_callers { callee.copy() } else { caller.copy() }
             target: if want_callers { caller.copy() } else { callee.copy() }
             key: "{owner}\n{target}"
-            pos: positions[key, or: -1]
+            pos: positions.get(key) ?? -1
             if {
                 pos >= 0 -> {
                     edges[pos].samples += count
@@ -1477,7 +1477,7 @@ priv jet_cli_perf_timeline_folded_stacks: fn(trace: canonical_json.CanonicalJSON
             pos -= 1
         }
         joined: ordered_frames.join(";")
-        stacks[joined] = stacks[joined, or: 0] + count
+        stacks[joined] = (stacks.get(joined) ?? 0) + count
     }
     ^rows: [{stack: String, samples: Int}]{}
     loop (stack, samples) in stacks {
@@ -1748,7 +1748,7 @@ perf_outside_flame: fn(value: canonical_json.CanonicalJSON) -> [String] {
         ^node: -1
         loop name in stack.split(";").to_list() {
             key: "{node}\n{name}"
-            ^child: children[key, or: -1]
+            ^child: children.get(key) ?? -1
             if child < 0 {
                 child = names.len()
                 children[key] = child
@@ -1854,7 +1854,7 @@ perf_callers_lines: fn(trace: canonical_json.CanonicalJSON, hot_functions: [Stri
         }
     }
     loop fn_name in ordered {
-        ^idx: starts[fn_name, or: -1]
+        ^idx: starts.get(fn_name) ?? -1
         if idx < 0 { skip }
         ^parts: [String]{}
         loop idx < edges.len() && edges[idx].owner == fn_name {

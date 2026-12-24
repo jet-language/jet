@@ -117,3 +117,40 @@ in_run: fn(body: String) -> String { "run: fn() {{\n{body}}}\n" }
         } else { panic("`run` is not a function") }
     }
 }
+
+#Test("a map entry with `or:` is rewritten to the bare entry for a write that started empty") {
+    assert_habit_fix("run: fn() {{\n    counts[w, or: 0] += 1\n}}\n", "run: fn() {{\n    counts[w] += 1\n}}\n")
+    assert_habit_fix("run: fn() {{\n    groups[w.len(), or: [String]{{}}].push(w)\n}}\n", "run: fn() {{\n    groups[w.len()].push(w)\n}}\n")
+    assert_habit_fix("run: fn() {{\n    loop ^x in entry[\"n\", or: [Int]{{}}] {{ x += 1 }}\n}}\n", "run: fn() {{\n    loop ^x in entry[\"n\"] {{ x += 1 }}\n}}\n")
+    assert_habit_fix("run: fn() {{\n    fill(^m[k, or: [String: Int]{{}}])\n}}\n", "run: fn() {{\n    fill(^m[k])\n}}\n")
+    // A plain store never ran its start.
+    assert_habit_fix("run: fn() {{\n    counts[\"d\", or: noisy()] = 9\n}}\n", "run: fn() {{\n    counts[\"d\"] = 9\n}}\n")
+}
+
+#Test("a map entry with `or:` that is read is rewritten to `get` with a fallback") {
+    assert_habit_fix("run: fn() {{\n    at: starts[name, or: -1]\n}}\n", "run: fn() {{\n    at: starts.get(name) ?? -1\n}}\n")
+    assert_habit_fix("run: fn() {{\n    n[k] = n[k, or: 0] + 1\n}}\n", "run: fn() {{\n    n[k] = (n.get(k) ?? 0) + 1\n}}\n")
+    assert_habit_fix("run: fn() {{\n    print(\"{{m[\"e\", or: a + b]}}\")\n}}\n", "run: fn() {{\n    print(\"{{m.get(\"e\") ?? (a + b)}}\")\n}}\n")
+    assert_habit_fix("run: fn() {{\n    size: open[k, or: [Int]{{}}].len()\n}}\n", "run: fn() {{\n    size: (open.get(k) ?? [Int]{{}}).len()\n}}\n")
+}
+
+#Test("a map entry with `or:` that is written from another start keeps that start") {
+    assert_habit_fix("run: fn() {{\n    tags[\"x\", or: \"<\"] += \"y\"\n}}\n", "run: fn() {{\n    tags[\"x\"] = (tags.get(\"x\") ?? \"<\") + \"y\"\n}}\n")
+    assert_habit_fix("run: fn() {{\n    left[k, or: 9] -= a - b\n}}\n", "run: fn() {{\n    left[k] = (left.get(k) ?? 9) - (a - b)\n}}\n")
+    assert_habit_fix("run: fn() {{\n    groups[k, or: fresh(k)].push(w)\n}}\n", "run: fn() {{\n    if !groups.has_key(k) {{ groups[k] = fresh(k) }}\ngroups[k].push(w)\n}}\n")
+    assert_habit_fix("run: fn() {{\n    groups[w.len(), or: fresh(w)].push(w)\n}}\n", "run: fn() {{\n    key_16: w.len()\nif !groups.has_key(key_16) {{ groups[key_16] = fresh(w) }}\ngroups[key_16].push(w)\n}}\n")
+}
+
+#Test("a map entry with `or:` has no edit where a line before could change the program") {
+    loop line in ["counts[k, or: next()] += roll()", "groups[k, or: fresh()].push(read(w)!)", "if on && groups[k, or: fresh()].pop() == None {{ stop() }}"] {
+        parsed: parser.parse_source("run: fn() {{\n    {line}\n}}\n".bytes())
+        ^reports: 0
+        loop diagnostic in parsed.diagnostics {
+            if diagnostic.severity != 1 { skip }
+            reports += 1
+            assert(diagnostic.what.contains("or: start"), "{line}: {diagnostic.what}")
+            assert(diagnostic.edit == None, "{line} must keep its edit to the author")
+        }
+        assert_eq(reports, 1)
+    }
+}

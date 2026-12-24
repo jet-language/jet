@@ -511,10 +511,10 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 }
 
 // The language forms the IR lowers to Core calls (JetIR BuildMapForms.jet):
-// `m[key]` (MapIndex); `m[key, or: start]`, whose start runs only for a
-// missing key, and the keyed `assert_eq` diff (MapFind); `m[key] = value`,
-// the compound `m[key] op= value` and the write-back of a `^m[key]` place
-// (MapSet after the read); the literal `[k: v, ...]` (MapLiteral); the
+// `m[key]` (MapIndex); the keyed `assert_eq` diff (MapFind); `m[key] = value`
+// (MapSet); the compound `m[key] op= value` and a `^m[key]` place, which
+// write the entry where it lies (MapFind, then MapStart or MapNoStart for a
+// missing key); the literal `[k: v, ...]` (MapLiteral); the
 // consuming entry walk (MapEntries); borrowed walks order slot addresses;
 // empty map construction (MapNew).
 #Builtin.Role(.MapIndex) priv __map_index: fn<K, V>(map: Map<K, V>, key: K) -> V {
@@ -524,6 +524,23 @@ priv map_missing_key: fn<K>(key: K) -> Never {
 // A lookup lends its slot. Only callers that need an owned value copy it.
 #Builtin.Role(.MapFind) priv __map_find: fn<K, V>(map: Map<K, V>, key: K) -> I64 {
     I64{map.table.probe(key, mem.table_hash<K>(key)).entry}
+}
+
+// Puts `key`, which the caller's MapFind missed, into the map with the
+// starting value `value`; the entry's place among the dense entries. Finds a
+// free bucket and compares no key, so an update that starts an entry looks
+// its key up once.
+#Builtin.Role(.MapStart) priv __map_start: fn<K, V>(map: ^Map<K, V>, key: ^^K, value: ^^V) -> I64 {
+    h: mem.table_hash<K>(key)
+    map.table.place_new(^^key, ^^value, h)
+    I64{map.table.len() - 1}
+}
+
+// The stop of a write into the missing entry `key` of a map whose value type
+// has no empty value to start from.
+#Builtin.Role(.MapNoStart) priv __map_no_start: fn<K, V>(_map: Map<K, V>, key: K) -> I64 {
+    shown: mem.__key_debug<K>(key)
+    panic("the map has no entry for key {shown}, and a write can't start one: values of this type have no empty value. Store a first value: `map[{shown}] = value`")
 }
 
 #Builtin.Role(.MapSet) priv __map_set: fn<K, V>(map: ^Map<K, V>, key: ^^K, value: ^^V) {
@@ -804,6 +821,13 @@ priv HashMapTable: struct<K, V> {
         }
         pos: self.slots.push(HashMapEntry<K, V>{key: key.move(), value: value.move(), hash: h})
         self.slots.trailer_set(at, (U64{h} << U64{32}) | U64{pos + 1})
+    }
+
+    // `place` for a key a probe outside the table missed.
+    place_new: fn(^self, key: ^^K, value: ^^V, h: Int) {
+        cap: self.slots.index_len()
+        bucket: if self.slots.len() >= self.slots.capacity() { -1 } else { self.slots.find_empty_bucket(h & (cap - 1), cap - 1) }
+        self.place(^^key, ^^value, h, bucket)
     }
 
     add: fn(^self, key: ^^K, value: ^^V) -> V? {

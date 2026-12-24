@@ -19,7 +19,8 @@ use {
 // core.regex — one engine, compile-checked literals, fallible runtime.
 //
 // `Regex{...}` literals are checked by the compiler, which runs this
-// parser. `compile` is for patterns that arrive at run time. The engine is a
+// parser, and so is a pattern written as text in a `compile` call. A pattern
+// that arrives at run time is judged there. The engine is a
 // Thompson/Pike VM: the pattern is parsed as Unicode scalars, compiles to
 // Consume/Save/Split/Assert/Match instructions, and one scan advances every
 // live thread a scalar at a time, so matching is linear in the text with no
@@ -598,8 +599,10 @@ escape: fn(text: String) -> String {
 /// ```jet
 /// digits: compile("\\d+") !! panic("bad pattern")
 /// digits.is_match("a1") // => true
-/// compile("(") == .Err(_) // => true
+/// typed: "()".slice(0, 1)
+/// compile(typed) == .Err(_) // => true
 /// ```
+#FixedPattern
 compile: fn(pattern: String) -> Regex RegexError! {
     compile_with(pattern, flags(false, false, false))!
 }
@@ -610,8 +613,44 @@ compile: fn(pattern: String) -> Regex RegexError! {
 /// word: compile_with("hello", flags(true, false, false)) !! panic("bad pattern")
 /// word.is_match("HELLO") // => true
 /// ```
+#FixedPattern
 compile_with: fn(pattern: String, regex_flags: RegexFlags) -> Regex RegexError! {
     compile_program(pattern, regex_flags, true)!
+}
+
+/// A pattern written in the call is compiled while the program builds, as in a
+/// `Regex{…}` literal: one that can't compile is an error there. A pattern the
+/// program makes when it runs is judged by the call's `RegexError`.
+priv FixedPattern: struct {
+    impl Marker {
+        sites: [.Function],
+
+        check: fn(self, call compiler_call: CompilerCall) {
+            if compiler_call.args.len() == 0 { return None }
+            if compiler_call.args[0].value == .Val(heard) && heard == .Text(pattern) {
+                if compile_program(pattern, flags(false, false, false), false) == .Err(found) {
+                    reject(FixedPatternError{reason: found.reason.copy(), offset: found.offset}, at: compiler_call.args[0])
+                }
+            }
+        }
+    }
+}
+
+priv FixedPatternError: struct {
+    reason: String,
+    offset: Int,
+
+    impl Diagnostic {
+        code: "Jet.DSLRejected",
+
+        what: fn(self) -> String { "this pattern does not compile: {self.reason} (character {self.offset})" }
+
+        why: fn(self) -> String {
+            "a pattern written in the call is compiled while the program builds, so a mistake in it is found before the program runs"
+        }
+
+        fix: fn(self) -> String { "correct the pattern" }
+    }
 }
 
 /// `with_dfa` is false for a pattern used once, where building the DFA would
@@ -3032,14 +3071,16 @@ subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, co
     assert_eq(replace(thousands, "1234567", ","), "1,234,567")
     camel: compile("(?=[A-Z])") !! panic("compiles")
     assert_eq(split(camel, "helloWorldFoo"), [String]{"hello", "World", "Foo"})
-    if compile("(?=(a))") == {
+    held_group: "(?=(a)) ".trim()
+    if compile(held_group) == {
         .Ok(_) -> { panic("a capture inside a lookaround compiled") }
         .Err(err) -> {
             assert_eq(err.offset, 0)
             assert_eq(err.reason, "a lookaround holds no capture group; write `(?:…)` inside it")
         }
     }
-    if compile("a(?<!b") == {
+    open_group: "a(?<!b ".trim()
+    if compile(open_group) == {
         .Ok(_) -> { panic("an unclosed lookbehind compiled") }
         .Err(err) -> assert_eq(err.offset, 1)
     }

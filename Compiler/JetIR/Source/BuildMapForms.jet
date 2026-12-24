@@ -6,11 +6,10 @@
 // Core member. The forms with no method spelling call the Core function
 // that fills their jet_builtins role, at the map's `[K, V]`:
 //   `m[key]`                    MapIndex   (stops on a missing key)
-//   `m[key, or: start]`         MapFind, else `start` (run only then)
 //   `m[key] = value`            MapSet
-//   `m[key] op= value`          MapSet of the read above
-//   `^m[key]` write places      the read above into a frame cell, MapSet
-//                               of the cell once the write ends
+//   `m[key] op= value` and      the entry's own storage: MapFind, and on a
+//   `^m[key]` write places      miss MapStart of the type's empty value, or
+//                               MapNoStart (stops) for a type without one
 //   `[k: v, ...]`               MapLiteral (stops on a repeated key)
 //   consuming walks             MapEntries (ascending key order)
 //   borrowed walks              sorted addresses of live dense slots
@@ -69,46 +68,6 @@ map_role_borrow: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 map_index: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, map: Int, key: Int, span: foundation.Span) -> Int {
     ty: shared3.row_ty2(m, p, b.f.slot_type[map])
     map_role_borrow(^m, p, ^b, "MapIndex", ty, [Int]{map, key}, span)
-}
-
-// The value the lookup window `found` holds for map type `ty`, else the
-// starting value, body node `start`, which runs only then.
-map_or_start: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, found: Int, start: Int, span: foundation.Span) -> Int {
-    if shared3.failed2(b) || found < 0 { return -1 }
-    args: shared3.map_args2(m, p, ty) ?? return shared3.fail_slot(^b, span, "map slot of {shared3.type_name2(m, p, ty)}")
-    value_row: shared3.value_type2(^m, p, args[1]) ?? return shared3.type_fail(m, p, ^b, span, args[1])
-    result: shared3.temp2(m, ^b, value_row)
-    present: shared3.option_is_some(p, ^m, ^b, found)
-    // A variable the starting value moves still owns its value where the
-    // key is present (ir_meet_paths).
-    before: shared3.own_states(b, b.bindings.len())
-    shared3.open_if(^b.f, present, b.line)
-    held: shared3.option_payload(m, ^b, found, value_row)
-    copied: shared3.copy_value(^m, p, ^b, held, span)
-    shared3.store2(^m, p, ^b, result, copied)
-    shared3.else2(^b.f, b.line)
-    started: shared3.value_as(^m, p, ^b, start, value_row, span)
-    if shared3.failed2(b) || started < 0 { return -1 }
-    owned_start: shared3.own3(^m, p, ^b, started)
-    shared3.store2(^m, p, ^b, result, owned_start)
-    shared3.end2(^b.f, b.line)
-    shared3.meet_paths(p, ^m, ^b, present, before, false, false)
-    b.fresh[result] = shared3.has_drop2(m, b, result)
-    result
-}
-
-// The key and the starting value of `map[key, or: start]`: sema checks them
-// as one pair node (TIndexKind.MapOr).
-MapSlotParts: struct {
-    key: Int,
-    start: Int,
-}
-
-map_slot_parts: fn(p: shared3.Program, b: shared3.Builder, pair: Int) -> MapSlotParts? {
-    if shared3.body_node2(p, b, pair).kind == .Tuple(values) {
-        if values.len() == 2 { return Val(MapSlotParts{key: values[0], start: values[1]}) }
-    }
-    None
 }
 
 // A fresh List of element type `element` (row `element_row`) holding
@@ -284,56 +243,158 @@ priv(package) map_write_operands: fn(m: ^Module, p: Program, b: ^Builder, key: I
 // address and MapSet's write lands in place.
 map_store: fn(m: ^Module, p: Program, b: ^Builder, place: Int, key: Int, value: Int, span: foundation.Span) {
     ty: row_ty2(m, p, b.f.slot_type[place])
-    row: core_role_row(p, "MapSet") ?? return fail(^b, span, "Core Map role MapSet absent from the program")
-    args: map_args2(m, p, ty) ?? return fail(^b, span, "Map role MapSet at {type_name2(m, p, ty)}")
     owned: map_write_operands(^m, p, ^b, key, value, span)
     if owned.len() != 2 { return }
-    owned_key: owned[0]
-    owned_value: owned[1]
-    was_fresh: b.fresh[place]
-    b.fresh[place] = false
-    _: call_row_emit(^m, p, ^b, row, args, [Int]{place, owned_key, owned_value}, [Bool]{false, true, true}, [WriteBack]{}, [WriteBack]{}, [BoxLend]{}, span)
-    b.fresh[place] = was_fresh
-    b.fresh[owned_key] = false
-    b.fresh[owned_value] = false
+    _: map_call_taking(^m, p, ^b, "MapSet", ty, place, owned, span)
 }
 
-// `map[key]` (`started`: `map[key, or: start]`, `index` the pair node) read
-// as a value: a copy of the key's value; a missing key stops, or gives the
-// starting value, which runs only then. The map is left as it is.
-map_index_read: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, started: Bool, span: foundation.Span) -> Int {
-    ^key_node: index
-    ^start: -1
-    if started {
-        parts: map_slot_parts(p, b, index) ?? return fail_slot(^b, span, "map slot without a key and a starting value")
-        key_node = parts.key
-        start = parts.start
-    }
+// Core Map role `role` on the map at `place`, written in place, taking the
+// owned key and value `owned`.
+map_call_taking: fn(m: ^Module, p: Program, b: ^Builder, role: String, ty: foundation.TypeID, place: Int, owned: [Int], span: foundation.Span) -> Int {
+    row: core_role_row(p, role) ?? return fail_slot(^b, span, "Core Map role {role} absent from the program")
+    args: map_args2(m, p, ty) ?? return fail_slot(^b, span, "Map role {role} at {type_name2(m, p, ty)}")
+    was_fresh: b.fresh[place]
+    b.fresh[place] = false
+    result: call_row_emit(^m, p, ^b, row, args, [Int]{place, owned[0], owned[1]}, [Bool]{false, true, true}, [WriteBack]{}, [WriteBack]{}, [BoxLend]{}, span)
+    b.fresh[place] = was_fresh
+    b.fresh[owned[0]] = false
+    b.fresh[owned[1]] = false
+    result
+}
+
+// `map[key]` read as a value: a copy of the key's value; a missing key
+// stops. The map is left as it is.
+map_index_read: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, span: foundation.Span) -> Int {
     map: expr2(^m, p, ^b, base)
     if failed2(b) || map < 0 { return -1 }
     map_guard: ir_guard_pending(^m, p, ^b, map, span)
     ty: row_ty2(m, p, b.f.slot_type[map])
-    key: map_key2(^m, p, ^b, ty, key_node, span)
+    key: map_key2(^m, p, ^b, ty, index, span)
     if key < 0 {
         unguard_lent_handle_base(^b, map_guard)
         return -1
     }
     key_guard: ir_guard_pending(^m, p, ^b, key, span)
-    value: if started {
-        found: map_find(^m, p, ^b, map, key, span)
-        map_or_start(^m, p, ^b, ty, found, start, span)
-    } else {
-        map_index(^m, p, ^b, map, key, span)
-    }
+    value: map_index(^m, p, ^b, map, key, span)
     unguard_lent_handle_base(^b, key_guard)
     unguard_lent_handle_base(^b, map_guard)
     release3(m, ^b, key)
     if failed2(b) { return -1 }
-    // MapIndex and map_or_start already return owned values. End the
-    // receiver alone: copying a projection here would orphan that owner
-    // when the read runs inside a branch.
+    // MapIndex already returned an owned value. End the receiver alone:
+    // copying a projection here would orphan that owner when the read runs
+    // inside a branch.
     _: end_read_base(^m, p, ^b, map, -1, span)
     value
+}
+
+// The immortal text constant `text`.
+text_constant: fn(m: ^Module, b: ^Builder, text: String) -> Int {
+    string_row: string_row2(^m)
+    slot: temp2(m, ^b, string_row)
+    emit2(^b.f, Op2.ConstText, slot, intern_text(^m, text), -1, -1, b.line)
+    slot
+}
+
+// The value a write into a missing entry of value type `ty` starts from,
+// owned by nobody yet or fresh: zero, empty text, or an empty List, Map or
+// Set. None for a type with no natural empty value.
+map_empty_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, span: foundation.Span) -> Int? {
+    plain: untag2(m, p, ty)
+    row: value_type2(^m, p, ty) ?? return None
+    view: type_view2(m, p, plain)
+    if view == .Quantity(base, _) { return map_empty_value(^m, p, ^b, base, span) }
+    if view == .InlineRange(_, lo, hi) && (lo > 0 || hi < 0) { return None }
+    if view == .Int || view == .Float || view == .Float32 || view == .IntN(_, _) || view == .InlineRange(_, _, _) {
+        // Zero is all zero bits, as an integer of any width and a float.
+        zero: temp2(m, ^b, row)
+        emit2(^b.f, Op2.Const, zero, 0, -1, -1, b.line)
+        return Val(zero)
+    }
+    if view == .String {
+        return Val(text_constant(^m, ^b, ""))
+    }
+    if view == .List(_) { return Val(list_empty(^m, p, ^b, row)) }
+    if map_args2(m, p, plain) != None { return Val(map_new(^m, p, ^b, plain, span)) }
+    element: set_element(m, p, plain)
+    if !foundation.type_is_none(element) {
+        role: core_role_row(p, "SetFrom") ?? return Val(fail_slot(^b, span, "Core Set role SetFrom absent from the program"))
+        list_ty: type_make2(^m, p, foundation.TypeView.List{element: element})
+        list_row: value_type2(^m, p, list_ty) ?? return Val(type_fail(m, p, ^b, span, list_ty))
+        none: list_empty(^m, p, ^b, list_row)
+        return Val(call_row_typed_values(^m, p, ^b, role, [foundation.TypeID]{element}, [Int]{none}, span))
+    }
+    if nominal_name(m, p, plain) == .Val(name) {
+        if name == "Decimal" || name == "core.math.Decimal" || name == "{names.MODULE_CORE_PREFIX}core.math.Decimal" {
+            text: text_constant(^m, ^b, "0")
+            return Val(build_expr.precise_route(^m, p, ^b, ty, "Decimal", "from_str", [Int]{text}, span))
+        }
+    }
+    None
+}
+
+// The address of the value under `key` in the map at `map`, for a write in
+// place: one lookup. A missing key starts at its type's empty value, which
+// the map owns from then on; a type without one stops, naming the key. The
+// address holds until the map next gains or loses an entry, and checking
+// keeps the map to this one write until it ends. Ends a fresh `key`.
+map_entry_address: fn(m: ^Module, p: Program, b: ^Builder, map: Int, key: Int, span: foundation.Span) -> Int {
+    ty: row_ty2(m, p, b.f.slot_type[map])
+    layout: map_storage_layout(^m, p, ty) ?? return fail_slot(^b, span, "missing map storage layout")
+    args: map_args2(m, p, ty) ?? return fail_slot(^b, span, "write of a map entry of {type_name2(m, p, ty)}")
+    key_guard: ir_guard_pending(^m, p, ^b, key, span)
+    found: map_position(^m, p, ^b, map, key, span)
+    unguard_lent_handle_base(^b, key_guard)
+    if failed2(b) || found < 0 { return -1 }
+    word_row: word_row2(^m)
+    position: temp2(m, ^b, word_row)
+    zero: word_const(^m, ^b, 0)
+    present: bool_op(p, ^m, ^b, Op2.Ge, found, zero)
+    // Only a miss moves the key into the map: a variable it came from still
+    // owns it on a hit (ir_meet_paths).
+    before: own_states(b, b.bindings.len())
+    key_fresh: b.fresh[key]
+    open_if(^b.f, present, b.line)
+    emit2(^b.f, Op2.Copy, position, found, -1, -1, b.line)
+    release3(m, ^b, key)
+    else2(^b.f, b.line)
+    b.fresh[key] = key_fresh
+    empty_guard: ir_guard_pending(^m, p, ^b, key, span)
+    empty: map_empty_value(^m, p, ^b, args[1], span)
+    unguard_lent_handle_base(^b, empty_guard)
+    if failed2(b) { return -1 }
+    if empty == {
+        .Val(start) -> {
+            owned: map_write_operands(^m, p, ^b, key, start, span)
+            if owned.len() != 2 { return -1 }
+            started: map_call_taking(^m, p, ^b, "MapStart", ty, map, owned, span)
+            if failed2(b) || started < 0 { return -1 }
+            emit2(^b.f, Op2.Copy, position, started, -1, -1, b.line)
+        }
+        .None -> {
+            // The call reads the key, so a stop in it still ends a fresh one.
+            asked: ir_guard_pending(^m, p, ^b, key, span)
+            _: map_role_borrow(^m, p, ^b, "MapNoStart", ty, [Int]{map, key}, span)
+            unguard_lent_handle_base(^b, asked)
+            release3(m, ^b, key)
+            emit2(^b.f, Op2.Copy, position, zero, -1, -1, b.line)
+        }
+    }
+    end2(^b.f, b.line)
+    meet_paths(p, ^m, ^b, present, before, false, false)
+    b.fresh[key] = false
+    if failed2(b) { return -1 }
+    entry: map_slot_address(^m, p, ^b, map, layout, position)
+    ^holder: entry
+    ^offset: layout.value.offset
+    if layout.value.boxed {
+        // A recursive value lives in a wrapper its copies share.
+        holder = wrapper_unique(^m, p, ^b, entry, layout.value)
+        offset = 0
+    }
+    pointer_row: pointer_row2(^m)
+    address: temp2(m, ^b, if m.types[layout.value.ty].kind == .Aggregate { layout.value.ty } else { pointer_row })
+    emit2(^b.f, Op2.Offset, address, holder, offset, -1, b.line)
+    address
 }
 
 // Guard only map entries acquired since mark. Earlier arguments already
@@ -350,27 +411,20 @@ priv(package) map_guard_backs: fn(m: ^Module, p: Program, b: ^Builder, backs: [W
     guards
 }
 
-// `map[key] (op)= value` (`started`: `map[key, or: start] (op)= value`).
-// The value comes before the place (ir_assign_place), and the place is a
-// write base (ir_write_base): a Map inside a List element writes that
-// List's own element. A plain `=` moves the key and value in (the starting
-// value never runs); a compound one combines the key's current value (as
-// ir_map_index_read reads it) with the value and stores the result.
-map_index_assign: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, op: foundation.BinOp?, value: Int, started: Bool, span: foundation.Span) {
-    ^key_node: index
-    ^start: -1
-    if started {
-        parts: map_slot_parts(p, b, index) ?? return fail(^b, span, "map slot without a key and a starting value")
-        key_node = parts.key
-        start = parts.start
-    }
+// `map[key] (op)= value`. The value comes before the place
+// (ir_assign_place), and the place is a write base (ir_write_base): a Map
+// inside a List element writes that List's own element. A plain `=` moves
+// the key and value in; a compound one updates the entry where it lies
+// (map_entry_address).
+map_index_assign: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, op: foundation.BinOp?, value: Int, span: foundation.Span) {
     base_ty: ty2(^m, p, b, base)
     args: map_args2(m, p, base_ty) ?? return fail(^b, span, "map index write of {type_name2(m, p, base_ty)}")
     value_row: value_type2(^m, p, args[1]) ?? return fail(^b, span, "map index write of {type_name2(m, p, base_ty)}")
+    value_ty: ty2(^m, p, b, value)
     right: value_as(^m, p, ^b, value, value_row, span)
     if failed2(b) || right < 0 { return }
     // The right side is evaluated first. Protect it while finding the
-    // map, evaluating the key and reading the previous value.
+    // map, evaluating the key and finding the entry.
     base_guard: ir_guard_pending(^m, p, ^b, right, span)
     ^backs: [WriteBack]{}
     map: write_base_with(^m, p, ^b, base, ^backs, span)
@@ -384,62 +438,26 @@ map_index_assign: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int,
     unguard_lent_handle_base(^b, base_guard)
     map_guards: map_guard_backs(^m, p, ^b, backs, 0, span)
     right_guard: ir_guard_pending(^m, p, ^b, right, span)
-    key: map_key2(^m, p, ^b, base_ty, key_node, span)
-    if key < 0 {
-        unguard_lent_handle_base(^b, right_guard)
-        write_backs_guarded(^m, p, ^b, backs, map_guards, span)
-        return
-    }
-    if op == .Val(binary) {
-        key_guard: ir_guard_pending(^m, p, ^b, key, span)
-        current: if started {
-            found: map_find(^m, p, ^b, map, key, span)
-            map_or_start(^m, p, ^b, base_ty, found, start, span)
-        } else {
-            map_index(^m, p, ^b, map, key, span)
-        }
-        if failed2(b) {
-            unguard_lent_handle_base(^b, key_guard)
+    key: map_key2(^m, p, ^b, base_ty, index, span)
+    if key >= 0 {
+        if op == None {
             unguard_lent_handle_base(^b, right_guard)
+            map_store(^m, p, ^b, map, key, right, span)
             write_backs_guarded(^m, p, ^b, backs, map_guards, span)
             return
         }
-        current_guard: ir_guard_pending(^m, p, ^b, current, span)
-        site: b.line
-        value_type: ty2(^m, p, b, value)
-        result: binary2(^m, p, ^b, binary, assign_overflow(binary), site, args[1], current, right, value_type, span)
-        unguard_lent_handle_base(^b, current_guard)
-        unguard_lent_handle_base(^b, key_guard)
-        unguard_lent_handle_base(^b, right_guard)
-        release3(m, ^b, right)
-        release3(m, ^b, current)
-        if failed2(b) {
-            write_backs_guarded(^m, p, ^b, backs, map_guards, span)
-            return
+        address: map_entry_address(^m, p, ^b, map, key, span)
+        if !failed2(b) && address >= 0 {
+            assign_at(^m, p, ^b, address, value_row, op, right, value_ty, false, span)
         }
-        map_store(^m, p, ^b, map, key, result, span)
-        write_backs_guarded(^m, p, ^b, backs, map_guards, span)
-        return
     }
     unguard_lent_handle_base(^b, right_guard)
-    map_store(^m, p, ^b, map, key, right, span)
     write_backs_guarded(^m, p, ^b, backs, map_guards, span)
 }
 
-// `^map[key]` (`started`: `^map[key, or: start]`) as a write place: a
-// frame cell holding the key's value as ir_map_index_read reads it, which
-// the write changes; the write-back pushed on `backs` moves the cell's
-// value into the map under the key (MapSet) once the write ends
-// (ir_write_backs). An aggregate value is its own cell, any other a word
-// cell's address (ir_place_address).
-map_place_address: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, started: Bool, backs: ^[WriteBack], span: foundation.Span) -> Int {
-    ^key_node: index
-    ^start: -1
-    if started {
-        parts: map_slot_parts(p, b, index) ?? return fail_slot(^b, span, "map slot without a key and a starting value")
-        key_node = parts.key
-        start = parts.start
-    }
+// `^map[key]` as a write place: the entry's own storage (map_entry_address),
+// as a List element's is.
+map_place_address: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, backs: ^[WriteBack], span: foundation.Span) -> Int {
     base_ty: ty2(^m, p, b, base)
     mark: backs.len()
     map: place_address(^m, p, ^b, base, ^backs, span)
@@ -447,51 +465,13 @@ map_place_address: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int
     if map < 0 || kind_of(m, b, map) != .Aggregate {
         return fail_slot(^b, span, "write of a map entry of {type_name2(m, p, base_ty)}")
     }
-    // A recursive place can already own outer keys and copied maps. Cover
-    // those while evaluating this key, fetching its value and owning the key.
+    // A `get` step can park an outer entry. Cover it while evaluating this
+    // key and finding its entry.
     guards: map_guard_backs(^m, p, ^b, backs, mark, span)
-    key: map_key2(^m, p, ^b, base_ty, key_node, span)
-    if key < 0 {
-        unguard_operands(^b, guards)
-        return -1
-    }
-    key_guard: guard_operand(^m, p, ^b, key, span)
-    current: if started {
-        found: map_find(^m, p, ^b, map, key, span)
-        map_or_start(^m, p, ^b, base_ty, found, start, span)
-    } else {
-        map_index(^m, p, ^b, map, key, span)
-    }
-    unguard_lent_handle_base(^b, key_guard)
-    if failed2(b) || current < 0 {
-        unguard_operands(^b, guards)
-        return -1
-    }
-    // The write-back owns a fresh key copy and the value from here; a borrowed
-    // key (such as a local variable) must be cloned so MapSet never drops the
-    // caller's live binding.
-    current_guard: ir_guard_pending(^m, p, ^b, current, span)
-    owned_key: ir_own_pending(^m, p, ^b, key)
-    unguard_lent_handle_base(^b, current_guard)
+    key: map_key2(^m, p, ^b, base_ty, index, span)
+    address: if key < 0 { -1 } else { map_entry_address(^m, p, ^b, map, key, span) }
     unguard_operands(^b, guards)
-    if failed2(b) || owned_key < 0 { return -1 }
-    b.fresh[current] = false
-    b.fresh[owned_key] = false
-    ^cell: current
-    if kind_of(m, b, current) != .Aggregate {
-        size: m.types[b.f.slot_type[current]].size
-        ptr_row: pointer_row2(^m)
-        cell = temp2(m, ^b, ptr_row)
-        emit2(^b.f, Op2.StackAddress, cell, if size < 8 { 8 } else { size }, 8, -1, b.line)
-        emit2(^b.f, Op2.Store, -1, cell, 0, current, b.line)
-    } else {
-        // The write replaces members of this value in place, as it does a
-        // variable's. A temporary would be taken apart: ending its only
-        // owned member would end the value, though the write refills it.
-        b.f.slot_kind[current] = SlotKind.Local
-    }
-    backs.push(WriteBack{cell: cell, slot: current, map: map, key: owned_key})
-    cell
+    address
 }
 
 // The map write-back `back` (ir_map_place_address): the written value

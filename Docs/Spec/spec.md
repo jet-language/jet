@@ -1749,6 +1749,39 @@ a case is constructed, and is not matched by a pattern or listed in
 other field of the enum (E0105). `#Memo` and `priv` work as on a struct's
 computed field.
 
+## Map entries
+
+`m[key]` reads the value under `key` and stops the program when there is none;
+`m.get(key)` gives `None` instead, so a read names its own fallback:
+`m.get(key) ?? 0`. A write into a missing entry starts it empty:
+
+```jet
+run: fn() {
+    ^counts: [String:Int]{}
+    ^groups: [Int:[String]]{}
+    loop word in "the quick the fox".split(" ") {
+        counts[word] += 1
+        groups[word.len()].push(word)
+    }
+    print("{counts["the"]} {groups[3].join(",")}")  // 2 the,the,fox
+}
+```
+
+A write is a compound assignment (`m[key] += value`), a method that changes the
+value, a nested place (`m[key][other] = value`), `^m[key]` passed to a
+function, a changing loop over the entry, or a window onto it. Each looks the
+key up once. A number starts at 0, text at `""`, and a list, map or set with no
+elements. Every other type (a struct, an enum, an optional, `Bool`, `Char`, a
+`Duration`, a fixed-size list, a range type that leaves out 0) has no natural
+empty value, so writing into its missing entry stops the program and says so;
+store a first value with `m[key] = value`.
+
+A compound assignment works out its right side before it touches the map. A
+method's entry starts before the method's arguments are worked out, so in
+`groups[key].push(parse(text)!)` an entry stays behind, empty, when `parse`
+fails. The same rules hold under a `Shared` lock. See the
+[case](../../Tests/Cases/CoreLib/map_upsert_slot_looks_up_once_and_starts_lazily.case).
+
 ## Fixed-size lists
 
 `[T#N]` refines a list to exactly `N` elements of type `T`. Destructuring must
@@ -2993,8 +3026,8 @@ Where a `ViewMut<V>` of the value's type is expected (a return, a parameter),
 it is a window over that one value, used as `w[0]` like the one-element list
 window `xs[i..i].in_place()`. A `slot: fn(m: ^[String: [Int]], key: String) ->
 ViewMut<[Int]> from m` whose body binds `w: m[key].in_place()` and returns `w` lets the
-caller edit the entry by `s[0].push(1)`. A missing key stops as `m[key]` does,
-and while the window lives the map cannot gain or lose entries (E0220, E0212).
+caller edit the entry by `s[0].push(1)`. A missing entry starts empty, as every
+write into one does, and while the window lives the map cannot gain or lose entries (E0220, E0212).
 Text crosses a boundary as a plain `String` that owns its bytes.
 
 An ordinary owned field owns its value:
@@ -3289,9 +3322,8 @@ updates the stored map, and nested field or indexed-record writes update the
 payload rather than a copied read. This also holds inside `#Transact` and through
 an expert edit guard. Direct indexed `+=`/`-=` (such as `store.items[key] += 1`
 or `store.numbers[0] += 1`) updates the indexed slot in place with one lookup
-under the lock, stopping on a missing map key or out-of-range list index just as
-the long form does; use `store.items[key, or: 0] += 1` or `get(key) ?? 0` when a
-missing key should start from a default instead. See the
+under the lock. A missing map entry starts empty and an out-of-range list index
+stops before any write, as outside a lock. See the
 [compound-place test](../../Tests/Cases/SharedTransaction/SharedCompoundPlacesMatchO0O1O2.fixture/run.jet).
 
 A `Shared.Weak<T>` link reads and
@@ -5132,6 +5164,8 @@ what it does. Each row links the case that runs it on O0, O1 and O2.
 | `Float` to `Int` | A whole, finite value in range converts exactly; any other stops, and `checked` gives `None` | [`float_to_int`](../../Tests/Cases/DefinedBehavior/float_to_int.case) |
 | `core.math` elementary functions (`sin`, `cos`, `exp`, `ln`, …) | The correctly rounded result, so the same bits on every platform | [`math_correctly_rounded`](../../Tests/Cases/DefinedBehavior/math_correctly_rounded.case) |
 | A list index out of range, outside `#Unchecked` | Stops: `the list has 3 items, so position 5 doesn't exist`; `xs.get(i)` gives `None` | [`list_index_range`](../../Tests/Cases/DefinedBehavior/list_index_range.case) |
+| Reading a missing map entry | Stops: `the map has no entry for key "z"`; `m.get(key)` gives `None` | [`map_missing_read`](../../Tests/Cases/DefinedBehavior/map_missing_read.case) |
+| Writing into a missing map entry | Starts it empty (0, `""`, or no elements); a type with no empty value stops | [`map_missing_write`](../../Tests/Cases/DefinedBehavior/map_missing_write.case) |
 | A slice past the list's end | Stops: `can't slice 3 items from 1 to 9` | [`slice_range`](../../Tests/Cases/DefinedBehavior/slice_range.case) |
 | Recursion deeper than the stack | Stops: `Stack overflow in` the function; where depends on the machine unless `#MaxDepth(n)` is written | [`deep_recursion`](../../Tests/Cases/DefinedBehavior/deep_recursion.case) |
 | Argument evaluation | Left to right | [`argument_order`](../../Tests/Cases/DefinedBehavior/argument_order.case) |

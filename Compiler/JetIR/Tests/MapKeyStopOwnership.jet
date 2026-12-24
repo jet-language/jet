@@ -44,6 +44,14 @@ MAP_KEY_STOP_SET: "function:demo.__map_set"
 
 MAP_KEY_STOP_INDEX: "function:demo.__map_index"
 
+MAP_KEY_STOP_FIND: "function:demo.__map_find"
+
+MAP_KEY_STOP_START: "function:demo.__map_start"
+
+MAP_KEY_STOP_NO_START: "function:demo.__map_no_start"
+
+MAP_KEY_STOP_NEW: "function:demo.__map_new"
+
 MAP_KEY_STOP_ENTRY: "type:demo.Entry"
 
 MAP_KEY_STOP_LINK: "type:demo.Link"
@@ -139,6 +147,78 @@ priv map_key_stop_index_fn: fn(map_ty: foundation.TypeID, key_ty: foundation.Typ
     lookup
 }
 
+// Core's Map as the entry address reads it (map_storage_layout): one table
+// of dense slots, each slot a key and its value.
+priv map_key_stop_table_defs: fn(types: ^foundation.Interner) -> [foundation.TTypeDef] {
+    key: foundation.Type.Named{name: "K"}
+    value: foundation.Type.Named{name: "V"}
+    word: foundation.Type.IntN{signed: true, bits: 64}
+    both: [String]{"K", "V"}
+    entry: foundation.Type.Apply{name: "core.collections.map.HashMapEntry", args: [foundation.Type]{key.copy(), value.copy()}}
+    table: foundation.Type.Apply{name: "demo.Table", args: [foundation.Type]{key.copy(), value.copy()}}
+    slots: foundation.Type.Apply{name: "demo.Slots", args: [foundation.Type]{entry}}
+    [foundation.TTypeDef]{
+        shared3.rows_test_struct(^types, "core.collections.map.Map", both, [foundation.TypeTupleField]{foundation.TypeTupleField{name: "table", ty: table}}),
+        shared3.rows_test_struct(^types, "demo.Table", both, [foundation.TypeTupleField]{foundation.TypeTupleField{name: "slots", ty: slots}}),
+        shared3.rows_test_struct(^types, "demo.Slots", [String]{"E"}, [foundation.TypeTupleField]{
+            foundation.TypeTupleField{name: "buf", ty: foundation.Type.Option{inner: foundation.Type.Named{name: "demo.Buf"}}},
+            foundation.TypeTupleField{name: "count", ty: foundation.Type.Int},
+        }),
+        shared3.rows_test_struct(^types, "demo.Buf", [String]{}, [foundation.TypeTupleField]{
+            foundation.TypeTupleField{name: "block", ty: word.copy()},
+            foundation.TypeTupleField{name: "capacity", ty: word.copy()},
+            foundation.TypeTupleField{name: "slots", ty: word.copy()},
+        }),
+        shared3.rows_test_struct(^types, "core.collections.map.HashMapEntry", both, [foundation.TypeTupleField]{
+            foundation.TypeTupleField{name: "key", ty: key},
+            foundation.TypeTupleField{name: "value", ty: value},
+            foundation.TypeTupleField{name: "hash", ty: foundation.Type.Int},
+        }),
+    }
+}
+
+// The Core roles of an update in place, each a stub: MapFind and MapStart
+// give an entry's place, MapNoStart stands for the stop, MapNew is an empty
+// map.
+priv map_key_stop_entry_roles: fn(types: ^foundation.Interner, map_ty: foundation.TypeID, key_ty: foundation.TypeID, value_ty: foundation.TypeID, span: foundation.Span) -> [foundation.FnBody] {
+    word_ty: foundation.type_intern_syntax(^types, foundation.Type.IntN{signed: true, bits: 64})
+    ^out: [foundation.FnBody]{}
+    rows: [{name: String, key: String, role: String}]{{name: "__map_find", key: MAP_KEY_STOP_FIND, role: "MapFind"}, {name: "__map_start", key: MAP_KEY_STOP_START, role: "MapStart"}, {name: "__map_no_start", key: MAP_KEY_STOP_NO_START, role: "MapNoStart"}}
+    loop row in rows {
+        starts: row.role == "MapStart"
+        ^params: [body_mod.Parameter]{
+            map_key_stop_param(foundation.user_local("map", span, map_ty), if starts { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }),
+            map_key_stop_param(foundation.user_local("key", span, key_ty), if starts { foundation.AccessConvention.Move } else { foundation.AccessConvention.Read }),
+        }
+        if starts { params.push(map_key_stop_param(foundation.user_local("value", span, value_ty), foundation.AccessConvention.Move)) }
+        ^tree: body_mod.tree_new()
+        place: map_key_stop_node(^tree, foundation.NodeKind.IntLit{value: 0, width: None}, word_ty, span)
+        body_mod.push_stmt(^tree, foundation.StmtKind.Return{value: Val(place), span: span})
+        ^function: map_key_stop_fn(row.name, row.key, row.role, [String]{"K", "V"}, params, [Int]{0}, tree)
+        function.ret = word_ty
+        out.push(function)
+    }
+    entry: foundation.Type.Apply{name: "core.collections.map.HashMapEntry", args: [foundation.Type]{foundation.Type.Named{name: "K"}, foundation.Type.Named{name: "V"}}}
+    buf_ty: foundation.type_intern_syntax(^types, foundation.Type.Option{inner: foundation.Type.Named{name: "demo.Buf"}})
+    slots_ty: foundation.type_intern_syntax(^types, foundation.Type.Apply{name: "demo.Slots", args: [foundation.Type]{entry}})
+    table_ty: foundation.type_intern_syntax(^types, foundation.Type.Apply{name: "demo.Table", args: [foundation.Type]{foundation.Type.Named{name: "K"}, foundation.Type.Named{name: "V"}}})
+    ^tree: body_mod.tree_new()
+    none: map_key_stop_node(^tree, foundation.NodeKind.Absent, buf_ty, span)
+    zero: map_key_stop_node(^tree, foundation.NodeKind.IntLit{value: 0, width: None}, foundation.TYPE_ID_INT, span)
+    slots: map_key_stop_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{map_key_stop_field("buf", buf_ty, none), map_key_stop_field("count", foundation.TYPE_ID_INT, zero)}}, slots_ty, span)
+    table: map_key_stop_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{map_key_stop_field("slots", slots_ty, slots)}}, table_ty, span)
+    map: map_key_stop_node(^tree, foundation.NodeKind.StructLit{fields: [body_mod.StructFieldValue]{map_key_stop_field("table", table_ty, table)}}, map_ty, span)
+    body_mod.push_stmt(^tree, foundation.StmtKind.Return{value: Val(map), span: span})
+    ^empty: map_key_stop_fn("__map_new", MAP_KEY_STOP_NEW, "MapNew", [String]{"K", "V"}, [body_mod.Parameter]{}, [Int]{0}, tree)
+    empty.ret = map_ty
+    out.push(empty)
+    out
+}
+
+priv map_key_stop_field: fn(name: String, ty: foundation.TypeID, value: Int) -> body_mod.StructFieldValue {
+    body_mod.StructFieldValue{field: foundation.TFieldRef{owner: None, name: name.copy(), ty: ty, boxed: false}, value: value, boxed: false}
+}
+
 // The checked program, built (`fresh` false):
 //
 //     core.collections.map.Map: struct<K, V> { count: Int, mask: Int }
@@ -171,8 +251,11 @@ priv map_key_stop_build: fn(fresh: Bool, nested: Bool{false}, reading: Bool{fals
     _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: stash_sym, kind: types_mod.SymbolKind.Function, name: "stash", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
     _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: set_sym, kind: types_mod.SymbolKind.Function, name: "__map_set", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
     if looked {
-        lookup_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_INDEX)
-        _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: lookup_sym, kind: types_mod.SymbolKind.Function, name: "__map_index", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+        roles: if reading { [String]{MAP_KEY_STOP_INDEX} } else { [String]{MAP_KEY_STOP_FIND, MAP_KEY_STOP_START, MAP_KEY_STOP_NO_START, MAP_KEY_STOP_NEW} }
+        loop role in roles {
+            role_sym: types_mod.symbol_intern(^symbols, role)
+            _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: role_sym, kind: types_mod.SymbolKind.Function, name: role.remove_prefix("function:demo."), module_identity: names.module_none(), owner: None, span: span, visibility: 0})
+        }
     }
     if held {
         entry_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_ENTRY)
@@ -192,7 +275,7 @@ priv map_key_stop_build: fn(fresh: Bool, nested: Bool{false}, reading: Bool{fals
 
     // The Map struct a `[K: V]` lays out as (map_struct_def).
     ^fields: [foundation.TypeTupleField]{foundation.TypeTupleField{name: "count", ty: foundation.Type.Int}, foundation.TypeTupleField{name: "mask", ty: foundation.Type.Int}}
-    if looked { fields.push(foundation.TypeTupleField{name: "item", ty: foundation.Type.Named{name: "V"}}) }
+    if reading { fields.push(foundation.TypeTupleField{name: "item", ty: foundation.Type.Named{name: "V"}}) }
     map_def: shared3.rows_test_struct(^types, "core.collections.map.Map", [String]{"K", "V"}, fields)
     generic_map_ty: foundation.type_intern_syntax(^types, foundation.Type.Map{key: foundation.Type.Named{name: "K"}, key_span: span, value: foundation.Type.Named{name: "V"}})
     generic_key_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "K"})
@@ -205,7 +288,7 @@ priv map_key_stop_build: fn(fresh: Bool, nested: Bool{false}, reading: Bool{fals
     }
     value_ty: foundation.type_intern_syntax(^types, written)
     field_name: if { linked -> "link", member == .Emptied -> "only_list", else -> "raw" }
-    ^type_defs: [foundation.TTypeDef]{map_def}
+    ^type_defs: if looked && !reading { map_key_stop_table_defs(^types) } else { [foundation.TTypeDef]{map_def} }
     ^target_ty: value_ty
     if held {
         beside: if member == .Pair {
@@ -310,7 +393,11 @@ priv map_key_stop_build: fn(fresh: Bool, nested: Bool{false}, reading: Bool{fals
     stash_fn: map_key_stop_fn("stash", MAP_KEY_STOP_STASH, "", [String]{}, stash_params, [Int]{0}, stash_tree)
 
     ^functions: [foundation.FnBody]{set_fn, stash_fn}
-    if looked { functions.push(map_key_stop_index_fn(generic_map_ty, generic_key_ty, generic_value_ty, span)) }
+    if reading {
+        functions.push(map_key_stop_index_fn(generic_map_ty, generic_key_ty, generic_value_ty, span))
+    } else if looked {
+        functions.extend(map_key_stop_entry_roles(^types, generic_map_ty, generic_key_ty, generic_value_ty, span))
+    }
     ^impls: [foundation.TImplDef]{}
     if member == .Closing {
         functions.push(map_key_close_method(MAP_KEY_STOP_LINK_CLOSE, value_ty, close_trait_sym, span))
@@ -1052,7 +1139,20 @@ priv map_probe_end: fn(m: shared3.Module, f: shared3.Function, poll: Int, slot: 
     assert(map_key_stop_leaks(broken, slot) > 0, "removing the end of s{slot} at poll {poll} must leak it")
 }
 
-#Test("three-level compound map write keeps outer entries and fresh keys until each transfer") {
+// The updates of entries in place in `f`: each looks its key up once, and
+// writes into the map's own slot. No value is copied out, and none is stored
+// back.
+priv map_place_finds: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], count: Int) -> [Int] {
+    finds: map_probe_calls(m, f, inside, MAP_KEY_STOP_FIND)
+    assert_eq(finds.len(), count)
+    assert_eq(map_probe_calls(m, f, inside, MAP_KEY_STOP_INDEX).len(), 0)
+    assert_eq(map_probe_calls(m, f, inside, MAP_KEY_STOP_SET).len(), 0)
+    findings: map_key_stop_findings(m, f)
+    assert(findings.len() == 0, "map entry write in place: {lint.text2(findings)}")
+    finds
+}
+
+#Test("a three-level compound map write looks each key up once and moves it only into a new entry") {
     built: map_key_stop_build(true, true)
     assert(built.failures.len() == 0, "lowering failed: {map_key_stop_failure_text(built.failures)}")
     m: built.program
@@ -1060,36 +1160,23 @@ priv map_probe_end: fn(m: shared3.Module, f: shared3.Function, poll: Int, slot: 
     assert(stash >= 0 && m.stop_points, "expected a store with stop edges")
     f: m.functions[stash]
     inside: map_key_stop_in_edges(m, f)
-    reads: map_probe_calls(m, f, inside, MAP_KEY_STOP_INDEX)
-    stores: map_probe_calls(m, f, inside, MAP_KEY_STOP_SET)
-    assert_eq(reads.len(), 3)
-    assert_eq(stores.len(), 3)
-    assert(reads[2] < stores[0], "all lookups precede the inner store")
-    findings: map_key_stop_findings(m, f)
-    assert(findings.len() == 0, "nested map write: {lint.text2(findings)}")
-    loop (level, at) in reads {
-        store: stores[2 - level]
+    finds: map_place_finds(m, f, inside, 3)
+    starts: map_probe_calls(m, f, inside, MAP_KEY_STOP_START)
+    assert_eq(starts.len(), 3)
+    // The two outer entries start as empty maps, the text one as "".
+    assert_eq(map_probe_calls(m, f, inside, MAP_KEY_STOP_NEW).len(), 2)
+    loop (level, at) in finds {
+        start: starts[level]
         key: f.args[f.b[at] + 1]
-        cell: f.dst[at]
-        assert_eq(f.args[f.b[store] + 1], key)
-        assert_eq(f.args[f.b[store]], f.args[f.b[at]])
-        assert_eq(map_key_stop_ends(f, key, store, f.op.len()), 0)
-        assert(map_key_stop_poll(m, f, at + 1), "MapIndex must poll")
-        assert_eq(map_key_stop_ends(f, cell, at + 3, f.c[at + 2]), 0)
-        if level < 2 {
-            assert_eq(f.args[f.b[store] + 2], cell)
-            assert_eq(map_key_stop_ends(f, cell, store, f.op.len()), 0)
-            next_key: f.args[f.b[reads[level + 1]] + 1]
-            copied: map_key_stop_copy(m, f, next_key)
-            assert(copied > at && copied < reads[level + 1], "the next key copy follows the previous lookup")
-            assert(map_key_stop_poll(m, f, copied + 1), "the next key copy must poll")
-        }
-        polls: map_key_stop_polls(m, f, inside, at, store)
-        assert(polls.len() >= 2, "both lookup and combination must poll")
-        loop poll in polls {
-            map_probe_end(m, f, poll, key)
-            if poll > at + 1 { map_probe_end(m, f, poll, cell) }
-        }
+        assert(at < start && (level == 2 || start < finds[level + 1]), "an entry exists before the next key is looked up")
+        assert_eq(f.args[f.b[start] + 1], key)
+        assert_eq(f.args[f.b[start]], f.args[f.b[at]])
+        map_probe_end(m, f, at + 1, key)
+        // The empty value is made while the key waits, and MapStart takes both.
+        loop poll in map_key_stop_polls(m, f, inside, at + 1, start) { map_probe_end(m, f, poll, key) }
+        edge_end: f.c[start + 2]
+        assert(map_key_stop_poll(m, f, start + 1), "MapStart must poll")
+        assert_eq(map_key_stop_ends(f, key, start, edge_end), 0)
     }
 }
 
@@ -1116,7 +1203,7 @@ priv map_probe_end: fn(m: shared3.Module, f: shared3.Function, poll: Int, slot: 
     map_probe_end(m, f, at + 1, key)
 }
 
-#Test("a parked map key and list survive a list write or a write into its inner map until MapSet") {
+#Test("a list inside a map entry is written where it lies") {
     loop nested in ([Bool]{false, true}) {
         built: map_key_stop_build(true, nested, false, true)
         assert(built.failures.len() == 0, "lowering failed: {map_key_stop_failure_text(built.failures)}")
@@ -1125,40 +1212,12 @@ priv map_probe_end: fn(m: shared3.Module, f: shared3.Function, poll: Int, slot: 
         assert(stash >= 0 && m.stop_points, "expected a mixed write with stop edges")
         f: m.functions[stash]
         inside: map_key_stop_in_edges(m, f)
-        reads: map_probe_calls(m, f, inside, MAP_KEY_STOP_INDEX)
-        stores: map_probe_calls(m, f, inside, MAP_KEY_STOP_SET)
+        finds: map_place_finds(m, f, inside, if nested { 2 } else { 1 })
         unique: map_probe_calls(m, f, inside, "#unique<")
-        count: if nested { 2 } else { 1 }
-        assert_eq(reads.len(), count)
-        assert_eq(stores.len(), count)
         assert_eq(unique.len(), 1)
-        read: reads[0]
-        store: stores[count - 1]
-        key: f.args[f.b[read] + 1]
-        list: f.dst[read]
-        assert_eq(f.args[f.b[unique[0]]], list)
-        assert_eq(f.args[f.b[store] + 1], key)
-        assert_eq(f.args[f.b[store] + 2], list)
-        assert(read < unique[0] && unique[0] < stores[0], "the list is made writable before either store")
-        assert(map_key_stop_poll(m, f, unique[0] + 1), "making the list writable must poll")
-        ^conversion: -1
-        loop at in (unique[0] + 1)..<stores[0] {
-            if !inside[at] && f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_int_owned_to_i64" { conversion = at }
-        }
-        assert(conversion >= 0 && map_key_stop_poll(m, f, conversion + 1), "converting the list index must poll")
-        if nested { assert(conversion < reads[1] && reads[1] < stores[0], "the inner map read follows list indexing") }
-        findings: map_key_stop_findings(m, f)
-        assert(findings.len() == 0, "mixed map/list write: {lint.text2(findings)}")
-        // The outer lookup owns no result on its own failed edge. Every
-        // subsequent stop before its MapSet must end both owners once.
-        assert(map_key_stop_poll(m, f, read + 1), "the outer lookup must poll")
-        assert_eq(map_key_stop_ends(f, list, read + 3, f.c[read + 2]), 0)
-        loop poll in map_key_stop_polls(m, f, inside, read + 1, store) {
-            map_probe_end(m, f, poll, key)
-            map_probe_end(m, f, poll, list)
-        }
-        assert_eq(map_key_stop_ends(f, key, store, f.op.len()), 0)
-        assert_eq(map_key_stop_ends(f, list, store, f.op.len()), 0)
+        assert(finds[0] < unique[0], "the list is made writable in its entry")
+        if nested { assert(unique[0] < finds[1], "the inner map is found in the written list") }
+        loop at in finds { map_probe_end(m, f, at + 1, f.args[f.b[at] + 1]) }
     }
 }
 
@@ -1171,24 +1230,15 @@ priv map_probe_end: fn(m: shared3.Module, f: shared3.Function, poll: Int, slot: 
     assert(stash >= 0 && m.stop_points, "expected a retained Int list write with stop edges")
     f: m.functions[stash]
     inside: map_key_stop_in_edges(m, f)
-    reads: map_probe_calls(m, f, inside, MAP_KEY_STOP_INDEX)
-    stores: map_probe_calls(m, f, inside, MAP_KEY_STOP_SET)
+    _: map_place_finds(m, f, inside, 1)
     unique: map_probe_calls(m, f, inside, "#unique<")
-    assert_eq(reads.len(), 1)
-    assert_eq(stores.len(), 1)
     assert_eq(unique.len(), 1)
-    read: reads[0]
-    store: stores[0]
-    key: f.args[f.b[read] + 1]
-    list: f.dst[read]
+    store: f.op.len()
     value: 2
     assert_eq(f.param_count, 3)
     assert(f.slot_kind[value] == shared3.SlotKind.Param, "expected parameter slot for retained value")
     int_row: f.slot_type[value]
     assert(m.types[int_row].kind == shared3.TypeKind2.Int, "expected an Int element row for the retained list write")
-    assert_eq(f.args[f.b[unique[0]]], list)
-    assert_eq(f.args[f.b[store] + 1], key)
-    assert_eq(f.args[f.b[store] + 2], list)
     ^clone_at: -1
     ^clones: 0
     loop at in (unique[0] + 1)..<store {
@@ -1233,54 +1283,13 @@ priv map_probe_end: fn(m: shared3.Module, f: shared3.Function, poll: Int, slot: 
     assert_eq(map_key_stop_polls(m, f, inside, old_drop, element_store).len(), 0)
     assert_eq(map_key_stop_ends(f, cloned, clone_poll + 2, clone_end), 0)
     assert_eq(map_key_stop_ends(f, value, 0, f.op.len()), 0)
-    findings: map_key_stop_findings(m, f)
-    assert(findings.len() == 0, "retained Int list write: {lint.text2(findings)}")
-    polls: map_key_stop_polls(m, f, inside, read + 1, store)
-    assert(polls.contains(clone_poll), "the retain clone poll is checked with the parked map owners")
-    loop poll in polls {
-        map_probe_end(m, f, poll, key)
-        map_probe_end(m, f, poll, list)
-    }
-    assert_eq(map_key_stop_ends(f, key, store, f.op.len()), 0)
-    assert_eq(map_key_stop_ends(f, list, store, f.op.len()), 0)
 }
 
-// `seen[key].field = value`: MapSet at `store` takes the Entry the lookup at
-// `read` returned and the owned key. Both are parked once the lookup and the
-// key's copy are done, and every stop check from there to MapSet ends each
-// once. Returns those checks.
-priv map_member_polls: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], read: Int, store: Int, fresh: Bool) -> [Int] {
-    key: f.args[f.b[store] + 1]
-    entry: f.dst[read]
-    assert_eq(f.args[f.b[store] + 2], entry)
-    copied: map_key_stop_copy(m, f, key)
-    assert(copied >= 0 && (copied < read) == fresh, "a borrowed key is copied after the lookup, a fresh one before")
-    parked: if fresh { read + 1 } else { copied + 1 }
-    assert(map_key_stop_poll(m, f, parked), "the lookup and the key copy must poll")
-    polls: map_key_stop_polls(m, f, inside, parked, store)
-    loop poll in polls {
-        map_probe_end(m, f, poll, key)
-        map_probe_end(m, f, poll, entry)
-    }
-    assert_eq(map_key_stop_ends(f, key, store, f.op.len()), 0)
-    assert_eq(map_key_stop_ends(f, entry, store, f.op.len()), 0)
-    polls
-}
-
-// The one lookup and the one MapSet of a member write.
-priv map_member_calls: fn(m: shared3.Module, f: shared3.Function, inside: [Bool]) -> {read: Int, store: Int} {
-    reads: map_probe_calls(m, f, inside, MAP_KEY_STOP_INDEX)
-    stores: map_probe_calls(m, f, inside, MAP_KEY_STOP_SET)
-    assert_eq(reads.len(), 1)
-    assert_eq(stores.len(), 1)
-    {read: reads[0], store: stores[0]}
-}
-
-// A write into the parked Entry polls before MapSet: the String's move into
-// the Entry's allocator, or the borrowed Int's own copy. Ending the old field
-// must not end the Entry, also when that field is all the Entry owns.
-#Test("a parked map key and struct survive a write into the struct's field until MapSet") {
-    loop member in ([MapKeyStopMember]{MapKeyStopMember.Pair, MapKeyStopMember.Single}) {
+// A write into a field of the entry's own struct. The struct has no empty
+// value, so a miss calls MapNoStart, and the written value's own copy still
+// ends once on every stop between.
+#Test("a struct field of a map entry is written where it lies, and a missing entry stops") {
+    loop member in ([MapKeyStopMember]{MapKeyStopMember.Pair, MapKeyStopMember.Single, MapKeyStopMember.Emptied}) {
         loop fresh in ([Bool]{true, false}) {
             built: map_key_stop_build(fresh, false, false, false, member)
             assert(built.failures.len() == 0, "lowering failed: {map_key_stop_failure_text(built.failures)}")
@@ -1289,56 +1298,17 @@ priv map_member_calls: fn(m: shared3.Module, f: shared3.Function, inside: [Bool]
             assert(stash >= 0 && m.stop_points, "expected a member write with stop edges")
             f: m.functions[stash]
             inside: map_key_stop_in_edges(m, f)
-            calls: map_member_calls(m, f, inside)
-            findings: map_key_stop_findings(m, f)
-            assert(findings.len() == 0, "map entry member write: {lint.text2(findings)}")
-            polls: map_member_polls(m, f, inside, calls.read, calls.store, fresh)
-            written: if fresh { "jet_rt_move_enter_at" } else { "jet_rt_int_clone" }
-            ^write: -1
-            ^old_drop: -1
-            loop at in (calls.read + 1)..<calls.store {
-                if inside[at] { skip }
-                if write < 0 && f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == written { write = at }
-                if old_drop < 0 && f.op[at] == .Drop { old_drop = at }
+            find: map_place_finds(m, f, inside, 1)[0]
+            assert_eq(map_probe_calls(m, f, inside, MAP_KEY_STOP_START).len(), 0)
+            stops: map_probe_calls(m, f, inside, MAP_KEY_STOP_NO_START)
+            assert_eq(stops.len(), 1)
+            key: f.args[f.b[find] + 1]
+            assert_eq(f.args[f.b[stops[0]] + 1], key)
+            loop poll in map_key_stop_polls(m, f, inside, find, stops[0] + 2) {
+                if fresh { map_probe_end(m, f, poll, key) } else { assert_eq(map_key_stop_ends(f, key, poll + 2, f.c[poll + 1]), 0) }
             }
-            assert(write >= 0 && polls.contains(write + 1), "{written} must poll before MapSet")
-            assert(old_drop >= 0 && (write < old_drop) != fresh, "a borrowed value is copied before the old field ends")
+            if !fresh { assert_eq(map_key_stop_ends(f, key, 0, f.op.len()), 0) }
         }
-    }
-}
-
-// `seen[key].only_list = [Int]{}` empties the Entry's one owned field in
-// place: the old header ends once and is zeroed, and the Entry stays whole.
-#Test("emptying the only owned field of a parked map struct keeps the struct until MapSet") {
-    loop fresh in ([Bool]{true, false}) {
-        built: map_key_stop_build(fresh, false, false, false, MapKeyStopMember.Emptied)
-        assert(built.failures.len() == 0, "lowering failed: {map_key_stop_failure_text(built.failures)}")
-        m: built.program
-        stash: map_key_stop_function(m, MAP_KEY_STOP_STASH)
-        assert(stash >= 0 && m.stop_points, "expected a member write with stop edges")
-        f: m.functions[stash]
-        inside: map_key_stop_in_edges(m, f)
-        calls: map_member_calls(m, f, inside)
-        findings: map_key_stop_findings(m, f)
-        assert(findings.len() == 0, "map entry list clear: {lint.text2(findings)}")
-        _: map_member_polls(m, f, inside, calls.read, calls.store, fresh)
-        entry: f.dst[calls.read]
-        ^drops: 0
-        ^header: -1
-        ^zeroed: 0
-        loop at in (calls.read + 1)..<calls.store {
-            if inside[at] { skip }
-            if f.op[at] == .Drop {
-                source: map_key_close_writer(f, f.a[at], at)
-                if source >= 0 && f.op[source] == .Offset && f.a[source] == entry {
-                    header = f.a[at]
-                    drops += 1
-                }
-            }
-            if header >= 0 && f.op[at] == .Store && f.a[at] == header { zeroed += 1 }
-        }
-        assert_eq(drops, 1)
-        assert_eq(zeroed, 3)
     }
 }
 
@@ -1386,7 +1356,7 @@ priv map_edge_write: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], 
     {loaded: loaded, published: published}
 }
 
-#Test("a recursive edge of a parked map struct ends its old value only after the new one is stored") {
+#Test("a recursive edge of a map entry ends its old value only after the new one is stored") {
     loop closing in ([Bool]{false, true}) {
         loop fresh in ([Bool]{true, false}) {
             built: map_key_stop_build(fresh, false, false, false, if closing { MapKeyStopMember.Closing } else { MapKeyStopMember.Linked })
@@ -1396,27 +1366,15 @@ priv map_edge_write: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], 
             assert(stash >= 0 && m.stop_points, "expected a recursive edge write with stop edges")
             f: m.functions[stash]
             inside: map_key_stop_in_edges(m, f)
-            calls: map_member_calls(m, f, inside)
-            findings: map_key_stop_findings(m, f)
-            assert(findings.len() == 0, "map entry edge write: {lint.text2(findings)}")
-            polls: map_member_polls(m, f, inside, calls.read, calls.store, fresh)
+            find: map_place_finds(m, f, inside, 1)[0]
             edge: map_edge_write(m, f, inside, closing)
-            assert(calls.read < edge.loaded && edge.published < calls.store, "the edge is written into the parked Entry")
+            assert(find < edge.loaded, "the edge is written into the entry itself")
             assert(map_key_stop_polls(m, f, inside, edge.loaded, edge.published).len() > 0, "allocating the new wrapper must poll")
-            // The parked Entry still holds an edge to close on every stop.
-            entry: f.dst[calls.read]
-            loop poll in polls {
-                ^closes: 0
-                loop at in (poll + 2)..<f.c[poll + 1] {
-                    if map_key_close_call(m, f, at, entry) { closes += 1 }
-                }
-                assert_eq(closes, if closing { 1 } else { 0 })
-            }
         }
     }
 }
 
-// `seen.link = seen.link` on an Entry no map entry parks: the value is read
+// `seen.link = seen.link` on an Entry outside a map: the value is read
 // from the old wrapper, so it is copied, and the copy's wrapper stored,
 // before the old value closes.
 #Test("a recursive edge written with its own value copies it before the old one closes") {
@@ -1432,197 +1390,5 @@ priv map_edge_write: fn(m: shared3.Module, f: shared3.Function, inside: [Bool], 
         assert(findings.len() == 0, "self edge write: {lint.text2(findings)}")
         edge: map_edge_write(m, f, inside, closing)
         assert(map_key_stop_polls(m, f, inside, edge.loaded, edge.published).len() >= 2, "copying the value and allocating its wrapper must each poll")
-    }
-}
-
-#Test("nested map write-back stops inner MapSet during unwind without running outer MapSet") {
-    span: foundation.Span{start: 0, end: 1}
-    ^symbols: types_mod.symbol_table()
-    ^decls: types_mod.DeclTable{}
-    ^types: foundation.interner()
-    stash_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_STASH)
-    set_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_SET)
-    lookup_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_INDEX)
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: stash_sym, kind: types_mod.SymbolKind.Function, name: "stash", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: set_sym, kind: types_mod.SymbolKind.Function, name: "__map_set", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: lookup_sym, kind: types_mod.SymbolKind.Function, name: "__map_index", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    types_mod.decl_table_index(^decls)
-
-    map_def: shared3.rows_test_struct(^types, "core.collections.map.Map", [String]{"K", "V"}, [foundation.TypeTupleField]{
-        foundation.TypeTupleField{name: "count", ty: foundation.Type.Int},
-        foundation.TypeTupleField{name: "mask", ty: foundation.Type.Int},
-        foundation.TypeTupleField{name: "item", ty: foundation.Type.Named{name: "V"}},
-    })
-    generic_map_ty: foundation.type_intern_syntax(^types, foundation.Type.Map{key: foundation.Type.Named{name: "K"}, key_span: span, value: foundation.Type.Named{name: "V"}})
-    generic_key_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "K"})
-    generic_value_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "V"})
-    list_ty: foundation.type_intern_syntax(^types, foundation.Type.List{element: foundation.Type.Int})
-    inner_ty: foundation.type_intern_syntax(^types, foundation.Type.Map{key: foundation.Type.String, key_span: span, value: foundation.Type.List{element: foundation.Type.Int}})
-    outer_ty: foundation.type_intern_syntax(^types, foundation.Type.Map{key: foundation.Type.String, key_span: span, value: foundation.Type.Map{key: foundation.Type.String, key_span: span, value: foundation.Type.List{element: foundation.Type.Int}}})
-    type_defs: [foundation.TTypeDef]{map_def}
-
-    set_params: [body_mod.Parameter]{
-        map_key_stop_param(foundation.user_local("map", span, generic_map_ty), foundation.AccessConvention.Write),
-        map_key_stop_param(foundation.user_local("key", span, generic_key_ty), foundation.AccessConvention.Move),
-        map_key_stop_param(foundation.user_local("value", span, generic_value_ty), foundation.AccessConvention.Move),
-    }
-    set_fn: map_key_stop_fn("__map_set", MAP_KEY_STOP_SET, "MapSet", [String]{"K", "V"}, set_params, [Int]{}, body_mod.tree_new())
-
-    ^stash_tree: body_mod.tree_new()
-    seen: map_key_stop_node(^stash_tree, foundation.NodeKind.Local{local: foundation.user_local("seen", span, outer_ty)}, outer_ty, span)
-    key_outer: map_key_stop_node(^stash_tree, foundation.NodeKind.Local{local: foundation.user_local("key", span, foundation.TYPE_ID_STRING)}, foundation.TYPE_ID_STRING, span)
-    key_inner: map_key_stop_node(^stash_tree, foundation.NodeKind.Local{local: foundation.user_local("key", span, foundation.TYPE_ID_STRING)}, foundation.TYPE_ID_STRING, span)
-    outer_loc: foundation.TPanicLoc{file: "demo.jet", source_line: "    loop ^x in seen[key][key] {{}}", line: 2, column: 5, caret: 5, function: "stash", locals: [checked_mod.TPanicLocal]{}}
-    inner_loc: foundation.TPanicLoc{file: "demo.jet", source_line: "    loop ^x in seen[key][key] {{}}", line: 2, column: 5, caret: 5, function: "stash", locals: [checked_mod.TPanicLocal]{}}
-    outer_entry: map_key_stop_node(^stash_tree, foundation.NodeKind.Index{base: seen, index: key_outer, kind: foundation.TIndexKind.Map, access: foundation.AccessConvention.Write, checked_call: None, location: outer_loc}, inner_ty, span)
-    inner_entry: map_key_stop_node(^stash_tree, foundation.NodeKind.Index{base: outer_entry, index: key_inner, kind: foundation.TIndexKind.Map, access: foundation.AccessConvention.Write, checked_call: None, location: inner_loc}, list_ty, span)
-    ^x_local: foundation.user_local("x", span, foundation.TYPE_ID_INT)
-    x_local.mutable = true
-    body_mod.push_stmt(^stash_tree, foundation.StmtKind.ForIn{label: None, variable: x_local, variable_two: None, source: inner_entry, collection: inner_entry, step: None, method_kind: None, columnar: false, by_value: false, source_stable: false, body: [Int]{}, span: span})
-    stash_params: [body_mod.Parameter]{
-        map_key_stop_param(foundation.user_local("seen", span, outer_ty), foundation.AccessConvention.Write),
-        map_key_stop_param(foundation.user_local("key", span, foundation.TYPE_ID_STRING), foundation.AccessConvention.Read),
-    }
-    stash_fn: map_key_stop_fn("stash", MAP_KEY_STOP_STASH, "", [String]{}, stash_params, [Int]{0}, stash_tree)
-
-    functions: [foundation.FnBody]{set_fn, stash_fn, map_key_stop_index_fn(generic_map_ty, generic_key_ty, generic_value_ty, span)}
-    impls: [foundation.TImplDef]{}
-    sources: shared3.SourceTexts{}
-    constants: [foundation.TConstantDef]{}
-    foreign: [shared3_mod.ForeignFunction]{}
-    built: build_mod.program2(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, MAP_KEY_STOP_STASH, map_key_stop_checks(), threads.compiler_threads_single(), None)
-    assert(built.failures.len() == 0, "lowering failed: {map_key_stop_failure_text(built.failures)}")
-    m: built.program
-    stash: map_key_stop_function(m, MAP_KEY_STOP_STASH)
-    assert(stash >= 0 && m.stop_points, "expected nested map write-back with stop edges")
-    f: m.functions[stash]
-    findings: map_key_stop_findings(m, f)
-    assert(findings.len() == 0, "nested map write-back: {lint.text2(findings)}")
-    ^hooks: 0
-    ^at: 0
-    loop at < f.op.len() {
-        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_rt_transaction_hook_enter" {
-            hooks += 1
-            assert(at + 1 < f.op.len() && f.op[at + 1] == .Block, "write-back unwind must open a guarded exit block")
-            done_end: f.a[at + 1]
-            assert(done_end > at + 1 && done_end + 1 < f.op.len() && f.op[done_end] == .End && f.a[done_end] == at + 1, "done block must close at its matching End")
-            assert(f.op[done_end + 1] == .CallRuntime && shared3.name_at(m, f.a[done_end + 1]) == "jet_rt_transaction_hook_leave", "done block must be followed by hook leave")
-            ^stores: [Int]{}
-            loop k in (at + 2)..<done_end {
-                if f.op[k] == .Call && f.a[k] >= 0 && f.a[k] < m.functions.len() && shared3.name2(m, m.functions[f.a[k]].key).starts_with(MAP_KEY_STOP_SET) {
-                    stores.push(k)
-                }
-            }
-            assert_eq(stores.len(), 2)
-            inner_set: stores[0]
-            outer_set: stores[1]
-            assert(map_key_stop_poll(m, f, inner_set + 1), "inner MapSet during unwind must poll for stops")
-            edge_end: f.c[inner_set + 2]
-            outer_key: f.args[f.b[outer_set] + 1]
-            outer_val: f.args[f.b[outer_set] + 2]
-            assert_eq(map_key_stop_ends(f, outer_key, inner_set + 3, edge_end), 1)
-            assert_eq(map_key_stop_ends(f, outer_val, inner_set + 3, edge_end), 1)
-            assert(f.op[edge_end - 1] == .Br && f.a[edge_end - 1] == 1, "a stop in inner MapSet must branch to done (depth 1), skipping outer MapSet")
-            at = done_end + 2
-            skip
-        }
-        at += 1
-    }
-    assert(hooks >= 1, "expected at least one guarded write-back unwind hook")
-}
-
-#Test("wrapper_unique in a field write place guards parked map entry and key") {
-    span: foundation.Span{start: 0, end: 1}
-    ^symbols: types_mod.symbol_table()
-    ^decls: types_mod.DeclTable{}
-    ^types: foundation.interner()
-    stash_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_STASH)
-    set_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_SET)
-    lookup_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_INDEX)
-    entry_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_ENTRY)
-    link_sym: types_mod.symbol_intern(^symbols, MAP_KEY_STOP_LINK)
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: stash_sym, kind: types_mod.SymbolKind.Function, name: "stash", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: set_sym, kind: types_mod.SymbolKind.Function, name: "__map_set", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: lookup_sym, kind: types_mod.SymbolKind.Function, name: "__map_index", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: entry_sym, kind: types_mod.SymbolKind.Type, name: "Entry", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    _: types_mod.decl_table_add(^decls, types_mod.Symbol{id: link_sym, kind: types_mod.SymbolKind.Type, name: "Link", module_identity: names.module_none(), owner: None, span: span, visibility: 0})
-    types_mod.decl_table_index(^decls)
-
-    map_def: shared3.rows_test_struct(^types, "core.collections.map.Map", [String]{"K", "V"}, [foundation.TypeTupleField]{
-        foundation.TypeTupleField{name: "count", ty: foundation.Type.Int},
-        foundation.TypeTupleField{name: "mask", ty: foundation.Type.Int},
-        foundation.TypeTupleField{name: "item", ty: foundation.Type.Named{name: "V"}},
-    })
-    generic_map_ty: foundation.type_intern_syntax(^types, foundation.Type.Map{key: foundation.Type.Named{name: "K"}, key_span: span, value: foundation.Type.Named{name: "V"}})
-    generic_key_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "K"})
-    generic_value_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: "V"})
-    ^entry_def: shared3.rows_test_struct(^types, MAP_KEY_STOP_ENTRY, [String]{}, [foundation.TypeTupleField]{
-        foundation.TypeTupleField{name: "id", ty: foundation.Type.IntN{signed: true, bits: 64}},
-        foundation.TypeTupleField{name: "link", ty: foundation.Type.Named{name: MAP_KEY_STOP_LINK}},
-    })
-    entry_def.name = "Entry"
-    entry_def.boxed_edges = [String]{"link"}
-    ^link_def: shared3.rows_test_struct(^types, MAP_KEY_STOP_LINK, [String]{}, [foundation.TypeTupleField]{
-        foundation.TypeTupleField{name: "raw", ty: foundation.Type.String},
-    })
-    link_def.name = "Link"
-    entry_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: MAP_KEY_STOP_ENTRY})
-    link_ty: foundation.type_intern_syntax(^types, foundation.Type.Named{name: MAP_KEY_STOP_LINK})
-    map_ty: foundation.type_intern_syntax(^types, foundation.Type.Map{key: foundation.Type.String, key_span: span, value: foundation.Type.Named{name: MAP_KEY_STOP_ENTRY}})
-    type_defs: [foundation.TTypeDef]{map_def, entry_def, link_def}
-
-    set_params: [body_mod.Parameter]{
-        map_key_stop_param(foundation.user_local("map", span, generic_map_ty), foundation.AccessConvention.Write),
-        map_key_stop_param(foundation.user_local("key", span, generic_key_ty), foundation.AccessConvention.Move),
-        map_key_stop_param(foundation.user_local("value", span, generic_value_ty), foundation.AccessConvention.Move),
-    }
-    set_fn: map_key_stop_fn("__map_set", MAP_KEY_STOP_SET, "MapSet", [String]{"K", "V"}, set_params, [Int]{}, body_mod.tree_new())
-
-    ^stash_tree: body_mod.tree_new()
-    seen: map_key_stop_node(^stash_tree, foundation.NodeKind.Local{local: foundation.user_local("seen", span, map_ty)}, map_ty, span)
-    key_read: map_key_stop_node(^stash_tree, foundation.NodeKind.Local{local: foundation.user_local("key", span, foundation.TYPE_ID_STRING)}, foundation.TYPE_ID_STRING, span)
-    value_read: map_key_stop_node(^stash_tree, foundation.NodeKind.Local{local: foundation.user_local("value", span, foundation.TYPE_ID_STRING)}, foundation.TYPE_ID_STRING, span)
-    loc: foundation.TPanicLoc{file: "demo.jet", source_line: "    seen[key].link.raw = value", line: 2, column: 5, caret: 5, function: "stash", locals: [checked_mod.TPanicLocal]{}}
-    entry_node: map_key_stop_node(^stash_tree, foundation.NodeKind.Index{base: seen, index: key_read, kind: foundation.TIndexKind.Map, access: foundation.AccessConvention.Write, checked_call: None, location: loc}, entry_ty, span)
-    link_node: map_key_stop_node(^stash_tree, foundation.NodeKind.Field{receiver: entry_node, field: foundation.TFieldRef{owner: None, name: "link", ty: link_ty, boxed: true}}, link_ty, span)
-    raw_node: map_key_stop_node(^stash_tree, foundation.NodeKind.Field{receiver: link_node, field: foundation.TFieldRef{owner: None, name: "raw", ty: foundation.TYPE_ID_STRING, boxed: false}}, foundation.TYPE_ID_STRING, span)
-    body_mod.push_stmt(^stash_tree, foundation.StmtKind.Assign{place: foundation.Place.Expr{value: raw_node}, op: None, value: value_read, line: 2, span: span})
-    stash_params: [body_mod.Parameter]{
-        map_key_stop_param(foundation.user_local("seen", span, map_ty), foundation.AccessConvention.Write),
-        map_key_stop_param(foundation.user_local("key", span, foundation.TYPE_ID_STRING), foundation.AccessConvention.Read),
-        map_key_stop_param(foundation.user_local("value", span, foundation.TYPE_ID_STRING), foundation.AccessConvention.Read),
-    }
-    stash_fn: map_key_stop_fn("stash", MAP_KEY_STOP_STASH, "", [String]{}, stash_params, [Int]{0}, stash_tree)
-
-    functions: [foundation.FnBody]{set_fn, stash_fn, map_key_stop_index_fn(generic_map_ty, generic_key_ty, generic_value_ty, span)}
-    impls: [foundation.TImplDef]{}
-    sources: shared3.SourceTexts{}
-    constants: [foundation.TConstantDef]{}
-    foreign: [shared3_mod.ForeignFunction]{}
-    built: build_mod.program2(^^functions, decls, ^^symbols, ^^types, ^^type_defs, ^^impls, ^^sources, ^^constants, ^^foreign, MAP_KEY_STOP_STASH, map_key_stop_checks(), threads.compiler_threads_single(), None)
-    assert(built.failures.len() == 0, "lowering failed: {map_key_stop_failure_text(built.failures)}")
-    m: built.program
-    stash: map_key_stop_function(m, MAP_KEY_STOP_STASH)
-    assert(stash >= 0 && m.stop_points, "expected boxed field write place with stop edges")
-    f: m.functions[stash]
-    inside: map_key_stop_in_edges(m, f)
-    findings: map_key_stop_findings(m, f)
-    assert(findings.len() == 0, "boxed field write place: {lint.text2(findings)}")
-    ^store: -1
-    ^unique_at: -1
-    loop at in 0..<f.op.len() {
-        if inside[at] { skip }
-        if unique_at < 0 && f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_rt_block_unique" { unique_at = at }
-        if f.op[at] == .Call && f.a[at] >= 0 && f.a[at] < m.functions.len() && shared3.name2(m, m.functions[f.a[at]].key).starts_with(MAP_KEY_STOP_SET) { store = at }
-    }
-    assert(unique_at >= 0 && store > unique_at, "wrapper_unique must run before MapSet")
-    key_copy: f.args[f.b[store] + 1]
-    entry_slot: f.args[f.b[store] + 2]
-    polls: map_key_stop_polls(m, f, inside, unique_at, store)
-    assert(polls.len() >= 2, "wrapper_unique must emit stop polls before MapSet")
-    loop poll in polls {
-        edge_end: f.c[poll + 1]
-        assert_eq(map_key_stop_ends(f, key_copy, poll + 2, edge_end), 1)
-        assert_eq(map_key_stop_ends(f, entry_slot, poll + 2, edge_end), 1)
     }
 }
