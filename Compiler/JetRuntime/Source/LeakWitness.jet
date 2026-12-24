@@ -260,6 +260,18 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
     sync_mutex_unlock(lock)
 }
 
+// Released entries in front of an empty one are empty too: no search needs
+// them. Without this they fill the table in a long run, and every search
+// walks all of it.
+priv leak_prov_sweep: fn(table: I64, mask: I64, last: I64) {
+    if (rt_text_word(wrapping(table + wrapping((wrapping(last + I64{1}) & mask) * LEAK_PROV_STRIDE))) != I64{0}) { return }
+    ^slot: last
+    loop rt_text_word(wrapping(table + wrapping(slot * LEAK_PROV_STRIDE))) == (I64{-1}) {
+        rt_text_store(wrapping(table + wrapping(slot * LEAK_PROV_STRIDE)), I64{0})
+        slot = wrapping(slot - I64{1}) & mask
+    }
+}
+
 // Removes `#Raw` provenance when `block` is freed.
 #Export(c) jet_rt_leak_provenance_clear: fn(block: I64) {
     root: leak_witness_root
@@ -281,6 +293,7 @@ priv leak_prov_hash: fn(block: I64) -> I64 {
             if (key == block) {
                 rt_text_store(entry, I64{-1})
                 rt_text_store(wrapping(entry + I64{48}), I64{0})
+                leak_prov_sweep(table, mask, slot)
                 prev: sync_load(wrapping(root + I64{40}))
                 if (prev > I64{0}) { sync_store(wrapping(root + I64{40}), wrapping(prev - I64{1})) }
                 break
