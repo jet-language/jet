@@ -1,0 +1,46 @@
+// What an attacker's code does in a program that never declared `Net`: it
+// opens a socket by hand. Native code normally runs unfiltered, so this
+// program installs the filter of one that reads files, as its entry would.
+// @requires os-name:linux
+// @requires arch:x86_64
+package: {
+    name: "runtime_r0817"
+    authority: { allow: [FFI] }
+}
+
+use core.mem
+
+#[Import(c), Raw("`text` is the address of `length` bytes that live as long as the program")]
+lock: fn(text: Int, length: Int) = "jet_rt_program_filter"
+
+#[Raw("socket(2) takes no pointers"), FFI(asm)]
+socket: fn(domain: I64, kind: I64, protocol: I64) -> I64 {
+    """
+    mov rdi, {domain}
+    mov rsi, {kind}
+    mov rdx, {protocol}
+    mov rax, 41
+    syscall
+    mov rax, rax ; -> return
+    ; clobbers rcx, r11, rdi, rsi, rdx
+    """
+}
+
+// Every call but 41: four calls to a letter, so 41 is bit 1 of letter 10.
+filter: fn() -> [U8] {
+    list: "ppppppppppn{"p".repeat(101)}"
+    "{list}{list}41 socket\n".bytes()
+}
+
+run: fn() {
+    text: filter()
+    #Raw("the block is never freed: the filter's report reads it until the program ends") {
+        block: mem.alloc_raw(text.len(), 1) ?? panic("no memory for the filter")
+        mem.list_copy<U8>(block, text, 0, text.len())
+        lock(mem.address_of(block.*), text.len())
+    }
+    print("locked")
+    opened: #Raw("socket(2) takes no pointers") { socket(I64{2}, I64{1}, I64{0}) }
+    print("the socket is open: {opened}")
+}
+// @run_cli
