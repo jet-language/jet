@@ -5285,15 +5285,15 @@ test_members_run: fn(heading: String, names: [String], argvs: [[String]], envs: 
 }
 
 // `emit_check_outcome` under `--json`, on stdout, the accessibility lints
-// left out: errors are one failed `diagnostics` status (exit 1), and with
-// none a tidy error makes every lint one (jet_driver_check_reported); visible
-// warnings alone are a passing one; a clean explicit-file check is one
+// left out: errors are one failed `diagnostics` status (exit 1), the tidy
+// errors listed before them (failures_with_tidy), and with none a tidy error
+// makes every lint one (check_reported); visible warnings alone are a passing one; a clean explicit-file check is one
 // passing `check` status carrying the `jet.check/v1` fields, since every
 // `--json` command answers with the `jet.status/v1` object. `profile` is the
 // profile the check compiled under.
 check_json_outcome: fn(file: String, source: String, diagnostics: [foundation.Diagnostic], elapsed_ms: Int, profile: String) -[FS, Env]> verbs.VerbOutput {
     base: base2(file)
-    failed: verbs.check_reported(diagnostics)
+    failed: verbs.failures_with_tidy(diagnostics, verbs.check_reported(diagnostics))
     if failed.len() > 0 {
         return verbs.VerbOutput{stdout: reports_status_json("diagnostics", false, base, file, source, failed), stderr: "", exit_code: verbs.problems_exit(failed)}
     }
@@ -6291,13 +6291,17 @@ build_result: fn(file: String, name: String, source: String, color: Bool, option
                 keep_going_lower_census(file, options, result, lowering_inputs, snapshot)
             }
         }
+        // One list, as `jet check` gives it: the tidy errors, then the errors.
+        listed: if dev { errors.copy() } else { verbs.present_diagnostics(verbs.failures_with_tidy(result.diagnostics, verbs.check_failures(result.diagnostics)), snapshot, result.generated_source_files) }
         if use_json {
-            return verbs.VerbOutput{stdout: reports_status_json("diagnostics", false, base2(file), file, source, errors), stderr: "", exit_code: verbs.problems_exit(errors)}
+            return verbs.VerbOutput{stdout: reports_status_json("diagnostics", false, base2(file), file, source, listed), stderr: "", exit_code: verbs.problems_exit(errors)}
         }
         if diag_format == "short" {
-            return verbs.VerbOutput{stdout: "", stderr: short_diagnostics(file, errors), exit_code: verbs.problems_exit(errors)}
+            return verbs.VerbOutput{stdout: "", stderr: short_diagnostics(file, listed), exit_code: verbs.problems_exit(errors)}
         }
-        return verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, errors, color, true), exit_code: verbs.problems_exit(errors)}
+        beside: listed.slice(0, listed.len() - errors.len())
+        tidy: if beside.len() > 0 { "{render.diagnostic_render_all(file, source, beside, color)}\n" } else { "" }
+        return verbs.VerbOutput{stdout: "", stderr: "{tidy}{verbs.report_problems(file, source, errors, color, true)}", exit_code: verbs.problems_exit(errors)}
     }
     // `jet build --deny-warnings` fails on any warning the check shows, as
     // `jet check --deny-warnings` does. A `--release` build keeps warnings

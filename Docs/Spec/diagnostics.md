@@ -114,7 +114,7 @@ compilation by default. A tidy error never stops `jet run`, `jet dev` or
 list every tidy error of the checked package and fail. A check with errors
 prints its warnings and tidy errors first and its errors last, so one check
 shows the whole list and the output ends with the errors; a build with errors
-lists only its errors. `jet check --deny-warnings` and `jet build
+and `jet check --json` list the tidy errors before the errors. `jet check --deny-warnings` and `jet build
 --deny-warnings` also fail, with the summary "N warnings denied by
 `--deny-warnings`", when the check has no errors but shows a warning, so CI
 gates refuse every warning by passing the flag while every other run,
