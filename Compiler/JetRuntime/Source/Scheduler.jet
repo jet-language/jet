@@ -737,7 +737,10 @@ scheduler_scope_delivered_kind: fn(flags: I64) -> I64 {
 // scope plus Shield, the idiom of every runtime-owned close: a stop pending at
 // entry stays in its control slot while Check/Propagate delivery of it is
 // masked, a new panic over it is process-fatal (scheduler_panic_check), and
-// cancellation/deadlines arriving meanwhile are held until leave delivers them.
+// cancellation/deadlines arriving meanwhile are held for the next stop poll or
+// wait point after leave, which itself delivers nothing: the compiler polls
+// after no cleanup or drop, so a stop published here would be missed by the
+// call it ends in and surface past the `#Deadline` block that owns it.
 // The returned word is the owned session token.
 #Export(c) jet_rt_cleanup_enter: fn() -> I64 {
     saved: jet_rt_session_cleanup_enter(jet_scheduler_native_status())
@@ -746,7 +749,7 @@ scheduler_scope_delivered_kind: fn(flags: I64) -> I64 {
 }
 
 #Export(c) jet_rt_cleanup_leave: fn(saved: I64) {
-    jet_scheduler_shield_leave()
+    scheduler_shield_leave_finished()
     jet_rt_session_cleanup_leave(saved)
 }
 
@@ -879,10 +882,10 @@ scheduler_hook_checks_arm: fn(before: I64) {
     }
 }
 
-// Leaves the runtime's own shield around a finished task body's cleanup.
-// The body has no wait point or check left, so a cancel or blown deadline
-// that arrived meanwhile has nothing to unwind and does not turn the
-// completed value into a failure.
+// Leaves the runtime's own shield around a cleanup, a drop or a finished task
+// body's release, and delivers nothing. A cancel or blown deadline that
+// arrived meanwhile waits for the next stop poll or wait point. A finished
+// body has none left, so its completed value does not turn into a failure.
 scheduler_shield_leave_finished: fn() {
     if (scheduler_control_current() == I64{0}) {
         return

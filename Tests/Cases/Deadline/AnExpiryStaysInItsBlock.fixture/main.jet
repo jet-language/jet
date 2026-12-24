@@ -1,0 +1,57 @@
+package: {
+    name: "an_expiry_stays_in_its_block"
+    authority: { allow: [IO, Time] }
+}
+
+use time: core.time
+
+// The cleanup runs to its end, past the caller's deadline.
+slow_cleanup: fn(n: Int) -> Int {
+    #Defer { time.sleep(40ms) }
+    n + 1
+}
+
+late_then_wait: fn(n: Int) -> String {
+    m: (#Deadline(10ms) {
+        kept: slow_cleanup(n)
+        time.sleep(1ms)
+        kept
+    }) !! { return "timed out" }
+    "got {m}"
+}
+
+receive_late: fn(rx: Receiver<Int>) -> Int { (#Deadline(1ms) { rx.receive() !! 0 }) !! 0 }
+
+// A second caller keeps `Receiver.receive` a call of its own at O2.
+receive: fn(rx: Receiver<Int>) -> Int { rx.receive() !! 0 }
+
+// A receive's deadline against a send: whichever wins, the task ends by itself.
+races: fn(rounds: Int) -> Int {
+    ^escaped: 0
+    loop _ in 0..<rounds {
+        { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
+        waiter: #Task receive_late(rx)
+        time.sleep(1ms)
+        tx.send(1) !! panic("the receiver is gone")
+        if waiter.join() == {
+            .Ok(_) -> {}
+            .Err(_) -> escaped += 1
+        }
+    }
+    escaped
+}
+
+run: fn() {
+    waiter: #Task late_then_wait(1)
+    print("cleanup past the deadline, then a wait: {waiter.join() !! "the task was stopped"}")
+    print("no deadline: {slow_cleanup(2)}")
+
+    { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
+    tx.send(4) !! panic("the receiver is gone")
+    print("received {receive(rx)}")
+    ^racers: [Task<Int>]{}
+    loop _ in 0..<50 { racers.push(#Task races(100)) }
+    ^escaped: 0
+    loop racer in racers { escaped += racer.join() !! panic("a racer stopped") }
+    print("escaped: {escaped} of 5000")
+}
