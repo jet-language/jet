@@ -148,6 +148,18 @@ service_ownership: fn(request: ^^shared4.CompileRequest, expected_source_rows: I
             }
         }
     }
+    // Parameters of Core's prelude carry these names too; a rename leaves them alone.
+    core_names: "list: fn() -> Int {{ 1 }}\nchanged: fn() -> Int {{ 2 }}\nitems: fn() -> Int {{ 3 }}\nrun: fn() {{ print(list() + changed() + items()) }}\n"
+    cli_files.write(entry, core_names) !! panic("core names fixture")
+    ^core_session: compiler_queries.new()
+    ^core_baseline: try.check6(^core_session, entry, true) !! panic("core names baseline")
+    loop name in [String]{"list", "changed", "items"} {
+        core_rename: try.Plan5{name: "Rename", entry: entry.copy(), action: try.Action2.Rename{from: name.copy(), to: "renamed"}}
+        core_staged: try.stage3(core_rename, ^core_baseline) !! panic("rename of a name Core uses too")
+        core_ops: try.semantic_ops2(core_rename, ^core_baseline) !! panic("rename operations of a name Core uses too")
+        assert(core_staged.len() == 1 && core_staged[0].after == core_names.replace(name, "renamed").bytes())
+        assert(core_ops.len() == 1 && core_ops[0].targets.len() == 1)
+    }
     cli_files.write(entry, original) !! panic("restore original ownership witness")
     measured: try.verdict3(^session, entry, staged, replacement) !! panic("actual speculative verdict")
     assert(shared5.errors2(measured.diagnostics).len() == 0)
