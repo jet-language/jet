@@ -11,10 +11,12 @@
 // intrinsic call fact.
 use foundation: jet_foundation.common
 use {
+    expressions: jet_foundation.expressions
     names: jet_foundation.names
     overlay: jet_foundation.overlay
     type_views: jet_foundation.type_views
     types: jet_foundation.types
+    views: jet_foundation.views
 }
 
 SHARED_SNAPSHOT_TYPE: "SharedSnapshot"
@@ -199,89 +201,44 @@ call_try_cell_method: fn(type_delta: ^[foundation.InternerDelta], tables: founda
     shared3.MethodSpecialCheck{handled: false, value: None}
 }
 
-// The Slots methods: `slots.add(value)` consumes a `T` and returns its `ID<T>`,
-// `slots.get(id)` returns a copy of the live `T` `id` names (None for a
-// removed slot or an ID another store made), `slots.remove(id)` returns the
-// removed `T?`, `slots.has(id)` answers whether `id` still names a live value
-// of this store, `slots.ids()` lists every live `ID<T>`, `slots.len()` counts
-// them. A bounded `Slots<T, N>` holds at most `N` at once: its `capacity()`
-// is `N`, and its `add` returns the `ID<T>` or the `Refused<T>` that gives
-// the value back with the reason, `Full` at `N` values or `Spent` once every
-// index the element type's width numbers is used. `add` and `remove` change
-// the store, so like `slots[id] = v` they need a writable binding (a
-// changeable binding or a `^` parameter); the call site needs no `^` mark.
-// Each lowers to the plain `JetSlots<T>` method.
-call_pool_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, store: types.SlotsParts, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+// The methods of a bounded `Slots<T, N>`, which holds at most `N` values at
+// once. Core declares them on `Slots<T>`, and the bound is no part of the
+// store's layout, so each call is the ordinary call of Core's method. Two
+// differ: `capacity()` is `N`, and `add` is Core's `add_bounded` with `N`,
+// which returns the `ID<T>` or the `Refused<T>` that gives the value back.
+call_bounded_slots_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, store: types.SlotsParts, limit: Int, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
     failed: shared3.MethodSpecialCheck{handled: true, value: None}
-    element: store.element
-    element_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
-    id_type: shared3.sema_slots_index_type(^type_delta, program.registration_graph, environment, receiver_value.ty, element_id) ?? return shared3.MethodSpecialCheck{handled: false, value: None}
-    nullary: method == "ids" || method == "len" || method == "capacity"
-    wanted: if nullary { 0 } else { 1 }
+    table: program.registration_graph.interner
+    wanted: if method == "ids" || method == "len" || method == "capacity" { 0 } else { 1 }
     if args.len() != wanted {
-        if {
-            nullary -> {
-                check.diagnostics.push(shared3.wrong_core_arity(method, 0, args.len(), span))
-            }
-            else -> {
-                why: if method == {
-                    "add" -> "adding to `Slots` needs exactly one value"
-                    "has" -> "asking `Slots` about a value needs exactly one `ID<T>`"
-                    "get" -> "reading a value from `Slots` needs exactly one `ID<T>`"
-                    else -> "removing from `Slots` needs exactly one `ID<T>`"
-                }
-                fix: if method == {
-                    "add" -> "call `.add(value)` with the value to store"
-                    "has" -> "call `.has(id)` with the `ID<T>` to ask about"
-                    "get" -> "call `.get(id)` with the `ID<T>` to read"
-                    else -> "call `.remove(id)` with the `ID<T>` to remove"
-                }
-                check.diagnostics.push(shared3.error2("E0104", span, "`{method}` expects 1 argument, got {args.len()}", why, fix))
-            }
-        }
+        check.diagnostics.push(shared3.wrong_core_arity(method, wanted, args.len(), span))
         shared3.call_memory_discard_args(^type_delta, tables, args, program, environment, ^check)
         return failed
     }
-    if nullary {
+    if method == "capacity" {
         if !shared3.ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
             return failed
         }
-        result: if method == "ids" { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: id_type}) } else { foundation.TYPE_ID_INT }
-        return call_shared_owner_host_value(^type_delta, receiver_value, method, [shared3.TExpr]{}, result, span, expected, program, environment, ^check)
+        capacity: shared3.tree_node(table, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: limit, width: None}, span)
+        return shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, capacity, expected, environment, program, ^check.diagnostics)}
     }
-    if method == "has" || method == "get" {
-        if !shared3.ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, foundation.AccessConvention.Read, span) {
+    if foundation.types_view(table, type_delta, receiver_value.ty) != .Apply(name, _) { return failed }
+    element: foundation.types_intern_syntax(table, ^type_delta, store.element)
+    unbounded: foundation.types_make(table, ^type_delta, foundation.TypeView.Apply{name: name, args: [foundation.TypeID]{element}})
+    ^owner: receiver_value
+    shared3.expr_retype(table, type_delta, ^owner, unbounded)
+    ^call_args: args
+    if method == "add" {
+        // Reported under the name the program wrote.
+        value_param: call_shared_owner_param("value", foundation.AccessConvention.Move, element)
+        if !shared3.ownership_check_receiver_write(table, ^type_delta, table.names, tables, ^check, receiver, method, [shared3.CallParam]{value_param}, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) {
             return failed
         }
-        checked_id: shared3.check_expression(^type_delta, tables, args[0].expr, id_type, program, environment, ^check) ?? return failed
-        id_value: shared3.expr_expected(^type_delta, checked_id, id_type, environment, program, ^check.diagnostics) ?? return failed
-        element_id2: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
-        result: if method == "has" { foundation.TYPE_ID_BOOL } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: element_id2}) }
-        return call_shared_owner_host_value(^type_delta, receiver_value, method, [shared3.TExpr]{id_value}, result, span, expected, program, environment, ^check)
+        bound: views.ast_add_expr_int(^check.tables_own, limit, span, None, names.name_empty(), foundation.AST_NODE_GENERATED)
+        call_args.push(foundation.CallArg{convention: foundation.AccessConvention.Read, expr: bound, span: span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false})
     }
-    ^updated_args: args
-    element_id_slot: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
-    slot: if method == "add" { element_id_slot } else { id_type }
-    checked: shared3.check_expression(^type_delta, tables, updated_args[0].expr, slot, program, environment, ^check) ?? return failed
-    value: shared3.expr_expected(^type_delta, checked, slot, environment, program, ^check.diagnostics) ?? return failed
-    convention: if method == "add" { foundation.AccessConvention.Move } else { foundation.AccessConvention.Read }
-    params: [shared3.CallParam]{call_shared_owner_param(if method == "add" { "value" } else { "id" }, convention, slot)}
-    ownership: shared3.ownership_check_method_call(^type_delta, tables, program, environment, ^check, "Slots.{method}", receiver, foundation.AccessConvention.Read, params, ^updated_args, span)
-    if !ownership.accepted || !ownership.complete { return failed }
-    if !shared3.ownership_check_receiver_write(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, ^check, receiver, method, params, overlay.ast_over_expr_span(tables, check.tables_own, receiver)) {
-        return failed
-    }
-    if method == "add" && store.limit != None {
-        element_id3: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
-        refused: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: shared3.source_type_name(program, "core.prelude", "Refused"), args: [foundation.TypeID]{element_id3}})
-        result: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Result{ok: id_type, err: refused})
-        if !shared3.handle_effect_fact(^type_delta, program, environment, ^check, "Slots.add", span, result, "") { return failed }
-        built: shared3.tree_node(program.registration_graph.interner, type_delta, result, shared3.TExprKind.HostCall{call: shared3.THostCall.Method{receiver: receiver_value.copy(), method: method.copy(), args: [shared3.TExpr]{value}}}, span)
-        return shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
-    }
-    element_id4: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, element)
-    result: if method == "add" { id_type } else { foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Option{inner: element_id4}) }
-    call_shared_owner_host_value(^type_delta, receiver_value, method, [shared3.TExpr]{value}, result, span, expected, program, environment, ^check)
+    core_method: if method == "add" { "add_bounded" } else { method }
+    shared3.MethodSpecialCheck{handled: true, value: shared3.expr_check_declared_method(^type_delta, tables, receiver, owner, core_method, core_method, span, [foundation.TypeID]{}, [foundation.TypeID]{}, call_args, expected, program, environment, ^check)}
 }
 
 // `Lineage<T>.value()`: mints the store's identity on first use and returns
@@ -352,8 +309,8 @@ call_try_shared_owner_method: fn(type_delta: ^[foundation.InternerDelta], tables
         }
         .Apply(name, type_args) -> {
             if types.slots_parts(foundation.types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty)) == .Val(store) {
-                if method == "add" || method == "get" || method == "remove" || method == "has" || method == "ids" || method == "len" || (method == "capacity" && store.limit != None) {
-                    return call_pool_method(^type_delta, tables, receiver, receiver_value, store, method, args, span, expected, program, environment, ^check)
+                if store.limit == .Val(limit) && (method == "add" || method == "get" || method == "peek" || method == "remove" || method == "has" || method == "ids" || method == "len" || method == "capacity") {
+                    return call_bounded_slots_method(^type_delta, tables, receiver, receiver_value, store, limit, method, args, span, expected, program, environment, ^check)
                 }
             }
             if method == "value" && type_args.len() == 1 && foundation.builtin_carrier_named("Lineage") && (name == "Lineage" || foundation.core_identity_names_bare_export(name, "Lineage")) {

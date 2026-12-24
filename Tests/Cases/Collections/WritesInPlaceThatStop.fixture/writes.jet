@@ -1,0 +1,125 @@
+// Writes through a lookup, a copied store, a lent handler and a loop's
+// counter, each with a call that could stop while the write is under way.
+Hero: struct {
+    name: String,
+    hp: Int,
+}
+
+#Effect
+Counter: trait {
+    next: fn(^self) -> Int
+}
+
+Steps: struct {
+    count: Int,
+
+    impl Counter {
+        next: fn(^self) -> Int {
+            self.count += 1
+            self.count
+        }
+    }
+}
+
+tick: fn(calls: ^Int) -> Int {
+    calls += 1
+    1
+}
+
+word: fn(calls: ^Int) -> String {
+    calls += 1
+    "w{calls}"
+}
+
+starter: fn() -> Slots<Hero> {
+    ^heroes: Slots<Hero>.new()
+    _: heroes.add(Hero{name: "Zoe", hp: 3})
+    heroes
+}
+
+STARTER: #run { starter() }
+
+maps: fn() {
+    ^calls: 0
+    ^roster: [String:Hero]{"w1": Hero{name: "Cy", hp: 12}}
+    roster.get("w1")?.hp += tick(^calls)
+    roster.get("none")?.hp += tick(^calls)
+    calls = 0
+    roster.get(word(^calls))?.name = word(^calls)
+    print("{roster["w1"].name} {roster["w1"].hp} {calls}")
+    ^nested: [String:[String:Hero]]{"a": [String:Hero]{"w1": Hero{name: "Di", hp: 1}}}
+    calls = 0
+    nested["a"].get(word(^calls))?.hp = tick(^calls) + 6
+    print("{nested["a"]["w1"].hp}")
+}
+
+stores: fn() {
+    ^town: Slots<Hero>.new()
+    bob: town.add(Hero{name: "Bob", hp: 10})
+    ^twin: town.copy()
+    twin[bob].hp += 100
+    ^calls: 0
+    town.get(bob)?.hp = tick(^calls)
+    print("{town[bob].hp} {twin[bob].hp}")
+    ^one: STARTER.copy()
+    _: one.add(Hero{name: "Fay", hp: 4})
+    print("{one.len()} {STARTER.len()}")
+}
+
+bounded: fn() {
+    ^desk: Slots<Hero, 2>.new()
+    if desk.add(Hero{name: "a", hp: 1}) == {
+        .Ok(id) -> print("{desk.has(id)} {desk.get(id)?.name ?? "none"} {desk.len()} of {desk.capacity()}")
+        .Err(_) -> print("refused")
+    }
+    _: desk.add(Hero{name: "b", hp: 2}) !! return
+    if desk.add(Hero{name: "c", hp: 3}) == {
+        .Ok(_) -> print("added")
+        .Err(refused) -> print("refused {refused.value.name}: {refused.reason:Debug}")
+    }
+    first: desk.ids()[0].copy()
+    print("{desk.remove(first)?.name ?? "none"} {desk.len()} {desk.has(first)}")
+}
+
+lent: fn() -[]> String {
+    ^steps: Steps{count: 10}
+    ^last: 0
+    #Context(Counter: ^steps) {
+        _: Counter.next()
+        last = Counter.next()
+    }
+    "{last} {steps.count}"
+}
+
+counted: fn() {
+    loop i in 0..<3 {
+        #Defer(scope: .Fn) { print("bye {i}") }
+        print("hi {i}")
+    }
+    // An Int too large for a word is an owner of its own.
+    big: 9223372036854775807 * 4
+    loop i in big..<big + 2 {
+        #Defer(scope: .Fn) { print("bye {i}") }
+    }
+}
+
+spliced: fn() {
+    ^words: ["a", "b", "c", "d"]
+    ^seen: [String]{}
+    words.splice(1..<3, ["x", "y", "z"], fn(^seen, item: String) -> SpliceStep {
+        seen.push(item.copy())
+        .Stop
+    })
+    print("{words} {seen}")
+    words.splice(0..<2, ["no"], fn(item: String) -> SpliceStep { .Cancel })
+    print("{words}")
+}
+
+run: fn() {
+    maps()
+    stores()
+    bounded()
+    print(lent())
+    counted()
+    spliced()
+}
