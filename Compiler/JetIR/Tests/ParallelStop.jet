@@ -17,9 +17,9 @@ priv parallel_local: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     shared3.node2(^m, p, ^b, ty, foundation.NodeKind.Local{local: foundation.user_local(name, PARALLEL_SPAN, ty)}, PARALLEL_SPAN)
 }
 
-// `fn(names…) { value }`, each parameter a String.
-priv parallel_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, names: ^^[String], ret: foundation.TypeID, value: Int) -> Int {
-    params: [foundation.TypeID]{[loop _ in names { foundation.TYPE_ID_STRING }]}
+// `fn(names…) { value }`, each parameter an `item`.
+priv parallel_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, names: ^^[String], item: foundation.TypeID, ret: foundation.TypeID, value: Int) -> Int {
+    params: [foundation.TypeID]{[loop _ in names { item }]}
     lambda: foundation.Lambda2{
         executable: body_mod.LambdaBody2.Expr{value: value},
         source_span: PARALLEL_SPAN,
@@ -29,7 +29,7 @@ priv parallel_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         host_param_conventions: None,
         source_params: names,
         source_param_symbols: [foundation.SymbolID]{},
-        param_types: [loop _ in params { foundation.TYPE_ID_STRING }],
+        param_types: [loop _ in params { item }],
         ret: ret,
         is_move: false,
         boxed: false,
@@ -45,14 +45,14 @@ priv parallel_lambda: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     shared3.node2(^m, p, ^b, signature, foundation.NodeKind.Lambda{value: lambda}, PARALLEL_SPAN)
 }
 
-priv parallel_copy: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String) -> Int {
-    read: parallel_local(^m, p, ^b, name, foundation.TYPE_ID_STRING)
-    shared3.node2(^m, p, ^b, foundation.TYPE_ID_STRING, foundation.NodeKind.ExplicitCopy{value: read}, PARALLEL_SPAN)
+priv parallel_copy: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, name: String, item: foundation.TypeID) -> Int {
+    read: parallel_local(^m, p, ^b, name, item)
+    shared3.node2(^m, p, ^b, item, foundation.NodeKind.ExplicitCopy{value: read}, PARALLEL_SPAN)
 }
 
-// The adapter `shape` over the List of Strings `xs`, and its type.
+// The adapter `shape` over the List `xs`, of Ints for a sum, else of Strings.
 priv parallel_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, shape: String) -> Int {
-    text: foundation.TYPE_ID_STRING
+    text: if shape == "sum" { foundation.TYPE_ID_INT } else { foundation.TYPE_ID_STRING }
     texts: shared3.type_make2(^m, p, foundation.TypeView.List{element: text})
     row: shared3.value_type2(^m, p, texts) ?? panic("missing List row")
     local: foundation.user_local("xs", PARALLEL_SPAN, texts)
@@ -60,24 +60,24 @@ priv parallel_shape: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     b.f.param_moved.push(false)
     shared3.bind_alias(^b, local, slot)
     list: shared3.node2(^m, p, ^b, texts, foundation.NodeKind.Local{local: local}, PARALLEL_SPAN)
-    copied: parallel_copy(^m, p, ^b, "item")
+    copied: parallel_copy(^m, p, ^b, "item", text)
     if shape == {
         "map" -> {
-            step: parallel_lambda(^m, p, ^b, [String]{"item"}, text, copied)
+            step: parallel_lambda(^m, p, ^b, [String]{"item"}, text, text, copied)
             return shared3.node2(^m, p, ^b, texts, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.ParaMap, args: [Int]{step}}, PARALLEL_SPAN)
         }
-        "fold" -> {
-            seed_value: shared3.node2(^m, p, ^b, text, foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{}}, PARALLEL_SPAN)
-            seed: parallel_lambda(^m, p, ^b, [String]{}, text, seed_value)
-            step: parallel_lambda(^m, p, ^b, [String]{"sum", "item"}, text, copied)
-            merged: parallel_copy(^m, p, ^b, "left")
-            merge: parallel_lambda(^m, p, ^b, [String]{"left", "right"}, text, merged)
+        "fold" | "sum" -> {
+            seed_value: shared3.node2(^m, p, ^b, text, if shape == "sum" { foundation.NodeKind.IntLit{value: 0, width: None} } else { foundation.NodeKind.StrLit{parts: [body_mod.StrPart2]{}} }, PARALLEL_SPAN)
+            seed: parallel_lambda(^m, p, ^b, [String]{}, text, text, seed_value)
+            step: parallel_lambda(^m, p, ^b, [String]{"sum", "item"}, text, text, copied)
+            merged: parallel_copy(^m, p, ^b, "left", text)
+            merge: parallel_lambda(^m, p, ^b, [String]{"left", "right"}, text, text, merged)
             return shared3.node2(^m, p, ^b, text, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.ParaFold, args: [Int]{seed, step, merge}}, PARALLEL_SPAN)
         }
         else -> {
             item: parallel_local(^m, p, ^b, "item", text)
             same: shared3.node2(^m, p, ^b, foundation.TYPE_ID_BOOL, foundation.NodeKind.CompareChain{operands: [Int]{copied, item}, operators: [foundation.BinOp]{foundation.BinOp.Lt}, hooks: [Bool]{false}}, PARALLEL_SPAN)
-            step: parallel_lambda(^m, p, ^b, [String]{"item"}, foundation.TYPE_ID_BOOL, same)
+            step: parallel_lambda(^m, p, ^b, [String]{"item"}, text, foundation.TYPE_ID_BOOL, same)
             return shared3.node2(^m, p, ^b, texts, foundation.NodeKind.ClosureMethod{receiver: list, operation: foundation.TClosureOp.ParaFilter, args: [Int]{step}}, PARALLEL_SPAN)
         }
     }
@@ -145,7 +145,7 @@ priv parallel_merge_edge: fn(m: shared3.Module, p: shared3.Program, f: shared3.F
 }
 
 #Test("a stop of a parallel walk frees its buffer, and its helpers drop what was made") {
-    loop shape in [String]{"map", "filter", "fold"} {
+    loop shape in [String]{"map", "filter", "fold", "sum"} {
         ^m: shared3.module_new()
         m.stop_points = true
         m.user_values = true
@@ -159,7 +159,7 @@ priv parallel_merge_edge: fn(m: shared3.Module, p: shared3.Program, f: shared3.F
         // The one buffer, and nothing twice.
         edge: parallel_edge_drops(m, p, b.f, "jet_rt_native_para_walk")
         assert(parallel_one_list(edge), "{shape}: {edge}")
-        if shape == "fold" {
+        if shape == "fold" || shape == "sum" {
             merged: parallel_merge_edge(m, p, b.f)
             assert(parallel_one_list(merged), merged)
         }
@@ -177,6 +177,6 @@ priv parallel_merge_edge: fn(m: shared3.Module, p: shared3.Program, f: shared3.F
             if name.contains("unmerged") { unmerged += 1 } else if f.op.contains(shared3.Op2.Drop) { helpers += 1 }
         }
         assert(helpers == if shape == "filter" { 0 } else { 1 }, "{shape}: {helpers}")
-        assert(unmerged == if shape == "fold" { 1 } else { 0 }, "{shape}: {unmerged}")
+        assert(unmerged == if shape == "fold" || shape == "sum" { 1 } else { 0 }, "{shape}: {unmerged}")
     }
 }
