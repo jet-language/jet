@@ -2178,6 +2178,47 @@ compare_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ro
     dst
 }
 
+// Whether `==` on values of type row `row` runs a written `equal`, or a
+// written `compare` beside a derived `equal`: the choice sema makes for a type
+// it knows (expr_equality_resolution), here for a generic instance, an element
+// or a member. None when the values compare by structure.
+equal_impl_row: fn(m: shared3.Module, p: shared3.Program, row: Int) -> Int? {
+    if names_mod.name_count(p.render_impls.names) <= 1 { return None }
+    type_key: shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, shared3.row_ty2(m, p, row))
+    if shared3.method_row(p.render_impls, "Equatable", type_key) == .Val(index) {
+        // `impl Equatable(Other)` compares with another type.
+        if p.functions[index].params.len() == 1 && shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, p.functions[index].params[0].ty) == type_key { return Val(index) }
+    }
+    ordered: shared3.method_row(p.render_impls, "Comparable", type_key) ?? return None
+    if p.functions[ordered].synthetic { None } else { Val(ordered) }
+}
+
+// `left == right` by the implementation equal_impl_row selects, as a Bool
+// slot; -1 when there is none.
+equal_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, left: Int, right: Int, span: foundation.Span) -> Int {
+    index: equal_impl_row(m, p, row) ?? return -1
+    function: p.functions[index]
+    if function.name == "compare" {
+        selected: compare_impl(^m, p, ^b, row, left, right, span)
+        if selected < 0 { return -1 }
+        ordering: shared3.type_def(p, "Ordering") ?? return shared3.fail_slot(^b, span, "Comparable result Ordering has no definition")
+        equal_index: shared3.variant_index2(p, ordering, "Equal") ?? return shared3.fail_slot(^b, span, "Ordering has no Equal variant")
+        equal: shared3.temp2(m, ^b, b.f.slot_type[selected])
+        shared3.emit2(^b.f, shared3.Op2.Const, equal, equal_index, -1, -1, b.line)
+        return shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, selected, equal)
+    }
+    if function.generic_params.len() > 0 {
+        return shared3.fail_slot(^b, span, "generic Equatable implementation {function.name}")
+    }
+    bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
+    dst: shared3.temp2(m, ^b, bool_row)
+    start: shared3.args2(^b.f, [Int]{left, right})
+    at: shared3.read_call(m, ^b, dst, -1, start, 2)
+    b.deferred.push(shared3.DeferredCall{at: at, key: function.key.copy()})
+    shared3.stop_check(^m, ^b)
+    dst
+}
+
 // The key a selected KeyBy implementation (`key`) gives `value` of type row
 // `row`, as a fresh temporary, or -1 when the type has none.
 key_impl: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, value: Int, span: foundation.Span) -> Int {
@@ -5828,8 +5869,10 @@ binary2: fn(m: ^Module, p: Program, b: ^Builder, op: foundation.BinOp, overflow:
             return dst
         }
         // An inline Option compares as an Option (ir_equal, ir_order_sign),
-        // and a Type handle as a Type (ir_equal_into).
-        scalar: kind == .Int || (kind == .Word && !option_inline(m, b.f.slot_type[left]) && !type_handle_row(m, p, b.f.slot_type[left])) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32
+        // a Type handle as a Type and an enum by its written `equal`
+        // (ir_equal_into).
+        written: (op == .Eq || op == .Ne) && kind == .Word && enum_def(m, p, b.f.slot_type[left]) != None && equal_impl_row(m, p, b.f.slot_type[left]) != None
+        scalar: kind == .Int || (kind == .Word && !written && !option_inline(m, b.f.slot_type[left]) && !type_handle_row(m, p, b.f.slot_type[left])) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32
         if !scalar {
             if op == .Eq || op == .Ne {
                 same: equal2(^m, p, ^b, left, right, span)
@@ -6046,6 +6089,12 @@ equal_into: fn(m: ^Module, p: Program, b: ^Builder, row: Int, left: Int, right: 
     }
     ty: untag2(m, p, row_ty2(m, p, row))
     if left < 0 || right < 0 { return fail(^b, span, "comparison of {type_name2(m, p, ty)}") }
+    // A payload-free enum is a Word; its written `equal` answers all the same.
+    if kind != .Int && kind != .Bool && kind != .Char && kind != .Float && kind != .Float32 && (kind != .Word || enum_def(m, p, row) != None) {
+        written: equal_impl(^m, p, ^b, row, left, right, span)
+        if failed2(b) { return }
+        if written >= 0 { return exit_unless(m, ^b, written, differ) }
+    }
     // An inline Option compares its Int payloads (the Option arm): two big
     // Ints of one value are two words. A Type handle compares as a Type.
     if kind == .Int || (kind == .Word && !option_inline(m, row) && !type_handle(m, p, ty)) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
@@ -6176,7 +6225,7 @@ equal_into: fn(m: ^Module, p: Program, b: ^Builder, row: Int, left: Int, right: 
         exit_unless(m, ^b, same_length, differ)
         left_data: list_data2(p, ^m, ^b, left)
         right_data: list_data2(p, ^m, ^b, right)
-        if bytes_equal_row(m, element_row, stride) && !type_handle_row(m, p, element_row) {
+        if bytes_equal_row(m, element_row, stride) && !type_handle_row(m, p, element_row) && equal_impl_row(m, p, element_row) == None {
             word_row: word_row2(^m)
             width: word_const(^m, ^b, stride)
             bytes: word_op(p, ^m, ^b, Op2.Mul, length, width)
