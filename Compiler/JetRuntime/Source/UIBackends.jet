@@ -66,7 +66,7 @@ ui_web_scene_fresh: fn() -> I64 { wrapping(host_root + I64{69576}) }
 // is released, outside it.
 //
 // Each registry is one word vector (len0 cap8 data16, ClosureRefs.jet
-// event_words_*) of 5-word rows: env, invoke, release, generation, runs.
+// event_words_*) of 6-word rows: env, invoke, release, generation, runs, kept.
 // Row 0 heads the free rows (its env, through each free row's env) and
 // counts the live ones (its invoke). A free row's invoke is 0. A slot's id
 // is its generation (from 1) times 2^24 plus its row, so the id of a slot
@@ -74,14 +74,16 @@ ui_web_scene_fresh: fn() -> I64 { wrapping(host_root + I64{69576}) }
 // process, so no generation is forgotten. The vector is a checked heap root
 // (Alloc.jet), but a live row keeps its env hidden (ui_slot_hidden): the
 // handler is reachable only through the node that owns it (UISlotOwner.env),
-// so a handler whose owner never gave it up is reported as live at exit. The
+// so a handler whose owner never gave it up is reported as live at exit. A
+// slot handed to the page (jet_ui_slot_release kind 2) is the registry's own
+// from then on: its kept word is the env as it is, and no owner ends it. The
 // click slots keep any callback closure (a button's click handler, a text
 // input's change handler); the drop slots keep the text inputs'.
 ui_click_slots: fn() -> I64 { wrapping(host_root + I64{69584}) }
 
 ui_drop_slots: fn() -> I64 { wrapping(host_root + I64{69608}) }
 
-UI_SLOT_WORDS: I64{5}
+UI_SLOT_WORDS: I64{6}
 
 UI_SLOT_ROW: I64{16777216}
 
@@ -124,6 +126,7 @@ ui_slots_push: fn(base: I64, env: I64, invoke: I64, release: I64) -> I64 {
     event_store(ui_slot_word(base, row, I64{1}), invoke)
     event_store(ui_slot_word(base, row, I64{2}), release)
     event_store(ui_slot_word(base, row, I64{4}), I64{0})
+    event_store(ui_slot_word(base, row, I64{5}), I64{0})
     event_word(ui_slot_word(base, row, I64{3})) * UI_SLOT_ROW + row
 }
 
@@ -175,10 +178,14 @@ ui_slot_free: fn(base: I64, row: I64) -> {env: I64, release: I64} {
 
 // jet.runtime.ui.slot_release: core.ui's UISlotOwner gives up click slot
 // (`kind` 0) or drop slot (1) `id`, once. Its handler is released now, or
-// when its last run ends. The id and kind are lent exact-Int carriers, read
-// saturated (Int.jet int_saturated); an unknown id does nothing.
+// when its last run ends. `kind` 2 hands click slot `id` to the page, which may
+// click it for the rest of the run: it stays when its owner ends. The id and
+// kind are lent exact-Int carriers, read saturated (Int.jet int_saturated); an
+// unknown id does nothing.
+// ponytail: a slot a page stops using (a second launch's hook) stays too.
 #Export(c) jet_ui_slot_release: fn(kind_int: I64, id_int: I64) {
-    base: if (int_saturated(kind_int) == I64{0}) { ui_click_slots() } else { ui_drop_slots() }
+    kind: int_saturated(kind_int)
+    base: if (kind == I64{1}) { ui_drop_slots() } else { ui_click_slots() }
     id: int_saturated(id_int)
     // 0 is no slot, what a registration that never answered leaves.
     if (id < UI_SLOT_ROW) {
@@ -187,6 +194,13 @@ ui_slot_free: fn(base: I64, row: I64) -> {env: I64, release: I64} {
     host_lock()
     row: ui_slot_row(base, id)
     if (row == I64{0}) {
+        host_unlock()
+        return
+    }
+    if (kind == I64{2}) {
+        event_store(ui_slot_word(base, row, I64{5}), ui_slot_hidden(event_word(ui_slot_word(base, row, I64{0}))))
+    }
+    if (event_word(ui_slot_word(base, row, I64{5})) != I64{0}) {
         host_unlock()
         return
     }
