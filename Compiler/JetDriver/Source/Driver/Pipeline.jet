@@ -8098,6 +8098,22 @@ budget_facts_empty: fn() -> BudgetFacts {
     BudgetFacts{public_api_items: 0, dependency_count: 0, effect_count: 0}
 }
 
+// The budgets a checked graph declares, in declaration order, and the facts
+// they measure (empty when it declares none).
+CheckedBudgets: struct {
+    specs: [BudgetSpec2],
+    facts: BudgetFacts,
+}
+
+checked_budgets_empty: fn() -> CheckedBudgets { CheckedBudgets{specs: [BudgetSpec2]{}, facts: budget_facts_empty()} }
+
+checked_budgets: fn(type_delta: ^[foundation.InternerDelta], load: shared4.LoadResult, graph: shared3.RegistrationGraph, functions: [foundation.FnBody]) -> CheckedBudgets budget_specs.BudgetSpecError! {
+    located: budget_specs.budget_located_specs_graph(^type_delta, graph)!
+    if located.len() == 0 { return checked_budgets_empty() }
+    specs: [loop row in located { budget_spec(row.spec, graph.modules[row.module_index].source_file, graph.modules[row.module_index].source_segments, load.source_files) }]
+    CheckedBudgets{specs: specs, facts: budget_facts(load, graph, functions)}
+}
+
 LoweringInputsResult: struct {
     compile: shared4.CompileResult,
     inputs: shared4.LoweringInputs?,
@@ -8192,8 +8208,8 @@ budget_projection: fn(owned_request: ^^shared4.CompileRequest) -> shared4.Checke
     ^capture: shared4.CheckedProjectionCapture{budget: true}
     ^kg: shared4.keep_going_log(None)
     compile: compile_stages(request, ^preloaded, ^kg, false, ^capture)!
-    if !compile.complete { capture.budget_specs = [BudgetSpec2]{} }
-    shared4.CheckedProjectionResult{compile: compile.move(), source_modules: [Int]{}, entry_module: None, schema_ingress: None, budget_specs: capture.budget_specs.copy(), budget_facts: capture.budget_facts.copy()}
+    if !compile.complete { capture.budgets = checked_budgets_empty() }
+    shared4.CheckedProjectionResult{compile: compile.move(), source_modules: [Int]{}, entry_module: None, schema_ingress: None, budgets: capture.budgets.copy()}
 }
 
 priv jet_driver_layer0_eligible: fn(request: shared4.CompileRequest, kg: KeepGoingLog, checked_projection: Bool, capture: shared4.CheckedProjectionCapture) -> Bool {
@@ -11553,11 +11569,8 @@ CheckedProjectionResult: struct {
     // The entry module's jobs (jet_driver_job_rows): the list a run's
     // unknown-job report (E1294) names.
     job_rows: [JobRow]{[JobRow]{}},
-    // `jet budget`'s checked budget specs (sema_budget_located_specs_graph),
-    // in declaration order, each with its source location, and the
-    // CompilerFacts its specs measure.
-    budget_specs: [BudgetSpec2]{[BudgetSpec2]{}},
-    budget_facts: BudgetFacts{budget_facts_empty()},
+    // `jet budget`'s checked budgets.
+    budgets: CheckedBudgets{checked_budgets_empty()},
 }
 
 // A compile's state once its result is built, which nothing reads again.
@@ -11593,10 +11606,9 @@ CheckedProjectionCapture: struct {
     entry_module: Int?{None},
     schema_ingress: Ingress?{None},
     job_rows: [JobRow]{[JobRow]{}},
-    // `jet_driver_budget_projection`: collect the graph's budget specs.
+    // `jet_driver_budget_projection`: collect the graph's budgets.
     budget: Bool{false},
-    budget_specs: [BudgetSpec2]{[BudgetSpec2]{}},
-    budget_facts: BudgetFacts{budget_facts_empty()},
+    budgets: CheckedBudgets{checked_budgets_empty()},
     // `jet_driver_lowering_inputs`: stop right before IR lowering and keep its inputs.
     stop_before_lowering: Bool{false},
     lowering_inputs: LoweringInputs?{None},
@@ -11638,6 +11650,8 @@ LoweringInputs: struct {
     c_exports: [CExportRow]{[CExportRow]{}},
     // The entry module's jobs (jet_driver_job_rows).
     jobs: [JobRow]{[JobRow]{}},
+    // The performance budgets a Program compile's packages declare.
+    budgets: CheckedBudgets{checked_budgets_empty()},
     // The checked functions whose `#On(.Deep)` bodies the build emits, by
     // key (jet_driver_deep_checks).
     deep_checks: [String]{[String]{}},
@@ -13139,16 +13153,13 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         // The entry's own, row 0, which a captured check lowers from.
         check_entry: check_entries.remove(0, .Slot) ?? None
         if capture.budget {
-            if budget_specs.budget_located_specs_graph(^td_reg, registration_graph) == {
-                .Ok(located) -> {
-                    capture.budget_specs = [loop row in located { budget_spec(row.spec, registration_graph.modules[row.module_index].source_file, registration_graph.modules[row.module_index].source_segments, load.source_files) }]
-                }
+            if checked_budgets(^td_reg, load, registration_graph, checked_functions) == {
+                .Ok(found) -> { capture.budgets = found }
                 .Err(error) -> {
                     loop diagnostic in error.diagnostics.move() { load.diagnostics.push(diagnostic) }
                     return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(Stage.Check), false, trace)
                 }
             }
-            capture.budget_facts = budget_facts(load, registration_graph, checked_functions)
         }
         // A check that keeps its typed cost report (`explain --cost`, `lint
         // --cost`) first proves the projection complete: a checked body that
@@ -13270,6 +13281,17 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     c_export_rows: c_export_rows2(registration_graph, load.entry_module_identity)
     job_rows: job_rows2(registration_graph, load.entry_module_identity)
     command_record: collect_command_record(^td_reg, registration_graph, comptime_values)
+    // A native build holds its program to these (JetCLI Budget.jet).
+    ^budgets: checked_budgets_empty()
+    if capture.stop_before_lowering && request.mode == CompileMode.Program {
+        if checked_budgets(^td_reg, load, registration_graph, checked_functions) == {
+            .Ok(found) -> { budgets = found }
+            .Err(error) -> {
+                loop diagnostic in error.diagnostics.move() { load.diagnostics.push(diagnostic) }
+                return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(Stage.Check), false, trace)
+            }
+        }
+    }
     budget_spans: effect_budget_name_spans(load, registration_graph)
     budget_roots: package_effect_roots(load, registration_graph)
     // A user module only compile-time code uses is left out like an
@@ -13466,7 +13488,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         trace_step_begin(request.trace_sink, "driver.result.capture")
         sources: captured_sources.pop() ?? build_mod.source_texts(load.source_files)
         companions: if request.expanded_companions { expand_source.expand_companions(registration_graph.modules, interner.names, sema_functions) } else { [expand_source.Companion]{} }
-        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), companions: companions.move()})
+        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), budgets: budgets.move(), deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), companions: companions.move()})
         trace_step_end(request.trace_sink, "driver.result.capture", -1)
     } else { doc_interner = Val(interner.move()) }
     result.entry_effects = entry_effects.required.move()
