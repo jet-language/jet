@@ -2637,11 +2637,27 @@ call_marked_move_value: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     Val(call_move_if(program.registration_graph.interner, type_delta, ^^moved, true))
 }
 
+// `value` as its new holder takes it: a move when `take`. A value already
+// boxed as the trait value its place wants is boxed from the moved value: a
+// move of the box itself would leave the boxed read a plain one, which copies.
 call_move_if: fn(table: foundation.Interner, delta: [foundation.InternerDelta], value: ^^TExpr, take: Bool) -> TExpr {
     if !take { return value.move() }
-    ty: value.ty
-    span: value.span
-    tree_node(table, delta, ty, TExprKind.Move{value: value.move()}, span)
+    ^taken: value.move()
+    ^boxed: false
+    if taken.kind.in_place() == .TraitBox(inner, _) {
+        expression_mark_moved(^inner)
+        boxed = true
+    }
+    if boxed { return taken }
+    ty: taken.ty
+    span: taken.span
+    tree_node(table, delta, ty, TExprKind.Move{value: taken.move()}, span)
+}
+
+// `payload` as a move of the value it reads.
+expression_mark_moved: fn(payload: ^TExpr) {
+    read: TExpr{ty: payload.ty, kind: replace(^payload.kind, TExprKind.Flat{index: 0}), span: payload.span, type_id: payload.type_id}
+    payload.kind = TExprKind.Move{value: read}
 }
 
 call_widen_union: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID) -> foundation.TypeID {

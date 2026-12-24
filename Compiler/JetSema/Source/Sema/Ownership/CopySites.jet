@@ -1019,21 +1019,20 @@ copy_site_gives: fn(tables: foundation.ASTTables, source: foundation.ExprNode, p
 }
 
 // `value` with the bare local it reads, alone or as the payload of `Val(x)`,
-// `Ok(x)` or `Err(x)`, moved.
+// `Ok(x)`, `Err(x)` or a trait value, moved.
 copy_site_move_read: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: ^^TExpr) -> TExpr {
     if value.kind == .Local(_) { return call_move_if(type_table, type_delta, ^^value, true) }
     ^carrier: value.move()
     if carrier.kind.in_place() == .Present(inner) { copy_site_move_payload(^inner) }
     if carrier.kind.in_place() == .Ok(inner) { copy_site_move_payload(^inner) }
     if carrier.kind.in_place() == .Err(inner) { copy_site_move_payload(^inner) }
+    if carrier.kind.in_place() == .TraitBox(inner, _) { copy_site_move_payload(^inner) }
     carrier
 }
 
 copy_site_move_payload: fn(payload: ^TExpr) {
-    if payload.kind == .Local(_) {
-        read: TExpr{ty: payload.ty, kind: replace(^payload.kind, TExprKind.Flat{index: 0}), span: payload.span, type_id: payload.type_id}
-        payload.kind = TExprKind.Move{value: read}
-    }
+    if payload.kind == .Local(_) { return expression_mark_moved(^payload) }
+    if payload.kind.in_place() == .TraitBox(inner, _) { copy_site_move_payload(^inner) }
 }
 
 // An unmarked argument a collection method stores (`out.push(r)`): a name
