@@ -118,7 +118,11 @@ shared5: module {
             cli_files.set_mode("{folders[0]}/{name}", 0o700) !! return verbs.EXIT_USER_ERROR2
         }
         program: cli_files.canonicalize(argv[0]) !! return verbs.EXIT_USER_ERROR2
-        traced: input_trace.trace_command(program, argv, env, test_tree(cli_files.canonicalize(named[0]) !! named[0].copy()), folders)
+        traced: if cli_sys.is_linux() && cli_sys.arch() == "x86_64" {
+            input_trace.trace_command(program, argv, env, test_tree(cli_files.canonicalize(named[0]) !! named[0].copy()), folders)
+        } else {
+            input_trace.InputTrace{status: -1, inputs: [input_trace.TraceInput]{}, refusal: "only Linux x86-64 has a recorder"}
+        }
         ^refusal: traced.refusal.copy()
         ^lines: [String]{}
         loop input in traced.inputs {
@@ -132,7 +136,9 @@ shared5: module {
         }
         text: "{reuse.TRACE_HEAD}\t{reuse.text_line(refusal)}\n{if lines.len() == 0 { "" } else { "{lines.join("\n")}\n" }}end"
         cli_files.write(trace, text).drop("without its inputs the run is only not kept")
-        if traced.status < 0 { return verbs.EXIT_USER_ERROR2 }
+        // Without a recorder (another machine, or a recorder around this one: the
+        // kernel gives a program only one) the tests run as if reuse were off.
+        if traced.status < 0 { cli_process.exec(argv) }
         signal: traced.status & 0x7f
         if signal != 0 { 128 + signal } else { (traced.status >> 8) & 0xff }
     }
