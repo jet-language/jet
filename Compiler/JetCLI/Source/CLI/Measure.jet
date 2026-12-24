@@ -88,6 +88,19 @@ ns2: fn(ps: Int) -> String {
     assert_eq(ns2(7), "0.007")
 }
 
+#Test("a rendered record gives its samples back in the order taken") {
+    record: shared5.Record3{name: "parse \"x\"", ok: true, profile: "release", warmups: 5, iterations: 8, samples: 3, min_ps: 7, median_ps: 900, mean_ps: 4302, max_ps: 12000, sample_ps: [Int]{12000, 7, 900}, budgets: [Verdict]{}}
+    line: shared5.render5(record, true)
+    assert(line.contains("\"sample_ns\":[12.000,0.007,0.900]"))
+    assert_eq(shared5.rendered_samples(line, "parse \"x\"") ?? [Int]{}, [Int]{12000, 7, 900})
+    assert(shared5.rendered_samples(line, "parse") == None)
+    assert(shared5.rendered_samples("{line}{line}", "parse \"x\"") == None)
+    failed: line.replace("\"ok\":true", "\"ok\":false")
+    assert(shared5.rendered_samples(failed, "parse \"x\"") == None)
+    missed: failed.replace("\"budgets\":[]", "\"budgets\":[{{\"status\":\"miss\"}}]")
+    assert(shared5.rendered_samples(missed, "parse \"x\"") != None)
+}
+
 shared5: module {
 // What `--measure` needs from the tested files: the measured claims' names,
 // the budgets the files declare and the selected profile.
@@ -109,6 +122,8 @@ Record3: struct {
     median_ps: Int,
     mean_ps: Int,
     max_ps: Int,
+    // Every sample in the order it was taken, which `--json` lists.
+    sample_ps: [Int],
     budgets: [Verdict],
 }
 
@@ -194,6 +209,7 @@ settle2: fn(wire: String, name: String, plan: Plan3, color: Bool, records: ^[Rec
         total += time
     }
     if times.len() == 0 { return Err("the measurement record of `{name}` has no samples") }
+    taken: times.copy()  // copy: the record keeps the order the ranks lose.
     times.sort()
     sorted: times
     ^record: Record3{
@@ -207,6 +223,7 @@ settle2: fn(wire: String, name: String, plan: Plan3, color: Bool, records: ^[Rec
         median_ps: rank2(sorted, 500),
         mean_ps: total.div_nonneg(sorted.len()),
         max_ps: sorted[sorted.len() - 1],
+        sample_ps: taken,
         budgets: [Verdict]{},
     }
     missed: foundation.diagnostic_registry_row("E2907") ?? return Err("the budget miss diagnostic is registered")
@@ -219,6 +236,8 @@ settle2: fn(wire: String, name: String, plan: Plan3, color: Bool, records: ^[Rec
         ^diagnostics: [foundation.Diagnostic]{}
         ^verdict: Verdict{name: spec.name.copy(), metric: spec.metric.copy(), status: "pass", value_ps: value, limit_ns: None}
         if {
+            // A failed claim's times are no evidence.
+            !passed -> { verdict.status = "unevaluated" }
             spec.comparison == "AbsoluteFrom" && spec.limit_fact.quantity == .DurationNs(limit) -> {
                 verdict.limit_ns = Val(limit)
                 if value > limit * 1000 {
@@ -249,11 +268,31 @@ settle2: fn(wire: String, name: String, plan: Plan3, color: Bool, records: ^[Rec
 }
 
 // One record as a text line (with one indented line per budget), or as one
-// JSON object line: the same fields in the same order.
+// JSON object line: the same fields in the same order, and the samples.
+// The measured claim `name`'s samples in the lines `render5` wrote as JSON,
+// in picoseconds: None unless exactly one record names it and its claim passed.
+// A `.Fail` budget the claim missed is no failure of the claim.
+rendered_samples: fn(lines: String, name: String) -> [Int]? {
+    head: "{{\"name\":{status.json_string(name)},\"ok\":"
+    ^samples: [Int]?{None}
+    loop line in lines.split("\n") {
+        if !line.starts_with(head) { skip }
+        if samples != None { return None }
+        rest: line.removeprefix(head)
+        if !rest.starts_with("true,") && !rest.contains("\"status\":\"miss\"") { return None }
+        ^found: [Int]{}
+        loop text in rest.partition("\"sample_ns\":[").tail.partition("]").head.split(",") {
+            found.push(Int.parse(text.replace(".", "")) !! return None)
+        }
+        samples = Val(found)
+    }
+    samples
+}
+
 render5: fn(record: Record3, json: Bool) -> String {
     if json {
         budgets: [loop verdict in record.budgets { "{{\"name\":{status.json_string(verdict.name)},\"metric\":{status.json_string(verdict.metric)},\"status\":\"{verdict.status}\",\"value_ns\":{ns2(verdict.value_ps)},\"limit_ns\":{if verdict.limit_ns == .Val(limit) { "{limit}" } else { "null" }}}}" }]
-        return "{{\"name\":{status.json_string(record.name)},\"ok\":{record.ok},\"tier\":\"aot\",\"profile\":{status.json_string(record.profile)},\"warmups\":{record.warmups},\"iterations\":{record.iterations},\"serial\":true,\"samples\":{record.samples},\"min_ns\":{ns2(record.min_ps)},\"median_ns\":{ns2(record.median_ps)},\"mean_ns\":{ns2(record.mean_ps)},\"max_ns\":{ns2(record.max_ps)},\"budgets\":[{budgets.join(",")}]}}\n"
+        return "{{\"name\":{status.json_string(record.name)},\"ok\":{record.ok},\"tier\":\"aot\",\"profile\":{status.json_string(record.profile)},\"warmups\":{record.warmups},\"iterations\":{record.iterations},\"serial\":true,\"samples\":{record.samples},\"min_ns\":{ns2(record.min_ps)},\"median_ns\":{ns2(record.median_ps)},\"mean_ns\":{ns2(record.mean_ps)},\"max_ns\":{ns2(record.max_ps)},\"sample_ns\":[{([loop ps in record.sample_ps { ns2(ps) }]).join(",")}],\"budgets\":[{budgets.join(",")}]}}\n"
     }
     ^line: "Measure {record.name}: ok={record.ok} tier=aot profile={record.profile} warmups={record.warmups} iterations={record.iterations} serial=true samples={record.samples} min_ns={ns2(record.min_ps)} median_ns={ns2(record.median_ps)} mean_ns={ns2(record.mean_ps)} max_ns={ns2(record.max_ps)}\n"
     loop verdict in record.budgets {

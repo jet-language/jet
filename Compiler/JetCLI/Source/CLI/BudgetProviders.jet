@@ -1,7 +1,8 @@
 // The provider inputs `jet budget check` gathers before it measures: the
 // native artifact a BuildArtifact budget sizes, built by this `jet`, and the
 // service readiness samples the `jetpack` engine's internal ServiceProbe
-// transport takes. Both are gathered once per run, before any sample is
+// transport takes, and the times `jet test --measure` takes of a measured
+// claim. Each is gathered once per run, before any sample is
 // recorded, so a run that can't gather them writes no report.
 use {
     providers_crypto: core.crypto
@@ -10,6 +11,7 @@ use {
     cli_process: core.process
     cli_sys: core.sys
     canonical_json: jet_foundation.canonical_json
+    environment_names: jet_environment_names
     budget_specs: jet_sema.budget_specs
     pipeline: jet_driver.pipeline
     shared4: jet_pkg_model.shared4
@@ -21,6 +23,10 @@ use {
 
 // The samples a ServiceProbe row carries: one per down-up-ready trial.
 BUDGET_SERVICE_SAMPLES: 20
+
+// The samples `jet test --measure` takes of one claim (JetRuntime
+// TestMeasure.jet MEASURE_SAMPLES).
+BUDGET_BENCH_SAMPLES: 20
 
 // The `jetpack` engine's `__service-probe` cycles the service down, up and
 // ready, and prints one `JETSERVICE1` row: the hex service name, then
@@ -68,6 +74,12 @@ BudgetArtifact: struct {
     sha256: String,
 }
 
+// One measured claim's samples: nanoseconds per iteration, as taken.
+BudgetBench: struct {
+    name: String,
+    samples: [budget.PerfRational],
+}
+
 // One service's readiness samples, in nanoseconds.
 BudgetService: struct {
     name: String,
@@ -79,20 +91,43 @@ BudgetService: struct {
 // `.jet/build/<stem>` that build leaves. A symlink is refused, so the size
 // and hash are of the file the build wrote.
 budget_build_artifact: fn(root: String, entry: String) -> BudgetArtifact Failure! {
-    receipt: cli_process.cmd([String]{cli_sys.executable(), "build", entry}).cwd(root).stdout(.Capture).stderr(.Capture).timeout(120s).run() !! return Err(failure2("cannot start selected artifact build: {io_error_text(err)}"))
+    receipt: cli_process.cmd([String]{cli_sys.executable(), "build", entry}).cwd(root).env(environment_names.ENV_JET_BUDGET_BUILD, "1").stdout(.Capture).stderr(.Capture).timeout(120s).run() !! return Err(failure2("cannot start selected artifact build: {io_error_text(err)}"))
     if receipt.timed_out {
         return Err(failure2("selected artifact build exceeded 120 second build deadline"))
     }
     if !receipt.success {
         return Err(failure2("selected artifact build exited with status {receipt.code}"))
     }
-    path: join(state_root(root), ".jet/build/{stem2(entry)}")
+    budget_artifact(join(state_root(root), ".jet/build/{stem2(entry)}"))!
+}
+
+// The built program at `path`, sized and hashed.
+budget_artifact: fn(path: String) -> BudgetArtifact Failure! {
     info: cli_files.stat(path) !! return Err(failure2("selected artifact was not produced: {io_error_text(err)}"))
     if info.is_symlink || !info.is_file {
         return Err(failure2("selected artifact is not a regular file"))
     }
     bytes: cli_files.read_bytes(path) !! return Err(failure2("cannot hash selected artifact: {io_error_text(err)}"))
-    Ok(BudgetArtifact{path: path, bytes: bytes.len(), sha256: providers_crypto.sha256(bytes).hex()})
+    Ok(BudgetArtifact{path: path.copy(), bytes: bytes.len(), sha256: providers_crypto.sha256(bytes).hex()})
+}
+
+// The times of the measured claim `name`: this `jet` builds the project's
+// tests under the release profile and runs the claim's `.measure` region, five
+// warmups and then 20 serial samples. A claim that fails, or that two files
+// declare, is no evidence.
+budget_bench: fn(root: String, entry: String, name: String) -> BudgetBench Failure! {
+    target: if root_manifest(root) == .Val(_) { root.copy() } else { entry.copy() }
+    receipt: cli_process.cmd([String]{cli_sys.executable(), "test", target, "--measure", "--json", "--filter", name}).cwd(root).stdout(.Capture).stderr(.Capture).timeout(600s).run() !! return Err(failure2("BenchMeasurement `{name}` was not measured: {io_error_text(err)}"))
+    if receipt.timed_out {
+        return Err(failure2("BenchMeasurement `{name}` exceeded its 600 second deadline"))
+    }
+    taken: rendered_samples(receipt.output, name) ?? return Err(failure2("BenchMeasurement `{name}` was not measured: `jet test --measure --filter {name}` gave no record of one passing claim (exit {receipt.code})"))
+    if taken.len() != BUDGET_BENCH_SAMPLES {
+        return Err(failure2("BenchMeasurement `{name}` took {taken.len()} samples, not {BUDGET_BENCH_SAMPLES}"))
+    }
+    ^samples: [budget.PerfRational]{}
+    loop ps in taken { samples.push(budget.perf_rational_new(ps, 1000) !! return Err(failure2(err.message))) }
+    Ok(BudgetBench{name: name.copy(), samples: samples})  // copy: the caller keeps the provider's claim name.
 }
 
 // The readiness evidence of the service `name`. Evidence that can't be
@@ -104,8 +139,8 @@ budget_service: fn(root: String, name: String) -> BudgetService Failure! {
 }
 
 // The samples of one budget row: the CompilerFacts value, the built
-// artifact's size, or the service's readiness samples.
-budget_samples: fn(spec: budget_specs.BudgetSpec, facts: pipeline.BudgetFacts, artifact: BudgetArtifact?, services: [BudgetService]) -> [budget.PerfRational] Failure! {
+// artifact's size, the service's readiness samples or the claim's times.
+budget_samples: fn(spec: budget_specs.BudgetSpec, facts: pipeline.BudgetFacts, artifact: BudgetArtifact?, services: [BudgetService], benches: [BudgetBench]) -> [budget.PerfRational] Failure! {
     if budget_specs.budget_provider_kind(spec.provider) == {
         "BuildArtifact" -> {
             metric: budget_specs.budget_provider_kind(spec.metric)
@@ -127,6 +162,13 @@ budget_samples: fn(spec: budget_specs.BudgetSpec, facts: pipeline.BudgetFacts, a
             }
             return Err(failure2("ServiceProbe `{name}` was not collected; run `jet dev <file>` to refresh service evidence"))
         }
+        "BenchMeasurement" -> {
+            name: budget_specs.budget_provider_identity(spec.provider) ?? ""
+            loop bench in benches {
+                if bench.name == name { return Ok(bench.samples.copy()) }  // copy: another budget may read the same claim.
+            }
+            return Err(failure2("BenchMeasurement `{name}` was not measured"))
+        }
         else -> {}
     }
     value: budget_compiler_fact(spec.metric, facts)!
@@ -140,6 +182,7 @@ budget_provider_version: fn(kind: String) -> {version: String, isolation: String
     if kind == {
         "BuildArtifact" -> {version: "jet-artifact-footprint-v1-first-line-vmhwm-trials-20", isolation: "fresh-child-process-per-trial"}
         "ServiceProbe" -> {version: "jet-service-readiness-v1-trials-20", isolation: "service-process-group-down-up-per-trial"}
+        "BenchMeasurement" -> {version: "jet-bench-measurement-v1-release-warmups-5-trials-20", isolation: "fresh-process-serial-batches"}
         else -> {version: "1", isolation: "process"}
     }
 }
