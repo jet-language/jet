@@ -860,7 +860,7 @@ list_append: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, lis
     }
     grown_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, grown, width)
     data: shared3.list_grow_buffer(^m, p, ^b, list, grown_bytes, false, row)
-    list_row: b.f.slot_type[list]
+    list_row: shared3.header_list_row(^m, p, b, list, row)
     partial: shared3.ir_guard_buffer(^m, ^b, list_row, data, grown, false)
     old_data: shared3.load_word(p, ^m, ^b, list, 16)
     _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{data, old_data, kept}, -1)
@@ -6780,6 +6780,16 @@ heap_block_fill: fn(bytes: Int) -> Int {
     if block > HEAP_CLASS_BLOCK { bytes } else { block - HEAP_BLOCK_HEADER }
 }
 
+// The type row of the List whose header `list` holds, or addresses inside
+// another value (a tuple's field): that slot's own row is a pointer's, which
+// neither has a header's size nor drops a buffer.
+header_list_row: fn(m: ^Module, p: Program, b: Builder, list: Int, element: Int) -> Int {
+    row: b.f.slot_type[list]
+    if m.types[row].kind != .Pointer { return row }
+    ty: type_make2(^m, p, foundation.TypeView.List{element: row_ty2(m, p, element)})
+    value_type2(^m, p, ty) ?? row
+}
+
 // The address of the element after the last of the List header at `list`
 // (element row `row`), whose buffer first grows (ir_list_growth) when full,
 // and the List's length; the caller stores the element there, then counts
@@ -6802,7 +6812,7 @@ list_slot: fn(m: ^Module, p: Program, b: ^Builder, list: Int, row: Int, source: 
     end2(^b.f, b.line)
     grown_bytes: word_op(p, ^m, ^b, Op2.Mul, grown, width)
     data: list_grow_buffer(^m, p, ^b, list, grown_bytes, false, row)
-    list_row: b.f.slot_type[list]
+    list_row: header_list_row(^m, p, b, list, row)
     partial: ir_guard_buffer(^m, ^b, list_row, data, grown, false)
     old_data: load_word(p, ^m, ^b, list, 16)
     old_bytes: word_op(p, ^m, ^b, Op2.Mul, length, width)

@@ -111,3 +111,38 @@ first_fits: fn(stride: Int, first: Int) {
         assert(finding.rule == shared3.LEAK && finding.message.contains(" s{source} "), finding.message)
     }
 }
+
+// `partition` grows the two Lists of the pair it answers, each reached by its
+// address there. The record a growth keeps for a stop is a whole header of
+// that List: written over a pointer's 8 bytes, it wiped the neighboring list.
+#Test("list growth by its address keeps a whole header for a stop") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    assert(shared3.route_can_stop(m, "jet_rt_mem_move"))
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "grow", "test:grow", "", "grow.jet", 1))
+    bytes: shared3.type_make2(^m, p, foundation.TypeView.List{element: foundation.TYPE_ID_U8})
+    row: shared3.value_type2(^m, p, bytes) ?? panic("missing byte list row")
+    element: shared3.value_type2(^m, p, foundation.TYPE_ID_U8) ?? panic("missing byte row")
+    pair: shared3.new_slot(^b, shared3.pointer_row2(^m), shared3.SlotKind.Param, shared3.intern_name(^m, "pair"))
+    value: shared3.new_slot(^b, element, shared3.SlotKind.Param, shared3.intern_name(^m, "value"))
+    source: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "source"))
+    list: shared3.address_at(^m, ^b, pair, 24)
+    shared3.list_push(^m, p, ^b, list, element, value)
+    build_routes.list_append(^m, p, ^b, list, element, source, false)
+    assert_eq(b.error, "")
+    ^headers: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] != .StackAddress { skip }
+        frame: b.f.dst[at]
+        ^written: 0
+        loop later in at..<b.f.op.len() {
+            if b.f.op[later] == .Store && b.f.a[later] == frame && b.f.b[later] + 8 > written { written = b.f.b[later] + 8 }
+        }
+        if written == 0 { skip }
+        headers += 1
+        assert(written <= b.f.a[at], "{written} bytes written over {b.f.a[at]}")
+        assert(shared3.has_drop2(m, b, frame), "a stop frees the new buffer")
+    }
+    assert_eq(headers, 2)
+}
