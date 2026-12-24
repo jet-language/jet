@@ -64,10 +64,26 @@ PublicationMetadataFileSnapshot: struct {
     bytes: [U8]?,
 }
 
+// The refusal of a machine whose key isn't the one `registry_name` is signed
+// with. Signing with another would lock out everyone who pinned the first.
+publication_tuf_foreign_root: fn(registry_name: String) -> resolve.PublicationDiagnosticError {
+    resolve.PublicationDiagnosticError{diagnostic: diagnostics.diagnostic_from_registry(
+        "E2607",
+        None,
+        "this machine doesn't hold the key registry `{registry_name}` is signed with",
+        "Readers accept a registry only under the key they pinned, so signing it with another key would stop every package in it from installing.",
+        "publish from a machine that holds the registry's signing key.",
+    )}
+}
+
 // Snapshot every destination before the first write; restore all snapshots on
 // ANY later failure, retaining rollback errors.
 publication_refresh_registry_metadata: fn(repo: String, registry_name: String) -[FS, Env, Time]> PublicationRegistryMetadataFiles resolve.PublicationDiagnosticError! {
     root_key: shared.publication_read_registry_root_key(registry_name) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
+    if files.exists(publication_tuf_checkpoint_path(repo)) {
+        signed: publication_tuf_read_checkpoint(repo) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
+        if signed.public_key != root_key { return Err(publication_tuf_foreign_root(registry_name)) }
+    }
     grouped: publication_tuf_all_index_entries(repo) !! return Err(publication_tuf_metadata_diagnostic("{err:Debug}"))
     if grouped.len() == 0 {
         return Err(publication_tuf_metadata_diagnostic("registry index has no package metadata to publish"))
