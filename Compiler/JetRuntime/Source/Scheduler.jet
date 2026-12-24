@@ -1479,7 +1479,9 @@ scheduler_worker_count: fn() -> I64 {
     parsed: scheduler_parse_threads(value, out)
     jet_rt_string_drop(value)
     if parsed { return sync_load(out) }
-    if comptime_serving() { I64{4} } else { scheduler_available_parallelism(I64{4}) }
+    // Compile-time code runs its tasks on one carrier, so they take their
+    // turns and spend the call's steps in the same order in every build.
+    if comptime_serving() { I64{1} } else { scheduler_available_parallelism(I64{4}) }
 }
 
 // The pool's environment override stays in worker_count. Pool (fallback 4),
@@ -1756,8 +1758,12 @@ scheduler_join_starves: fn() -> Bool {
 // Arms the monitor for a submit or a wake that found neither an idle carrier
 // nor room for one: 0 when it already watches or cannot start, 1 to wake it,
 // 2 to start it (scheduler_monitor_kick, after the unlock). The root lock is
-// held.
+// held. Compile-time code has none: the monitor's look reads the clock, which
+// the serving child may not (ComptimeServe.jet), so whether a value could be
+// computed would hang on whether a task was still queued at that moment. No
+// call there blocks a carrier outside a fiber's park, so nothing is missed.
 scheduler_monitor_arm: fn(root: I64) -> I64 {
+    if comptime_serving() { return I64{0} }
     monitor: sync_load(wrapping(root + I64{224}))
     if (monitor < I64{0} || sync_load(wrapping(root + I64{216})) != I64{0}) { return I64{0} }
     sync_store(wrapping(root + I64{216}), I64{1})
