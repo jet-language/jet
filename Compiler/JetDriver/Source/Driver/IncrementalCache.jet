@@ -53,7 +53,7 @@ JET_INC_SEMA_VERSION: 3
 
 JET_INC_COMPTIME_MAGIC: "JTCTVAL1"
 
-JET_INC_COMPTIME_VERSION: 3
+JET_INC_COMPTIME_VERSION: 4
 
 JET_INC_CHECK_MAGIC: "JTCHK1"
 
@@ -920,6 +920,12 @@ priv jet_inc_put_comptime_value: fn(out: ^codec.BodyCodecOut, value: shared3_mod
     codec.body_codec_put_tcomptimevalue(^out, value.value)
 }
 
+priv JetIncValueRow: struct {
+    key: String,
+    destination_key: String,
+    at: Int,
+}
+
 // Folds each non-Core module's landed `comptime_values` deterministically into
 // `sig_hashes[mr]` using `body_codec_put_tcomptimevalue` + canonical `type_syntax`.
 priv jet_inc_fold_comptime_sig_hashes: fn(graph: shared3_mod.RegistrationGraph, is_core: [Bool], comptime_values: [shared3_mod.ComptimeItemValue], sig_hashes: ^[String]) {
@@ -938,19 +944,17 @@ priv jet_inc_fold_comptime_sig_hashes: fn(graph: shared3_mod.RegistrationGraph, 
     }
     loop mr in 0..<count {
         if mod_vals[mr].len() == 0 { skip }
-        ^indices: foundation.compiler_take_rows<Int>(^mod_vals[mr])
-        indices.sort_by(fn(a: Int, b: Int) {
-            if comptime_values[a].key != comptime_values[b].key {
-                comptime_values[a].key <=> comptime_values[b].key
-            } else {
-                comptime_values[a].destination_key <=> comptime_values[b].destination_key
-            }
+        // The keys stand in rows of their own: a comparison that reads
+        // `comptime_values` would capture, so copy, every module's values.
+        ^rows: [loop vi in mod_vals[mr] { JetIncValueRow{key: "{comptime_values[vi].key}", destination_key: "{comptime_values[vi].destination_key}", at: vi} }]
+        rows.sort_by(fn(a: JetIncValueRow, b: JetIncValueRow) {
+            (a.key <=> b.key).then(a.destination_key <=> b.destination_key)
         })
         ^ct_out: body_codec_rows.body_codec_out()
         codec.body_codec_put_string(^ct_out, "jet-sig-ct-v{JET_INC_SEMA_VERSION}")
         codec.body_codec_put_string(^ct_out, sig_hashes[mr])
-        codec.body_codec_put_count(^ct_out, indices.len())
-        loop vi in indices { jet_inc_put_comptime_value(^ct_out, comptime_values[vi]) }
+        codec.body_codec_put_count(^ct_out, rows.len())
+        loop row in rows { jet_inc_put_comptime_value(^ct_out, comptime_values[row.at]) }
         // Encode the canonical written form of every referenced TypeID so the
         // digest is independent of thread interning order.
         types_list: [loop tid in ct_out.types { foundation.type_syntax(graph.interner, tid) }]
@@ -991,7 +995,7 @@ jet_inc_core_bodies_key: fn(request: shared4.CompileRequest, graph: shared3_mod.
 // comptime file/glob inputs, and `IRPoolMark` layout pins into a
 // self-contained v2 binary blob. Returns empty bytes fail-closed if any value
 // carries a body-site `place`.
-jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.ComptimeInputRecord], values: [shared3_mod.ComptimeItemValue], pool_pins: [shared3.PoolMark]{[shared3.PoolMark]{}}) -> [U8] {
+jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.ComptimeInputRecord], values: [shared3_mod.ComptimeItemValue], pool_pins: [shared3.PoolMark]{[shared3.PoolMark]{}}, ran: [String]{[String]{}}) -> [U8] {
     ^inner: body_codec_rows.body_codec_out()
     codec.body_codec_put_count(^inner, values.len())
     loop val_row in values {
@@ -1014,6 +1018,7 @@ jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.Comp
         codec.body_codec_put_string(^outer, pin.key)
         codec.body_codec_put_string(^outer, pin.cause)
     }
+    codec.put_list_string(^outer, ran)
     codec.put_list_type(^outer, type_list)
     codec.put_list_u8(^outer, inner.bytes)
     outer.bytes.move()
@@ -1022,6 +1027,8 @@ jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.Comp
 priv JetIncComptimeBlob: struct {
     inputs: [shared4.ComptimeInputRecord],
     pool_pins: [shared3.PoolMark],
+    // The functions the module's items ran, by key.
+    ran: [String],
     types: [foundation.Type],
     inner_bytes: [U8],
 }
@@ -1048,10 +1055,11 @@ priv jet_inc_comptime_read_envelope: fn(bytes: [U8]) -> JetIncComptimeBlob? {
         pin_cause: codec.body_codec_get_string(bytes, ^input)
         pool_pins.push(shared3.PoolMark{key: pin_key, cause: pin_cause})
     }
+    ran: codec.get_list_string(bytes, ^input)
     types: codec.get_list_type(bytes, ^input)
     inner_bytes: codec.get_list_u8(bytes, ^input)
     if input.failed || input.at != input.end { return None }
-    Val(JetIncComptimeBlob{inputs: inputs.move(), pool_pins: pool_pins.move(), types: types, inner_bytes: inner_bytes})
+    Val(JetIncComptimeBlob{inputs: inputs.move(), pool_pins: pool_pins.move(), ran: ran, types: types, inner_bytes: inner_bytes})
 }
 
 // Verifies every recorded comptime input (file SHA-256 or glob membership
@@ -1079,7 +1087,7 @@ priv jet_inc_comptime_inputs_match: fn(request: shared4.CompileRequest, inputs: 
 
 // Finishes decoding a verified comptime blob into `SemaComptimeItemValue` rows
 // and `IRPoolMark` pins, interning its canonical types into `interner`.
-jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], values: [shared3_mod.ComptimeItemValue]}? {
+jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, interner: ^foundation.Interner) -> {inputs: [shared4.ComptimeInputRecord], pool_pins: [shared3.PoolMark], ran: [String], values: [shared3_mod.ComptimeItemValue]}? {
     blob: jet_inc_comptime_read_envelope(bytes) ?? return None
     resolved_types: [loop ty in blob.types { foundation.type_intern_syntax(^interner, ty) }]
     ^inner: codec.BodyCodecIn{
@@ -1114,7 +1122,7 @@ jet_inc_comptime_decode: fn(bytes: [U8], module_identity: names_mod.ModuleID, in
         })
     }
     if inner.failed || inner.at != inner.end { return None }
-    Val({inputs: blob.inputs.move(), pool_pins: blob.pool_pins.move(), values: values.move()})
+    Val({inputs: blob.inputs.move(), pool_pins: blob.pool_pins.move(), ran: blob.ran.move(), values: values.move()})
 }
 
 jet_inc_comptime_source_eligible: fn(source: shared3_mod.ComptimeItemSource) -> Bool {
@@ -1797,7 +1805,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
     pins: [shared3.PoolMark]{
         shared3.PoolMark{key: "pkg/mod.Entry", cause: "TypeInfo reflection"},
     }
-    encoded: jet_inc_comptime_encode(intern_a, inputs, vals, pins)
+    encoded: jet_inc_comptime_encode(intern_a, inputs, vals, pins, [String]{"pkg/mod.table"})
     assert(encoded.len() > 0, "clean comptime values must encode")
     ^intern_b: type_i_ds.interner_empty()
     assert(jet_inc_comptime_decode([U8]{U8{1}, U8{2}, U8{3}}, names_mod.ModuleID{id: U32{9}}, ^intern_b) == None, "corrupt blob must fail closed")
@@ -1808,6 +1816,7 @@ priv jet_inc_test_setting: fn(value: String) -> [shared3_mod.BuildSetting] {
         assert_eq(decoded.pool_pins.len(), 1)
         assert_eq(decoded.pool_pins[0].key, "pkg/mod.Entry")
         assert_eq(decoded.pool_pins[0].cause, "TypeInfo reflection")
+        assert_eq(decoded.ran, [String]{"pkg/mod.table"})
         assert_eq(decoded.values.len(), 2)
         assert_eq(decoded.values[0].key, "pkg/mod.LIMIT")
         assert_eq(decoded.values[0].module_identity.id, U32{9})
@@ -2213,6 +2222,8 @@ IncComptimePlan: struct {
     capture: [Bool],
     module_inputs: [[ComptimeInputRecord]],
     module_pool_pins: [[shared3.PoolMark]],
+    // The keys of the functions each module's items ran, each once.
+    module_ran: [names_mod.NameTable],
     module_tainted: [Bool],
     eligible_keys: names_mod.NameTable,
     eligible_counts: [Int],
@@ -2232,6 +2243,7 @@ jet_inc_comptime_plan_empty: fn() -> IncComptimePlan {
         capture: [Bool]{},
         module_inputs: [[ComptimeInputRecord]]{},
         module_pool_pins: [[shared3.PoolMark]]{},
+        module_ran: [names_mod.NameTable]{},
         module_tainted: [Bool]{},
         eligible_keys: names_mod.name_table_sized(4),
         eligible_counts: [Int]{},
@@ -2688,12 +2700,14 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     ^hit_modules: [Bool]{}
     ^module_inputs: [[ComptimeInputRecord]]{}
     ^module_pool_pins: [[shared3.PoolMark]]{}
+    ^module_ran: [names_mod.NameTable]{}
     ^module_tainted: [Bool]{}
     ^hits: 0
     ^misses: 0
     loop idx in 0..<count {
         module_inputs.push([ComptimeInputRecord]{})
         module_pool_pins.push([shared3.PoolMark]{})
+        module_ran.push(names_mod.name_table_sized(2))
         module_tainted.push(false)
         if eligible_counts[idx] == 0 {
             module_keys.push("")
@@ -2742,6 +2756,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
                                     host_log.send(ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"}) !! ()
                                 }
                             }
+                            graph.comptime_ran.extend(decoded.ran.move())
                             if decoded.pool_pins.len() > 0 {
                                 pool_pins.extend(decoded.pool_pins.move())
                             }
@@ -2804,6 +2819,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
             capture: capture.move(),
             module_inputs: module_inputs.move(),
             module_pool_pins: module_pool_pins.move(),
+            module_ran: module_ran.move(),
             module_tainted: module_tainted.move(),
             eligible_keys: eligible_keys.move(),
             eligible_counts: eligible_counts.move(),
@@ -2835,6 +2851,20 @@ jet_inc_comptime_record_pool_pins: fn(plan: ^IncComptimePlan, graph: shared3_mod
                 }
             }
         }
+    }
+}
+
+// Records the checked functions `rows` that the item `source` ran, so a later
+// compile that takes the module's values from the store still knows them as
+// compile-time code (RegistrationGraph.comptime_ran).
+jet_inc_comptime_record_ran: fn(plan: ^IncComptimePlan, graph: shared3_mod.RegistrationGraph, source: shared3_mod.ComptimeItemSource, functions: [shared3_mod.ComptimeFunctionResult], rows: [Int]) {
+    if plan.cache_dir == "" || plan.misses == 0 || !jet_inc_comptime_source_eligible(source) { return }
+    mid: Int{source.module_identity.id}
+    if mid < 0 || mid >= graph.module_rows.len() { return }
+    mr: graph.module_rows[mid]
+    if mr < 0 || mr >= plan.capture.len() || !plan.capture[mr] { return }
+    loop row in rows {
+        if row >= 0 { ^_: names_mod.name_intern(^plan.module_ran[mr], functions[row].function_key) }
     }
 }
 
@@ -2976,6 +3006,7 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
             codec.body_codec_put_string(^outer, pin.key)
             codec.body_codec_put_string(^outer, pin.cause)
         }
+        codec.put_list_string(^outer, [loop name in plan.module_ran[mr].texts if name != "" { "{name}" }])
         codec.put_list_type(^outer, type_list)
         codec.put_list_u8(^outer, inner.bytes)
         if outer.bytes.len() > 0 {
@@ -3243,7 +3274,8 @@ jet_inc_check_key: fn(request: CompileRequest) -[FS.Read]> String {
         loop f in root.files {
             codec.body_codec_put_string(^kbuf, f.path)
             codec.body_codec_put_string(^kbuf, f.relative_path)
-            codec.body_codec_put_string(^kbuf, f.identity)
+            // Not `f.identity`: it holds the file's time & inode, which a
+            // checkout changes while the source stays the same.
             codec.body_codec_put_string(^kbuf, sha256.hex2(f.source))
         }
         codec.body_codec_put_count(^kbuf, root.directories.len())
