@@ -1,0 +1,43 @@
+// A program that may map no more memory asks for its system lock: the lock's
+// buffer can't be mapped, so the program stops. Native code normally runs
+// unfiltered, so this program asks for the lock itself, as its entry would.
+// @requires os-name:linux
+// @requires arch:x86_64
+package: {
+    name: "runtime_r0818"
+    authority: { allow: [FFI] }
+}
+
+use core.mem
+
+#[Import(c), Raw("`text` is the address of `length` bytes that live as long as the program")]
+lock: fn(text: Int, length: Int) = "jet_rt_program_filter"
+
+#[Raw("setrlimit(2) reads the 16 bytes at `limit`"), FFI(asm)]
+set_limit: fn(resource: I64, limit: I64) -> I64 {
+    """
+    mov rdi, {resource}
+    mov rsi, {limit}
+    mov rax, 160
+    syscall
+    mov rax, rax ; -> return
+    ; clobbers rcx, r11, rdi, rsi
+    """
+}
+
+run: fn() {
+    // Every call allowed, twice (plain & watched), then no names.
+    list: "p".repeat(224).bytes()
+    none: "\u{0}".repeat(16).bytes()
+    print("no more memory")
+    #Raw("both blocks are never freed; the limit is read before the call returns") {
+        text: mem.alloc_raw(list.len(), 1) ?? panic("no memory for the list")
+        mem.list_copy<U8>(text, list, 0, list.len())
+        zero: mem.alloc_raw(none.len(), 8) ?? panic("no memory for the limit")
+        mem.list_copy<U8>(zero, none, 0, none.len())
+        // 9 is RLIMIT_AS, the process's whole address space.
+        ^_: set_limit(I64{9}, I64{mem.address_of(zero.*)})
+        lock(mem.address_of(text.*), list.len())
+    }
+}
+// @run_cli
