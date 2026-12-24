@@ -884,13 +884,13 @@ declares_at: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, 
     shared3.nominal_declares(graph.interner.names, graph.modules[row.module_index].nominals[row.row], hook)
 }
 
-diagnostic2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], facts: shared3.Facts, span: foundation.Span) -> foundation.Diagnostic? {
-    if facts.accepted || !facts.complete { return None }
-    shown: foundation.type_name(foundation.types_syntax(type_table, type_delta, facts.source))
+// Why a copy is refused, and what to do instead, for a value that declares no
+// marker against it.
+priv unmarked_refusal: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], facts: shared3.Facts) -> shared3.CopyRefusal {
     if {
-        facts.resource -> Val(shared3.error2("E0211", span, "`{shown}` can't be copied", "a resource owns one cleanup duty; copying it would create two owners that could close the same handle", "move it instead with `.move()`, or acquire a second resource"))
-        collections.sema_collection_is_iter(type_table, type_delta, facts.source) -> Val(shared3.error2("E0211", span, "`{shown}` can't be copied", "an Iter hands out each of its items once from one cursor, and a copy would need a second cursor over the same items", "move it instead with `.move()`, or make a second Iter from where its items come from, such as another `.lazy()` of their List"))
-        else -> Val(shared3.error2("E0211", span, "`{shown}` can't be copied", "copy needs a value made only of duplicable parts; this type holds something Jet can't duplicate — a function value, a trait value, or a type from outside Jet", "move it instead with `.move()` if this is its last use, or change the type so every part can be copied"))
+        facts.resource -> shared3.CopyRefusal{why: "a resource owns one cleanup duty; copying it would create two owners that could close the same handle", fix: "move it instead with `.move()`, or acquire a second resource"}
+        collections.sema_collection_is_iter(type_table, type_delta, facts.source) -> shared3.CopyRefusal{why: "an Iter hands out each of its items once from one cursor, and a copy would need a second cursor over the same items", fix: "move it instead with `.move()`, or make a second Iter from where its items come from, such as another `.lazy()` of their List"}
+        else -> shared3.CopyRefusal{why: "copy needs a value made only of duplicable parts; this type holds something Jet can't duplicate — a function value, a trait value, or a type from outside Jet", fix: "move it instead with `.move()` if this is its last use, or change the type so every part can be copied"}
     }
 }
 
@@ -1090,15 +1090,27 @@ lends_view: fn(type_table: foundation.Interner, type_delta: [foundation.Interner
     !sema_copy_string_element(type_table, type_delta, element)
 }
 
+// The arguments of `args` that `nominal` declares parameters for. The limit of
+// a bounded `Slots<T, N>` follows them: it is a count, no value of it is
+// stored, and the declaration has no parameter for it.
+declared_type_args: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nominal: RegistrationNominal, args: ^^[foundation.TypeID]) -> [foundation.TypeID] {
+    declared: nominal.generic_params.len()
+    if args.len() <= declared { return args }
+    loop index in declared..<args.len() {
+        if foundation.types_kind(type_table, type_delta, args[index]) != foundation.TypeKind.Measure { return args }
+    }
+    [loop index in 0..<declared { args[index] }]
+}
+
 generic_bindings: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nominal: RegistrationNominal, actual: foundation.TypeID) -> {bindings: [InferenceBinding], complete: Bool} {
     if nominal.generic_params.len() == 0 {
         return {bindings: [InferenceBinding]{}, complete: true}
     }
-    if foundation.types_kind(type_table, type_delta, actual) != foundation.TypeKind.Apply || foundation.types_child_count(type_table, type_delta, actual) != nominal.generic_params.len() {
+    args: declared_type_args(type_table, type_delta, nominal, ownership_type_args(type_table, type_delta, actual))
+    if foundation.types_kind(type_table, type_delta, actual) != foundation.TypeKind.Apply || args.len() != nominal.generic_params.len() {
         return {bindings: [InferenceBinding]{}, complete: false}
     }
     parameters: inference_registration_params(nominal.generic_params)
-    args: ownership_type_args(type_table, type_delta, actual)
     {bindings: inference_bindings_for_type_args(parameters, args), complete: true}
 }
 
@@ -1481,11 +1493,18 @@ acts_when_dropped: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.Ty
     facts.resource || facts.holds_resource
 }
 
-// A refused copy's diagnostic. A value that is or holds a `#Linear` value
+// Why a copy is refused, and what to do instead. The text names each type by
+// its identity, so the one diagnostic it goes into shows them all by one rule.
+CopyRefusal: struct {
+    why: String,
+    fix: String,
+}
+
+// A refused copy's reason. A value that is or holds a `#Linear` value
 // is refused for its duty, whatever else it holds. One that is or holds a
 // `#!Copy` value is refused for that marker, unless it is itself a
 // resource, whose own reason says more.
-refusal2: fn(type_delta: ^[foundation.InternerDelta], facts: Facts, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables) -> foundation.Diagnostic? {
+copy_refusal: fn(type_delta: ^[foundation.InternerDelta], facts: Facts, environment: ScopeEnvironment, program: ProgramTables) -> CopyRefusal? {
     if facts.accepted || !facts.complete { return None }
     shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, facts.source))
     fix: "move it instead with `.move()`; a second one has to come from wherever this one came from"
@@ -1493,19 +1512,26 @@ refusal2: fn(type_delta: ^[foundation.InternerDelta], facts: Facts, span: founda
     found: fork_row_at(^type_delta, facts.source, graph, type_module_row(graph, environment.module_identity))
     if holds_declared_in(^type_delta, facts.source, environment, program, marker_hooks.MarkerHook.Linear) {
         if found == .Val(row) && nominal_linear(graph.modules[row.module_index].nominals[row.row]) {
-            return Val(error2("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#Linear`: it carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
+            return Val(CopyRefusal{why: "`{shown}` is `#Linear`: it carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix: fix})
         }
-        return Val(error2("E0211", span, "`{shown}` can't be copied", "it holds a `#Linear` value, which carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix))
+        return Val(CopyRefusal{why: "it holds a `#Linear` value, which carries one duty that has to be done exactly once, and a copy would let that duty be done twice", fix: fix})
     }
     if facts.resource || !holds_declared_in(^type_delta, facts.source, environment, program, marker_hooks.MarkerHook.Copy) {
-        return diagnostic2(program.registration_graph.interner, type_delta, facts, span)
+        return Val(unmarked_refusal(program.registration_graph.interner, type_delta, facts))
     }
     caller: type_module_row(graph, environment.module_identity)
     if declares_at(^type_delta, facts.source, graph, caller, marker_hooks.MarkerHook.Copy) {
-        return Val(error2("E0211", span, "`{shown}` can't be copied", "`{shown}` is `#!Copy`: its values move and never copy", fix))
+        return Val(CopyRefusal{why: "`{shown}` is `#!Copy`: its values move and never copy", fix: fix})
     }
     why: never_copy_field_why(^type_delta, shown, facts.source, graph, caller) ?? "it holds a `#!Copy` value, which moves and never copies"
-    Val(error2("E0211", span, "`{shown}` can't be copied", why, fix))
+    Val(CopyRefusal{why: why, fix: fix})
+}
+
+// A refused copy's diagnostic.
+refusal2: fn(type_delta: ^[foundation.InternerDelta], facts: Facts, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables) -> foundation.Diagnostic? {
+    refusal: copy_refusal(^type_delta, facts, environment, program) ?? return None
+    shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, facts.source))
+    Val(error2("E0211", span, "`{shown}` can't be copied", refusal.why, refusal.fix))
 }
 
 // Why a value holding a duty can't be copied out of its place: the duty is a
