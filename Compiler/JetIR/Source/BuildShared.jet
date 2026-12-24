@@ -461,7 +461,7 @@ cell_access_inline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     if tracked {
         if edit {
             observer_access(^m, p, ^b, shared, false, span)
-        } else if !suppress_track && !info.uses_slots {
+        } else if !suppress_track && info.cell_key {
             slot_word: shared3.word_const(^m, ^b, -1)
             key_word: if !foundation.type_is_none(shared3.lineage_slots_inner(m, p, result_ty)) { 0 } else { info.field_key }
             field_word: shared3.word_const(^m, ^b, key_word)
@@ -612,7 +612,7 @@ cell_access_inline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     cell_permit_clear_inline(^m, ^b, shared, edit)
     if pin_owner { cell_inline_release(p, ^m, ^b, shared) }
     if tracked && edit {
-        if !info.uses_slots { observer_notify_access(^m, p, ^b, shared, info.field_key, span) }
+        if info.cell_key { observer_notify_access(^m, p, ^b, shared, info.field_key, span) }
         observer_finish(^m, p, ^b, true, span)
     }
     shared3.unguard_lent_handle_base(^b, result_guard)
@@ -690,11 +690,11 @@ shared_read_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
         observed = edit || info.uses_slots
         if edit {
             observer_access(^m, p, ^b, shared, stm_slot >= 0, span)
-            if !info.uses_slots {
+            if info.cell_key {
                 observer_notify_access(^m, p, ^b, shared, info.field_key, span)
             }
         } else {
-            if !suppress_track && !info.uses_slots {
+            if !suppress_track && info.cell_key {
                 slot_word: shared3.word_const(^m, ^b, -1)
                 // A standalone read copying a whole `Slots<T>` out of a cell
                 // (e.g. `helper(town.people, id)`) depends on any slot change
@@ -717,9 +717,13 @@ shared_read_on: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     result
 }
 
+// `uses_slots`: the callback reaches slots of a store in the cell, which tell
+// observers themselves. `cell_key`: the access tracks or notifies `field_key`
+// on the cell, as it does unless the callback reaches nothing but slots.
 SharedAccessInfo: struct {
     uses_slots: Bool,
     field_key: Int,
+    cell_key: Bool{true},
 }
 
 SharedFieldScan: struct {
@@ -897,11 +901,76 @@ shared_expr_uses_slots: fn(p: shared3.Program, tree: foundation.Tree, work: ^[In
 }
 
 priv ir_shared_kind_uses_slots: fn(p: shared3.Program, tree: foundation.Tree, work: ^[Int], node_kind: foundation.NodeKind) -> Bool {
-    if node_kind == .PoolSlot(_, _, _, _, _, _) { return true }
-    if node_kind == .Index(base, _, kind, _, _, _) && kind == .Get {
-        if !foundation.type_is_none(shared3.slots_element_in(p.interner, body_mod.type(p.interner, tree, base))) { return true }
-    }
+    if ir_slots_receiver(p, tree, node_kind) != None { return true }
     body_mod.each_node_kind_child(tree, node_kind, fn(^work, child: Int) { work.push(child) })
+    false
+}
+
+// The store whose slots a node reaches: of `slots[id]`, of the lookup in
+// `slots.get(id)?.field = v`, and of a method call on a store.
+priv ir_slots_receiver: fn(p: shared3.Program, tree: foundation.Tree, node_kind: foundation.NodeKind) -> Int? {
+    if node_kind == .PoolSlot(pool, _, _, _, _, _) { return Val(pool) }
+    ^store: -1
+    if node_kind == .Index(base, _, kind, _, _, _) && kind == .Get { store = base }
+    if node_kind == .MethodCall(receiver, _, _, _) { store = receiver }
+    if store == -1 || store <= shared3.FIRST_NODE_ID { return None }
+    if foundation.type_is_none(shared3.slots_element_in(p.interner, body_mod.type(p.interner, tree, store))) { None } else { Val(store) }
+}
+
+// Whether `store` is a place under the callback's `param`.
+priv ir_shared_store_in: fn(p: shared3.Program, b: shared3.Builder, store: Int, param: String) -> Bool {
+    store != -1 && (shared_is_param_root(p, b, store, param) || shared_root_field_key(p, b, store, param) != 0)
+}
+
+// The fields of the cell a callback reaches through `param` besides the stores
+// whose slots it reaches; no key & no wildcard when it reaches only slots.
+priv ir_shared_scan_past_slots: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, work: ^[Int], param: String) -> SharedFieldScan {
+    ^scan: SharedFieldScan{key: 0, wildcard: false}
+    loop work.len() > 0 && !scan.wildcard {
+        id: work.pop() ?? break
+        if id == -1 { skip }
+        node: shared3.body_node2(p, b, id)
+        if node.kind == .Local(local) {
+            if local.name == param { shared_field_scan_note(^scan, 0) }
+            skip
+        }
+        if node.kind == .Field(base, field) && shared_is_param_root(p, b, base, param) {
+            shared_field_scan_note(^scan, reactive_field_key(field.name))
+            skip
+        }
+        if node.kind == .OptField(base, member, _) && shared_is_param_root(p, b, base, param) {
+            shared_field_scan_note(^scan, reactive_field_key(member))
+            skip
+        }
+        store: ir_slots_receiver(p, tree, node.kind) ?? -1
+        told: ir_shared_store_in(p, b, store, param)
+        body_mod.each_expr_child(tree, node, fn(^work, child: Int) { if !told || child != store { work.push(child) } })
+    }
+    scan
+}
+
+// Whether an edit reaches a place under `param` whose value holds a store:
+// `town.people = other` replaces every slot, and their readers know the cell
+// and the slot but not the field, so the edit notifies the whole cell. A store
+// whose slots it only reaches tells observers itself.
+priv shared_edit_holds_store: fn(p: shared3.Program, b: shared3.Builder, executable: foundation.Lambda2, param: String) -> Bool {
+    if b.row == None { return false }
+    function: shared3.builder_body(p, b.row)
+    ^work: [Int]{}
+    slots_reactive_collect_lambda(function[0].tree, executable, ^work)
+    loop work.len() > 0 {
+        id: work.pop() ?? break
+        if id == -1 { skip }
+        node: shared3.body_node2(p, b, id)
+        placed: node.kind == .Field(_, _) || node.kind == .OptField(_, _, _) || node.kind == .Index(_, _, _, _, _, _) || node.kind == .Slice(_, _, _, _, _)
+        if placed && id > shared3.FIRST_NODE_ID && shared_root_field_key(p, b, id, param) != 0 {
+            if shared3.lineage_holds_store(p, body_mod.type(p.interner, function[0].tree, id)) { return true }
+            skip
+        }
+        store: ir_slots_receiver(p, function[0].tree, node.kind) ?? -1
+        told: ir_shared_store_in(p, b, store, param)
+        body_mod.each_expr_child(function[0].tree, node, fn(^work, child: Int) { if !told || child != store { work.push(child) } })
+    }
     false
 }
 
@@ -912,7 +981,13 @@ shared_access_info: fn(_m: shared3.Module, p: shared3.Program, b: shared3.Builde
             ^work: [Int]{}
             slots_reactive_collect_lambda(shared3.builder_body(p, b.row)[0].tree, executable, ^work)
             if shared_expr_uses_slots(p, shared3.builder_body(p, b.row)[0].tree, ^work) {
-                return SharedAccessInfo{uses_slots: true, field_key: 0}
+                ^reached: [Int]{}
+                slots_reactive_collect_lambda(shared3.builder_body(p, b.row)[0].tree, executable, ^reached)
+                if executable.source_params.len() != 1 { return SharedAccessInfo{uses_slots: true, field_key: 0} }
+                holder: executable.source_params[0]
+                past: ir_shared_scan_past_slots(p, b, shared3.builder_body(p, b.row)[0].tree, ^reached, holder)
+                key: if is_edit && past.key != 0 && shared_edit_holds_store(p, b, executable, holder) { 0 } else { past.key }
+                return SharedAccessInfo{uses_slots: true, field_key: key, cell_key: past.wildcard || past.key != 0}
             }
         }
         if executable.source_params.len() != 1 { return SharedAccessInfo{uses_slots: false, field_key: 0} }
@@ -954,6 +1029,9 @@ shared_access_info: fn(_m: shared3.Module, p: shared3.Program, b: shared3.Builde
                     0
                 }
             }
+        }
+        if is_edit && field_key != 0 && shared_edit_holds_store(p, b, executable, param) {
+            return SharedAccessInfo{uses_slots: false, field_key: 0}
         }
         return SharedAccessInfo{uses_slots: false, field_key: field_key}
     }
@@ -1220,7 +1298,11 @@ priv ir_slots_reactive_walk_kind: fn(p: shared3.Program, generics: names.NameTab
         if row >= 0 && !p.functions[row].key.starts_with(IR_OBSERVER_PREFIX) { pending_fns.push(row) }
     } else if node_kind == .MethodCall(receiver, method, _, _) {
         recv_ty: body_mod.type(p.interner, tree, receiver)
-        if type_views.type_view(p.interner, shared3.interner_untag(p.interner, recv_ty)) == .TraitObject(_) {
+        el: shared3.slots_element_in(p.interner, recv_ty)
+        if !foundation.type_is_none(el) {
+            // Core's store code reads nothing its caller doesn't tell for it.
+            slots_reactive_note_type(p, generics, el, ^facts)
+        } else if type_views.type_view(p.interner, shared3.interner_untag(p.interner, recv_ty)) == .TraitObject(_) {
             facts.reactive_open = true
         } else if method.symbol.id != U32{0} {
             if shared3.function_row2(p, types.symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
@@ -1257,6 +1339,13 @@ priv ir_slots_slot_node_in: fn(tree: foundation.Tree, pool_node: Int, id_node: I
         if node.kind == .Wide(slot) && tree.wide_nodes[slot] == .PoolSlot(pool, id, _, _, _, _) && pool == pool_node && id == id_node {
             return Val(node.id)
         }
+    }
+    None
+}
+
+priv ir_slots_call_node_in: fn(tree: foundation.Tree, receiver: Int) -> Int? {
+    loop node in tree.nodes {
+        if node.kind == .Wide(slot) && tree.wide_nodes[slot] == .MethodCall(held, _, _, _) && held == receiver { return Val(node.id) }
     }
     None
 }
@@ -2058,6 +2147,14 @@ slots_slot_node_id: fn(p: Program, b: Builder, pool_node: Int, id_node: Int) -> 
         if ir_slots_slot_node_in(builder_body(p, b.row)[0].tree, pool_node, id_node) == .Val(found) { return found }
     }
     ir_slots_slot_node_in(b.made, pool_node, id_node) ?? -1
+}
+
+// The method call on the store at node `receiver`, -1 when none is found.
+slots_call_node_id: fn(p: Program, b: Builder, receiver: Int) -> Int {
+    if b.row != None {
+        if ir_slots_call_node_in(builder_body(p, b.row)[0].tree, receiver) == .Val(found) { return found }
+    }
+    ir_slots_call_node_in(b.made, receiver) ?? -1
 }
 
 slots_parent_field_key: fn(p: Program, b: Builder, child_node: Int) -> Int {

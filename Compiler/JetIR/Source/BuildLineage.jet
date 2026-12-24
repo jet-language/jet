@@ -126,49 +126,46 @@ priv ir_lineage_function_generics: fn(p: shared3.Program, function: foundation.F
 
 // Pushes onto `held` each element type whose `Slots<T>`, `ID<T>`, or
 // `Lineage<T>` a value of `ty` may hold, walking through fields and enum cases.
-lineage_held_in: fn(p: shared3.Program, ty: foundation.TypeID, seen: ^names_mod.NameTable, held: ^[foundation.TypeID]) {
+// With `stores` only a `Slots<T>` counts.
+lineage_held_in: fn(p: shared3.Program, ty: foundation.TypeID, seen: ^names_mod.NameTable, held: ^[foundation.TypeID], stores: Bool{false}) {
     slots_el: shared3.slots_element_in(p.interner, ty)
     if !foundation.type_is_none(slots_el) {
         held.push(slots_el)
         return
     }
     if type_views.type_view(p.interner, shared3.interner_untag(p.interner, ty)) == .Apply(aname, aargs) {
-        if shared3.lineage_id_head(aname) && aargs.len() == 1 {
-            held.push(aargs[0])
-            return
-        }
-        if shared3.lineage_head(aname) && aargs.len() == 1 {
-            held.push(aargs[0])
+        if (shared3.lineage_id_head(aname) || shared3.lineage_head(aname)) && aargs.len() == 1 {
+            if !stores { held.push(aargs[0]) }
             return
         }
     }
     if type_views.type_view(p.interner, ty) == {
-        .Named(name) -> lineage_held_named(p, name, [foundation.TypeID]{}, ^seen, ^held)
+        .Named(name) -> lineage_held_named(p, name, [foundation.TypeID]{}, ^seen, ^held, stores)
         .Apply(name, args) -> {
-            loop arg in args { lineage_held_in(p, arg, ^seen, ^held) }
-            lineage_held_named(p, name, args, ^seen, ^held)
+            loop arg in args { lineage_held_in(p, arg, ^seen, ^held, stores) }
+            lineage_held_named(p, name, args, ^seen, ^held, stores)
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> lineage_held_in(p, inner, ^seen, ^held)
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> lineage_held_in(p, inner, ^seen, ^held, stores)
         .Map(key, _, value) -> {
-            lineage_held_in(p, key, ^seen, ^held)
-            lineage_held_in(p, value, ^seen, ^held)
+            lineage_held_in(p, key, ^seen, ^held, stores)
+            lineage_held_in(p, value, ^seen, ^held, stores)
         }
         .Result(ok, err) -> {
-            lineage_held_in(p, ok, ^seen, ^held)
-            lineage_held_in(p, err, ^seen, ^held)
+            lineage_held_in(p, ok, ^seen, ^held, stores)
+            lineage_held_in(p, err, ^seen, ^held, stores)
         }
         .Tuple(fields) -> {
-            loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held) }
+            loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
         }
         .Union(members) -> {
-            loop member in members { lineage_held_in(p, member, ^seen, ^held) }
+            loop member in members { lineage_held_in(p, member, ^seen, ^held, stores) }
         }
         .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .TraitObject(_) | .Measure(_) | .Never -> {}
     }
 }
 
 // `ir_lineage_held_in` over the fields and cases of the program's type `name`.
-lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeID], seen: ^names_mod.NameTable, held: ^[foundation.TypeID]) {
+lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeID], seen: ^names_mod.NameTable, held: ^[foundation.TypeID], stores: Bool{false}) {
     ^key: name.copy()
     loop arg in args { key = "{key}:{arg.id}" }
     if names_mod.name_find(seen, key) != None { return }
@@ -177,24 +174,24 @@ lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeI
     first: held.len()
     if p.types[definition].kind == {
         .Struct(fields, _) -> {
-            loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held) }
+            loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
         }
         .Enum(variants, _) -> {
             loop field in p.types[definition].enum_fields {
-                if !field.computed { lineage_held_in(p, field.ty, ^seen, ^held) }
+                if !field.computed { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
             }
             loop variant in variants {
                 if variant.payload == {
-                    .Single(value) -> lineage_held_in(p, value, ^seen, ^held)
+                    .Single(value) -> lineage_held_in(p, value, ^seen, ^held, stores)
                     .Named(fields) -> {
-                        loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held) }
+                        loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
                     }
                     .Unit -> {}
                 }
             }
         }
-        .Distinct(base, _) -> lineage_held_in(p, base, ^seen, ^held)
-        .Alias(target) -> lineage_held_in(p, target, ^seen, ^held)
+        .Distinct(base, _) -> lineage_held_in(p, base, ^seen, ^held, stores)
+        .Alias(target) -> lineage_held_in(p, target, ^seen, ^held, stores)
         .UnitFamily(_, _) -> {}
     }
     // A transparent generic constructor returns, e.g., Store<Int>, while
@@ -213,11 +210,12 @@ lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeI
     }
 }
 
-// Whether a value of type `ty` may hold any `Lineage<T>`, `Slots<T>`, or `ID<T>`.
-lineage_held: fn(p: shared3.Program, ty: foundation.TypeID) -> Bool {
+// Whether a value of type `ty` may hold any `Lineage<T>`, `Slots<T>`, or
+// `ID<T>`; with `stores`, any `Slots<T>`.
+lineage_held: fn(p: shared3.Program, ty: foundation.TypeID, stores: Bool{false}) -> Bool {
     ^seen: names_mod.name_column_table()
     ^held: [foundation.TypeID]{}
-    lineage_held_in(p, ty, ^seen, ^held)
+    lineage_held_in(p, ty, ^seen, ^held, stores)
     held.len() > 0
 }
 
@@ -2423,6 +2421,105 @@ slots_value_address: fn(m: ^Module, p: Program, b: ^Builder, shape: SlotsShape, 
         }
     }
     slots_value_address_raw(^m, p, ^b, shape, entry, writes)
+}
+
+// Whether a value of type `ty` may hold a `Slots<T>` store.
+lineage_holds_store: fn(p: Program, ty: foundation.TypeID) -> Bool { lineage_held(p, ty, true) }
+
+// Whether the methods of a `Slots<inner>` store tell observers what they touch:
+// a reactive scope reads `inner`, and the body isn't Core's own store code,
+// whose callers already did.
+priv ir_slots_watched: fn(m: Module, p: Program, b: Builder, inner: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(inner) || !reactive_type_tracked(m, p, inner) { return false }
+    b.row == None || !slots_method_key(builder_body(p, b.row)[0].key)
+}
+
+// Whether function key `key` names Core's store code (Core/Collections/Lineage.jet).
+slots_method_key: fn(key: String) -> Bool {
+    key.starts_with(types_mod.symbol_key_text(types_mod.SymbolKind.Function, LINEAGE_MODULE, "", ""))
+}
+
+// Tracks or notifies which of the store's slots are live (`len`, `ids`).
+priv ir_slots_liveness: fn(m: ^Module, p: Program, b: ^Builder, write: Bool, key: Int, span: foundation.Span) {
+    every_slot: word_const(^m, ^b, -1)
+    liveness: word_const(^m, ^b, -1)
+    observer_key_call(^m, p, ^b, write, key, every_slot, liveness, span)
+}
+
+// A call of Core's `Slots` method in row `row` on a store observers watch, by
+// what it touches: `get` the fields its result is read for in one slot, `has`
+// whether that slot is live, `len` & `ids` which slots are, `peek` nothing, &
+// `remove` one slot and which are live. None leaves the call to the ordinary
+// lowering; `add` is told to observers after it (slots_added).
+slots_watched_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, receiver: Int, method: String, args: [foundation.CallArg2], span: foundation.Span) -> Int? {
+    inner: lineage_slots_inner(m, p, ty2(^m, p, b, receiver))
+    if !ir_slots_watched(m, p, b, inner) { return None }
+    if method == "remove" && args.len() == 1 { return Val(ir_slots_watched_remove(^m, p, ^b, row, inner, receiver, args[0].value, span)) }
+    one_slot: (method == "get" || method == "peek" || method == "has") && args.len() == 1
+    if !one_slot && !((method == "len" || method == "ids") && args.len() == 0) { return None }
+    src: slots_eval_source(^m, p, ^b, receiver, span)
+    if failed2(b) || src.pool < 0 { return Val(-1) }
+    if !one_slot {
+        ir_slots_liveness(^m, p, ^b, false, src.key, span)
+        if failed2(b) { return Val(-1) }
+        return Val(slots_core_call(^m, p, ^b, method, inner, [Int]{src.pool}, [Bool]{false}, span))
+    }
+    id: expr2(^m, p, ^b, args[0].value)
+    if failed2(b) || id < 0 { return Val(-1) }
+    if method != "peek" {
+        shape: slots_shape(^m, p, inner) ?? return Val(type_fail(m, p, ^b, span, inner))
+        slot_index: slots_id_index(p, ^m, ^b, shape, id)
+        fields: if method == "has" { [Int]{-1} } else { slots_parent_field_keys(p, b, slots_call_node_id(p, b, receiver)) }
+        loop field in fields {
+            field_word: word_const(^m, ^b, field)
+            observer_key_call(^m, p, ^b, false, src.key, slot_index, field_word, span)
+        }
+        if failed2(b) { return Val(-1) }
+    }
+    result: slots_probe(^m, p, ^b, method, inner, src.pool, id, span)
+    release3(m, ^b, id)
+    Val(result)
+}
+
+// `slots.remove(id)`: a value taken out wakes the readers of its slot and of
+// which slots are live, once the store is whole again.
+priv ir_slots_watched_remove: fn(m: ^Module, p: Program, b: ^Builder, row: Int, inner: foundation.TypeID, receiver: Int, id_node: Int, span: foundation.Span) -> Int {
+    ^backs: [WriteBack]{}
+    pool: place_address(^m, p, ^b, receiver, ^backs, span)
+    if failed2(b) || pool < 0 { return -1 }
+    young_lend(^m, p, ^b, pool)
+    guards: map_guard_backs(^m, p, ^b, backs, 0, span)
+    id: expr2(^m, p, ^b, id_node)
+    unguard_operands(^b, guards)
+    if failed2(b) || id < 0 { return -1 }
+    shape: slots_shape(^m, p, inner) ?? return type_fail(m, p, ^b, span, inner)
+    slot_index: slots_id_index(p, ^m, ^b, shape, id)
+    removed: call_row_emit(^m, p, ^b, row, [foundation.TypeID]{inner}, [Int]{pool, id}, [Bool]{false, false}, backs, [WriteBack]{}, [BoxLend]{}, span)
+    if failed2(b) || removed < 0 { return -1 }
+    guard: ir_guard_pending(^m, p, ^b, removed, span)
+    some: option_is_some(p, ^m, ^b, removed)
+    open_if(^b.f, some, b.line)
+    every_field: word_const(^m, ^b, 0)
+    observer_key_call(^m, p, ^b, true, pool, slot_index, every_field, span)
+    ir_slots_liveness(^m, p, ^b, true, pool, span)
+    end2(^b.f, b.line)
+    unguard_lent_handle_base(^b, guard)
+    removed
+}
+
+// After `method` ran on the store of type `store` at `pool`: a value it added
+// (`result`) wakes the readers of which slots are live. A refused one doesn't.
+slots_added: fn(m: ^Module, p: Program, b: ^Builder, store: foundation.TypeID, method: String, pool: Int, result: Int, span: foundation.Span) {
+    if (method != "add" && method != "add_bounded") || failed2(b) || result < 0 { return }
+    if !ir_slots_watched(m, p, b, lineage_slots_inner(m, p, store)) { return }
+    guard: ir_guard_pending(^m, p, ^b, result, span)
+    if method == "add_bounded" {
+        added: result_is_ok(p, ^m, ^b, result)
+        open_if(^b.f, added, b.line)
+    }
+    ir_slots_liveness(^m, p, ^b, true, pool, span)
+    if method == "add_bounded" { end2(^b.f, b.line) }
+    unguard_lent_handle_base(^b, guard)
 }
 
 // `slots[id]` read in place.

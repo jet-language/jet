@@ -1,0 +1,67 @@
+package: {
+    name: "store_watchers"
+    version: "0.1.0"
+    authority: { allow: [IO] }
+}
+
+use reactive: core.reactive
+
+Runs: struct {
+    n: Int,
+}
+
+Person: struct {
+    name: String,
+    hp: Int,
+}
+
+Town: struct {
+    title: String,
+    people: Slots<Person>,
+}
+
+bump: fn(runs: Cell<Runs>) -> Int {
+    value: runs.untracked(fn(r) -> Int { r.n }) + 1
+    runs.n = value
+    value
+}
+
+run: fn() {
+    town: Shared{Town{title: "Ashford", people: Slots<Person>.new()}}
+    ada: town.people.add(Person{name: "Ada", hp: 10})
+    ben: town.people.add(Person{name: "Ben", hp: 8})
+
+    name_runs: Cell.new(Runs{n: 0})
+    list_runs: Cell.new(Runs{n: 0})
+    sign_runs: Cell.new(Runs{n: 0})
+    watch_name: reactive.autorun(fn() {
+        n: bump(name_runs)
+        print("name[{n}] {town.people.get(ada)?.name ?? "gone"}")
+    })
+    watch_list: reactive.autorun(fn() {
+        n: bump(list_runs)
+        print("list[{n}] {town.people.ids().len()}")
+    })
+    // One callback reads a field of the cell and a slot of its store.
+    watch_sign: reactive.autorun(fn() {
+        n: bump(sign_runs)
+        print("sign[{n}] {town.title}: {town.people.get(ben)?.hp ?? 0}")
+    })
+
+    print("- another slot's field")
+    town.people.get(ben)?.hp -= 1
+    print("- the same slot's other field")
+    town.people.get(ada)?.hp -= 1
+    print("- a remove, then one that takes nothing")
+    print("removed: {town.people.remove(ada) != None}")
+    print("removed: {town.people.remove(ada) != None}")
+    print("- the cell's own field")
+    town.title = "Bexhill"
+    print("- a whole new store")
+    town.people = Slots<Person>.new()
+
+    watch_name.unsubscribe()
+    watch_list.unsubscribe()
+    watch_sign.unsubscribe()
+    print("name={name_runs.peek().n} list={list_runs.peek().n} sign={sign_runs.peek().n}")
+}
