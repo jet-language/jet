@@ -113,14 +113,16 @@ build_receipt_bytes: fn(file: String, output_path: String, options: build_option
     output_abs: cli_files.realpath(output_path) !! output_path.copy()
     ^inputs: [run_receipt.Input]{}
     // Bind the bytes actually compiled, not a later read of a mutable
-    // source tree. jet_cli_source_digests uses this same root/file order.
-    ^index_in_snapshot: 0
+    // source tree. jet_cli_source_digests uses this same root/file order and
+    // leaves out the package files and the notes in the others, so a source
+    // with either is hashed here, as it was written.
+    ^index_recorded: 0
     loop root in snapshot.roots {
         loop src in root.files {
-            at: index_in_snapshot
-            index_in_snapshot += 1
+            at: index_recorded
+            if source_digests.holds_code(src.path) { index_recorded += 1 }
             if !src.path.starts_with("/") { skip }
-            digest: if at < recorded.len() { sha256.hex_bytes(recorded[at].digest) } else { verify_crypto.sha256(src.source).hex() }
+            digest: if at < recorded.len() && source_digests.digests_whole(src.path, src.source) { sha256.hex_bytes(recorded[at].digest) } else { verify_crypto.sha256(src.source).hex() }
             inputs.push(run_receipt.Input{path: src.path.copy(), digest: digest})
         }
     }

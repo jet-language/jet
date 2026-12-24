@@ -3,31 +3,71 @@
 // of its text.
 use {
     digest_crypto: core.crypto
+    digest_files: core.files
     emission: jet_backend.emission
+    lexer: jet_lexer.shared
     shared4: jet_driver.shared4
     build_options: jet_foundation.build_options
+    syntax_registry: jetpack_foundation.syntax_registry
 }
 
-// Each source of `snapshot`'s roots (their `.jet` files and package
-// manifests; not their foreign caches), hashed once: its path from the
-// entry root (jet_driver_display_path), as the compile names it, and the
-// sha256 of its text. An image's source record (jet_cli_native_object)
-// takes them, and `jet debug` proves a source unchanged since the build with
-// them (DebugCompile.jet). 33 bytes of the record a source, besides its path.
+// Each source of `snapshot`'s roots that holds code (their `.jet` files; not
+// their foreign caches), hashed once: its path from the entry root
+// (jet_driver_display_path), as the compile names it, and the sha256 of its
+// text without its notes (without_notes). An image's source record
+// (jet_cli_native_object) takes them, and `jet debug` proves a source
+// unchanged since the build with them (DebugCompile.jet). 33 bytes of the
+// record a source, besides its path. `package.jet` holds none of the program's
+// code and isn't recorded: changing one configuration in it leaves the images
+// of the others as they were, byte for byte.
 source_digests: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [emission.X64DebugSource] {
     entry_root: shared4.entry_root_path(snapshot)
     ^digests: [emission.X64DebugSource]{}
     loop root in snapshot.roots {
         loop source in root.files {
-            digests.push(emission.X64DebugSource{path: shared4.display_path(entry_root, source.path), digest: digest_crypto.sha256(source.source).as_bytes()})
+            if !holds_code(source.path) { skip }
+            digests.push(emission.X64DebugSource{path: shared4.display_path(entry_root, source.path), digest: digest_crypto.sha256(without_notes(source.source)).as_bytes()})
         }
     }
     digests
 }
+
+// `source` without its `//@name` notes and the blanks before each. A note is a
+// plain comment, so one written behind a line leaves the image as it was.
+without_notes: fn(source: String) -> String {
+    notes: lexer.source_notes(source)
+    if notes.len() == 0 { return source.copy() }
+    bytes: source.bytes()
+    ^kept: [U8]{}
+    ^from: 0
+    loop note in notes {
+        ^end: note.span.start
+        loop end > from && (bytes[end - 1] == 32 || bytes[end - 1] == 9) { end -= 1 }
+        kept.extend(bytes[from..<end].copy())
+        from = note.span.end
+    }
+    kept.extend(bytes[from..<bytes.len()].copy())
+    String.from_bytes(kept) !! source.copy()
+}
+
+// Whether source_digests lists the sha256 of the very text of the source at `path`.
+digests_whole: fn(path: String, source: String) -> Bool { holds_code(path) && lexer.source_notes(source).len() == 0 }
+
+// Whether the source at `path` can hold the program's code: all but a package file.
+holds_code: fn(path: String) -> Bool { digest_files.basename(path) != syntax_registry.PACKAGE_FILE }
 
 // The source record an image built under `options` carries: none without
 // `debug_info`, whose image has no debug sections.
 build_digests: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions) -> [emission.X64DebugSource] {
     if build_options.options_value(options, "debug_info") == "false" { return [emission.X64DebugSource]{} }
     source_digests(snapshot)
+}
+
+#Test("a note behind a line changes no source digest, and other comments do") {
+    plain: "run: fn() {{\n    print(\"//@no\")\n}}\n"
+    assert_eq(without_notes("run: fn() {{ //@v2\n    print(\"//@no\")  //@owner(team) ask first\n}}\n"), plain)
+    assert_eq(without_notes(plain), plain)
+    commented: "run: fn() {{ // v2\n}}\n"
+    assert_eq(without_notes(commented), commented)
+    assert(digests_whole("a/run.jet", plain) && !digests_whole("a/run.jet", "x: 1 //@v2\n") && !digests_whole("a/package.jet", plain))
 }

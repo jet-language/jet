@@ -539,11 +539,19 @@ pkg_lock_record_core: fn(project_root: String, core: LockedCore) -[FS, Env, Exec
     if lock.core == .Val(held) {
         if held.version == core.version && held.bundle == core.bundle && held.digest == core.digest { return }
     }
-    lock.core = Val(core)
+    lock.core = Val(core.copy())
     pkg_lock_ensure_build_stamp(project_root, ^lock)
     if pkg_lock_write_atomically(project_root, pkg_lock_write(lock).bytes()) == {
         .Ok(_) -> {}
-        .Err(error) -> return Err(LockError.Invalid("could not write `{syntax_registry.UNIFIED_LOCK_FILE}`: {error.message()}"))
+        .Err(error) -> {
+            // Another output of this build, or another build of the project,
+            // put its lock in place first. Its row is ours when it used the
+            // same Core.
+            if pkg_lock_load(project_root) == .Val(now) && now.core == .Val(held) {
+                if held.version == core.version && held.bundle == core.bundle && held.digest == core.digest { return }
+            }
+            return Err(LockError.Invalid("could not write `{syntax_registry.UNIFIED_LOCK_FILE}`: {error.message()}"))
+        }
     }
 }
 }
