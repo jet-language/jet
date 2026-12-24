@@ -7,6 +7,7 @@
 // BudgetProviders.jet gathers. A budget that names a baseline is compared with
 // the compatible reports that baseline accepted (BudgetStore.jet).
 use {
+    budget_text_json: core.encoding.json
     cli_files: core.files
     cli_sys: core.sys
     cli_time: core.time
@@ -312,7 +313,7 @@ budget_evidence: fn(root: String, evidence_id: String, content: canonical_json.C
     reason: if {
         row.baseline == None -> "measured estimator {decided.point.num} under {kind} policy"
         decided.evidence == budget_mod.PerfEvidence.Unavailable -> "the baseline's estimator is zero, so nothing can be relative to it"
-        else -> "{kind} statistic {budget_bound_text(Val(decided.point))} with 95% bounds {budget_bound_text(decided.lower95)} to {budget_bound_text(decided.upper95)} over {found.ids.len()} accepted {if found.ids.len() == 1 { "report" } else { "reports" }}; at most 0 passes"
+        else -> budget_compared_text(row, decided, found.ids)!
     }
     Ok(BudgetEvidence{history: history, baseline: baseline, trend: trend, ids: found.ids.copy(), stale: found.stale, point: Val(decided.point.copy()), lower95: decided.lower95.copy(), upper95: decided.upper95.copy(), evidence: decided.evidence.copy(), outcome: decided.outcome.copy(), reason: reason})
 }
@@ -470,6 +471,15 @@ budget_bound_json: fn(value: budget_mod.PerfRational?) -> canonical_json.Canonic
 budget_bound_text: fn(value: budget_mod.PerfRational?) -> String {
     if value == .Val(bound) { return "{bound.num}/{bound.den}" }
     "none"
+}
+
+// Why a comparison with a baseline came out as it did: the engine's reading,
+// with the reports it was compared with.
+budget_compared_text: fn(row: BudgetMeasured, decided: budget_mod.PerfEvaluation, ids: [String]) -> String shared5.Failure! {
+    reports: ([loop id in ids { String.from_bytes(id.bytes().slice(0, 12)) !! id.copy() }]).join(", ")
+    against: if row.baseline == .Val(name) && ids.len() > 0 { " against baseline `{name}` ({reports})" } else { "" }
+    unit: if budget_metric_unit(row.located.spec.metric) == "Duration" { " ns" } else { "" }
+    budget_mod.perf_compared_text(row.comparison, decided, unit, against) !! return Err(shared5.failure2(err.message))
 }
 
 budget_evidence_name: fn(evidence: budget_mod.PerfEvidence) -> String {
@@ -837,6 +847,15 @@ budget_emit: fn(options: Options, built: BudgetBuilt, report_path: String, creat
     verbs.VerbOutput{stdout: "", stderr: stderr, exit_code: exit_code}
 }
 
+// The status line of `jet budget --json`: one canonical object and a newline,
+// so the same outcome is the same bytes.
+budget_status: fn(command: String, ok: Bool, budget: status_mod.Value2) -> String {
+    text: status_mod.render10(command, ok, [status_mod.Field2]{status_mod.field4("budget", budget)})
+    value: budget_text_json.parse(text) !! return "{text}\n"
+    canonical: budget_text_json.canonical(value) !! return "{text}\n"
+    "{canonical}\n"
+}
+
 // The `budget` status of a built report, with the update plan (Null for
 // `check`) and whether it was applied.
 budget_json: fn(options: Options, built: BudgetBuilt, report_path: String, plan: status_mod.Value2, applied: Bool, exit_code: Int) -> verbs.VerbOutput {
@@ -866,7 +885,7 @@ budget_json: fn(options: Options, built: BudgetBuilt, report_path: String, plan:
             status_mod.field4("results", status_mod.array3([loop row in built.results { status_value(budget_result_json(row)) }])),
         },
     )
-    verbs.VerbOutput{stdout: "{status_mod.render10(options.command, exit_code == 0, [status_mod.Field2]{status_mod.field4("budget", budget)})}\n", stderr: "", exit_code: exit_code}
+    verbs.VerbOutput{stdout: budget_status(options.command, exit_code == 0, budget), stderr: "", exit_code: exit_code}
 }
 
 // A GitHub workflow-command message: `%`, CR and LF escaped.

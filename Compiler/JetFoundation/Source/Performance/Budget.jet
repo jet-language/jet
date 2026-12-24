@@ -298,6 +298,44 @@ perf_finish: fn(point: PerfRational, lower95: PerfRational?, upper95: PerfRation
     PerfEvaluation{point: point, lower95: lower95.copy(), upper95: upper95.copy(), evidence: evidence, outcome: outcome, bootstrap: bootstrap.copy()}
 }
 
+// One decimal place, rounded half up: `14.6`, `-0.3`, `20`.
+perf_decimal: fn(value: PerfRational) -> String {
+    size: if value.num < 0 { -value.num } else { value.num }
+    tenths: (size * 20 + value.den) /% (value.den * 2)
+    sign: if value.num < 0 && tenths > 0 { "-" } else { "" }
+    part: if tenths %% 10 == 0 { "" } else { ".{tenths %% 10}" }
+    "{sign}{tenths /% 10}{part}"
+}
+
+// What a comparison found, in the terms its author wrote: the change in
+// percent, or the measured value in `unit`, with its 95% interval and the
+// limit. `against` names what it was compared with. The statistic of a
+// comparison with a baseline is the distance past the limit, so the limit is
+// added back; a relative one counts basis points.
+perf_compared_text: fn(comparison: PerfComparison, decided: PerfEvaluation, unit: String, against: String) -> String PerfBudgetError! {
+    seen: if comparison == {
+        .RelativeTo(basis_points, goal) -> {
+            ceiling: goal == PerfRelativeGoal.RegressionAtMost
+            {limit: perf_rational_integer(basis_points), past: true, ceiling: ceiling, scale: 100, what: if ceiling { "regression" } else { "improvement" }, unit: "%"}
+        }
+        .Absolute(limit, side) -> {limit: limit.copy(), past: false, ceiling: side == PerfLimitDirection.AtMost, scale: 1, what: "measured value", unit: unit.copy()}
+        .AbsoluteFrom(limit, side) -> {limit: limit.copy(), past: true, ceiling: side == PerfLimitDirection.AtMost, scale: 1, what: "measured value", unit: unit.copy()}
+    }
+    words: fn(value: PerfRational) -> String { "{perf_decimal(PerfRational{num: value.num, den: value.den * seen.scale})}{seen.unit}" }
+    shown: fn(statistic: PerfRational) -> String PerfBudgetError! {
+        if {
+            !seen.past -> Ok(words(statistic))
+            seen.ceiling -> Ok(words(perf_rational_add(statistic, seen.limit)!))
+            else -> Ok(words(perf_rational_sub(seen.limit, statistic)!))
+        }
+    }
+    point: shown(decided.point)!
+    lower: shown(decided.lower95.copy() ?? decided.point)!
+    upper: shown(decided.upper95.copy() ?? decided.point)!
+    interval: if seen.ceiling || !seen.past { "{lower} to {upper}" } else { "{upper} to {lower}" }
+    Ok("the {seen.what} is {point}{against}, 95% interval {interval}; {if seen.ceiling { "at most" } else { "at least" }} {words(seen.limit)} passes")
+}
+
 perf_relative_stat: fn(candidate: PerfRational, baseline: PerfRational, limit_basis_points: Int, goal: PerfRelativeGoal, direction: PerfDirection) -> PerfRational PerfBudgetError! {
     candidate_minus_baseline: (goal == PerfRelativeGoal.RegressionAtMost && direction == PerfDirection.LowerIsBetter) || (goal == PerfRelativeGoal.ImprovementAtLeast && direction == PerfDirection.HigherIsBetter)
     delta: perf_rational_max_zero(
@@ -494,4 +532,30 @@ perf_trend: fn(report_ids: [String], estimators: [PerfRational], direction: Perf
         else -> PerfTrendLabel.Stable
     }
     Ok(PerfTrend{report_ids: report_ids.copy(), estimators: estimators.copy(), score: Val(score), label: label})
+}
+
+perf_decided: fn(point: Int, lower: Int, upper: Int) -> PerfEvaluation {
+    PerfEvaluation{point: perf_rational_integer(point), lower95: Val(perf_rational_integer(lower)), upper95: Val(perf_rational_integer(upper)), evidence: PerfEvidence.Regression, outcome: PerfPolicyOutcome.Fail, bootstrap: [PerfRational]{}}
+}
+
+#Test("a percent or a value reads with one decimal, rounded") {
+    assert_eq(perf_decimal(PerfRational{num: 291, den: 20}), "14.6")
+    assert_eq(perf_decimal(PerfRational{num: -1, den: 3}), "-0.3")
+    assert_eq(perf_decimal(PerfRational{num: -1, den: 100}), "0")
+    assert_eq(perf_decimal(perf_rational_integer(20)), "20")
+}
+
+// The statistic of a comparison with a baseline is the distance past its
+// limit: +1,460 basis points of regression against a limit of 2,000 is -540.
+#Test("a comparison reads as its change, its interval and its limit") {
+    regression: PerfComparison.RelativeTo{limit_basis_points: 2000, goal: PerfRelativeGoal.RegressionAtMost}
+    assert_eq(perf_compared_text(regression, perf_decided(-540, -2000, 1450), " ns", " against baseline `main` (4580980b406b)") !! panic(err.message), "the regression is 14.6% against baseline `main` (4580980b406b), 95% interval 0% to 34.5%; at most 20% passes")
+    improvement: PerfComparison.RelativeTo{limit_basis_points: 500, goal: PerfRelativeGoal.ImprovementAtLeast}
+    assert_eq(perf_compared_text(improvement, perf_decided(100, -200, 700), " ns", "") !! panic(err.message), "the improvement is 4%, 95% interval -2% to 7%; at least 5% passes")
+    ceiling: PerfComparison.AbsoluteFrom{limit: perf_rational_integer(100), direction: PerfLimitDirection.AtMost}
+    assert_eq(perf_compared_text(ceiling, perf_decided(5, 1, 9), " ns", "") !! panic(err.message), "the measured value is 105 ns, 95% interval 101 ns to 109 ns; at most 100 ns passes")
+    floor: PerfComparison.AbsoluteFrom{limit: perf_rational_integer(100), direction: PerfLimitDirection.AtLeast}
+    assert_eq(perf_compared_text(floor, perf_decided(5, 1, 9), "", "") !! panic(err.message), "the measured value is 95, 95% interval 91 to 99; at least 100 passes")
+    plain: PerfComparison.Absolute{limit: perf_rational_integer(100), direction: PerfLimitDirection.AtLeast}
+    assert_eq(perf_compared_text(plain, perf_decided(95, 91, 99), "", "") !! panic(err.message), "the measured value is 95, 95% interval 91 to 99; at least 100 passes")
 }
