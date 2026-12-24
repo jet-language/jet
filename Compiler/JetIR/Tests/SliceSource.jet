@@ -1,0 +1,76 @@
+// `make()[0..<1]` copies its window out of a fresh List: the List's elements
+// close before it drops, on the way that finishes as on the ways that stop.
+use {
+    checked_mod: jet_foundation.checked_mod
+    declarations_mod: jet_foundation.declarations_mod
+    foundation: jet_foundation.common
+    names_mod: jet_foundation.names
+    shared3: jet_ir.shared3
+    threads: jet_foundation.threads
+    types: jet_foundation.types
+}
+
+SLICE_SPAN: foundation.Span{start: 0, end: 0}
+
+// `Part`, a struct of one String with a Close.
+priv slice_program: fn() -> shared3.Program {
+    ^table: foundation.interner()
+    part_def: shared3.rows_test_struct(^table, "main.Part", [String]{}, [foundation.TypeTupleField]{foundation.TypeTupleField{name: "name", ty: foundation.Type.String}})
+    part: foundation.type_intern_syntax(^table, foundation.Type.Named{name: "main.Part"})
+    ^symbols: types.symbol_table()
+    close: types.symbol_intern(^symbols, "core.prelude.Close")
+    ^body: shared3.glue_body()
+    body.name = "close"
+    body.key = "main.Part.close"
+    body.kind = foundation.TFuncKind.TraitMethod{is_unsafe: false, self_convention: Val(foundation.AccessConvention.Move), owner_type: part, trait_name: close, serde_codec: None}
+    implementation: foundation.TImplDef{
+        module_identity: names_mod.module_none(),
+        key: "",
+        span: SLICE_SPAN,
+        self_type: part,
+        trait_name: Val("core.prelude.Close"),
+        trait_ref: None,
+        associated_types: [declarations_mod.TAssociatedTypeValue]{},
+        constants: [declarations_mod.TTraitConstantValue]{},
+        methods: [String]{"close"},
+        delegation_field: None,
+        compiler_generated: false,
+        serde: None,
+        operator_rhs: foundation.type_none(),
+        operator_marker: None,
+        target_os: None,
+    }
+    shared3.program_new([foundation.FnBody]{body}, types.DeclTable{}, ^^symbols, ^^table, [foundation.TTypeDef]{part_def}, [foundation.TImplDef]{implementation}, shared3.SourceTexts{}, [foundation.TConstantDef]{}, threads.compiler_threads_single())
+}
+
+#Test("a slice closes the elements of the fresh List it copies from") {
+    p: slice_program()
+    ^m: shared3.module_new()
+    loop _ in p.functions { m.ids.push(-1) }
+    ^b: shared3.builder_new(shared3.function_new(^m, "slice", "test:slice", "", "slice.jet", 1))
+    list_ty: shared3.intern_tid(^m, p, foundation.Type.List{element: foundation.Type.Named{name: "main.Part"}})
+    row: shared3.value_type2(^m, p, list_ty) ?? panic("missing List row")
+    list: shared3.new_slot(^b, row, shared3.SlotKind.Param, shared3.intern_name(^m, "list"))
+    b.f.param_moved.push(true)
+    local: foundation.user_local("list", SLICE_SPAN, list_ty)
+    shared3.bind_alias(^b, local, list)
+    b.fresh[list] = true
+    base: shared3.node2(^m, p, ^b, list_ty, foundation.NodeKind.Local{local: local}, SLICE_SPAN)
+    start: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, SLICE_SPAN)
+    end: shared3.node2(^m, p, ^b, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 1, width: None}, SLICE_SPAN)
+    slice: shared3.node2(^m, p, ^b, list_ty, foundation.NodeKind.Slice{base: base, start: start, end: end, range: None, location: foundation.TPanicLoc{file: "slice.jet", source_line: "", line: 1, column: 1, caret: 1, function: "slice", locals: [checked_mod.TPanicLocal]{}}}, SLICE_SPAN)
+    copied: shared3.expr2(^m, p, ^b, slice)
+    assert_eq(b.error, "")
+    assert(copied >= 0 && !b.fresh[list])
+    // The close of `list` stands right before its last drop.
+    ^closes: 0
+    ^drops: 0
+    loop at in 0..<b.f.op.len() {
+        if b.f.op[at] == .Call && shared3.name2(m, m.functions[b.f.a[at]].key).starts_with("#close<") && b.f.args[b.f.b[at]] == list {
+            closes += 1
+        }
+        if b.f.op[at] == .Drop && b.f.a[at] == list { drops += 1 }
+    }
+    assert_eq(drops, 1)
+    assert_eq(closes, 1)
+}
