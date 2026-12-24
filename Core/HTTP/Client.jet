@@ -462,13 +462,6 @@ session: fn(*, headers: [http.Header]{[]}, cookies: [String]{[]}, retries: Int{0
     })
 }
 
-// `s` with header `name: value` replacing any of that name.
-priv session_plus_header: fn(s: Session, name: String, value: String) -> Session {
-    ^out: s.copy()
-    out.headers = set_header_line(s.headers, name, value)
-    out
-}
-
 // `cookies` with `cookie` replacing the pair of its name, or after them.
 priv set_cookie: fn(cookies: [String], cookie: String) -> [String] {
     name: cookie_name(cookie) ?? return cookies.copy()
@@ -503,26 +496,38 @@ cookie_header: fn(cookies: [String]) -> String {
     s
 }
 
-/// Sends an HTTP request using `s`'s headers, cookies, auth, proxy, retry, and redirect settings.
+/// Sends an HTTP request using `s`'s headers, cookies, auth, proxy, retry, and
+/// redirect settings. `headers` go on this request only, each replacing the
+/// session's header of the same name; a header that is not one field is
+/// `HTTPError.InvalidHeader`.
 ///
 /// ```jet
 /// s: session() !! panic("session")
-/// bad: if session_request(s, "GET", "", "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
+/// session_request(s, "GET", "") == .Err(.InvalidURL) // => true
+/// json: http.Header{name: "Content-Type", value: "application/json"}
+/// session_request(s, "POST", "", body: "{{}}", headers: [json]) == .Err(.InvalidURL) // => true
 /// ```
-session_request: fn(s: Session, method: String, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+session_request: fn(s: Session, method: String, url: String, *, body: String | [U8]{""}, headers: [http.Header]{[]}) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_method(method) { return Err(.InvalidMethod) }
     if !valid_url(url) { return Err(.InvalidURL) }
-    if body.bytes().len() > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
+    sent: if body == {
+        .String(text) -> text.bytes()
+        .M__U8_(bytes) -> bytes.copy()
+    }
+    if sent.len() > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
     if s.proxy.bytes().len() > 0 && !valid_url(s.proxy) {
         return Err(.Proxy{stage: "invalid proxy"})
     }
-    h: session_headers(s)
-    resp: request_with_retries(s, method, url, body, h)!
-    session_follow(s, method, url, body, h, resp)!
+    ^h: session_headers(s)
+    loop item in headers {
+        if !valid_header_name(item.name) || has_ctl(item.value.bytes()) { return Err(.InvalidHeader) }
+        h = set_header_line(h, item.name, item.value)
+    }
+    resp: request_with_retries(s, method, url, sent, h)!
+    session_follow(s, method, url, sent, h, resp)!
 }
 
-priv session_follow: fn(s: Session, method: String, url: String, body: String, h: [String], first: HTTPResponse) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+priv session_follow: fn(s: Session, method: String, url: String, body: [U8], h: [String], first: HTTPResponse) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     ^hops: 0
     ^resp: first
     ^current_method: method
@@ -543,7 +548,7 @@ priv session_follow: fn(s: Session, method: String, url: String, body: String, h
         preserve: code == 307 || code == 308
         if !preserve {
             current_method = "GET"
-            current_body = ""
+            current_body = [U8]{}
             headers = redirect_headers(headers, !on_same_origin)
         } else if !on_same_origin { headers = redirect_headers(headers, true) }
         retry: request_with_retries(s, current_method, next, current_body, headers)!
@@ -556,7 +561,7 @@ priv session_follow: fn(s: Session, method: String, url: String, body: String, h
 // Single HTTP retry loop: retries at most `s.retries` times (0 or 1) when
 // `retryable_method(method, .Idempotent)` and `stale_connection_error(error)`
 // hold.
-priv request_with_retries: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+priv request_with_retries: fn(s: Session, method: String, url: String, body: [U8], headers: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     ^attempts: 0
     loop {
         if request_once(s, method, url, body, headers) == {
@@ -614,98 +619,7 @@ redirect_limit: fn(policy: RedirectPolicy, fallback: Int) -> Int {
     limit
 }
 
-/// Sends a `GET` request through session `s`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_get(s, "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_get: fn(s: Session, url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    session_request(s, "GET", url, "")!
-}
-
-/// Sends a `POST` request with `body` through session `s`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_post(s, "", "hi") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_post: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    session_request(s, "POST", url, body)!
-}
-
-/// Sends a `PUT` request with `body` through session `s`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_put(s, "", "hi") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_put: fn(s: Session, url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    session_request(s, "PUT", url, body)!
-}
-
-/// Sends a `PATCH` request with `body` through session `s`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_patch(s, "", "hi") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_patch: fn(s: Session, url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    session_request(s, "PATCH", url, body)!
-}
-
-/// Sends a `DELETE` request through session `s`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_delete(s, "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_delete: fn(s: Session, url: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    session_request(s, "DELETE", url, "")!
-}
-
-/// Sends a `HEAD` request through session `s`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_head(s, "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_head: fn(s: Session, url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    session_request(s, "HEAD", url, "")!
-}
-
-/// Sends a JSON `POST` request with `Content-Type` and `Accept` set to `application/json`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_json(s, "", "{{}}") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_json: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    h: session_plus_header(s, "Content-Type", "application/json")
-    accept_session: session_plus_header(h, "Accept", "application/json")
-    session_post(accept_session, url, body)!
-}
-
-/// Sends a form-encoded `POST` request with `Content-Type: application/x-www-form-urlencoded`.
-///
-/// ```jet
-/// s: session() !! panic("session")
-/// bad: if session_form(s, "", "a=1") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
-/// bad // => true
-/// ```
-session_form: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
-    h: session_plus_header(s, "Content-Type", "application/x-www-form-urlencoded")
-    session_post(h, url, body)!
-}
-
-priv request_once: fn(s: Session, method: String, url: String, body: String, headers: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
+priv request_once: fn(s: Session, method: String, url: String, body: [U8], headers: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     ^req: provider.request(method, url)
     req = req.redirects(0)
     if s.proxy.bytes().len() > 0 { req = req.proxy(s.proxy) }
@@ -715,8 +629,8 @@ priv request_once: fn(s: Session, method: String, url: String, body: String, hea
         value: header_value(line) ?? return Err(.InvalidHeader)
         req.headers.fields.push(http.Header{name: name, value: value})
     }
-    if body.bytes().len() > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
-    if body.bytes().len() > 0 { req = req.__with_body(body) }
+    if body.len() > C_MAX_BODY_BYTES { return Err(.BodyTooLarge{limit: C_MAX_BODY_BYTES}) }
+    if body.len() > 0 { req = req.__with_body(http.body_bytes(body)) }
     req.send()!
 }
 
@@ -5161,11 +5075,11 @@ priv client_test_h2_overrun_serve: fn(listener: build_net.TCPListener) -[Net, Ti
     }
     url_base: "http://127.0.0.1:{addr.port}"
     s: session(retries: 1) !! panic("core.http.client test: {err:Debug}")
-    put_summary: if session_put(s, "{url_base}/put", "body") == {
+    put_summary: if session_request(s, "PUT", "{url_base}/put", body: "body") == {
         .Ok(resp) -> "{resp.status()}:{resp.text() !! panic("core.http.client test text is not UTF-8")}"
         .Err(_) -> "err"
     }
-    post_was_io: if session_post(s, "{url_base}/post", "body") == {
+    post_was_io: if session_request(s, "POST", "{url_base}/post", body: "body") == {
         .Err(.IO(_)) -> true
         .Ok(_) | .Err(_) -> false
     }

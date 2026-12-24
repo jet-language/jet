@@ -5,10 +5,14 @@
 // the same rule.
 
 use names: "../AST/Names.jet"
+use walk: "../AST/Walk.jet"
 
 // The group's diagnostic codes: a wrapper that only passes constants to a
-// private worker (L2402), and a long positional list (L2403).
-API_LINT_CODES: [String]{"L2402", "L2403"}
+// private worker (L2402), a long positional list (L2403), a text parameter
+// that names a policy (L2405), a list parameter every call writes in place
+// (L2406), a second name for one function (L2407), and a copy that changes
+// one field (L2408).
+API_LINT_CODES: [String]{"L2402", "L2403", "L2405", "L2406", "L2407", "L2408"}
 
 // Past this many required positional parameters a reader of a call cannot
 // tell which argument is which.
@@ -17,15 +21,45 @@ API_LINT_POSITIONAL_LIMIT: 4
 // Whether `code` is one of the `api` group's diagnostics.
 api_lint_code: fn(code: String) -> Bool { API_LINT_CODES.contains(code) }
 
-// How many of the group's findings the public function `function` of
-// `items` earns: one when it is a constant sibling (L2402) and one when its
-// positional list is long (L2403). A guard that ratchets a library counts
-// these.
-api_lint_findings: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], function: common.Func) -> Int {
-    ^count: 0
-    if api_lint_constant_sibling(tables, own, items, function) != None { count += 1 }
-    if api_lint_long_positional(function) { count += 1 }
-    count
+// Whether the module `name` is one of Core's private source parts
+// (Compiler/Prelude/CoreSourceParts.tsv): no program can import it, so its
+// functions are no library's public API and the group does not judge them.
+api_lint_private_part: fn(name: String) -> Bool { name.starts_with("__core_") }
+
+// What the group finds in one public function: each rule's own answer, None
+// or false where the rule is content.
+APILintFindings: struct {
+    constant_sibling: names.Name?,
+    long_positional: Bool,
+    string_policy: names.Name?,
+    list_literal_param: names.Name?,
+    identical_twin: names.Name?,
+    copy_setter: Bool,
+
+    count: fn(self) -> Int {
+        ^count: 0
+        if self.constant_sibling != None { count += 1 }
+        if self.long_positional { count += 1 }
+        if self.string_policy != None { count += 1 }
+        if self.list_literal_param != None { count += 1 }
+        if self.identical_twin != None { count += 1 }
+        if self.copy_setter { count += 1 }
+        count
+    }
+}
+
+// Every rule of the group on the public function `function` of the file
+// whose items are `items` and whose text is `source`. The checker reports
+// these and a guard that ratchets a library counts them.
+api_lint_findings: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], source: String, function: common.Func) -> APILintFindings {
+    APILintFindings{
+        constant_sibling: api_lint_constant_sibling(tables, own, items, function),
+        long_positional: api_lint_long_positional(function),
+        string_policy: api_lint_string_policy(tables, own, function),
+        list_literal_param: api_lint_list_literal_param(tables, own, items, function),
+        identical_twin: api_lint_identical_twin(tables, own, items, source, function),
+        copy_setter: api_lint_copy_setter(tables, own, function),
+    }
 }
 
 // The parameters of `function` past its receiver that a caller must pass
@@ -104,6 +138,180 @@ api_lint_constant: fn(tables: common.ASTTables, own: common.ASTTables, node: com
         }
         .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> false
     }
+}
+
+// The text parameter of `function` whose body compares it with at least two
+// texts written in place (L2405): the text names a policy, so a misspelled
+// one compiles, where a case of an enum does not. The one value a function
+// must be given is the text it reads, not a policy, so a function with a
+// single required parameter is judged only on its options.
+api_lint_string_policy: fn(tables: common.ASTTables, own: common.ASTTables, function: common.Func) -> names.Name? {
+    sole_input: api_lint_positional_count(function) == 1
+    ^texts: [names.Name]{}
+    loop param in function.params {
+        required: param.zone != .LabelOnly && param.default == None
+        if param.ty == .String && !param.variadic && !(sole_input && required) { texts.push(names.Name{id: param.name.id}) }
+    }
+    if texts.is_empty() { return None }
+    ^expressions: [common.ExprNode]{}
+    walk.ast_visit_body(tables, own, function.body, fn(^expressions, expression: common.ExprNode) { expressions.push(expression) }, true)
+    loop text in texts {
+        ^seen: [String]{}
+        loop expression in expressions {
+            if common.ast_over_expr_kind(tables, own, expression) != .Binary { skip }
+            compared: common.ast_over_expr_binary(tables, own, expression)
+            if compared.op != .Eq && compared.op != .Ne { skip }
+            literal: if api_lint_reads(tables, own, compared.left, text) {
+                compared.right
+            } else if api_lint_reads(tables, own, compared.right, text) {
+                compared.left
+            } else {
+                skip
+            }
+            if common.ast_over_expr_kind(tables, own, literal) != .Str || !api_lint_constant(tables, own, literal, .Str) { skip }
+            // An empty text says "none given"; it names no policy.
+            empty: common.StrPart.Lit{text: names.name_empty()}
+            ^key: ""
+            loop part in common.ast_over_expr_str(tables, own, literal).parts {
+                if part != empty { key = "{key}{part:Debug}" }
+            }
+            if key == "" { skip }
+            if !seen.contains(key) { seen.push(key) }
+        }
+        if seen.len() > 1 { return api_lint_named(text) }
+    }
+    None
+}
+
+// `name` as an answer: a name is its number in the name table.
+api_lint_named: fn(name: names.Name) -> names.Name? { Val(names.Name{id: name.id}) }
+
+// Whether the expression `node` is the plain name `name`.
+api_lint_reads: fn(tables: common.ASTTables, own: common.ASTTables, node: common.ExprNode, name: names.Name) -> Bool {
+    common.ast_over_expr_kind(tables, own, node) == .Ident && common.ast_over_expr_ident(tables, own, node).name == name
+}
+
+// The last positional parameter of the top-level `function` when it is a list
+// (bytes aside) and each of the file's own calls, tests and examples among
+// them, writes that list in place (L2406): callers pass a run of values, so
+// the parameter is variadic. A function the file never calls says nothing
+// about its callers.
+api_lint_list_literal_param: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], function: common.Func) -> names.Name? {
+    ^last: -1
+    loop (index, param) in function.params {
+        if param.name == names.NAME_SELF { return None }
+        if param.zone != .LabelOnly { last = index }
+    }
+    if last < 0 || function.params[last].variadic || function.params[last].convention != .Read { return None }
+    if function.params[last].ty == .List(element) {
+        if element == .IntN(false, 8) { return None }
+    } else {
+        return None
+    }
+    ^written: 0
+    loop call in tables.calls {
+        if call.name != function.name { skip }
+        if last >= call.args.len() || call.args[last].spread || call.args[last].label != None { return None }
+        kind: common.ast_over_expr_kind(tables, own, call.args[last].expr)
+        if kind != .ListLit && kind != .TypedLit { return None }
+        written += 1
+    }
+    if written == 0 || !api_lint_top_level(items, function) { return None }
+    api_lint_named(function.params[last].name)
+}
+
+// Whether `function` is one of the file's top-level functions.
+api_lint_top_level: fn(items: [common.Item], function: common.Func) -> Bool {
+    loop item in items {
+        if item == .Func(declared) && declared.name_span.start == function.name_span.start { return true }
+    }
+    false
+}
+
+// The public function `function` is a second name for (L2407): one declared
+// before it beside it with the same parameters, result and body, or one its
+// whole body calls with its own parameters in order. A function that takes
+// nothing is a named constant, never a twin.
+api_lint_identical_twin: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], source: String, function: common.Func) -> names.Name? {
+    if function.params.is_empty() || function.body.is_empty() { return None }
+    forwarded: api_lint_forwarded(tables, own, function)
+    loop item in items {
+        if item == .Func(declared) {
+            if api_lint_twin(source, declared, function) || (declared.is_pub && forwarded == Val(declared.name)) { return api_lint_named(declared.name) }
+        }
+        if item == .Struct(value) && api_lint_twin_method(source, value.methods, function) == .Val(twin) { return Val(twin) }
+        if item == .Enum(value) && api_lint_twin_method(source, value.methods, function) == .Val(twin) { return Val(twin) }
+        if item == .Impl(value) && value.trait_name == names.name_empty() && api_lint_twin_method(source, value.methods, function) == .Val(twin) { return Val(twin) }
+    }
+    None
+}
+
+// The method of `methods` that `function`, itself one of them, repeats.
+api_lint_twin_method: fn(source: String, methods: [common.Func], function: common.Func) -> names.Name? {
+    if !methods.any(fn(method) { method.name_span.start == function.name_span.start }) { return None }
+    loop method in methods {
+        if api_lint_twin(source, method, function) { return api_lint_named(method.name) }
+    }
+    None
+}
+
+// Whether the public `first` stands before `second` and reads the same from
+// the end of its name on. The lengths differ for nearly every pair, so the
+// text is read only when they agree.
+api_lint_twin: fn(source: String, first: common.Func, second: common.Func) -> Bool {
+    length: second.span.end - second.name_span.end
+    if !first.is_pub || first.name_span.start >= second.name_span.start || first.span.end - first.name_span.end != length || first.name == second.name {
+        return false
+    }
+    bytes: source.bytes()
+    if second.span.end > bytes.len() { return false }
+    bytes[first.name_span.end..<first.span.end] == bytes[second.name_span.end..<second.span.end]
+}
+
+// The function `function`'s whole body calls with exactly its own parameters
+// in order and nothing else, or None.
+api_lint_forwarded: fn(tables: common.ASTTables, own: common.ASTTables, function: common.Func) -> names.Name? {
+    if function.body.len() != 1 || common.ast_over_stmt_kind(tables, own, function.body[0]) != .Expr { return None }
+    value: common.ast_over_stmt_expr(tables, own, function.body[0]).expr
+    if common.ast_over_expr_kind(tables, own, value) != .Call { return None }
+    call: common.ast_over_expr_call(tables, own, value).call
+    if call.name == function.name || call.args.len() != function.params.len() { return None }
+    loop (index, arg) in call.args {
+        if arg.spread || !api_lint_reads(tables, own, arg.expr, function.params[index].name) { return None }
+    }
+    api_lint_named(call.name)
+}
+
+// Whether `function` only copies one of its parameters, sets fields of the
+// copy to its other parameters or to constants, and returns the copy (L2408):
+// a field default or a struct update writes the same value without it.
+api_lint_copy_setter: fn(tables: common.ASTTables, own: common.ASTTables, function: common.Func) -> Bool {
+    count: function.body.len()
+    if count < 3 || common.ast_over_stmt_kind(tables, own, function.body[0]) != .Val || common.ast_over_stmt_kind(tables, own, function.body[count - 1]) != .Expr {
+        return false
+    }
+    copied: common.ast_over_stmt_val(tables, own, function.body[0]).binding
+    if !api_lint_copies_param(tables, own, function, copied.init) { return false }
+    if !api_lint_reads(tables, own, common.ast_over_stmt_expr(tables, own, function.body[count - 1]).expr, copied.name) { return false }
+    loop index in 1..<count - 1 {
+        if common.ast_over_stmt_kind(tables, own, function.body[index]) != .Assign { return false }
+        set: common.ast_over_stmt_assign(tables, own, function.body[index])
+        if set.op != None || common.ast_over_expr_kind(tables, own, set.place) != .Field { return false }
+        if !api_lint_reads(tables, own, common.ast_over_expr_field(tables, own, set.place).base, copied.name) { return false }
+        kind: common.ast_over_expr_kind(tables, own, set.value)
+        given: kind == .Ident && api_lint_names_param(function, common.ast_over_expr_ident(tables, own, set.value).name)
+        if !given && !api_lint_constant(tables, own, set.value, kind) && !api_lint_copies_param(tables, own, function, set.value) { return false }
+    }
+    true
+}
+
+// Whether the expression `node` is `param.copy()` for a parameter of
+// `function`.
+api_lint_copies_param: fn(tables: common.ASTTables, own: common.ASTTables, function: common.Func, node: common.ExprNode) -> Bool {
+    if common.ast_over_expr_kind(tables, own, node) != .MethodCall { return false }
+    call: common.ast_over_expr_method_call(tables, own, node)
+    if call.method != names.NAME_COPY || !call.args.is_empty() || common.ast_over_expr_kind(tables, own, call.receiver) != .Ident { return false }
+    api_lint_names_param(function, common.ast_over_expr_ident(tables, own, call.receiver).name)
 }
 
 common: module {}

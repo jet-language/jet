@@ -1,11 +1,12 @@
 // The `api` lint group's ratchet over Core and Jetpack. Each library source
-// file may earn at most as many of the group's findings (L2402 and L2403, the
+// file may earn at most as many of the group's findings (the
 // rules of Compiler/JetFoundation/Source/Policy/APILints.jet that
 // `jet lint --api` reports) as its ledger row names, and a file with no row
 // earns none. The guard parses each file as the compiler reads it and judges
 // each public function and each public method of a type the file declares.
 // An entry file (one with `run: fn`) and a dedicated test file have no
-// outside callers, so the guard does not judge them, as the lint does not.
+// outside callers, so the guard does not judge them, as the lint does not;
+// nor has a private part of a Core module, which no program can import.
 // Once a file's count drops, its ceiling drops to match, so the count only
 // shrinks.
 use {
@@ -22,6 +23,9 @@ use {
 ROOTS: [String]{"Core", "Jetpack"}
 
 LEDGER: "Tests/Guards/CompilerGuards/APILints/ceilings.tsv"
+
+// Core's private source parts: module, owner, path and what each part gives.
+PARTS: "Compiler/Prelude/CoreSourceParts.tsv"
 
 // Whether `path` names a dedicated test file, as the checker reads it: under
 // a `Tests/` or `tests/` folder, or named `test.jet`, `*_test.jet`,
@@ -45,10 +49,10 @@ exempt: fn(path: String, program: foundation.Program) -> Bool {
 }
 
 // The public methods of one type.
-lints_methods: fn(parsed: foundation.ParseResult, methods: [foundation.Func]) -> Int {
+lints_methods: fn(parsed: foundation.ParseResult, source: String, methods: [foundation.Func]) -> Int {
     ^count: 0
     loop method in methods {
-        if method.is_pub { count += api_lints.api_lint_findings(parsed.program.tables, parsed.program.tables, parsed.program.items, method) }
+        if method.is_pub { count += api_lints.api_lint_findings(parsed.program.tables, parsed.program.tables, parsed.program.items, source, method).count() }
     }
     count
 }
@@ -60,16 +64,27 @@ lints_count: fn(path: String, source: String) -> Int {
     ^count: 0
     loop item in parsed.program.items {
         if item == .Func(function) && function.is_pub {
-            count += api_lints.api_lint_findings(parsed.program.tables, parsed.program.tables, parsed.program.items, function)
+            count += api_lints.api_lint_findings(parsed.program.tables, parsed.program.tables, parsed.program.items, source, function).count()
         }
-        if item == .Struct(value) { count += lints_methods(parsed, value.methods) }
-        if item == .Enum(value) { count += lints_methods(parsed, value.methods) }
-        if item == .Impl(value) && value.trait_name == names.name_empty() { count += lints_methods(parsed, value.methods) }
+        if item == .Struct(value) { count += lints_methods(parsed, source, value.methods) }
+        if item == .Enum(value) { count += lints_methods(parsed, source, value.methods) }
+        if item == .Impl(value) && value.trait_name == names.name_empty() { count += lints_methods(parsed, source, value.methods) }
     }
     count
 }
 
-scan: fn(path: String, counts: ^[String:Int]) {
+// The files of the private parts the rows of `text` name.
+lints_parts: fn(text: String) -> [String] {
+    ^paths: [String]{}
+    loop line in text.lines() {
+        if line == "" || line.starts_with("#") { skip }
+        row: line.split("\t").to_list()
+        if row.len() > 2 && api_lints.api_lint_private_part(row[0]) { paths.push(row[2].copy()) }
+    }
+    paths
+}
+
+scan: fn(path: String, parts: [String], counts: ^[String:Int]) {
     kind: api_lints_files.stat(path) !! return
     if kind.is_symlink { return }
     if kind.is_dir {
@@ -77,11 +92,11 @@ scan: fn(path: String, counts: ^[String:Int]) {
             if child.name.starts_with(".") || child.name == "target" || child.name == "build" || child.name == "node_modules" {
                 skip
             }
-            scan("{path}/{child.name}", ^counts)
+            scan("{path}/{child.name}", parts, ^counts)
         }
         return
     }
-    if !path.ends_with(".jet") { return }
+    if !path.ends_with(".jet") || parts.contains(path) { return }
     found: lints_count(path, api_lints_files.read(path) !! panic("read {path}: {err}"))
     if found > 0 { counts[path] = found }
 }
@@ -133,10 +148,12 @@ lints_ledger: fn(counts: [String:Int]) -> String {
 
 #Test("api_lints: no Core or Jetpack file earns more API review findings than its ledger ceiling, and every ceiling matches its file") {
     repo_root.guards_enter_root()
+    parts: lints_parts(api_lints_files.read(PARTS) !! panic("read {PARTS}: {err}"))
+    assert(!parts.is_empty(), "{PARTS} names Core's private parts")
     ^counts: [String:Int]{}
     loop root in ROOTS {
         assert(api_lints_files.is_dir(root), "the API lint root {root} must exist")
-        scan(root, ^counts)
+        scan(root, parts, ^counts)
     }
     ledger: api_lints_files.read(LEDGER) !! panic("read {LEDGER}: {err}")
     problems: lints_problems(counts, ledger)
@@ -147,5 +164,22 @@ lints_ledger: fn(counts: [String:Int]) -> String {
     planted: "send: fn(host: String, port: Int, path: String, body: String, retries: Int) -> Int {{ port }}\nencode: fn(data: String) -> String {{ encode_alphabet(data, \"+/\", true) }}\npriv encode_alphabet: fn(data: String, alphabet: String, padding: Bool) -> String {{ data }}\ntoggle: fn(on: Bool, *, quiet: Bool) -> Int {{ 0 }}\nencode_url: fn(data: String, *, alphabet: String{{\"-_\"}}) -> String {{ encode(data) }}\nquiet: fn(host: String, port: Int, path: String, body: String, *, retries: Int) -> Int {{ port }}\n"
     assert_eq(lints_count("Planted/planted.jet", planted), 2)
     assert_eq(lints_count("Planted/run.jet", "{planted}run: fn() {{}}\n"), 0)
+    assert_eq(lints_parts("# module\towner\tpath\n__core_x\tcore.x\tCore/X/Worker.jet\t__core_x\t\t\ncore.y\tcore.y\tCore/Y/Y.jet\t\t\t\n"), [String]{"Core/X/Worker.jet"})
     assert_eq(lints_problems([String:Int]{"Planted/planted.jet": 2}, "Planted/planted.jet\t4\n"), [String]{"Planted/planted.jet: 2 API review findings under its ceiling of 4; lower the ceiling to 2"})
+}
+
+#Test("api_lints: a text policy, a list written in place, a second name and a copy setter each count once, and their near misses do not") {
+    once: fn(source: String) -> Int { lints_count("Planted/planted.jet", source) }
+    assert_eq(once("style: fn(text: String, look: String) -> Int {{ if look == {{ \"bold\" -> 1  \"dim\" -> 2  else -> 0 }} }}\n"), 1)
+    assert_eq(once("style: fn(text: String, look: String) -> Int {{ if look == {{ \"\" -> 1  \"dim\" -> 2  else -> 0 }} }}\n"), 0)
+    assert_eq(once("parse: fn(text: String) -> Int {{ if text == {{ \"on\" -> 1  \"off\" -> 2  else -> 0 }} }}\n"), 0)
+    assert_eq(once("sum: fn(values: [Int]) -> Int {{ values.len() }}\npriv total: fn() -> Int {{ sum([1, 2]) }}\n"), 1)
+    assert_eq(once("sum: fn(values: [Int]) -> Int {{ values.len() }}\npriv total: fn(held: [Int]) -> Int {{ sum([1, 2]) + sum(held) }}\n"), 0)
+    assert_eq(once("sum: fn(values: [Int]) -> Int {{ values.len() }}\n"), 0)
+    assert_eq(once("pack: fn(n: Int) -> Int {{ n * 2 }}\nzip: fn(n: Int) -> Int {{ n * 2 }}\n"), 1)
+    assert_eq(once("pack: fn(n: Int) -> Int {{ n * 2 }}\nzip: fn(n: Int) -> Int {{ pack(n) }}\n"), 1)
+    assert_eq(once("pack: fn(n: Int) -> Int {{ n * 2 }}\nzip: fn(n: Int) -> Int {{ n * 3 }}\n"), 0)
+    assert_eq(once("low: fn() -> Int {{ 1 }}\nhigh: fn() -> Int {{ 1 }}\n"), 0)
+    assert_eq(once("Style: struct {{ bold: Bool }}\nbold: fn(s: Style, on: Bool) -> Style {{\n    ^out: s.copy()\n    out.bold = on\n    out\n}}\n"), 1)
+    assert_eq(once("Style: struct {{ width: Int }}\nwider: fn(s: Style, by: Int) -> Style {{\n    ^out: s.copy()\n    out.width = s.width + by\n    out\n}}\n"), 0)
 }

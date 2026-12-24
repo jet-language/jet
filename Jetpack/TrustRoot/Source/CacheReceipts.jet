@@ -98,19 +98,15 @@ CacheReceipt: struct {
     expires_unix: Int,
     signature: shared.TrustSignature,
 
-    // Issue for the current producer; CI and local publication share this
-    // path and therefore one cache transport and verifier.
-    issue: fn(role: String, provenance: CacheProvenance, version: Int, issued_unix: Int, expires_unix: Int, key: shared.TrustKey) -[Env]> CacheReceipt shared.TrustRootError! {
-        witness: trust_current_receipt_witness()!
-        CacheReceipt.issue_with_witness(role, witness, provenance, version, issued_unix, expires_unix, key)!
-    }
-
-    // Issue with an explicit witness (importers and focused tests).
-    issue_with_witness: fn(role: String, witness: String, provenance: CacheProvenance, version: Int, issued_unix: Int, expires_unix: Int, key: shared.TrustKey) -> CacheReceipt shared.TrustRootError! {
+    // Issue a receipt; CI and local publication share this path and therefore
+    // one cache transport and verifier. Without a `witness` the current
+    // producer is the witness.
+    issue: fn(role: String, provenance: CacheProvenance, version: Int, issued_unix: Int, expires_unix: Int, key: shared.TrustKey, *, witness: String?{None}) -[Env]> CacheReceipt shared.TrustRootError! {
         if trust_blank_or_multiline(role) {
             return Err(shared.TrustRootError.CacheReceiptInvalid{detail: "cache receipt role is empty or contains a newline"})
         }
-        trust_validate_receipt_witness(witness)!
+        producer: witness.copy() ?? trust_current_receipt_witness()!
+        trust_validate_receipt_witness(producer)!
         if expires_unix <= issued_unix {
             return Err(shared.TrustRootError.CacheReceiptInvalid{detail: "cache receipt expiry must be after its issue time"})
         }
@@ -118,8 +114,8 @@ CacheReceipt: struct {
             return Err(shared.TrustRootError.CacheReceiptInvalid{detail: "cache receipt version must be positive"})
         }
         provenance.validate()!
-        signature: key.sign(provenance.canonical(role, witness, version, issued_unix, expires_unix).bytes())
-        Ok(CacheReceipt{role: role.copy(), witness: witness.copy(), provenance: provenance.copy(), version: version, issued_unix: issued_unix, expires_unix: expires_unix, signature: signature})
+        signature: key.sign(provenance.canonical(role, producer, version, issued_unix, expires_unix).bytes())
+        Ok(CacheReceipt{role: role.copy(), witness: producer, provenance: provenance.copy(), version: version, issued_unix: issued_unix, expires_unix: expires_unix, signature: signature})
     }
 
     verify: fn(self, key: shared.TrustKey, clock: TrustedClock) -[Time]> shared.TrustRootError! {

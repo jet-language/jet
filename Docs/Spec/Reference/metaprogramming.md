@@ -420,7 +420,7 @@ A target call may end with `toolchain: t` and
 values for the package's declared settings and, on its own toolchain, that
 triple's `#build.target.*` and `#build.cpu.*` facts
 ([`OutputSettings`](../../../Examples/Metaprogramming/BuildTime/OutputSettings/run.jet)).
-`b.plan()` or `b.default(target)` hands the graph to the driver. The
+`b.plan()` or `b.default(targets)` hands the graph to the driver. The
 [programmable builds](packages-and-builds.md#programmable-builds) section of the spec owns
 each operation's rules, including the generated-module diagnostics.
 

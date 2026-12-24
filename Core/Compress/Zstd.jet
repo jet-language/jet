@@ -17,8 +17,6 @@ use {
 // through one with a configurable `max_window` (default 128 MiB).
 #Error
 ZstdFileError: enum {
-    Read,
-    Write,
     Malformed,
     Unsupported,
     Checksum,
@@ -33,8 +31,6 @@ ZstdFileError: enum {
         /// ```
         display: fn(self) -> String {
             if self == {
-                .Read -> "Failed to read zstd file."
-                .Write -> "Failed to write zstd file."
                 .Malformed -> "Invalid zstd archive data."
                 .Unsupported -> "Unsupported zstd format."
                 .Checksum -> "Zstd integrity check failed."
@@ -51,8 +47,6 @@ ZstdFileError: enum {
         /// ```
         debug: fn(self) -> String {
             if self == {
-                .Read -> "zstd file read failed"
-                .Write -> "zstd file write failed"
                 .Malformed -> "zstd frame malformed"
                 .Unsupported -> "zstd feature or format unsupported"
                 .Checksum -> "zstd content checksum mismatch"
@@ -115,8 +109,8 @@ priv xxh_p5: fn() -> U64 { U64{2870177450012600261} }
 /// ```jet
 /// packed: compress("hello".bytes()) !! panic("compress failed")
 /// is_zstd(packed) // => true
-/// decompress_text(packed) !! panic("bad zstd") // => hello
-/// decompress_text(compress("hello") !! panic("compress failed")) !! panic("bad zstd") // => hello
+/// decompress(packed) == .Ok("hello".bytes()) // => true
+/// decompress(compress("hello") !! panic("compress failed")) == .Ok("hello".bytes()) // => true
 /// ```
 compress: fn(data: String | [U8]) -> [U8] ZstdFileError! {
     if data == {
@@ -1153,7 +1147,6 @@ priv zstd_io_error: fn(error: ZstdFileError) -> IOError {
     if error == {
         .Unsupported -> IOError.Unsupported(ctx)
         .Malformed | .Checksum -> IOError.InvalidInput(ctx)
-        .Read | .Write -> IOError.Other(ctx)
     }
 }
 
@@ -1964,58 +1957,6 @@ is_zstd: fn(data: [U8]) -> Bool {
 /// magic()[1] // => 181
 /// ```
 magic: fn() -> [U8] { [U8]{(U8{40}), (U8{181}), (U8{47}), (U8{253})} }
-
-/// `decompress`, as UTF-8 text; decoded bytes that are not UTF-8 are `ZstdFileError.Malformed`.
-///
-/// ```jet
-/// packed: compress("hello") !! panic("compress failed")
-/// decompress_text(packed) !! panic("bad zstd") // => hello
-/// ```
-decompress_text: fn(data: [U8]) -> String ZstdFileError! {
-    body: decompress(data)!
-    String.from_bytes(body) !! return Err(ZstdFileError.Malformed)
-}
-
-priv host_read_bytes: fn(path: String) -[FS]> [U8] ZstdFileError! {
-    core.files.read_bytes(path) !! return Err(ZstdFileError.Read)
-}
-
-priv host_write_bytes: fn(path: String, data: [U8]) ZstdFileError! {
-    core.files.write_bytes(path, data) !! return Err(ZstdFileError.Write)
-    Ok()
-}
-
-/// Compresses file `src` into file `dst`.
-///
-/// ```jet
-/// dir: core.testing.temp_dir("zstd-compress-file")
-/// core.files.write_bytes("{dir}/a.txt", "hello".bytes()) !! panic("{err}")
-/// compress_file("{dir}/a.txt", "{dir}/a.txt.zst") !! panic("{err}")
-/// packed: core.files.read_bytes("{dir}/a.txt.zst") !! panic("{err}")
-/// decompress_text(packed) !! panic("bad zstd") // => hello
-/// ```
-compress_file: fn(src: String, dst: String) ZstdFileError! {
-    data: host_read_bytes(src)!
-    encoded: compress_bytes(data)!
-    host_write_bytes(dst, encoded)!
-    Ok()
-}
-
-/// Decompresses Zstandard file `src` into file `dst`.
-///
-/// ```jet
-/// dir: core.testing.temp_dir("zstd-decompress-file")
-/// core.files.write_bytes("{dir}/a.zst", compress("hello") !! panic("{err}")) !! panic("{err}")
-/// decompress_file("{dir}/a.zst", "{dir}/a.txt") !! panic("{err}")
-/// body: core.files.read_bytes("{dir}/a.txt") !! panic("{err}")
-/// body.len() // => 5
-/// ```
-decompress_file: fn(src: String, dst: String) ZstdFileError! {
-    data: host_read_bytes(src)!
-    body: decompress(data)!
-    host_write_bytes(dst, body)!
-    Ok()
-}
 
 #Test("zstd frames whose declared output exceeds the 64 MiB bound report Unsupported") {
     // Single-segment 8-byte declared content size 64 MiB + 1 (0x04000001).

@@ -13,8 +13,101 @@ package: {
 //
 // `core.compress.gzip` (RFC 1952) and `core.compress.zstd` (RFC 8878) own
 // whole-buffer and streaming compression codecs; archive containers (zip, tar)
-// live in `core.archive`.
+// live in `core.archive`. The file functions here take the codec as a value.
+use {
+    core: core
+    gzip: core.compress.gzip
+    zstd: core.compress.zstd
+}
 
 gzip: module
 
 zstd: module
+
+/// The codec a compressed file is written in.
+Codec: enum {
+    Gzip,
+    Zstd,
+}
+
+/// Why `compress_file` or `decompress_file` failed: the source couldn't be
+/// read, the destination couldn't be written, or the codec refused the data.
+#Error
+CompressError: enum {
+    Read,
+    Write,
+    Gzip(gzip.GzipFileError),
+    Zstd(zstd.ZstdFileError),
+
+    impl Display {
+        /// The caller-facing sentence for each case.
+        ///
+        /// ```jet
+        /// "{CompressError.Read}" // => Failed to read the source file.
+        /// "{CompressError.Gzip(.Checksum)}" // => Gzip integrity check failed.
+        /// ```
+        display: fn(self) -> String {
+            if self == {
+                .Read -> "Failed to read the source file."
+                .Write -> "Failed to write the destination file."
+                .Gzip(error) -> "{error}"
+                .Zstd(error) -> "{error}"
+            }
+        }
+    }
+
+    impl Debug {
+        /// The case, in a log's terms.
+        ///
+        /// ```jet
+        /// CompressError.Write.debug() // => compress destination write failed
+        /// ```
+        debug: fn(self) -> String {
+            if self == {
+                .Read -> "compress source read failed"
+                .Write -> "compress destination write failed"
+                .Gzip(error) -> error.debug()
+                .Zstd(error) -> error.debug()
+            }
+        }
+    }
+}
+
+/// Compresses file `src` into file `dst` with `codec`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("compress-file")
+/// core.files.write_bytes("{dir}/a.txt", "hello".bytes()) !! panic("{err}")
+/// compress_file("{dir}/a.txt", "{dir}/a.txt.zst", codec: .Zstd) !! panic("{err}")
+/// packed: core.files.read_bytes("{dir}/a.txt.zst") !! panic("{err}")
+/// zstd.decompress(packed) == .Ok("hello".bytes()) // => true
+/// ```
+compress_file: fn(src: String, dst: String, *, codec: Codec{.Gzip}) CompressError! {
+    data: core.files.read_bytes(src) !! return Err(CompressError.Read)
+    packed: if codec == {
+        .Gzip -> gzip.compress(data) !! return Err(CompressError.Gzip(err))
+        .Zstd -> zstd.compress(data) !! return Err(CompressError.Zstd(err))
+    }
+    core.files.write_bytes(dst, packed) !! return Err(CompressError.Write)
+    Ok()
+}
+
+/// Decompresses file `src`, written with `codec`, into file `dst`. A file of
+/// another codec is that codec's `Malformed`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("decompress-file")
+/// core.files.write_bytes("{dir}/a.gz", gzip.compress("hello") !! panic("{err}")) !! panic("{err}")
+/// decompress_file("{dir}/a.gz", "{dir}/a.txt") !! panic("{err}")
+/// core.files.read("{dir}/a.txt") !! panic("{err}") // => hello
+/// decompress_file("{dir}/a.gz", "{dir}/b.txt", codec: .Zstd) == .Err(.Zstd(.Malformed)) // => true
+/// ```
+decompress_file: fn(src: String, dst: String, *, codec: Codec{.Gzip}) CompressError! {
+    data: core.files.read_bytes(src) !! return Err(CompressError.Read)
+    body: if codec == {
+        .Gzip -> gzip.decompress(data) !! return Err(CompressError.Gzip(err))
+        .Zstd -> zstd.decompress(data) !! return Err(CompressError.Zstd(err))
+    }
+    core.files.write_bytes(dst, body) !! return Err(CompressError.Write)
+    Ok()
+}

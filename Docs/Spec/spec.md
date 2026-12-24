@@ -630,8 +630,11 @@ Expressions supplied by the caller run left to right; unbound defaults run in
 declaration order. The same mapping applies to free functions, methods,
 constructors, generic calls, and function values. `jet fmt` preserves labels as
 written. The `api` lint group reports a public wrapper that only passes its
-parameters and constants to a private worker (L2402) and more than four
-required positional parameters (L2403), and `jet lint --api` lists both.
+parameters and constants to a private worker (L2402), more than four
+required positional parameters (L2403), a text parameter that names a policy
+(L2405), a list parameter every call in the file writes in place (L2406), a
+second name for one function (L2407) and a function that only copies a value
+and sets its fields (L2408), and `jet lint --api` lists them all.
 These and L2421 judge a
 library's public API, so none reports a function in an entry file (one with
 a written `run: fn` or top-level statements) or in a dedicated test file
@@ -2548,10 +2551,11 @@ and separate caller and operator audiences:
   / `fail_with_error` write `"{error}"` (`Display`) to stderr for the caller and
   preserve/log `"{error:Debug}"` (`Debug`) for operators.
 - **Jobs (`core.jobs`):** `JobError.from_error` and
-  `JobQueue.fail_with_error` / `fail_with_error_logged` store `"{error}"`
+  `JobQueue.fail_with_error` store `"{error}"`
   (`Display`) on caller-visible `JobQueueReceipt.error_reason` and
   `JobQueueEvent.reason`, and `"{error:Debug}"` (`Debug`) on operator-visible
-  `JobQueueRecord.error.detail`.
+  `JobQueueRecord.error.detail`; `JobQueue.log_failure` writes the same detail
+  to the log.
 - **MCP / tool results (`core.service`):** `ToolErrorReport.from_error` renders
   caller JSON (`caller_json()`) strictly from `"{error}"` (`Display`) while
   keeping `"{error:Debug}"` (`Debug`) on `operator_detail` for operator logging.

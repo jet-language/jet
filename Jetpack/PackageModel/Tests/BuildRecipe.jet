@@ -128,16 +128,16 @@ pkg_test_staged_error: fn(action: staged_plan.Action, fragment: staged_plan.Buil
 
 #Test("hook identity binds provider source") {
     recipe: build_recipe.BuildRecipe{steps: [build_recipe.BuildStep]{build_recipe.BuildStep.InstallTree{src: ".", dest: "."}}}
-    local_id: recipe.build_identity_for_source("tool", "./vendor/tool", "sha256-source", "linux-x86_64")
-    remote_id: recipe.build_identity_for_source("tool", "github:owner/tool", "sha256-source", "linux-x86_64")
+    local_id: recipe.build_identity("tool", "sha256-source", "linux-x86_64", provider_source: "./vendor/tool")
+    remote_id: recipe.build_identity("tool", "sha256-source", "linux-x86_64", provider_source: "github:owner/tool")
     assert(local_id != remote_id)
 }
 
 #Test("hook identity binds capability set") {
     copy_recipe: build_recipe.BuildRecipe{steps: [build_recipe.BuildStep]{build_recipe.BuildStep.InstallTree{src: ".", dest: "."}}}
     exec_recipe: build_recipe.BuildRecipe{steps: [build_recipe.BuildStep]{build_recipe.BuildStep.Exec{tool: "cc", args: [String]{"-c", "main.c"}}}}
-    copy_id: copy_recipe.build_identity_for_source("tool", "./tool", "source", "linux-x86_64")
-    exec_id: exec_recipe.build_identity_for_source("tool", "./tool", "source", "linux-x86_64")
+    copy_id: copy_recipe.build_identity("tool", "source", "linux-x86_64", provider_source: "./tool")
+    exec_id: exec_recipe.build_identity("tool", "source", "linux-x86_64", provider_source: "./tool")
     assert(copy_id != exec_id)
     assert_eq(copy_recipe.declared_capabilities(), [String]{"fs.write"})
     assert_eq(exec_recipe.declared_capabilities(), [String]{"exec:cc"})
@@ -145,25 +145,25 @@ pkg_test_staged_error: fn(action: staged_plan.Action, fragment: staged_plan.Buil
 
 #Test("hook identity binds all authority facts") {
     recipe: build_recipe.BuildRecipe{steps: [build_recipe.BuildStep]{build_recipe.BuildStep.Install{src: "a", dest: "bin/a"}}}
-    base: recipe.build_identity_for_source("tool", "registry:stable", "source-a", "linux-x86_64")
-    assert(base != recipe.build_identity_for_source("other", "registry:stable", "source-a", "linux-x86_64"))
-    assert(base != recipe.build_identity_for_source("tool", "registry:next", "source-a", "linux-x86_64"))
-    assert(base != recipe.build_identity_for_source("tool", "registry:stable", "source-b", "linux-x86_64"))
-    assert(base != recipe.build_identity_for_source("tool", "registry:stable", "source-a", "darwin-arm64"))
+    base: recipe.build_identity("tool", "source-a", "linux-x86_64", provider_source: "registry:stable")
+    assert(base != recipe.build_identity("other", "source-a", "linux-x86_64", provider_source: "registry:stable"))
+    assert(base != recipe.build_identity("tool", "source-a", "linux-x86_64", provider_source: "registry:next"))
+    assert(base != recipe.build_identity("tool", "source-b", "linux-x86_64", provider_source: "registry:stable"))
+    assert(base != recipe.build_identity("tool", "source-a", "darwin-arm64", provider_source: "registry:stable"))
     tree: build_recipe.BuildRecipe{steps: [build_recipe.BuildStep]{build_recipe.BuildStep.InstallTree{src: "a", dest: "bin/a"}}}
-    assert(base != tree.build_identity_for_source("tool", "registry:stable", "source-a", "linux-x86_64"))
+    assert(base != tree.build_identity("tool", "source-a", "linux-x86_64", provider_source: "registry:stable"))
 }
 
 #Test("hook identity binds declared tool dependencies") {
     recipe: build_recipe.BuildRecipe{steps: [build_recipe.BuildStep]{build_recipe.BuildStep.Exec{tool: "cc", args: [String]{"main.c"}}}}
-    stable: recipe.build_identity_for_source_with_dependencies("tool", "./vendor/tool", "source", "linux-x86_64", [String]{"cc@default"})
-    assert(stable != recipe.build_identity_for_source_with_dependencies("tool", "./vendor/tool", "source", "linux-x86_64", [String]{"cc@trusted"}))
+    stable: recipe.build_identity("tool", "source", "linux-x86_64", provider_source: "./vendor/tool", dependencies: [String]{"cc@default"})
+    assert(stable != recipe.build_identity("tool", "source", "linux-x86_64", provider_source: "./vendor/tool", dependencies: [String]{"cc@trusted"}))
     // Repeated builds derive one identity from the same declared facts.
-    assert_eq(stable, recipe.build_identity_for_source_with_dependencies("tool", "./vendor/tool", "source", "linux-x86_64", [String]{"cc@default"}))
+    assert_eq(stable, recipe.build_identity("tool", "source", "linux-x86_64", provider_source: "./vendor/tool", dependencies: [String]{"cc@default"}))
     // Dependency ordering must not make repeated builds diverge.
     assert_eq(
-        recipe.build_identity_for_source_with_dependencies("tool", "./vendor/tool", "source", "linux-x86_64", [String]{"cc@default", "ar@default"}),
-        recipe.build_identity_for_source_with_dependencies("tool", "./vendor/tool", "source", "linux-x86_64", [String]{"ar@default", "cc@default"}),
+        recipe.build_identity("tool", "source", "linux-x86_64", provider_source: "./vendor/tool", dependencies: [String]{"cc@default", "ar@default"}),
+        recipe.build_identity("tool", "source", "linux-x86_64", provider_source: "./vendor/tool", dependencies: [String]{"ar@default", "cc@default"}),
     )
 }
 
@@ -178,7 +178,7 @@ pkg_test_staged_error: fn(action: staged_plan.Action, fragment: staged_plan.Buil
 
 #Test("canonical hook identity frames authority fields") {
     recipe: build_recipe.BuildRecipe{steps: [build_recipe.BuildStep]{}}
-    first: recipe.build_identity_for_source_with_dependencies("pkg\nsource", "provider", "digest", "linux", [String]{"tool\nref"})
-    second: recipe.build_identity_for_source_with_dependencies("pkg", "source\nprovider", "digest", "linux", [String]{"tool\nref"})
+    first: recipe.build_identity("pkg\nsource", "digest", "linux", provider_source: "provider", dependencies: [String]{"tool\nref"})
+    second: recipe.build_identity("pkg", "digest", "linux", provider_source: "source\nprovider", dependencies: [String]{"tool\nref"})
     assert(first != second)
 }

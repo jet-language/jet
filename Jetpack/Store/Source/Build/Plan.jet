@@ -89,7 +89,7 @@ build_insert_sorted_int: fn(values: ^[Int], value: Int) {
         toolchains: [model.HermeticBuildToolchain]{},
         signing_identities: [model.HermeticBuildSigningIdentity]{},
         probes: [model.HermeticBuildProbe]{},
-        default: None,
+        defaults: [model.TargetRef]{},
         declared_pools: [model.BuildResourcePoolSpec]{
             {pool: model.BuildResourcePool.named("sema"), slots: 3},
             {pool: model.BuildResourcePool.named("linker"), slots: 2},
@@ -280,12 +280,11 @@ HermeticBuildPlan: struct {
     toolchains: [model.HermeticBuildToolchain],
     signing_identities: [model.HermeticBuildSigningIdentity],
     probes: [model.HermeticBuildProbe],
-    default: model.TargetRef?,
+    // The targets a build without a name makes, empty for every target.
+    defaults: [model.TargetRef],
     // The pools the build declared with a limit of its own (`b.pool`), which
     // replaces the pool's stock slots.
     declared_pools: [model.BuildResourcePoolSpec]{[model.BuildResourcePoolSpec]{}},
-
-    default_target: fn(self) -> model.TargetRef? { self.default.copy() }
 
     // The deterministic facts a provider records for this plan. Jet plans carry
     // no fact contributions, plugins or generated modules, and no legacy
@@ -294,10 +293,7 @@ HermeticBuildPlan: struct {
     provider_plan_facts: fn(self) -> [String:String] {
         ^facts: [String:String]{}
         facts["plan.recipe_fingerprint"] = common.build_complete_recipe_fingerprint(self)
-        facts["plan.default"] = if self.default == {
-            .Val(target) -> "{target.id}"
-            .None -> ""
-        }
+        facts["plan.defaults"] = [loop target in self.defaults { "{target.id}" }].join(",")
         facts["plan.targets"] = "{self.targets.len()}"
         facts["plan.actions"] = "{self.actions.len()}"
         nul: String.from_bytes([U8]{U8{0}}) !! panic("NUL is valid UTF-8")
@@ -405,17 +401,18 @@ HermeticBuildPlan: struct {
         self.probes.get(probe.id)
     }
 
-    // Actions reachable from the selected default target, plus their file and
-    // target prerequisites. A plan without a default selects every target.
+    // Actions reachable from the selected default targets, plus their file and
+    // target prerequisites. A plan without defaults selects every target.
     // Ascending ids.
     selected_action_ids: fn(self) -> [Int] model.HermeticBuildError! {
         ^selected: [Int]{}
-        if self.default == {
-            .Val(default) -> { build_collect_target_actions(self, default.id, [Int]{}, ^selected)! }
-            .None -> {
-                loop target in self.targets {
-                    build_collect_target_actions(self, target.id, [Int]{}, ^selected)!
-                }
+        if self.defaults.is_empty() {
+            loop target in self.targets {
+                build_collect_target_actions(self, target.id, [Int]{}, ^selected)!
+            }
+        } else {
+            loop target in self.defaults {
+                build_collect_target_actions(self, target.id, [Int]{}, ^selected)!
             }
         }
         prereqs: self.action_prereqs()!
@@ -434,7 +431,7 @@ HermeticBuildPlan: struct {
         Ok(selected)
     }
 
-    // Probes of the selected actions and of the default target closure.
+    // Probes of the selected actions and of the default targets' closure.
     selected_probe_ids: fn(self) -> [Int] model.HermeticBuildError! {
         actions: self.selected_action_ids()!
         ^probes: [Int]{}
@@ -443,11 +440,10 @@ HermeticBuildPlan: struct {
             loop probe in action.probes { build_insert_sorted_int(^probes, probe.id) }
         }
         ^selected_targets: [Int]{}
-        if self.default == {
-            .Val(default) -> { build_visit_target_closure(self, default.id, ^selected_targets) }
-            .None -> {
-                loop target in self.targets { selected_targets.push(target.id) }
-            }
+        if self.defaults.is_empty() {
+            loop target in self.targets { selected_targets.push(target.id) }
+        } else {
+            loop target in self.defaults { build_visit_target_closure(self, target.id, ^selected_targets) }
         }
         loop target in self.targets {
             if !selected_targets.contains(target.id) { skip }

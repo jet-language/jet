@@ -612,6 +612,9 @@ build: fn(b: Build) -[Exec, FS]> Err! {
 run: fn() { print("hello") }
 ```
 
+`b.default(app, docs)` names every target a plain `jet build` builds, each with
+what it depends on; without it `jet build` builds them all.
+
 `jet build` runs steps and targets as one graph. A step waits for the steps
 that make its inputs, the targets it runs as `b.host` tools, and its target's
 dependencies' steps; a target waits for its own and its dependencies' steps

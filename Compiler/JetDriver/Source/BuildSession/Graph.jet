@@ -12,7 +12,7 @@ BuildSessionGraphResult: struct {
 
 BuildSessionPlan: struct {
     state: shared3.BuildSessionState,
-    default: Int,
+    defaults: [Int],
 }
 
 BuildSessionFinish: struct {
@@ -68,9 +68,11 @@ build_session_prerequisites: fn(state: shared3.BuildSessionState) -> [[Int]] {
     edges
 }
 
-build_session_validate: fn(state: shared3.BuildSessionState, default: Int) -> shared3.BuildSessionDiagnostic? {
-    if default < -1 || default >= state.targets.len() {
-        return Val(shared3.build_session_error_diag(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.UnknownTarget, number: default}))
+build_session_validate: fn(state: shared3.BuildSessionState, defaults: [Int]) -> shared3.BuildSessionDiagnostic? {
+    loop default in defaults {
+        if default < 0 || default >= state.targets.len() {
+            return Val(shared3.build_session_error_diag(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.UnknownTarget, number: default}))
+        }
     }
     ^target_edges: [[Int]]{}
     ^target_names: [String]{}
@@ -274,13 +276,14 @@ build_session_finish: fn(owned_session: ^^shared3.BuildSession, returned: shared
         diag: shared3.build_session_diag(session.state, "`build: fn` returns nothing")
         return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{diag}, session: Val(session.move())}
     }
-    default: session.state.default_target
-    if build_session_validate(session.state, default) == .Val(error) {
+    if build_session_validate(session.state, session.state.default_targets) == .Val(error) {
         return {plan: None, diagnostics: [shared3.BuildSessionDiagnostic]{error}, session: Val(session.move())}
     }
+    defaults: session.state.default_targets.move()
+    session.state.default_targets = [Int]{}
     diagnostics: session.state.diagnostics.move()
     session.state.diagnostics = [shared3.BuildSessionDiagnostic]{}
-    {plan: Val(BuildSessionPlan{state: session.state.move(), default: default}), diagnostics: diagnostics, session: None}
+    {plan: Val(BuildSessionPlan{state: session.state.move(), defaults: defaults.move()}), diagnostics: diagnostics, session: None}
 }
 
 // What `jet build` runs: the selected targets (the default and its dependencies, or every
@@ -311,7 +314,13 @@ build_plan_selection: fn(plan: BuildSessionPlan) -> BuildPlanSelection {
     ^order: [Int]{}
     ^visiting: [Int]{}
     ^pending: [Int]{}
-    if plan.default >= 0 { pending.push(plan.default) } else {
+    if !plan.defaults.is_empty() {
+        ^at: plan.defaults.len() - 1
+        loop at >= 0 {
+            pending.push(plan.defaults[at])
+            at -= 1
+        }
+    } else {
         ^index: plan.state.targets.len() - 1
         loop index >= 0 {
             pending.push(index)
@@ -354,8 +363,8 @@ build_plan_graph: fn(plan: BuildSessionPlan) -> BuildGraph {
 }
 
 // The declared graph `jet build` hands its executor, in declaration order:
-// every handle id of the session indexes these lists. `default` is the
-// target `b.default(t)` selected, or -1 for every target. `pool_names` and
+// every handle id of the session indexes these lists. `defaults` are the
+// targets `b.default` selected, empty for every target. `pool_names` and
 // `pool_limits` are the pools `b.pool` declared, one limit per name.
 BuildPlanExecution: struct {
     toolchains: [shared3.BuildSessionToolchain],
@@ -365,13 +374,13 @@ BuildPlanExecution: struct {
     actions: [shared3.BuildSessionAction],
     targets: [shared3.BuildSessionTarget],
     files: [shared3.BuildSessionFile],
-    default: Int,
+    defaults: [Int],
     pool_names: [String]{[String]{}},
     pool_limits: [Int]{[Int]{}},
 }
 
 build_plan_execution: fn(plan: BuildSessionPlan) -> BuildPlanExecution {
-    BuildPlanExecution{toolchains: plan.state.toolchains.copy(), signing: plan.state.signing.copy(), probes: plan.state.probes.copy(), plugins: plan.state.plugins.copy(), actions: plan.state.actions.copy(), targets: plan.state.targets.copy(), files: plan.state.files.copy(), default: plan.default, pool_names: [loop name in plan.state.pool_names { "{name}" }], pool_limits: [loop limit in plan.state.pool_limits { limit }]}
+    BuildPlanExecution{toolchains: plan.state.toolchains.copy(), signing: plan.state.signing.copy(), probes: plan.state.probes.copy(), plugins: plan.state.plugins.copy(), actions: plan.state.actions.copy(), targets: plan.state.targets.copy(), files: plan.state.files.copy(), defaults: [loop target in plan.defaults { target }], pool_names: [loop name in plan.state.pool_names { "{name}" }], pool_limits: [loop limit in plan.state.pool_limits { limit }]}
 }
 
 // Every module `build: fn` generated, selected or not (`write_generated: on`
@@ -397,7 +406,8 @@ build_plan_selected_generated: fn(plan: BuildSessionPlan) -> [shared3.BuildSessi
     ^selected_actions: [Int]{}
     ^paths: [String]{}
     ^pending: [Int]{}
-    if plan.default >= 0 { pending.push(plan.default) } else {
+    loop index in plan.defaults { pending.push(index) }
+    if plan.defaults.is_empty() {
         loop index in 0..<plan.state.targets.len() { pending.push(index) }
     }
     loop pending.len() > 0 {

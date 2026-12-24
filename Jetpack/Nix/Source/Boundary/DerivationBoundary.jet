@@ -62,45 +62,22 @@ NixNativeBoundary: struct {
         self.manifest.evaluator_identity(system)!
     }
 
-    evaluate_devshell: fn(self, source: String, system: String) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
-        self.evaluate_devshell_output(source, system, "default")!
-    }
-
-    evaluate_devshell_output: fn(self, source: String, system: String, output: String) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
-        self.evaluate_devshell_output_with_import_authority(source, system, output, None)!
-    }
-
-    evaluate_devshell_with_import_authority: fn(self, source: String, system: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
-        self.evaluate_devshell_output_with_import_authority(source, system, "default", authority)!
-    }
-
-    evaluate_devshell_output_with_import_authority: fn(self, source: String, system: String, output: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
+    // The devShell `output` of `source`. Without an `authority` the evaluator
+    // imports nothing from the file system.
+    evaluate_devshell: fn(self, source: String, system: String, *, output: String{"default"}, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?{None}) -> jetpack_nix_eval_mod.NixEvalDevShell jetpack_nix_eval_mod.NixEvalError! {
         if evaluator_api.nixeval_evaluate_devshell_output_authorized(source, system, output, authority) == {
             .Ok(shell) -> Ok(shell)
             .Err(error) -> Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(error.message()))
         }
     }
 
-    evaluate_derivation: fn(self, source: String, system: String) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
-        self.evaluate_derivation_with_import_authority(source, system, None)!
-    }
-
-    evaluate_derivation_with_import_authority: fn(self, source: String, system: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
-        if evaluator_api.nixeval_evaluate_derivation_authorized(source, system, authority) == {
-            .Ok(evaluation) -> nix_materialize_evaluated(evaluation)!
-            .Err(error) -> Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(error.message()))
+    // The derivation `source` evaluates to, or the one its `attribute` names.
+    evaluate_derivation: fn(self, source: String, system: String, *, attribute: String?{None}, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?{None}) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
+        evaluated: if attribute == {
+            .Val(name) -> evaluator_api.nixeval_evaluate_derivation_output_authorized(source, system, name, authority) !! return Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(err.message()))
+            .None -> evaluator_api.nixeval_evaluate_derivation_authorized(source, system, authority) !! return Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(err.message()))
         }
-    }
-
-    evaluate_derivation_output: fn(self, source: String, system: String, attribute: String) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
-        self.evaluate_derivation_output_with_import_authority(source, system, attribute, None)!
-    }
-
-    evaluate_derivation_output_with_import_authority: fn(self, source: String, system: String, attribute: String, authority: ^^jetpack_nix_eval_mod.NixEvalAuthority?) -> NixNativeDerivation jetpack_nix_eval_mod.NixEvalError! {
-        if evaluator_api.nixeval_evaluate_derivation_output_authorized(source, system, attribute, authority) == {
-            .Ok(evaluation) -> nix_materialize_evaluated(evaluation)!
-            .Err(error) -> Err(jetpack_nix_eval_mod.NixEvalError.Evaluation(error.message()))
-        }
+        nix_materialize_evaluated(evaluated)!
     }
 }
 

@@ -766,7 +766,7 @@ Error types separate caller-safe text (`Display`: `"{error}"` / `error.display()
 
 - `core.http.server` / `core.web`: `HTTPErrorRecord`, `HTTPMux.on_error`, `HTTPMux.error_records`, `HTTPMux.respond_error`, `HTTPServer.on_error`, `HTTPServer.error_records`, `App.on_error`, `App.error_records`, `App.respond_error`.
 - `core.args`: `CLIErrorReport` (`from_error`, `log`, `emit`, `exit`), `ArgsSpec.report_error`, `ArgsSpec.fail_with_error`.
-- `core.jobs`: `JobError.from_error`, `JobQueue.fail_with_error`, `JobQueue.fail_with_error_logged`.
+- `core.jobs`: `JobError.from_error`, `JobQueue.fail_with_error`, `JobQueue.log_failure`.
 - `core.service`: `ToolErrorReport` (`ok`, `from_error`, `caller_json`, `log`).
 
 See [`Examples/ErrorsAndEffects/Errors/TwoAudienceErrors.jet`](../../../Examples/ErrorsAndEffects/Errors/TwoAudienceErrors.jet).
@@ -1077,8 +1077,7 @@ adler32: fn(data: [U8]) -> Int
 deflate: fn(data: [U8]) -> [U8] ArchiveError!
 inflate: fn(data: [U8]) -> [U8] ArchiveError!
 compress: fn(data: [U8]) -> [U8] ArchiveError!
-decompress: fn(data: [U8]) -> [U8] ArchiveError!
-decompress_bounded: fn(data: [U8], max_output_bytes: Int) -> [U8] ArchiveError!
+decompress: fn(data: [U8], *, max_output_bytes: Int?{None}) -> [U8] ArchiveError!
 zip_decompress: fn(data: [U8]) -> [U8] ArchiveError!
 zip_names_json: fn(archive: [U8]) -> String ArchiveError!
 list: fn(archive: [U8]) -> [String] ArchiveError!
@@ -1088,7 +1087,6 @@ zip_read: fn(reader: [U8], name: String) -> [U8] ArchiveError!
 zip_write: fn(writer: [U8], name: String, data: [U8]) -> [U8] ArchiveError!
 zip_close: fn(writer: [U8]) -> [U8] ArchiveError!
 zip_extract: fn(archive: [U8], name: String) -> [U8] ArchiveError!
-unzip: fn(archive: [U8], name: String) -> [U8] ArchiveError!
 tar_add: fn(archive: [U8], name: String, data: [U8]) -> [U8] ArchiveError!
 tar_get: fn(archive: [U8], name: String) -> [U8] ArchiveError!
 tar_names_json: fn(archive: [U8]) -> String ArchiveError!
@@ -1316,6 +1314,13 @@ collect: fn<T>(items: ^^Stream<T>) -> [T]
 try_collect: fn<T>(items: ^^Stream<T IterError!>) -> [T] IterError!
 ```
 
+### `core.compress`
+
+```text
+compress_file: fn(src: String, dst: String, *, codec: Codec{.Gzip}) CompressError!
+decompress_file: fn(src: String, dst: String, *, codec: Codec{.Gzip}) CompressError!
+```
+
 ### `core.compress.gzip`
 
 ```text
@@ -1327,10 +1332,7 @@ is_gzip: fn(data: [U8]) -> Bool
 isize: fn(data: [U8]) -> Int
 magic: fn() -> [U8]
 crc: fn(data: [U8]) -> Int
-decompress_text: fn(data: [U8]) -> String GzipFileError!
 peek_isize: fn(data: [U8]) -> Int
-compress_file: fn(src: String, dst: String) GzipFileError!
-decompress_file: fn(src: String, dst: String) GzipFileError!
 ```
 
 ### `core.compress.zstd`
@@ -1342,9 +1344,6 @@ decoder: fn(max_window: Int{C_WINDOW_MAX}) -> ZstdDecoder
 reader: fn<R: Reader>(input: ^^R, max_window: Int{C_WINDOW_MAX}) -> ZstdReader<R>
 is_zstd: fn(data: [U8]) -> Bool
 magic: fn() -> [U8]
-decompress_text: fn(data: [U8]) -> String ZstdFileError!
-compress_file: fn(src: String, dst: String) ZstdFileError!
-decompress_file: fn(src: String, dst: String) ZstdFileError!
 ```
 
 ### `core.compute`
@@ -2574,16 +2573,8 @@ with_proxy: fn(client: Client, proxy: Proxy) -> Client
 timeout_redirects: fn(client: Client, n: Int) -> Client
 session: fn(*, headers: [http.Header]{[]}, cookies: [String]{[]}, retries: Int{0}, redirects: Int{10}, user: String{""}, password: String{""}, proxy: String{""}) -> Session HTTPError!
 cookie_header: fn(cookies: [String]) -> String
-session_request: fn(s: Session, method: String, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
+session_request: fn(s: Session, method: String, url: String, *, body: String | [U8]{""}, headers: [http.Header]{[]}) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 redirect_limit: fn(policy: RedirectPolicy, fallback: Int) -> Int
-session_get: fn(s: Session, url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_post: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_put: fn(s: Session, url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_patch: fn(s: Session, url: String, body: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_delete: fn(s: Session, url: String) -[Net.Replace, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_head: fn(s: Session, url: String) -[Net.Read, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_json: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
-session_form: fn(s: Session, url: String, body: String) -[Net.Add, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError!
 user_agent: fn(client: Client, name: http.HeaderValue) -> Client
 bearer: fn(client: Client, token: http.HeaderValue) -> Client
 accept: fn(client: Client, mime: http.HeaderValue) -> Client
@@ -2627,17 +2618,13 @@ is_canceled: fn(state: JobQueueState) -> Bool
 ### `core.log`
 
 ```text
-debug: fn(message: String?, at: SourceLocation{#caller}) -[Log]>
-info: fn(message: String?, at: SourceLocation{#caller}) -[Log]>
-warn: fn(message: String?, at: SourceLocation{#caller}) -[Log]>
-error: fn(message: String?, at: SourceLocation{#caller}) -[Log]>
-log: fn(level: LogLevel, message: String?, at: SourceLocation{#caller}) -[Log]>
-critical: fn(message: String?, at: SourceLocation{#caller}) -[Log]>
-fatal: fn(message: String?, at: SourceLocation{#caller}) -[Log]>
-debug_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]>
-info_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]>
-warn_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]>
-error_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]>
+debug: fn(message: String?, fields: ...LogField, *, at: SourceLocation{#caller}) -[Log]>
+info: fn(message: String?, fields: ...LogField, *, at: SourceLocation{#caller}) -[Log]>
+warn: fn(message: String?, fields: ...LogField, *, at: SourceLocation{#caller}) -[Log]>
+error: fn(message: String?, fields: ...LogField, *, at: SourceLocation{#caller}) -[Log]>
+log: fn(level: LogLevel, message: String?, fields: ...LogField, *, at: SourceLocation{#caller}) -[Log]>
+critical: fn(message: String?, fields: ...LogField, *, at: SourceLocation{#caller}) -[Log]>
+fatal: fn(message: String?, fields: ...LogField, *, at: SourceLocation{#caller}) -[Log]>
 field: fn(key: String, value: String) -> LogField
 int: fn(key: String, value: Int) -> LogField
 float: fn(key: String, value: Float) -> LogField
@@ -4049,7 +4036,7 @@ phone: fn() -> UIPreviewViewport
 tablet: fn() -> UIPreviewViewport
 preview: fn(name: String, body: ^^fn() -> UINode, *, viewport: UIPreviewViewport?{None}, at: SourceLocation{#caller}) -> UIPreview
 playground: fn(name: String, body: ^^fn() -> UINode, *, viewport: UIPreviewViewport?{None}, at: SourceLocation{#caller}) -> UIPreview
-previews: fn(entries: ^^[UIPreview]) -> UIPreviewRegistry UIPreviewError!
+previews: fn(entries: ...UIPreview) -> UIPreviewRegistry UIPreviewError!
 key_event: fn(code: String) -> InputEvent
 resize_event: fn(width: Float, height: Float) -> InputEvent
 tui_backend: fn() -[Browser, Env]> TUIBackend

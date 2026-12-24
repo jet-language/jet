@@ -179,38 +179,27 @@ compress: fn(data: [U8]) -> [U8] ArchiveError! {
     Ok(out)
 }
 
-/// RFC 1950 zlib decompress, checking the Adler-32 trailer; a mismatch is `ArchiveError.Checksum`.
-///
-/// ```jet
-/// packed: compress("hello".bytes()) !! panic("{err}")
-/// bytes: decompress(packed) !! panic("{err}")
-/// text: String.from_bytes(bytes) !! panic("{err}")
-/// text // => hello
-/// ```
-decompress: fn(data: [U8]) -> [U8] ArchiveError! {
-    ^out: [U8]{}
-    status: zlib.decompress_into(data, ^out)
-    if status != zlib.C_INFLATE_OK { return Err(zlib_error(status)) }
-    Ok(out)
-}
-
-/// RFC 1950 zlib decompress with an explicit output ceiling in `1..=67108864`,
-/// checked before every output byte across stored, fixed, and dynamic blocks.
-/// Zero, negative, or above-cap limits and output overruns return
+/// RFC 1950 zlib decompress, checking the Adler-32 trailer; a mismatch is
+/// `ArchiveError.Checksum`. `max_output_bytes`, in `1..=67108864`, bounds the
+/// result and is checked before every output byte across stored, fixed and
+/// dynamic blocks; a bound outside that range and an output overrun are
 /// `ArchiveError.Limit`.
 ///
 /// ```jet
 /// packed: compress("hello".bytes()) !! panic("{err}")
-/// bytes: decompress_bounded(packed, 5) !! panic("{err}")
-/// bytes.len() // => 5
-/// decompress_bounded(packed, 4) == .Err(.Limit) // => true
+/// decompress(packed) == .Ok("hello".bytes()) // => true
+/// decompress(packed, max_output_bytes: 5) == .Ok("hello".bytes()) // => true
+/// decompress(packed, max_output_bytes: 4) == .Err(.Limit) // => true
 /// ```
-decompress_bounded: fn(data: [U8], max_output_bytes: Int) -> [U8] ArchiveError! {
-    if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT {
-        return Err(ArchiveError.Limit)
-    }
+decompress: fn(data: [U8], *, max_output_bytes: Int?{None}) -> [U8] ArchiveError! {
     ^out: [U8]{}
-    status: zlib.decompress_into_bounded(data, ^out, max_output_bytes)
+    status: if max_output_bytes == {
+        .None -> zlib.decompress_into(data, ^out)
+        .Val(limit) -> {
+            if limit < 1 || limit > C_MAX_OUTPUT { return Err(ArchiveError.Limit) }
+            zlib.decompress_into_bounded(data, ^out, limit)
+        }
+    }
     if status != zlib.C_INFLATE_OK { return Err(zlib_error(status)) }
     Ok(out)
 }
@@ -349,16 +338,6 @@ zip_extract: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
     }
     Err(ArchiveError.NotFound)
 }
-
-/// The data of the entry named `name`, as `zip_extract`.
-///
-/// ```jet
-/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
-/// bytes: unzip(zip, "a.txt") !! panic("{err}")
-/// text: String.from_bytes(bytes) !! panic("{err}")
-/// text // => hi
-/// ```
-unzip: fn(archive: [U8], name: String) -> [U8] ArchiveError! { zip_extract(archive, name)! }
 
 /// Append one regular-file entry to an in-memory tar archive. A traversal,
 /// absolute, NUL- or backslash-bearing name is `ArchiveError.Malformed`; data

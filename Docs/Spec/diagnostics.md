@@ -174,8 +174,9 @@ While a module's check is incomplete no member is judged, since a body that
 failed to check records no uses. A library's
 public members are exempt; an application's members and a library's private
 ones are judged. The public-API lints L2402 (a wrapper over a private
-worker) and L2403 (a long positional list), the `api`
-group that `jet lint --api` lists, are `.Report` lints that only `jet lint`
+worker), L2403 (a long positional list), L2405 (a text parameter that names a
+policy), L2406 (a list every call writes in place), L2407 (a second name for
+one function) and L2408 (a copy setter), the `api` group that `jet lint --api` lists, are `.Report` lints that only `jet lint`
 lists; they and L2421
 (inferred `Never`) judge only a library's public API: an entry file (a
 written `run: fn` or top-level statements) and a dedicated test file (`#Test`

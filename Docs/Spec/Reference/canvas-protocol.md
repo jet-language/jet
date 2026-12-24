@@ -469,10 +469,10 @@ use ui: core.ui
 
 previews: fn() -> ui.UIPreviewRegistry ui.UIPreviewError! {
     orders: [String]{"tea", "cake"}
-    ui.previews([ui.UIPreview]{
+    ui.previews(
         ui.preview("Empty", fn() -> ui.UINode { ui.text("no orders yet") }),
         ui.preview("Full", fn() -> ui.UINode { ui.text("{orders.len()} orders") }, viewport: ui.phone()),
-    })!
+    )!
 }
 ```
 

@@ -71,7 +71,7 @@ build_session_new: fn(session_id: Int, package: String, compiler_version: String
             diagnostics: [shared3.BuildSessionDiagnostic]{},
             nodes: [BuildGraphNode]{},
             options: [shared3.BuildSessionOption]{},
-            default_target: -1,
+            default_targets: [Int]{},
             args: [String]{},
             start: 0,
             end: 0,
@@ -355,8 +355,8 @@ build_session_pool: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSes
 }
 
 build_session_default: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
-    if call.args.len() != 1 { return shared3.build_session_fail(state, "`b.default` takes one target") }
-    state.default_target = shared3.build_session_handle(state, call.args[0], "BuildTarget") ?? return shared3.build_session_fail(state, "default target does not belong to this build")
+    if call.args.len() != 1 { return shared3.build_session_fail(state, "`b.default` takes targets") }
+    state.default_targets = shared3.build_session_handles(state, call.args, 0, "BuildTarget") ?? return shared3.build_session_fail(state, "a default target does not belong to this build")
     shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
 }
 
@@ -544,7 +544,7 @@ build_session_plan: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSes
         return shared3.build_session_fail(state, "`b.plan` accepts zero or one default target")
     }
     default: if call.args.len() == 1 && call.args[0].kind != .Unit {
-        shared3.build_session_handle(state, call.args[0], "BuildTarget") ?? return shared3.build_session_fail(state, "default target does not belong to this build")
+        shared3.build_session_handle(state, call.args[0], "BuildTarget") ?? return shared3.build_session_fail(state, "a default target does not belong to this build")
     } else { -1 }
     shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Handle, text: "BuildPlan", number: state.id, extra: default}}
 }
@@ -1242,8 +1242,8 @@ BuildSessionState: struct {
     nodes: [BuildGraphNode],
     // One row per option `build: fn` set, the last call's value.
     options: [BuildSessionOption],
-    // The target `b.default(t)` selected, or -1 for every target.
-    default_target: Int,
+    // The targets `b.default` selected, empty for every target.
+    default_targets: [Int],
     // The words after `--` on `jet build`, which `b.args()` returns.
     args: [String],
     // The source key the running compiler was built from (its runtime pack's

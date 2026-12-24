@@ -785,9 +785,9 @@ build_target_steps: fn(graph: graph_mod.BuildPlanExecution, target: Int) -> [Int
 }
 
 // `target`, then every target it depends on, near or far, each once.
-build_target_closure: fn(graph: graph_mod.BuildPlanExecution, target: Int) -> [Int] {
+build_target_closure: fn(graph: graph_mod.BuildPlanExecution, roots: [Int]) -> [Int] {
     ^visited: [Int]{}
-    ^pending: [Int]{target}
+    ^pending: roots.copy()
     loop pending.len() > 0 {
         current: pending.pop() ?? break
         if visited.contains(current) { skip }
@@ -797,13 +797,13 @@ build_target_closure: fn(graph: graph_mod.BuildPlanExecution, target: Int) -> [I
     visited
 }
 
-// The selected targets (the default and its dependencies, or every target)
+// The selected targets (the defaults and their dependencies, or every target)
 // that build_finish_target finishes, in declaration order.
 build_finished_targets: fn(graph: graph_mod.BuildPlanExecution) -> [Int] {
-    chosen: if graph.default >= 0 { build_target_closure(graph, graph.default) } else { [Int]{} }
+    chosen: build_target_closure(graph, graph.defaults)
     ^finished: [Int]{}
     loop index in 0..<graph.targets.len() {
-        if graph.default >= 0 && !chosen.contains(index) { skip }
+        if !graph.defaults.is_empty() && !chosen.contains(index) { skip }
         if build_finishes_target(graph.targets[index]) { finished.push(index) }
     }
     finished
@@ -1488,7 +1488,7 @@ build_hermetic_plan: fn(graph: graph_mod.BuildPlanExecution, action_timeout_ms: 
         added: build_add_target(^build, target, spec)!
         targets.push(added)
     }
-    ^plan: if graph.default >= 0 { build.plan_with_default(targets[graph.default])! } else { build.plan()! }
+    ^plan: build.plan(defaults: [loop id in graph.defaults { targets[id] }])!
     loop index in 0..<graph.pool_names.len() {
         plan.declared_pools.push(model.BuildResourcePoolSpec{pool: model.BuildResourcePool.named(graph.pool_names[index]), slots: graph.pool_limits[index]})
     }

@@ -10,8 +10,6 @@ use {
 // across single- and multi-member gzip streams.
 #Error
 GzipFileError: enum {
-    Read,
-    Write,
     Malformed,
     Unsupported,
     Checksum,
@@ -26,8 +24,6 @@ GzipFileError: enum {
         /// ```
         display: fn(self) -> String {
             if self == {
-                .Read -> "Failed to read gzip file."
-                .Write -> "Failed to write gzip file."
                 .Malformed -> "Invalid gzip archive data."
                 .Unsupported -> "Unsupported gzip format."
                 .Checksum -> "Gzip integrity check failed."
@@ -44,8 +40,6 @@ GzipFileError: enum {
         /// ```
         debug: fn(self) -> String {
             if self == {
-                .Read -> "gzip file read failed"
-                .Write -> "gzip file write failed"
                 .Malformed -> "gzip stream malformed"
                 .Unsupported -> "gzip feature or format unsupported"
                 .Checksum -> "gzip CRC32/ISIZE checksum mismatch"
@@ -66,7 +60,7 @@ priv C_READ_CHUNK: 65536
 /// packed: compress("hello".bytes()) !! panic("compress failed")
 /// is_gzip(packed) // => true
 /// isize(packed) // => 5
-/// decompress_text(compress("hello") !! panic("compress failed")) !! panic("bad gzip") // => hello
+/// decompress(compress("hello") !! panic("compress failed")) == .Ok("hello".bytes()) // => true
 /// ```
 compress: fn(data: String | [U8]) -> [U8] GzipFileError! {
     if data == {
@@ -389,7 +383,6 @@ priv gzip_io_error: fn(error: GzipFileError) -> IOError {
     if error == {
         .Unsupported -> IOError.Unsupported(ctx)
         .Malformed | .Checksum -> IOError.InvalidInput(ctx)
-        .Read | .Write -> IOError.Other(ctx)
     }
 }
 
@@ -500,17 +493,6 @@ magic: fn() -> [U8] { [U8]{(U8{31}), (U8{139}), (U8{8})} }
 /// ```
 crc: fn(data: [U8]) -> Int { zlib.crc32(data) }
 
-/// `decompress`, as UTF-8 text; decoded bytes that are not UTF-8 are `GzipFileError.Malformed`.
-///
-/// ```jet
-/// packed: compress("hello") !! panic("compress failed")
-/// decompress_text(packed) !! panic("bad gzip") // => hello
-/// ```
-decompress_text: fn(data: [U8]) -> String GzipFileError! {
-    body: decompress(data)!
-    String.from_bytes(body) !! return Err(GzipFileError.Malformed)
-}
-
 /// `isize`, read without decoding.
 ///
 /// ```jet
@@ -518,47 +500,6 @@ decompress_text: fn(data: [U8]) -> String GzipFileError! {
 /// peek_isize(packed) // => 5
 /// ```
 peek_isize: fn(data: [U8]) -> Int { isize(data) }
-
-priv host_read_bytes: fn(path: String) -[FS]> [U8] GzipFileError! {
-    core.files.read_bytes(path) !! return Err(GzipFileError.Read)
-}
-
-priv host_write_bytes: fn(path: String, data: [U8]) GzipFileError! {
-    core.files.write_bytes(path, data) !! return Err(GzipFileError.Write)
-    Ok()
-}
-
-/// Compresses file `src` into file `dst`.
-///
-/// ```jet
-/// dir: core.testing.temp_dir("gzip-compress-file")
-/// core.files.write_bytes("{dir}/a.txt", "hello".bytes()) !! panic("{err}")
-/// compress_file("{dir}/a.txt", "{dir}/a.txt.gz") !! panic("{err}")
-/// packed: core.files.read_bytes("{dir}/a.txt.gz") !! panic("{err}")
-/// decompress_text(packed) !! panic("bad gzip") // => hello
-/// ```
-compress_file: fn(src: String, dst: String) GzipFileError! {
-    data: host_read_bytes(src)!
-    encoded: compress_bytes(data)!
-    host_write_bytes(dst, encoded)!
-    Ok()
-}
-
-/// Decompresses gzip file `src` into file `dst`.
-///
-/// ```jet
-/// dir: core.testing.temp_dir("gzip-decompress-file")
-/// core.files.write_bytes("{dir}/a.gz", compress("hello") !! panic("{err}")) !! panic("{err}")
-/// decompress_file("{dir}/a.gz", "{dir}/a.txt") !! panic("{err}")
-/// body: core.files.read_bytes("{dir}/a.txt") !! panic("{err}")
-/// body.len() // => 5
-/// ```
-decompress_file: fn(src: String, dst: String) GzipFileError! {
-    data: host_read_bytes(src)!
-    body: decompress(data)!
-    host_write_bytes(dst, body)!
-    Ok()
-}
 
 priv slice_u8: fn(data: [U8], start: Int, end: Int) -> [U8] {
     ^out: [U8]{}

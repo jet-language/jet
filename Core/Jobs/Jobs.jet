@@ -518,8 +518,9 @@ JobQueue: struct {
         self.fail(claim, JobError.from_error(type_id, error))!
     }
 
-    /// Same as `fail_with_error`, and also emits a structured `core.log` record
-    /// carrying `"{error:Debug}"` (`Debug`) for operators.
+    /// Writes one structured `core.log` record of `failure` for operators, its
+    /// `detail` (the error's `Debug` text and cause chain) included. It changes
+    /// nothing in the queue: `fail` and `fail_with_error` record the failure.
     ///
     /// ```jet
     /// ^driver: db.__driver_open(":memory:") ?? panic("db")
@@ -531,24 +532,21 @@ JobQueue: struct {
     /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
     /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
     /// claims: q.claim("w1", 1) !! panic("claim")
-    /// tries: (q.fail_with_error_logged(claims[0], "E", Err("boom")) !! panic("fail")).attempts
+    /// q.log_failure(claims[0], JobError.from_error("E", Err("boom")))
+    /// running: (q.receipt(claims[0].receipt.id) !! panic("receipt")).state == .Running
     /// files.remove_all(dir) !! ()
-    /// tries // => 1
+    /// running // => true
     /// ```
-    fail_with_error_logged: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time, State.Replace]> JobQueueReceipt ServiceError! {
-        failure: JobError.from_error(type_id, error)
+    log_failure: fn(self, claim: JobQueueClaim, failure: JobError) -[Log]> {
         detail_text: failure.detail.copy() ?? ""
-        log.error_fields(
+        log.error(
             "job execution failed",
-            [log.LogField]{
-                log.field("job_id", claim.receipt.id),
-                log.field("queue", self.name),
-                log.field("type_id", failure.type_id),
-                log.field("public", failure.reason),
-                log.field("detail", detail_text),
-            },
+            log.field("job_id", claim.receipt.id),
+            log.field("queue", self.name),
+            log.field("type_id", failure.type_id),
+            log.field("public", failure.reason),
+            log.field("detail", detail_text),
         )
-        self.fail(claim, failure)!
     }
 
     /// Cancel job `id` with `reason`.
