@@ -330,6 +330,65 @@ priv has_keys: fn(value: Dyn, names: [String]) -> Bool {
     shape_of(value) == "object" && there.len() == names.len() && names.all(fn(name: String) -> Bool { there.contains(name) })
 }
 
+// The keys and indexes in a path such as `network[0].address`.
+path_keys: fn(path: String) -> [String] { path.replace("[", ".").replace("]", "").split(".").to_list() }
+
+// The type of a whole block, as the provider writes the types of attributes.
+block_type: fn(block: Block) -> Dyn {
+    ^members: [loop attribute in block.attributes { {key: attribute.name.copy(), value: if attribute.nested.len() == 1 { nested_type(attribute.nested[0]) } else { attribute.type.copy() }} }]
+    loop nested in block.blocks { members.push({key: nested.name.copy(), value: nested_type(nested)}) }
+    Dyn.Array([Dyn]{Dyn.Text("object"), object(members)})
+}
+
+priv nested_type: fn(nested: Nested) -> Dyn {
+    inner: block_type(nested.block)
+    if nested.mode == {
+        .Single | .Group -> inner
+        .List -> Dyn.Array([Dyn]{Dyn.Text("list"), inner})
+        .Set -> Dyn.Array([Dyn]{Dyn.Text("set"), inner})
+        .Map -> Dyn.Array([Dyn]{Dyn.Text("map"), inner})
+    }
+}
+
+// A name in a path that leads nowhere, and the names there are, or why there
+// are none.
+Stray: struct {
+    name: String,
+    names: [String]{[String]{}},
+    why: String{""},
+}
+
+// What in `path` a resource of `type`, asked for as `config`, can't have. None
+// also where only the provider can tell.
+stray: fn(type: Dyn, config: Dyn, path: String) -> Stray? {
+    ^here: type.copy()
+    ^part: config.copy()
+    loop key in path_keys(path) {
+        shape: if here == .Text(name) { name.copy() } else { as_name(get(here, "0")) }
+        inner: get(here, "1")
+        index: Int.parse(key) !! -1
+        if shape == {
+            "object" -> if !keys(inner).contains(key) { return Val(Stray{name: key.copy(), names: keys(inner)}) }
+            "list" | "set" | "tuple" -> if index < 0 { return Val(Stray{name: key.copy(), why: "it is a {shape}, so write an index such as `[0]`"}) }
+            "string" | "number" | "bool" -> return Val(Stray{name: key.copy(), why: "it is a {shape}, which has no parts"})
+            else -> {}
+        }
+        if shape == "tuple" && index >= keys(inner).len() {
+            return Val(Stray{name: key.copy(), why: "it has {keys(inner).len()}, counted from 0"})
+        }
+        // What the deployment itself wrote down is there as it stands; where it
+        // is silent, the provider fills in.
+        there: keys(part)
+        if there.len() > 0 && !there.contains(key) {
+            if shape_of(part) == "array" { return Val(Stray{name: key.copy(), why: "the list has {there.len()}, counted from 0"}) }
+            if shape == "map" { return Val(Stray{name: key.copy(), names: there}) }
+        }
+        part = get(part, key)
+        here = type_at(here, key)
+    }
+    None
+}
+
 names_of: fn(block: Block) -> [String] {
     [loop attribute in block.attributes { attribute.name.copy() }].concat([loop nested in block.blocks { nested.name.copy() }])
 }

@@ -18,8 +18,8 @@ priv box: fn(label: String, name: String) -> infra.Resource {
 // Builds the deployment in Fixtures/Granted and runs it, or one of its cases.
 priv run_fixture: fn(case: String, deny: String{""}, more: [String]{[String]{}}, stops: Bool{false}) -> process.ProcessReceipt {
     jet: process.env_nonempty("JET_BIN") ?? (process.env_nonempty("JET") ?? "jet")
-    here: if files.is_file("Jetpack/Infra/infra.jet") {
-        "Jetpack/Infra/Fixtures/Granted"
+    here: if files.is_file("Jetpack/Provider/Batteries/infra/infra.jet") {
+        "Jetpack/Provider/Batteries/infra/Fixtures/Granted"
     } else {
         "Fixtures/Granted"
     }
@@ -87,6 +87,39 @@ priv stopping: fn(here: String, folder: String) -> String {
     if infra.compare([box("a", to("b")), box("b", to("a"))]) == .Err(.Cycle(_)) {} else {
         panic("a cycle")
     }
+}
+
+#Test("Infra/a_misspelled_reference_is_found_offline") {
+    // as the generated file has it: no provider is asked
+    shape: "[\"object\",{{\"id\":\"string\",\"size\":\"number\",\"tags\":[\"map\",\"string\"],\"rule\":[\"list\",[\"object\",{{\"name\":\"string\",\"id\":\"string\"}}]],\"zones\":[\"set\",\"string\"],\"open\":\"dynamic\"}}]"
+    says: fn(path: String) -> String {
+        ^net: box("net", "net")
+        net.shape = shape.copy()
+        net.fields.put("tags", [String:String]{"team": "web"})
+        net.fields.put("rule", [Dyn.Object([{key: "name", value: Dyn.Text("ssh")}])])
+        change: infra.compare([net, box("app", "on {infra.Ref{to: "fake_box.net", path: path.copy()}.text()}")]) !! return err.message().replace("fake_box.app refers to fake_box.net.", "")
+        "{change.steps.len()} steps"
+    }
+    loop path in [String]{"id", "size", "tags.team", "rule[0].name", "rule[0].id", "zones[3]", "open.any.thing"} {
+        assert_eq("{path} {says(path)}", "{path} 2 steps")
+    }
+    assert_eq(says("sise"), "sise, but there is no `sise`; the nearest is `size`")
+    assert_eq(says("a|b"), "a|b, but there is no `a|b`; the nearest is `id`")
+    assert_eq(says("tags.taem"), "tags.taem, but there is no `taem`; the nearest is `team`")
+    assert_eq(says("rule[0].nmae"), "rule[0].nmae, but there is no `nmae`; the nearest is `name`")
+    assert_eq(says("rule[1].name"), "rule[1].name, but there is no `1`; the list has 1, counted from 0")
+    assert_eq(says("rule.name"), "rule.name, but there is no `name`; it is a list, so write an index such as `[0]`")
+    assert_eq(says("id.name"), "id.name, but there is no `name`; it is a string, which has no parts")
+}
+
+#Test("Infra/a_reference_never_becomes_empty") {
+    done: run_fixture("a_reference_never_becomes_empty")
+    assert(done.success, done.errors)
+}
+
+#Test("Infra/values_are_shown_as_they_are") {
+    done: run_fixture("values_are_shown_as_they_are")
+    assert(done.success, done.errors)
 }
 
 #Test("Infra/change_replace_and_delete") {

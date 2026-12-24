@@ -105,6 +105,55 @@ change_replace_and_delete: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.Wa
     assert_eq(at.boxes(last), "two-4")
 }
 
+// A reference that leads nowhere stops before anything is made, and one that
+// turns out empty stops before anything is made from it.
+a_reference_never_becomes_empty: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    ^at: site()
+    after: fn(name: String, path: String) -> [infra.Described] {
+        ^follower: fake.box("b", "two")
+        follower.fields.put("beside", "allow {infra.Ref{to: "fake_box.a", path: path.copy()}.text()} only")
+        [fake.box("a", name), follower]
+    }
+    // the provider's schema tells what a resource made by hand can't
+    if infra.plan(after("one", "naem"), opened(at.dir), ^at.workers) == .Err(found) {
+        assert_eq(found.message(), "fake_box.b refers to fake_box.a.naem, but there is no `naem`; the nearest is `name`")
+    } else {
+        panic("a misspelled reference")
+    }
+    // it may have a token, but this one has none
+    if infra.plan(after("one", "token"), opened(at.dir), ^at.workers) == .Err(found) {
+        assert_eq(found.message(), "fake_box.b refers to fake_box.a.token, which has no value; fake_box.b is left as it was")
+    } else {
+        panic("an empty reference")
+    }
+    loop path in [String]{"naem", "token"} {
+        assert(problem(at.go(compared(after("one", path)))).contains("which has no value"))
+    }
+    assert_eq(at.real.made, 0)
+    // only the apply shows that this id never comes
+    change: infra.plan(after("silent", "id"), opened(at.dir), ^at.workers) !! panic("{err.message()}")
+    done: at.go(change)
+    assert_eq(problem(done), "fake_box.b refers to fake_box.a.id, which has no value; fake_box.b is left as it was")
+    assert_eq(at.real.made, 1)
+    assert_eq(done.state.addresses().join(" "), "fake_box.a")
+}
+
+// The plan and the state have every value exactly as it is.
+values_are_shown_as_they_are: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
+    ^at: site()
+    wanted: fn() -> [infra.Described] {
+        ^follower: fake.box("b", "a|b")
+        follower.fields.put("beside", "x|{infra.Ref{to: "fake_box.a", path: "name"}.text()}|y")
+        [fake.box("a", "^(dev|prod)$"), follower]
+    }
+    first: compared(wanted())
+    assert_eq(first.text(), "+ create fake_box.a\n    name: \"^(dev|prod)$\"\n    size: 1\n+ create fake_box.b\n    name: \"a|b\"\n    size: 1\n    beside: \"x|<fake_box.a.name>|y\"\n")
+    state: at.must(first)
+    assert(state.text().contains("name: \"^(dev|prod)$\"") && state.text().contains("beside: \"x|^(dev|prod)$|y\""), state.text())
+    dotted: compared([fake.box("a", "^(dev.prod)$")], Val(state)).text()
+    assert(dotted.contains("name: \"^(dev|prod)$\" -> \"^(dev.prod)$\""), dotted)
+}
+
 // A change that leaves `a`'s id alone leaves alone what refers to the id.
 a_plan_knows_what_stays: fn() -[Env, FS, IO, Net, Rand, Secret, State, Time.Wait]> {
     ^at: site()
@@ -548,7 +597,7 @@ priv kind_of: fn(trouble: infra.Problem?) -> String {
             .NoAnswer(_, _) -> return "no answer"
             .Refused(_, _) -> return "refused"
             .Unknown(_, _) -> return "unknown"
-            .Label(_) | .Duplicate(_) | .Missing(_, _) | .Cycle(_) | .WouldDestroy(_) | .ReplacementRequired(_, _) | .NoProvider(_) | .Stale | .Busy | .BadLock | .KeyNeeded | .Storage(_) -> return found.message()
+            .Label(_) | .Duplicate(_) | .Missing(_, _) | .NoAttribute(_, _, _, _) | .Empty(_, _) | .Cycle(_) | .WouldDestroy(_) | .ReplacementRequired(_, _) | .NoProvider(_) | .Stale | .Busy | .BadLock | .KeyNeeded | .Storage(_) -> return found.message()
         }
     }
     "done"

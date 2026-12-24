@@ -4,48 +4,81 @@ Describe servers, databases and networks in Jet. The resource types come from
 the Terraform and OpenTofu providers, so every service they cover is there. The
 steps are a value a test can check, and nothing changes before `apply`.
 
-Write a file with the types you need. It pins the provider by version and hash:
+`infra` comes with Jet. This example makes a random name and an id from it, so it
+needs no account and costs nothing. Put these two files in an empty folder.
 
-```sh
-jet run Jetpack/Infra/Bindings -- hashicorp/aws 5.94.1 aws.jet aws_s3_bucket aws_db_instance
-```
-
-Then use it:
+`bind.jet` writes the types you need from a provider, here to `random.jet`. That
+file pins the provider by version and hash:
 
 ```jet
 use {
-    aws
-    infra
+    files: core.files
+    infra#0.1.0
+}
+
+run: fn() (infra.Trouble | IOError)! {
+    files.write("random.jet", infra.bindings("hashicorp/random", "3.7.2", ["random_pet", "random_id"])!)!
+}
+```
+
+`deploy.jet` has the deployment, a test of its plan, and the program that makes it
+so:
+
+```jet
+use {
+    crypto: core.crypto
+    process: core.process
+    infra#0.1.0
+    random
 }
 
 deployment: fn() -> [infra.Described] {
-    logs: aws.S3Bucket{label: "logs", bucket: Val("app-logs")}
-    data: aws.DBInstance{label: "data", instance_class: "db.t4g.micro", tags: Val([String:String]{"logs": logs.id()})}
-    [data, logs]
+    pet: random.Pet{label: "server"}
+    [random.ID{label: "bucket", byte_length: 4, prefix: Val("{pet.id()}-")}, pet]
 }
 
-#Test("the bucket comes first") {
-    change: infra.compare(deployment()) !! panic("{err.message()}")
-    assert_eq(change.steps[0].address, "aws_s3_bucket.logs")
+#Test("the server comes first") {
+    change: infra.compare(deployment()) !! panic(err.message())
+    assert_eq(change.steps[0].address, "random_pet.server")
+}
+
+run: fn() -[Env, Exec, FS, IO, Net, Rand, Secret, State, Time]> (infra.Problem | infra.Trouble)! {
+    key: crypto.Secret.from_text(process.env_nonempty("INFRA_KEY") ?? panic("set INFRA_KEY, the password of the state"))
+    before: infra.load("infra-state", key)!
+    ^providers: [infra.Provider]{infra.open(random.SOURCE, random.Provider{})!}
+    change: infra.plan(deployment(), before, ^providers)!
+    print(change.text())
+    done: infra.apply(change, ^providers, "infra-state", key)
+    loop note in done.notes { print(note) }
+    if done.problem == .Val(problem) { return Err(problem.copy()) }
+    print(done.state.text())
 }
 ```
 
-`logs.id()` is a value the cloud gives out later. It can stand in any text, and
-it decides the order. Number and flag fields take `logs.ref("name")` itself.
-
-To make it so, open the provider and apply:
-
-```jet
-key: crypto.Secret.from_text(password)
-before: infra.load("infra-state", key)!
-^providers: [infra.Provider]{infra.open(aws.SOURCE, aws.Provider{region: Val("eu-west-1")})!}
-change: infra.plan(deployment(), before, ^providers)!
-print(change.text())
-done: infra.apply(change, ^providers, "infra-state", key)
-loop note in done.notes { print(note) }
-if done.problem == .Val(problem) { panic(problem.message()) }
+```sh
+jet run bind.jet
+jet test deploy.jet
+INFRA_KEY=secret jet run deploy.jet
 ```
 
+The first `jet run deploy.jet` makes both; the second says `nothing to change`. Run
+`bind.jet` again when you need more types.
+
+In a package, `infra: "0.1.0"` goes into the `deps` of `package.jet` and the
+programs say only `infra`. Keep `bind.jet` outside it: Jet checks a package as a
+whole, so there it couldn't run while a type is missing.
+
+For a cloud only the names change: `infra.bindings("hashicorp/aws", "5.94.1",
+["aws_s3_bucket", "aws_db_instance"])`, then `infra.open(aws.SOURCE,
+aws.Provider{region: Val("eu-west-1")})`. The first use of a provider downloads
+it; AWS has 600 MB and takes some minutes.
+
+- `pet.id()` is a value the provider gives out later. It can stand in any text,
+  and it decides the order. Number and flag fields take `pet.ref("name")` itself.
+- `ref` takes any path, such as `pet.ref("keepers.team")` or
+  `network.ref("rule[0].id")`. `compare` and `plan` refuse a misspelled one and
+  name the nearest right one. When a value turns out empty, `plan` or `apply`
+  stops before it makes anything from it.
 - `before` is what the last apply left in the folder `infra-state`, and empty
   the first time.
 - `infra.plan` first asks the providers what is really there, as Terraform does,
@@ -69,7 +102,9 @@ if done.problem == .Val(problem) { panic(problem.message()) }
 
 What `plan` read is part of the plan, and `apply` saves it. A plan fits only the
 state it was made from. If another apply came between, `apply` changes nothing
-and says `Problem.Stale`: load the state and plan again. While one apply is at
+and says `Problem.Stale`: load the state and plan again. That covers Jet's
+own applies, not the cloud: what someone changes there by hand after `plan` is
+overwritten, or found by the next `plan`. While one apply is at
 work, a second gets `Problem.Busy`.
 
 The provider and its version count as part of a resource. A new version shows
@@ -202,5 +237,5 @@ Plugin protocols 5 and 6 work, on Linux and macOS. Data sources, importing
 existing resources, moving a resource to another label and several applies at
 once on one state are not there. Steps run one after the other.
 
-`jet run Jetpack/Infra/Fixtures/Live` goes the whole way with two real
-providers. It needs the network the first time and costs nothing.
+In Jet's own source, `jet run Jetpack/Provider/Batteries/infra/Fixtures/Live`
+goes the whole way with two real providers. It needs the network the first time and costs nothing.

@@ -5,6 +5,7 @@
 // state comes back from every apply, a failed one included, and is kept as a
 // content-addressed lock.
 use {
+    args: core.args
     base64: core.encoding.base64
     crypto: core.crypto
     expert: core.crypto.expert
@@ -107,6 +108,9 @@ Ref: struct {
     path: String,
 
     text: fn(self) -> String { "\u{2}{self.to}|{self.path}\u{3}" }
+
+    // For people.
+    priv shown: fn(self) -> String { "{self.to}.{self.path}" }
 }
 
 // What a resource or provider is configured with, field by field. Generated
@@ -212,6 +216,9 @@ Resource: struct {
     kind: String,
     label: String,
     fields: Fields,
+    // The attributes its kind has, as the provider's JSON for an object type, so
+    // that a misspelled reference shows without the provider. "" when unknown.
+    shape: String{""},
 
     address: fn(self) -> String { "{self.kind}.{self.label}" }
 
@@ -579,6 +586,12 @@ Problem: enum {
     Duplicate(String),
     // A reference to a resource the deployment doesn't have.
     Missing(address: String, needs: String),
+    // A reference to something its resource can't have: a misspelled attribute,
+    // or an index past the end of a list. `hint` says what there is.
+    NoAttribute(address: String, reference: String, name: String, hint: String),
+    // What this reference stands for is empty, now that it is known. Nothing is
+    // made with an empty value nobody asked for.
+    Empty(address: String, reference: String),
     // These resources need each other.
     Cycle(String),
     // The plan deletes or replaces this, and `apply` wasn't told it may.
@@ -611,6 +624,8 @@ Problem: enum {
             .Label(label) -> "`{label}` is no label: use lower-case letters, digits and `_`"
             .Duplicate(address) -> "{address} is there twice"
             .Missing(address, needs) -> "{address} refers to {needs}, which isn't part of the deployment"
+            .NoAttribute(address, reference, name, hint) -> "{address} refers to {reference}, but there is no `{name}`{hint}"
+            .Empty(address, reference) -> "{address} refers to {reference}, which has no value; {address} is left as it was"
             .Cycle(addresses) -> "these need each other: {addresses}"
             .WouldDestroy(address) -> "this would destroy {address}; pass `destroy: true` if that is meant"
             .ReplacementRequired(address, attributes) -> "{address} can only be replaced, because of {attributes}; `plan` shows it as a replacement"
@@ -962,23 +977,43 @@ priv nothing_open: fn(prior: State) Problem! {
 // asked, so a `#Test` can check it, and a change made by hand doesn't show. A
 // resource that exists and isn't wanted any more becomes a delete.
 compare: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
+    compared(described(wanted), [String:Dyn]{}, prior)!
+}
+
+priv described: fn(wanted: ^^[Described]) -> [Resource] {
+    ^rest: wanted
+    ^out: [Resource]{}
+    loop rest.pop() == .Val(item) { out.push(item.resource()) }
+    out
+}
+
+// `types` has the types of the kinds a provider told of, by kind; for the others
+// the resource's own `shape` counts.
+priv compared: fn(wanted: [Resource], types: [String:Dyn], prior: State) -[]> Plan Problem! {
     nothing_open(prior)!
     ^resources: [String:Resource]{}
     ^names: [String]{}
-    ^rest: wanted
-    loop rest.pop() == .Val(item) {
-        resource: item.resource()
+    loop resource in wanted {
         address: resource.address()
         if !valid(resource.label) { return Err(Problem.Label(resource.label.copy())) }
         if resources.has_key(address) { return Err(Problem.Duplicate(address.copy())) }
         names.push(address.copy())
-        resources[address] = resource
+        resources[address] = resource.copy()
     }
     names.sort()
     loop name in names {
         loop need in needs_of(resources[name]) {
             if !resources.has_key(need) {
                 return Err(Problem.Missing{address: name.copy(), needs: need.copy()})
+            }
+        }
+        ^refs: [Ref]{}
+        refs_in(resources[name].fields.tree(), ^refs)
+        loop ref in refs {
+            target: resources[ref.to].copy()
+            type: types.get(target.kind) ?? (schema.parse(target.shape) ?? Dyn.Null)
+            if schema.stray(type, target.fields.tree(), ref.path) == .Val(stray) {
+                return Err(Problem.NoAttribute{address: name.copy(), reference: ref.shown(), name: stray.name.copy(), hint: hint_for(stray)})
             }
         }
     }
@@ -1039,6 +1074,19 @@ compare: fn(wanted: ^^[Described], prior: State{State{}}) -[]> Plan Problem! {
     Ok(Plan{steps: steps, prior: prior.copy()})
 }
 
+priv hint_for: fn(stray: schema.Stray) -> String {
+    ^near: ""
+    ^least: 0
+    loop name in stray.names {
+        distance: args.edit_distance(name, stray.name)
+        if near == "" || distance < least {
+            near = name.copy()
+            least = distance
+        }
+    }
+    if near != "" { "; the nearest is `{near}`" } else { "; {stray.why}" }
+}
+
 priv valid: fn(label: String) -> Bool {
     raw: label.bytes()
     loop (index, byte) in raw {
@@ -1092,9 +1140,10 @@ priv first_ref: fn(text: String) -> Piece? {
     rest: String.from_bytes_lossy(raw[start + 1..<raw.len()].copy())
     end: rest.find("\u{3}") ?? return None
     inside: rest.bytes()
+    // an address has no `|`, a misspelled path can
     parts: String.from_bytes_lossy(inside[0..<end].copy()).split("|").to_list()
-    if parts.len() != 2 { return None }
-    Val(Piece{before: String.from_bytes_lossy(raw[0..<start].copy()), to: parts[0].copy(), path: parts[1].copy(), after: String.from_bytes_lossy(inside[end + 1..<inside.len()].copy())})
+    if parts.len() < 2 { return None }
+    Val(Piece{before: String.from_bytes_lossy(raw[0..<start].copy()), to: parts[0].copy(), path: parts[1..<parts.len()].copy().join("|"), after: String.from_bytes_lossy(inside[end + 1..<inside.len()].copy())})
 }
 
 priv needs_of: fn(resource: Resource) -> [String] {
@@ -1119,7 +1168,7 @@ priv collect: fn(value: Dyn, found: ^[String]) {
 // The part of `value` at `path`, such as `network[0].address`.
 priv at_path: fn(value: Dyn, path: String) -> Dyn {
     ^part: value.copy()
-    loop key in path.replace("[", ".").replace("]", "").split(".") {
+    loop key in schema.path_keys(path) {
         if schema.is_unknown(part) { return part }
         part = schema.get(part, key)
     }
@@ -1158,29 +1207,30 @@ priv resolve: fn(value: Dyn, state: State, secrets: ^[String]) -[Secret]> Dyn {
 // Every reference in `config` with what it stands for in `state`. Nothing when
 // a part of that is still unknown: then it can't be held against anything.
 priv inputs_of: fn(config: Dyn, state: State) -[Secret]> [schema.Held] {
-    ^refs: [String]{}
-    ref_texts(config, ^refs)
+    ^refs: [Ref]{}
+    refs_in(config, ^refs)
     ^entries: [schema.Entry]{}
     loop ref in refs {
         ^_secrets: [String]{}
-        found: resolve(Dyn.Text(ref.copy()), state, ^_secrets)
+        found: resolve(Dyn.Text(ref.text()), state, ^_secrets)
         if schema.has_unknown(found) { return [schema.Held]{} }
-        entries.push({key: ref.copy(), value: found})
+        entries.push({key: ref.text(), value: found})
     }
     [schema.sealed(schema.object(entries))]
 }
 
-priv ref_texts: fn(value: Dyn, found: ^[String]) {
+priv refs_in: fn(value: Dyn, found: ^[Ref]) {
     if value == .Text(text) {
         ^rest: text.copy()
         loop {
             piece: first_ref(rest) ?? break
-            ref: Ref{to: piece.to.copy(), path: piece.path.copy()}.text()
-            if !found.contains(ref) { found.push(ref) }
+            if !found.any(fn(ref: Ref) -> Bool { ref.to == piece.to && ref.path == piece.path }) {
+                found.push(Ref{to: piece.to.copy(), path: piece.path.copy()})
+            }
             rest = piece.after.copy()
         }
     }
-    loop key in schema.keys(value) { ref_texts(schema.get(value, key), ^found) }
+    loop key in schema.keys(value) { refs_in(schema.get(value, key), ^found) }
 }
 
 priv same_inputs: fn(a: [schema.Held], b: [schema.Held]) -[Secret]> Bool {
@@ -1229,15 +1279,24 @@ priv differences: fn(old: schema.Split, wanted: schema.Split, lines: ^[String]) 
     }
 }
 
-priv shown: fn(value: Dyn) -> String {
-    if value == Dyn.Null { return "(none)" }
-    // a reference reads as the address it points to
-    ^text: schema.json_of(value)
-    loop pair in
-        [[String]]{[String]{"\\u0002", "<"}, [String]{"\\u0003", ">"}, [String]{"\u{2}", "<"}, [String]{"\u{3}", ">"}} {
-        text = text.replace(pair[0], pair[1])
+priv shown: fn(value: Dyn) -> String { if value == Dyn.Null { "(none)" } else { schema.json_of(readable(value)) } }
+
+// `value` with each reference as the address it points to, and everything else
+// as it is.
+priv readable: fn(value: Dyn) -> Dyn {
+    if value == .Text(text) {
+        ^out: ""
+        ^rest: text.copy()
+        loop {
+            piece: first_ref(rest) ?? break
+            out += "{piece.before}<{piece.to}.{piece.path}>"
+            rest = piece.after.copy()
+        }
+        return Dyn.Text("{out}{rest}")
     }
-    text.replace("|", ".")
+    ^out: value.copy()
+    loop key in schema.keys(value) { out = schema.put(out, [String]{key.copy()}, readable(schema.get(value, key))) }
+    out
 }
 
 // Applying
@@ -1434,6 +1493,13 @@ priv reach: fn(worker: ^Provider, wanted: Resource, old: Instance?, state: State
     address: wanted.address()
     kind: kind_in(worker, wanted.kind, address)!
     ^own: [String]{}
+    ^refs: [Ref]{}
+    refs_in(wanted.fields.tree(), ^refs)
+    loop ref in refs {
+        if resolve(Dyn.Text(ref.text()), state, ^own) == Dyn.Null {
+            return Err(Problem.Empty{address: address.copy(), reference: ref.shown()})
+        }
+    }
     config: schema.complete(kind.block, resolve(schema.join(wanted.fields.split()), state, ^own))
     loop held in wanted.fields.held { own.push(schema.held_text(held)) }
     worker.validate(wanted.kind, config) !! return Err(no_answer(known, address, err))
@@ -1475,7 +1541,16 @@ priv no_change: fn(seen: Reach) -> Bool {
 // is in the plan, and `apply` saves it.
 plan: fn(wanted: ^^[Described], prior: State, providers: ^[Provider]) -[Net, Secret, Time.Wait]> Plan Problem! {
     nothing_open(prior)!
-    with_answers(compare(wanted, refresh(prior, ^providers)!)!, ^providers)!
+    resources: described(wanted)
+    ^types: [String:Dyn]{}
+    loop resource in resources {
+        // a provider that isn't there is a problem only for a step that needs it
+        index: index_of(providers, resource.provider, resource.version) !! skip
+        if providers[index].schema().kind(resource.kind) == .Val(kind) { types[resource.kind.copy()] = schema.block_type(kind.block) }
+    }
+    // a misspelled reference is found before the first question to a provider
+    _: compared(resources, types, prior)!
+    with_answers(compared(resources, types, refresh(prior, ^providers)!)!, ^providers)!
 }
 
 // What the providers say to a comparison. `apply` asks once more.
