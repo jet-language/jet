@@ -4,9 +4,13 @@
 // contents, a folder's listing, a link's target, or that a path is missing.
 // What it can't name makes the whole trace refused. A guess is never kept.
 //
-// A trace doesn't see the clock, random bytes, free memory, the load or a
-// file's times: they differ at every run. It leaves the environment, the
-// arguments, the limits and the machine to its caller, who knows them.
+// No system call shows that a program reads the clock, and a file's times
+// come with its size, so the compiler that builds a program under the
+// recorder tells it about both and about random numbers (trace_tell), and
+// the trace is refused. A trace doesn't see free memory or the load, nor
+// what a program the command didn't build itself reads of the clock. It
+// leaves the environment, the arguments, the limits and the machine to its
+// caller, who knows them.
 use {
     trace_files: core.files
     input_recorder
@@ -103,6 +107,9 @@ OPEN_NOFOLLOW: 0o400000
 // O_PATH and O_DIRECTORY: neither reads contents.
 OPEN_PATH: 0o10000000
 
+// The folder of trace_tell's paths, which no file lies in.
+TRACE_TOLD: "/.jet-unseen/"
+
 // Links followed at most for one path, as the kernel's ELOOP limit.
 TRACE_LINKS: 40
 
@@ -155,6 +162,13 @@ trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^Strin
     ^inputs: state.inputs.move()
     inputs.retain(fn(input) { !trace_product(state.caches, state.root, input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
     InputTrace{status: status, inputs: inputs, refusal: state.refusal.move()}
+}
+
+// Tell a recorder that may watch this process that a program it built does
+// each of `reads` ("reads the clock"): it asks for a path that ends in the
+// words, which trace_text reads. Without a recorder no such path exists.
+trace_tell: fn(reads: [String]) {
+    loop read in reads { ^_: trace_files.exists("{TRACE_TOLD}{read}") }
 }
 
 trace_refuse: fn(state: ^TraceState, why: ^^String) {
@@ -639,6 +653,10 @@ trace_text: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: In
     }
     // The kernel answers ENOENT without looking anywhere.
     if text == "" { return None }
+    if text.starts_with(TRACE_TOLD) {
+        trace_refuse(^state, "it has a program that {text.removeprefix(TRACE_TOLD)}")
+        return None
+    }
     trace_join(^state, call, folder, text)
 }
 
@@ -1025,6 +1043,8 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert_eq(traced("{own}/tool").refusal, "")
     assert(traced("echo two > {root}/b.txt").refusal.contains("b.txt, outside its own folders"))
     assert(traced("(read x < /proc/1/stat); exit 0").refusal.contains("another program"))
+    // What the compiler tells about a program it built.
+    assert_eq(traced("[ -e '{TRACE_TOLD}reads the clock' ]; exit 0").refusal, "it has a program that reads the clock")
     // An orphan ends the trace, or can't be looked into any more.
     assert(traced("sleep 3 >/dev/null 2>&1 & exit 0").refusal != "")
     // What lies among jet's products counts too, unless the command wrote it.

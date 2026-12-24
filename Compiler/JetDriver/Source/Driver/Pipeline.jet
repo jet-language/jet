@@ -9621,6 +9621,49 @@ required_effects: fn(functions: [foundation.FnBody], entry_key: String, provider
     EntryEffects{required: required.move(), delegations: delegations.move()}
 }
 
+// What the code reached from the functions `starts` marks does that two runs
+// can answer differently though they read the same files, in words that
+// follow "a program that": it reads the clock or a file's times, draws random
+// numbers, or calls foreign code, which may do any of these unseen. A kept
+// test result can't rest on such a program (JetBackend InputTrace.jet
+// trace_tell). Waiting (`Time.Wait`) reads no clock. Whether an SQL text asks
+// for the time or a random number is known only when it runs, so any use of
+// the engine's own sources counts.
+unseen_reads: fn(functions: [foundation.FnBody], starts: [Bool]) -> [String] {
+    by_key: build_mod.first_function_rows(functions)
+    ^pending: [Int]{}
+    loop (row, start) in starts { if start { pending.push(row) } }
+    ^seen: ([loop _ in functions { false }])
+    ^reads: [String]{}
+    loop pending.len() > 0 {
+        row: pending.pop() ?? break
+        if seen[row] { skip }
+        seen[row] = true
+        loop effect_name in functions[row].effects.direct {
+            if effect_name == "Time" || effect_name == "Rand" { reads.push(authority.effect_action(effect_name)) }
+            if effect_name == "FFI" || effect_name.starts_with("FFI(") { reads.push("calls foreign code") }
+        }
+        if functions[row].module_name == {
+            "core.files" -> { if functions[row].name == "stat_from_row" { reads.push("reads a file's times") } }
+            "__core_db_os" -> {
+                if functions[row].name == {
+                    "os_current_time" | "os_unix_ms" -> reads.push(authority.effect_action("Time"))
+                    "os_randomness" -> reads.push(authority.effect_action("Rand"))
+                    else -> {}
+                }
+            }
+            else -> {}
+        }
+        loop edge in functions[row].effects.call_edges {
+            if shared3_mod.function_rows_get(by_key, edge) == .Val(callee) { pending.push(callee) }
+        }
+        loop edge in functions[row].effects.value_edges {
+            if shared3_mod.function_rows_get(by_key, edge) == .Val(callee) { pending.push(callee) }
+        }
+    }
+    authority.holds2(reads)
+}
+
 // Whether `function` is one of the env reads of the platform contract:
 // `serve` reads JET_APP_PORT, which `jet run`, `jet dev` and the platform set
 // to choose the port, JET_DEV, which `jet dev` sets, and the OpenTelemetry
