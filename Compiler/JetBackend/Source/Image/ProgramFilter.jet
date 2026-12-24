@@ -19,9 +19,9 @@ LETTERS: 112
 // `own` names the runtime's own files this build keeps, which no effect
 // covers: `Device`, the device store, `Sentry`, the memory sentry's ledger,
 // and `Temp`, a run's own temporary folder.
-x64_program_filter: fn(effects: [String], own: [String]{[String]{}}) -> String {
+x64_program_filter: fn(effects: [String], own: ^^[String]{[String]{}}) -> String {
     if x64_program_unlocked_by(effects) != None { return "" }
-    ^bases: own.copy()
+    ^bases: own
     loop effect_name in effects {
         base: effect_scope.effect_param_base(effect_name)
         if !bases.contains(base) { bases.push(base) }
@@ -30,7 +30,6 @@ x64_program_filter: fn(effects: [String], own: [String]{[String]{}}) -> String {
     ^names: ""
     loop row in linux_x64_leaves.LINUX_X64_LEAVES {
         letter: row.number /% 4
-        if letter >= LETTERS { panic("system call {row.number} is past the filter's list") }
         bit: 1 << (row.number & 3)
         ^allowed: row.runtime_need
         loop leaf in row.leaves {
@@ -43,14 +42,14 @@ x64_program_filter: fn(effects: [String], own: [String]{[String]{}}) -> String {
     }
     ^text: [U8]{}
     loop list in lists { text.push(U8{97 + list}) }
-    "{String.from_bytes(text) !! panic("letters are UTF-8")}{names}"
+    "{String.from_bytes_lossy(text)}{names}"
 }
 
-// The first of `effects` that leaves a program without a filter, for the
-// report that says why (`jet inspect rights`); none when it is locked.
-x64_program_unlocked_by: fn(effects: [String]) -> String? {
-    loop effect_name in effects {
-        if x64_program_unfiltered(effect_scope.effect_param_base(effect_name)) { return Val(effect_name.copy()) }
+// Which of `effects` first leaves a program without a filter, for the report
+// that says why (`jet inspect rights`); none when it is locked.
+x64_program_unlocked_by: fn(effects: [String]) -> Int? {
+    loop (at, effect_name) in effects {
+        if x64_program_unfiltered(effect_scope.effect_param_base(effect_name)) { return Val(at) }
     }
     None
 }
@@ -75,6 +74,8 @@ x64_program_filter_allows: fn(text: String, list: Int, name: String) -> Bool {
 }
 
 #Test("a program's filter allows what its effects need, and only a profiled run's list what profiling adds") {
+    // Each call of the table has its letter in the filter's lists.
+    assert(linux_x64_leaves.LINUX_X64_LEAVES.all(fn(row) { row.number /% 4 < LETTERS }))
     text: x64_program_filter([String]{"FS.Read(\"data\")", "IO", "Exec.Args", "Panic"})
     loop name in ["read", "write", "openat", "getdents64", "mmap", "futex", "exit_group", "rt_sigreturn"] {
         assert(x64_program_filter_allows(text, 0, name))
@@ -102,7 +103,8 @@ x64_program_filter_allows: fn(text: String, list: Int, name: String) -> Bool {
 
 #Test("a program that may start programs or call foreign code has no filter") {
     loop name in ["Exec", "Exec(\"git\")", "FFI", "FFI(\"m\")", "c.FFI(\"m\")", "python.FFI"] {
-        assert_eq(x64_program_filter([String]{"IO", name.copy()}), "")
-        assert(x64_program_unlocked_by([String]{"IO", name.copy()}) == Val(name.copy()))
+        effects: [String]{"IO", name}
+        assert_eq(x64_program_filter(effects), "")
+        assert(x64_program_unlocked_by(effects) == Val(1))
     }
 }
