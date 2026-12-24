@@ -393,28 +393,40 @@ foreign_collect_canonical_overlay_items: fn(ast_names: names.NameTable, items: [
 // their own, which has none of the file's imports. The types the compiler
 // makes itself are therefore named here, where `imports` still tell what
 // `mem.Ptr<U8>` and `events.FfiCallbackEvent<I64>` are.
-foreign_name_carriers: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], function: ^foundation.ExternFn) {
-    loop index in 0..<function.params.len() {
-        function.params[index].ty = foreign_name_carrier(ast_names, imports, function.params[index].ty)
+foreign_name_carriers: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], function: ^^foundation.ExternFn) -> foundation.ExternFn {
+    ^named: function
+    loop index in 0..<named.params.len() {
+        named.params[index].ty = foreign_name_carrier(ast_names, imports, named.params[index].ty.move())
     }
-    if function.return_type == .Val(ty) { function.return_type = Val(foreign_name_carrier(ast_names, imports, ty)) }
+    named.return_type = if named.return_type.move() == {
+        .Val(ty) -> Val(foreign_name_carrier(ast_names, imports, ty))
+        .None -> None
+    }
+    named
 }
 
-foreign_name_carrier: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], ty: foundation.Type) -> foundation.Type {
-    if ty == {
+foreign_name_carrier: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], ty: ^^foundation.Type) -> foundation.Type {
+    whole: ty.copy()
+    if ty.move() == {
         .Apply(name, args) -> {
-            named: [loop arg in args { foreign_name_carrier(ast_names, imports, arg) }]
-            foundation.Type.Apply{name: foreign_carrier_name(ast_names, imports, name) ?? name.copy(), args: named}
+            named: foreign_name_carrier_each(ast_names, imports, args)
+            foundation.Type.Apply{name: foreign_carrier_name(ast_names, imports, name) ?? name, args: named}
         }
         .Fn(params, ret, effect_bound, param_contract, call_metadata, return_view_provenance) -> {
-            named: [loop param in params { foreign_name_carrier(ast_names, imports, param) }]
+            named: foreign_name_carrier_each(ast_names, imports, params)
             returned: if ret == .Val(each) { Val(foreign_name_carrier(ast_names, imports, each)) } else { None }
-            foundation.Type.Fn{params: named, ret: returned, effect_bound: effect_bound.copy(), param_contract: param_contract.copy(), call_metadata: call_metadata.copy(), return_view_provenance: return_view_provenance.copy()}
+            foundation.Type.Fn{params: named, ret: returned, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view_provenance}
         }
         .Option(inner) -> foundation.Type.Option{inner: foreign_name_carrier(ast_names, imports, inner)}
-        .Result(ok, err) -> foundation.Type.Result{ok: foreign_name_carrier(ast_names, imports, ok), err: err.copy()}
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ty.copy()
+        .Result(ok, err) -> foundation.Type.Result{ok: foreign_name_carrier(ast_names, imports, ok), err: err}
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> whole
     }
+}
+
+foreign_name_carrier_each: fn(ast_names: names.NameTable, imports: [foundation.ImportDecl], types: ^^[foundation.Type]) -> [foundation.Type] {
+    ^named: [foundation.Type]{}
+    loop each in types.move() { named.push(foreign_name_carrier(ast_names, imports, each)) }
+    named
 }
 
 // The bare name of `alias.Ptr` or `alias.FfiCallbackEvent` where `alias` is
@@ -429,12 +441,12 @@ foreign_carrier_name: fn(ast_names: names.NameTable, imports: [foundation.Import
     loop import in imports {
         if import.kind == {
             .Module(path, _) -> {
-                if names.ast_name_text(ast_names, path) == home && names.ast_name_text(ast_names, import.alias) == qualified.before { return Val(qualified.after.copy()) }
+                if names.ast_name_text(ast_names, path) == home && names.ast_name_text(ast_names, import.alias) == qualified.before { return Val(qualified.after.move()) }
             }
             .Unqualified(owner, _, items, _, _) -> {
                 loop item in items {
                     local: if item.alias != names.name_empty() { item.alias } else { item.original }
-                    if names.ast_name_text(ast_names, local) == qualified.before && "{names.ast_name_text(ast_names, owner)}.{names.ast_name_text(ast_names, item.original)}" == home { return Val(qualified.after.copy()) }
+                    if names.ast_name_text(ast_names, local) == qualified.before && "{names.ast_name_text(ast_names, owner)}.{names.ast_name_text(ast_names, item.original)}" == home { return Val(qualified.after.move()) }
                 }
             }
             .File(_, _) -> {}
@@ -449,8 +461,8 @@ foreign_shift_diagnostic: fn(diagnostic: foundation.Diagnostic, offset: Int) -> 
         .Val(span) -> Val(foundation.Span{start: span.start + offset, end: span.end + offset})
         .None -> None
     }
-    shifted.edit = if shifted.edit == {
-        .Val(edit) -> Val(foundation.TextEdit{span: foundation.Span{start: edit.span.start + offset, end: edit.span.end + offset}, new_text: edit.new_text.copy()})
+    shifted.edit = if shifted.edit.move() == {
+        .Val(edit) -> Val(foundation.TextEdit{span: foundation.Span{start: edit.span.start + offset, end: edit.span.end + offset}, new_text: edit.new_text.move()})
         .None -> None
     }
     shifted
@@ -541,8 +553,7 @@ foreign_canonical_assembly: fn(load: ^shared4.LoadResult, surface: ForeignSurfac
         ^overlay_batch: [foundation.ExternFn]{}
         foreign_collect_canonical_overlay_items(load.compilation_names, parsed_overlay.items, overlay_bases, overlay_ends, surface.language, surface.library, ^overlay_batch)
         loop overlay_fn in overlay_batch.move() {
-            ^named: overlay_fn
-            foreign_name_carriers(load.compilation_names, parsed_overlay.imports, ^named)
+            named: foreign_name_carriers(load.compilation_names, parsed_overlay.imports, overlay_fn)
             canonical_overlays.push(views.ast_copy_extern_fn(parsed_overlay.tables, parsed_overlay.tables, named, ^canonical_tables))
         }
     }
@@ -556,7 +567,8 @@ foreign_canonical_assembly: fn(load: ^shared4.LoadResult, surface: ForeignSurfac
     loop overlay_index in 0..<overlay_paths.len() {
         start: overlay_starts[overlay_index]
         source_bytes: overlay_sources[overlay_index].bytes()
-        fragment: String.from_bytes(source_bytes.slice(start, source_bytes.len())) !! panic("jet_driver_foreign_canonical_assembly: a span of UTF-8 source is UTF-8")
+        // Only its line breaks are read.
+        fragment: String.from_bytes_lossy(source_bytes.slice(start, source_bytes.len()))
         source_segments.push(shared3.SourceSegment{generated: foundation.Span{start: overlay_bases[overlay_index] + start, end: overlay_ends[overlay_index]}, source_file: overlay_paths[overlay_index].copy(), source_start: start, origin: overlay_origin, line_starts: foreign_fragment_line_starts(fragment)})
     }
     aggregate_path: foreign_aggregate_path(surface)
