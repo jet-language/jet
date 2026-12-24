@@ -5,7 +5,8 @@
 // struct (BuildTypes.jet). A Map method call is an ordinary call of its
 // Core member. The forms with no method spelling call the Core function
 // that fills their jet_builtins role, at the map's `[K, V]`:
-//   `m[key]`                    MapIndex   (stops on a missing key)
+//   `m[key]`                    MapIndex   (stops on a missing key); a value
+//                               that closes a resource is lent: MapFind
 //   `m[key] = value`            MapSet
 //   `m[key] op= value` and      the entry's own storage: MapFind, and on a
 //   `^m[key]` write places      miss MapStart of the type's empty value, or
@@ -270,8 +271,27 @@ map_call_taking: fn(m: ^Module, p: Program, b: ^Builder, role: String, ty: found
     result
 }
 
+// The value under `key` in the map at `map`, lent: a slot read out of the
+// table, as a List's element is. A missing key stops as MapIndex does. It holds
+// until the map next gains or loses an entry.
+map_index_lent: fn(m: ^Module, p: Program, b: ^Builder, map: Int, key: Int, span: foundation.Span) -> Int {
+    layout: map_storage_layout(^m, p, row_ty2(m, p, b.f.slot_type[map])) ?? return fail_slot(^b, span, "missing map storage layout")
+    position: map_position(^m, p, ^b, map, key, span)
+    if failed2(b) || position < 0 { return -1 }
+    zero: word_const(^m, ^b, 0)
+    missing: bool_op(p, ^m, ^b, Op2.Lt, position, zero)
+    open_if(^b.f, missing, b.line)
+    // MapIndex names the key and stops; it gives no value back.
+    stopped: map_index(^m, p, ^b, map, key, span)
+    release3(m, ^b, stopped)
+    end2(^b.f, b.line)
+    if failed2(b) { return -1 }
+    note_lent(^b, member_read(^m, ^b, map_slot_address(^m, p, ^b, map, layout, position), layout.value), true)
+}
+
 // `map[key]` read as a value: a copy of the key's value; a missing key
-// stops. The map is left as it is.
+// stops. The map is left as it is. A value that closes a resource is lent
+// instead: the map goes on owning it, and a copy that ends would close it.
 map_index_read: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, span: foundation.Span) -> Int {
     map: expr2(^m, p, ^b, base)
     if failed2(b) || map < 0 { return -1 }
@@ -283,11 +303,15 @@ map_index_read: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, s
         return -1
     }
     key_guard: ir_guard_pending(^m, p, ^b, key, span)
-    value: map_index(^m, p, ^b, map, key, span)
+    args: map_args2(m, p, ty) ?? return fail_slot(^b, span, "map read of {type_name2(m, p, ty)}")
+    value_row: value_type2(^m, p, args[1]) ?? return type_fail(m, p, ^b, span, args[1])
+    lent: has_observable_close(^m, p, value_row)
+    value: if lent { map_index_lent(^m, p, ^b, map, key, span) } else { map_index(^m, p, ^b, map, key, span) }
     unguard_lent_handle_base(^b, key_guard)
     unguard_lent_handle_base(^b, map_guard)
     release3(m, ^b, key)
     if failed2(b) { return -1 }
+    if lent { return end_read_base(^m, p, ^b, map, value, span) }
     // MapIndex already returned an owned value. End the receiver alone:
     // copying a projection here would orphan that owner when the read runs
     // inside a branch.

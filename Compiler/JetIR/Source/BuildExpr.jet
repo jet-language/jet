@@ -10181,7 +10181,8 @@ slice2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foun
     owned: shared3.list_clone(^m, p, ^b, window, element_row, row)
     shared3.unguard_lent_handle_base(^b, guard)
     shared3.end_operand(^m, p, ^b, owner, span)
-    owned
+    // The source closes the resources its items hold; their copies only drop.
+    shared3.note_lent(^b, owned, shared3.has_observable_close(^m, p, element_row))
 }
 
 // A write window over `base[start..end]` of type row `row`: the owner's list
@@ -12689,6 +12690,9 @@ call_row_emit: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [fou
         // A call that returns a view (`-> T from self | x`) lends the value
         // it borrows from its receiver or an argument (IRBuilder.lent).
         if p.functions[row].return_view_provenance != None { b.lent[dst] = true }
+        // `map.get(key)` copies the value the map keeps. When that closes a
+        // resource, the map closes it and the copy only drops.
+        if p.functions[row].name == "get" && slots.len() == 2 && map_args2(m, p, row_ty2(m, p, b.f.slot_type[slots[0]])) != None && has_observable_close(^m, p, result) { b.lent[dst] = true }
     }
     // A build invocation's call inside an `#Impure` block runs between the
     // host marks: the file calls it makes anywhere below are that block's.

@@ -1,0 +1,67 @@
+// Each line reads a value that a Map, a List or a record keeps, whose Handles
+// close when it ends. A read closes none of them: every CLOSED stands after
+// END, once.
+Handle: struct {
+    name: String,
+    impl Close { close: fn(^^self) { print("  CLOSED {self.name}") } }
+}
+
+Box: struct { items: [Handle], one: Handle?, by: [String:Handle] }
+
+Kept: struct {
+    pool: [String:[Handle]],
+    lists: [[Handle]],
+    box: Box,
+    maps: [String:[String:Handle]],
+}
+
+handle: fn(name: String) -> Handle { Handle{name: "{name}, a name past the inline bytes"} }
+
+kept: fn() -> Kept {
+    Kept{
+        pool: [String:[Handle]]{"a": [Handle]{handle("pool")}},
+        lists: [[Handle]]{[Handle]{handle("list")}},
+        box: Box{items: [Handle]{handle("item")}, one: Val(handle("one")), by: [String:Handle]{"k": handle("by")}},
+        maps: [String:[String:Handle]]{"m": [String:Handle]{"k": handle("inner")}},
+    }
+}
+
+// `loop key in pool.keys()` with a test that reads the entry, as a cache of
+// open folders does.
+warm: fn(pool: [String:[Handle]]) -> Bool {
+    loop key in pool.keys().to_list() {
+        if !pool.has_key(key) || pool[key].len() < 1 { return false }
+    }
+    true
+}
+
+matched: fn(pool: [String:[Handle]], key: String) -> Int {
+    if pool.get(key) == {
+        .Val(found) -> found.len()
+        .None -> -1
+    }
+}
+
+tested: fn(pool: [String:[Handle]], key: String) -> Int {
+    if pool.get(key) == .Val(found) { return found.len() }
+    -1
+}
+
+run: fn() {
+    k: kept()
+    loop _ in 0..<3 {
+        print("warm {warm(k.pool)}")
+        print("map[k].len() {k.pool["a"].len()} {k.pool["a"].len() < 9}")
+        print("map[k].is_empty() {k.pool["a"].is_empty()}")
+        print("map[k][0].name {k.pool["a"][0].name}")
+        print("map[k].name {k.box.by["k"].name}")
+        print("map[k][m].name {k.maps["m"]["k"].name}")
+        print("map[k].has_key(m) {k.maps["m"].has_key("k")} {k.maps["m"].has_key("x")}")
+        print("map[k].keys() {k.maps["m"].keys().to_list()}")
+        print("map.get(k) {matched(k.pool, "a")} {matched(k.pool, "x")} {tested(k.pool, "a")} {tested(k.pool, "x")}")
+        print("map.get(k) == None {k.pool.get("a") == None} {k.pool.get("x") == None}")
+        print("list[i].len() {k.lists[0].len()} {k.lists[0][0..<1].len()}")
+        print("record {k.box.items.len()} {k.box.one != None}")
+    }
+    print("END")
+}
