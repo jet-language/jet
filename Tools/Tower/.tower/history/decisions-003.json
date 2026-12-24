@@ -1,448 +1,6 @@
 {
   "decisions": [
     {
-      "id": "D-NATIVE-IMPURE-GATE1",
-      "cardId": "c03vfr1m",
-      "group": "architecture",
-      "title": "Native compile-time host reads keep the two-part Impure gate",
-      "situation": "Jet can read a file or other host input while compiling, but only when the code is wrapped in a marked block and the build command also grants permission. The old compiler honored both parts. The new compiler refuses every such read, even when both are present, while its error message still tells you to add them. We recommend restoring the documented two-part gate exactly, recording every input it reads, and keeping the old compiler until this port is proven.",
-      "gist": "Should the native compiler honor the marked block plus build permission for compile-time host reads?",
-      "lesson": "Compile-time code normally cannot touch the outside world. A marked block plus a build-command grant lets it read host input on purpose. A restores that two-part gate and records each input. B removes the ability and rewrites the promise.",
-      "explainer": "Each half has a job. The marked block, with a reason string, shows reviewers where the build reads the host. The build grant lets CI see and refuse builds that read the host. Recording each input read lets caches and audits notice when that input changes. Without the grant, the code gets a clear error naming the missing half. Pinned inputs such as embedded files and hashed downloads need neither half and stay unchanged.",
-      "story": "Priya bakes a configuration file into her program at build time. She writes the marked block with a reason and passes the grant in CI. She needs the build to work as the manual says, or to fail with advice that actually works.",
-      "inWild": "# Rust build scripts read the host freely and must declare what they read\n# so Cargo knows when to rerun them.\n# https://doc.rust-lang.org/cargo/reference/build-scripts.html#rerun-if-changed\nprintln!(\"cargo:rerun-if-changed=config.txt\");\n# Bazel forbids undeclared host reads unless a rule opts out explicitly.\n# https://bazel.build/docs/sandboxing",
-      "detail": "Revised 2026-10-10 because the owner did not ratify the posted A. The posted A recommended restoring the gate. Its one recorded loss was porting work, which never ranks an option and is not a cost to users. This version keeps that recommendation and closes the two real gaps it left open. First, the native compiler records every input an allowed read observes, as the spec requires. Second, the old compiler path stays until this port passes its tests, so no user loses the feature in between.\n\nThe ratified contract. Docs/spec/reference/metaprogramming.md:83-129 defines three compile-time tiers. Tier 2 (ambient file, environment, process, clock, random or unpinned network access) needs #Impure(\"reason\") in source and --gate impure=allow on the build command. A runtime statement inside #Impure needs no grant. The spec also says to keep declarations, grants and resulting inputs in the package and lock records.\n\nSnapshots: tests/ui/impure_tier2_no_gate.stderr expects E3410 without the block. tests/ui/impure_no_flag.stderr expects E3411 with the block but without the grant. tests/ui/impure_net_stub expects E3412: even with both halves, only the pinned fetch is a compile-time network operation. Shipped examples teach the gate: Examples/features/comptime/comptime_tiers.jet and Examples/features/effects/audited_gate_ladder.jet.\n\nNative state (FixLeadSema evidence). The Rust evaluator checked impure depth, then Policy::resolve_invocation(Impure, gates) (crates/jet-comptime/src/Comptime/Methods/dispatch/eval_method.rs:846-871). The native pieces exist but are not connected. MIR has MIRScopeKind.Impure (JetFoundation/Source/MIR/MIR.jet:112), lowering keeps the scope (JetCodegen Statements.jet:2396), and JetEval records active scopes (Evaluator.jet:9973-9989).\n\nThe missing links. Driver/Identity.jet:240 carries request.gate_set, but the evaluator configuration (EvalValues.jet:561-575) has no GateSet, and the CLI never assigns --gate into the request. The canonical MIR evaluator refuses every effectful Core call with E3410 regardless of scope (crates/jet-codegen/src/Codegen/MIREval.rs:22441-22472 in Rust; same rule natively). D-NATIVE-ANALYSIS-GAPS1 lists the same missing authorization state under its E3412 row.\n\nWhat A does. Assign --gate into the request, pass the GateSet into the evaluator, and keep the inherited Impure scope when comptime bodies are synthesized. Without the block, E3410. With the block but no grant, E3411. With both, the read runs and its path and content hash join the lock and build receipt. Stronger policy forbids still win, and network stays limited to pinned fetch (E3412). The old compiler path is not deleted until this row's tests pass natively, which is the staging rule in D-NATIVE-ANALYSIS-GAPS1.\n\nPrecedent. Cargo build scripts read the host freely but must declare rerun-if-changed inputs. Missing declarations are a known source of stale builds. Bazel sandboxes actions so undeclared reads fail. Zig and Rust const evaluation forbid I/O entirely and push it to build scripts, which split one feature into two languages. Jet's gate keeps one language, makes the read visible in source and in CI, and records the input like Cargo and Bazel.\n\nWhy not B. B removes a ratified, documented capability because one evaluator is unfinished. It also needs a contract rewrite, new E3410 advice and new snapshots. Users would move host reads into build entries, which is a second mechanism for the same job.",
-      "options": [
-        {
-          "key": "A",
-          "name": "Restore the two-part gate and record every input it reads",
-          "detail": "A compile-time host read works only inside the marked block and with the build grant. A missing half gets its own clear error. Each allowed read is recorded with its content hash, so caches rebuild and audits see it. The old compiler path stays until this port passes its tests.",
-          "technical": "Thread --gate into request.gate_set and the evaluator's GateSet; keep inherited Impure scope in synthesized comptime bodies. E3410 bare, E3411 gated but not allowed, execute when allowed; append path and hash to the lock and receipt. Policy forbids win; E3412 still limits network to pinned fetch.",
-          "code": "prep {\n    #Impure(\"bake the deploy config\") {\n        @CONFIG :: fs.read(\"config.txt\")\n    }\n}\n# no grant: E3411 names --gate impure=allow; with it: read and recorded"
-        },
-        {
-          "key": "B",
-          "name": "Refuse all compile-time host reads",
-          "detail": "Compile-time code may never read the host, even with the block and the grant. The contract, the E3410 advice and the snapshots are rewritten. Host reads move to build entries or runtime.",
-          "technical": "Keep the MIR refusal; delete the advice that names #Impure plus --gate; reviewed snapshots expect E3410 or an earlier purity error. BuildContext services stay separately governed.",
-          "code": "prep {\n    #Impure(\"bake the deploy config\") {\n        @CONFIG :: fs.read(\"config.txt\")   // refused, even with the grant\n    }\n}"
-        }
-      ],
-      "comparisons": [
-        {
-          "lang": "Cargo build scripts",
-          "note": "Host reads are allowed but must be declared so the build reruns when they change.",
-          "code": "println!(\"cargo:rerun-if-changed=config.txt\");"
-        },
-        {
-          "lang": "Bazel",
-          "note": "Sandboxed actions fail on undeclared host reads; opting out is explicit.",
-          "code": "tags = [\"no-sandbox\"]"
-        }
-      ],
-      "rec": "A",
-      "recommendation": {
-        "why": "A keeps a ratified, documented feature working exactly as the manual says. Every host read is visible in source, granted in CI, and recorded for caches and audits. Keeping the old path until the port is proven means no user loses it in between.",
-        "gains": [
-          "The documented block-plus-grant combination works natively.",
-          "Each missing half gets an error whose advice works.",
-          "Every host read is recorded, so builds stay auditable and caches stay correct."
-        ],
-        "losses": [],
-        "whyNot": [
-          {
-            "key": "B",
-            "reason": "B deletes a ratified capability because one evaluator is unfinished, and pushes host reads into a second mechanism."
-          }
-        ],
-        "tradeoff": "None for users: the feature, its errors and its audit trail match the ratified contract."
-      },
-      "hybrid": null,
-      "ballotMode": "short",
-      "shortAuthorizedBy": null,
-      "ballotProcessVersion": 4,
-      "reviewPasses": null,
-      "checkInstructions": "Run native tests/ui/impure_tier2_no_gate.jet (E3410), tests/ui/impure_no_flag.jet (E3411) and tests/ui/impure_net_stub.jet (E3412). Add an allowed block-plus-grant read that runs and records its path and hash in the lock and receipt. Add nested helper calls, inherited comptime context, branches that do not run, policy-forbid precedence, and a runtime-only #Impure block needing no grant. Check the old compiler path is not deleted before these pass.",
-      "surface": {
-        "gist": "Should the native compiler honor the marked block plus build permission for compile-time host reads?",
-        "lesson": "Compile-time code cannot touch the host unless a marked block and a build grant both allow it. A restores that. B forbids it.",
-        "trio": {
-          "current": {
-            "note": "Refused even with the block and the grant; the advice cannot work.",
-            "code": "#Impure(\"bake the deploy config\") {\n    @CONFIG :: fs.read(\"config.txt\")\n}"
-          },
-          "wild": {
-            "lang": "Cargo build scripts",
-            "note": "Host reads are allowed but declared, so builds rerun when inputs change.",
-            "code": "println!(\"cargo:rerun-if-changed=config.txt\");"
-          }
-        },
-        "options": [
-          {
-            "key": "A",
-            "name": "Restore the two-part gate",
-            "gist": "Block plus grant allows the read; each read is recorded.",
-            "gains": [
-              "The manual is true again.",
-              "Errors give working advice.",
-              "Every host read is auditable."
-            ],
-            "losses": [],
-            "proposed": {
-              "code": "jet build --gate impure=allow\n# read runs; path and hash recorded"
-            }
-          },
-          {
-            "key": "B",
-            "name": "Forbid host reads",
-            "gist": "Refuse even with block and grant; rewrite the manual.",
-            "gains": [
-              "No compile-time host reads at all."
-            ],
-            "losses": [
-              "A documented feature is removed."
-            ],
-            "proposed": {
-              "code": "jet build --gate impure=allow\n# still refused"
-            }
-          }
-        ],
-        "recommendation": {
-          "rec": "A",
-          "why": "A keeps the documented feature, with each host read visible, granted and recorded.",
-          "gains": [
-            "Working feature and working advice.",
-            "Auditable builds."
-          ],
-          "losses": [],
-          "whyNot": [
-            {
-              "key": "B",
-              "reason": "It deletes a ratified feature because one evaluator is unfinished."
-            }
-          ],
-          "tradeoff": "None for users."
-        }
-      },
-      "draft": false,
-      "status": "ratified",
-      "created": "2026-10-10T20:10:20.368Z",
-      "outcome": "A",
-      "ratifiedAt": "2026-10-11",
-      "retiredAt": "2026-10-29T11:05:53.433Z"
-    },
-    {
-      "id": "D-NATIVE-CRYPTO-ENTROPY1",
-      "cardId": "c03vfr1m",
-      "group": "architecture",
-      "title": "Keep the release password-salt rule by making the salted helper private to Core",
-      "situation": "Jet's safe password hashing picks a random salt for you, using a helper that also accepts a caller-chosen salt. A fixed salt makes every user's hash predictable, so the old compiler refused direct calls to that helper. The new compiler does not, because the helper is now ordinary library code that the safe function itself calls. We recommend making the helper private to the core library, so no user code can reach it and the existing refusal keeps working unchanged.",
-      "gist": "How should the native compiler keep user code from choosing a fixed password salt?",
-      "lesson": "A salt is random bytes mixed into a password hash so equal passwords hash differently. A hides the fixed-salt helper inside Core. B keeps it public and teaches the compiler which callers may use it. C keeps it public with no rule.",
-      "explainer": "The safe function and the fixed-salt helper live in the same core library file. Making the helper private changes nothing for the safe function, because it calls the helper from inside. Any outside call is then a misuse by definition, so the compiler can report the existing salt error without tracing who called what. Fixed test vectors keep their audited route: the expert Argon2id function inside an unsafe block, which the error message already recommends.",
-      "story": "Priya writes a login service and calls the safe password function, which must pick a fresh salt every time. Her teammate tries the fixed-salt helper to make a test print the same hash twice. Jet should point the teammate to the audited expert route instead of letting a fixed salt reach production.",
-      "inWild": "RustCrypto Argon2 separates random-salt password hashing from the explicit-salt key-derivation primitive. https://docs.rs/argon2/latest/argon2/\nArgon2::default().hash_password(password)?; // documented random salt\nArgon2::default().hash_password_into(password, salt, &mut output)?; // explicit salt",
-      "detail": "Revised 2026-10-10 because the owner did not ratify the posted A. The posted A kept the helper public and asked the native checker to tell vetted Core callers from user callers by tracing source origin. Its recorded loss was implementation machinery, which never ranks an option. The real flaw was a public function whose every outside call is an error. The new A removes that contradiction, so the tracing is not needed.\n\nCurrent code (dev). Core/crypto/crypto.jet:771-775: pub fn password_hash draws random.bytes(16) and calls password_hash_with_salt. Lines 777-787: pub fn password_hash_with_salt(password: Secret, salt: [U8]) runs rawcrypto.argon2id inside #Unsafe. password_verify (789-813) calls rawcrypto.argon2id itself and never calls the helper. Core/crypto/expert.jet:515 is pub fn argon2id with explicit salt and cost, the audited expert route.\n\nThe ratified contract. D-CRYPTO-DIAG1=A gives focused E2702 crypto-misuse diagnostics. tests/ui/crypto_release_entropy_seam.stderr expects E2702 at the salt argument. Its fix text says to use crypto.password_hash so Jet generates the salt, or to move a fixed vector to expert.argon2id inside #Unsafe. D-PWHASH1=A ratified password_hash and password_verify as the password surface; the salted helper is not part of it.\n\nWhy the old guard fails natively. The Rust checker (crates/jet-sema/src/Sema/CheckerCoreLib/core_call.rs:681-695) matched the name core.crypto.password_hash_with_salt. It ran only on the fixed-signature path, which still typed the password as String (CorePlatformSignatures.jet:209). A Secret-typed call left that path and was admitted, so Examples/features/crypto/primitive_matrix.jet:154 compiled. The native compiler checks the real Jet source, so the old fixture now gets E0112 for String, and a Secret-typed call gets no E2702.\n\nWhat A changes. Drop pub from the helper. Remove it from the core.crypto export rows (CoreCallRows.jet:1831, CoreSources.jet:28) and delete its stale String signature row. The native checker gets one misuse row keyed by the helper's declaration. A reference from outside Core reports E2702 with the existing why and fix, ahead of argument typing, so the golden stays byte-identical. Visibility already separates Core's own call from user calls, so no source tracing is needed.\n\nMigration. primitive_matrix.jet prints its fixed vector with expert.argon2id inside the #Unsafe block it already has, and keeps the password_verify round trip through password_hash. tests/conformance/corpus/core/crypto/password_hash_with_salt.jet becomes a password_hash plus password_verify check. Jet is pre-1.0, so a clean break needs no deprecation.\n\nPrecedent: RustCrypto Argon2 and libsodium (crypto_pwhash_str) expose random-salt password hashing as the safe API. Explicit salt lives only on the lower-level key-derivation primitive.",
-      "options": [
-        {
-          "key": "A",
-          "name": "Make the salted helper private to Core",
-          "detail": "The helper stops being public. The safe password function keeps calling it from inside Core. Any reference from user code reports the existing salt error, which names the safe function and the audited expert route. Fixed test vectors use the expert Argon2id function inside an unsafe block.",
-          "technical": "Drop pub; remove the export rows and stale signature row; add one native E2702 misuse row keyed by the declaration, checked before argument types. Migrate primitive_matrix.jet and the conformance case. The E2702 golden is unchanged.",
-          "code": "crypto.password_hash(pw)                    // fresh random salt\ncrypto.password_hash_with_salt(pw, fixed)   // E2702: salt chosen by caller\n#Unsafe(\"known-answer vector\") {\n    key :: expert.argon2id(pw, fixed, 65536, 3, 1, 32)\n}"
-        },
-        {
-          "key": "B",
-          "name": "Keep it public; trace which callers may use it",
-          "detail": "The helper stays public. The checker reports E2702 for user calls but allows Core's own call, by tracing where each call comes from.",
-          "technical": "Resolve declaration identity and source origin, validate arguments first, then publish CryptoMisuse with solved-effect diagnostics. Test aliases, imported names and Core-internal calls.",
-          "code": "crypto.password_hash_with_salt(pw, fixed)   // E2702 from user code\n// same call inside Core: allowed by origin tracing"
-        },
-        {
-          "key": "C",
-          "name": "Keep it public with no salt rule",
-          "detail": "Release code may hash passwords with a salt it chooses. The salt error is retired and the old fixture's snapshot becomes the plain type error.",
-          "technical": "Revise the D-CRYPTO-DIAG1 entropy row and the E2702 golden; document that callers own salt policy.",
-          "code": "crypto.password_hash_with_salt(pw, fixed)   // admitted"
-        }
-      ],
-      "comparisons": [
-        {
-          "lang": "libsodium",
-          "note": "The password API generates the salt; explicit salt exists only on the lower-level derivation call.",
-          "code": "crypto_pwhash_str(out, pw, len, ops, mem);"
-        }
-      ],
-      "rec": "A",
-      "recommendation": {
-        "why": "A keeps the ratified salt rule and its exact error with no new compiler machinery, because privacy already separates Core's own call from user calls. It matches the ratified password surface, and fixed test vectors keep the audited expert route.",
-        "gains": [
-          "User code can never choose a password salt by accident.",
-          "The existing error and fix text stay exactly the same.",
-          "The safe password function works unchanged.",
-          "No caller tracing in the compiler."
-        ],
-        "losses": [],
-        "whyNot": [
-          {
-            "key": "B",
-            "reason": "B keeps a public function that is always an error from outside, and needs caller tracing to excuse Core's own call."
-          },
-          {
-            "key": "C",
-            "reason": "C lets release code ship predictable password hashes and drops a ratified safety error."
-          }
-        ],
-        "tradeoff": "None: the helper was never part of the ratified password surface, and its one legitimate caller is inside Core."
-      },
-      "hybrid": null,
-      "ballotMode": "short",
-      "shortAuthorizedBy": null,
-      "ballotProcessVersion": 4,
-      "reviewPasses": null,
-      "checkInstructions": "Run native tests/ui/crypto_release_entropy_seam.jet: E2702 at the salt span with the existing why and fix, before any type error. Also check a Secret-typed user call, an aliased module and an imported-name call; each gives E2702. Check password_hash and password_verify round-trip, and that Examples/features/crypto/primitive_matrix.jet and the conformance case pass after migration. Check password_hash_with_salt is absent from the core.crypto export rows.",
-      "surface": {
-        "gist": "How should the native compiler keep user code from choosing a fixed password salt?",
-        "lesson": "A salt makes equal passwords hash differently. A hides the fixed-salt helper inside Core. B traces callers. C drops the rule.",
-        "trio": {
-          "current": {
-            "note": "A typed call to the fixed-salt helper is no longer refused.",
-            "code": "crypto.password_hash_with_salt(pw, fixed)   // admitted today"
-          },
-          "wild": {
-            "lang": "RustCrypto Argon2",
-            "note": "Password hashing picks the salt; explicit salt sits on a lower-level call.",
-            "code": "Argon2::default().hash_password(password)?;"
-          }
-        },
-        "options": [
-          {
-            "key": "A",
-            "name": "Private to Core",
-            "gist": "Only Core's safe function can use the fixed-salt helper.",
-            "gains": [
-              "Same error and fix as before.",
-              "No caller tracing needed."
-            ],
-            "losses": [],
-            "proposed": {
-              "code": "crypto.password_hash(pw)                    // random salt\ncrypto.password_hash_with_salt(pw, fixed)   // E2702"
-            }
-          },
-          {
-            "key": "B",
-            "name": "Public, trace callers",
-            "gist": "The checker tells Core's call from user calls.",
-            "gains": [
-              "The helper stays public."
-            ],
-            "losses": [
-              "A public function that is always an error outside."
-            ],
-            "proposed": {
-              "code": "crypto.password_hash_with_salt(pw, fixed)   // E2702 from user code"
-            }
-          },
-          {
-            "key": "C",
-            "name": "Public, no rule",
-            "gist": "Callers own salt choice.",
-            "gains": [
-              "Fewer rules."
-            ],
-            "losses": [
-              "Predictable password hashes can ship."
-            ],
-            "proposed": {
-              "code": "crypto.password_hash_with_salt(pw, fixed)   // admitted"
-            }
-          }
-        ],
-        "recommendation": {
-          "rec": "A",
-          "why": "Privacy keeps the salt rule exact with no new compiler machinery. Test vectors keep the audited expert route.",
-          "gains": [
-            "No accidental fixed salts.",
-            "Same error as before."
-          ],
-          "losses": [],
-          "whyNot": [
-            {
-              "key": "B",
-              "reason": "A public function that always errors outside Core."
-            },
-            {
-              "key": "C",
-              "reason": "Predictable password hashes could ship."
-            }
-          ],
-          "tradeoff": "None: the helper was never part of the public password surface."
-        }
-      },
-      "draft": false,
-      "status": "ratified",
-      "created": "2026-10-10T20:10:21.813Z",
-      "outcome": "A",
-      "ratifiedAt": "2026-10-11",
-      "retiredAt": "2026-10-29T11:05:53.433Z"
-    },
-    {
-      "id": "D-CORE-STDIN-TTY1",
-      "cardId": "c03vfr1m",
-      "group": "core-library",
-      "title": "Whether standard input reports if it is a terminal",
-      "situation": "Core lets a program ask whether stdout or stderr is a terminal with is_tty. Standard input has no such question. Jetpack asks it in 13 places before prompting: trust gates, download confirmation, environment export and the dashboard. Without it, Jetpack cannot tell a person at a keyboard from a pipe. You choose whether stdin gets the same method. We recommend adding is_tty to StdinHandle, mirroring Stdout and Stderr exactly.",
-      "gist": "Should term.stdin() answer is_tty like stdout and stderr?",
-      "lesson": "A program prompts only when a person can answer. Stdout and stderr already report is_tty. A adds the same method to stdin, B adds one module function, and C keeps prompts on an explicit flag.",
-      "explainer": "Prompting into a pipe hangs or reads garbage. Today Jetpack's prompt checks cannot compile. Adding one read-only query changes no existing behavior.",
-      "story": "Ravi pipes a script into jetpack env export. Today the trust gate cannot ask whether stdin is a terminal, so it cannot safely skip the prompt.",
-      "inWild": "# Python asks the same question on every standard stream.\n# https://docs.python.org/3/library/io.html#io.IOBase.isatty\nsys.stdin.isatty()\n# Rust exposes IsTerminal on stdin, stdout and stderr alike.\n# https://doc.rust-lang.org/std/io/trait.IsTerminal.html\nstd::io::stdin().is_terminal()",
-      "detail": "Core/term/term.jet: Stdout.is_tty and Stderr.is_tty call core.term.__stdout_terminal and __stderr_terminal. StdinHandle has only read_line. Callers: Jetpack Foundation/Terminal (3), Trust/TrustGate (3), CLI DownloadConfirm, EnvExport, ToolCommand, Dashboard (2), Nix FallbackPolicy, Foundation test.",
-      "options": [
-        {
-          "key": "A",
-          "name": "Add is_tty to StdinHandle",
-          "detail": "Add fn is_tty(&self) -[IO]> Bool to StdinHandle. It returns true only when standard input is a terminal. It reads no input and never fails.",
-          "technical": "New raw leaf core.term.__stdin_terminal beside the stdout/stderr leaves; one runtime symbol for every tier (I9).",
-          "code": "if !term.stdin().is_tty() {\n    return\n}"
-        },
-        {
-          "key": "B",
-          "name": "Add a module function",
-          "detail": "Add fn stdin_is_tty() -[IO]> Bool to core.term. Handles keep their current methods.",
-          "technical": "Same raw leaf, exposed as a module function.",
-          "code": "if !term.stdin_is_tty() {\n    return\n}"
-        },
-        {
-          "key": "C",
-          "name": "No query; prompts need an explicit flag",
-          "detail": "Core adds nothing. Jetpack prompts only when the user passes an interactive flag.",
-          "technical": "Rewrite the 13 Jetpack call sites to read a flag.",
-          "code": "jetpack env export --interactive"
-        }
-      ],
-      "comparisons": [],
-      "rec": "A",
-      "recommendation": {
-        "why": "A mirrors the existing Stdout and Stderr method, so every stream answers the same question the same way.",
-        "gains": [
-          "Jetpack prompt checks compile with one rename."
-        ],
-        "losses": [
-          {
-            "loss": "Core gains one public method and one runtime leaf.",
-            "mitigation": "It mirrors two existing methods and their leaves."
-          }
-        ],
-        "whyNot": [
-          {
-            "key": "B",
-            "reason": "B spells the same question differently for one stream."
-          },
-          {
-            "key": "C",
-            "reason": "C makes every interactive command require a flag."
-          }
-        ],
-        "tradeoff": "One small public method in exchange for uniform terminal checks."
-      },
-      "hybrid": null,
-      "ballotMode": "short",
-      "shortAuthorizedBy": null,
-      "ballotProcessVersion": 4,
-      "reviewPasses": null,
-      "checkInstructions": "Check stdin().is_tty() is false under a pipe and true under a PTY on every tier, and that the 13 Jetpack callers use it.",
-      "surface": {
-        "gist": "Should stdin answer is_tty like stdout and stderr?",
-        "lesson": "A program prompts only when a person can answer. Stdout and stderr already report is_tty. A adds the same method to stdin, B adds one module function, and C keeps prompts on an explicit flag.",
-        "trio": {
-          "current": {
-            "note": "Stdout answers is_tty; stdin cannot.",
-            "code": "term.stdout().is_tty()"
-          },
-          "wild": {
-            "lang": "Python",
-            "note": "Every standard stream answers isatty.",
-            "code": "sys.stdin.isatty()"
-          }
-        },
-        "options": [
-          {
-            "key": "A",
-            "name": "stdin().is_tty()",
-            "gist": "Same method on all three streams.",
-            "gains": [
-              "One spelling for every stream."
-            ],
-            "losses": [
-              "One new runtime leaf."
-            ],
-            "proposed": {
-              "code": "if !term.stdin().is_tty() {\n    return\n}"
-            }
-          },
-          {
-            "key": "B",
-            "name": "term.stdin_is_tty()",
-            "gist": "A module function instead of a method.",
-            "gains": [
-              "No change to StdinHandle."
-            ],
-            "losses": [
-              "Stdin answers differently from stdout and stderr."
-            ],
-            "proposed": {
-              "code": "if !term.stdin_is_tty() {\n    return\n}"
-            }
-          },
-          {
-            "key": "C",
-            "name": "No stdin query",
-            "gist": "Users opt in to prompts.",
-            "gains": [
-              "No Core change."
-            ],
-            "losses": [
-              "Every interactive command needs a flag."
-            ],
-            "proposed": {
-              "code": "jetpack env export --interactive"
-            }
-          }
-        ],
-        "recommendation": {
-          "rec": "A",
-          "why": "A mirrors the existing Stdout and Stderr method, so every stream answers the same question the same way.",
-          "gains": [
-            "Jetpack prompt checks compile with one rename."
-          ],
-          "losses": [
-            {
-              "loss": "Core gains one public method and one runtime leaf.",
-              "mitigation": "It mirrors two existing methods and their leaves."
-            }
-          ],
-          "whyNot": [
-            {
-              "key": "B",
-              "reason": "B spells the same question differently for one stream."
-            },
-            {
-              "key": "C",
-              "reason": "C makes every interactive command require a flag."
-            }
-          ],
-          "tradeoff": "One small public method in exchange for uniform terminal checks."
-        }
-      },
-      "draft": false,
-      "status": "ratified",
-      "created": "2026-10-10T20:18:52.654Z",
-      "outcome": "A",
-      "ratifiedAt": "2026-10-10",
-      "retiredAt": "2026-10-29T11:05:53.433Z"
-    },
-    {
       "id": "D-JETPACK-LAYERS1",
       "cardId": "c03vfr1m",
       "group": "architecture",
@@ -97626,6 +97184,333 @@
       "outcome": "A",
       "comment": "Explicit core root import; matches the owner's recorded pick on this ballot. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
       "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-03T01:41:32.339Z"
+    },
+    {
+      "id": "D-LINT-TIERS1",
+      "cardId": "c07z82uc",
+      "group": "diagnostics",
+      "title": "Separate tidy errors from cleanup warnings",
+      "situation": "Jet reports unused variables, shadowed names, unused imports, and unused private functions. The owner wants unused variables and shadowing to fail tidy checks, while unused imports and private functions remain warnings. Formatting must change layout only; fix is the CLI command that applies cleanup edits. We recommend that split and distinguish the current registry from an older executable baseline.",
+      "gist": "Which unused-name diagnostics should fail ordinary tidy checks?",
+      "lesson": "A tidy check catches suspicious names without stopping quick runs. An unused local or shadowed name can hide a mistake. An unused import or private helper is often unfinished cleanup. The owner picked errors for the first pair and warnings for the second. Formatting stays layout-only under every option.",
+      "explainer": "",
+      "story": "Rae runs a half-written program with a spare helper. Check should catch the forgotten local, while formatting should not silently delete the helper.",
+      "inWild": "import os\ndef helper(): pass\ntotal = 0\nprint(\"ran\")",
+      "detail": "Owner scope: L0101 and L0538 stay tidy check errors; L0103 and L0104 are warnings; fmt is layout-only and fix applies pruning edits. L0104 is specifically an unused PRIVATE function, not every unused exported function. The original example omitted priv and could not demonstrate that diagnostic. The revised example uses a real Core module rather than the unavailable core.json path.\n\nRegistry truth: `Compiler/JetFoundation/Source/Registry/DiagnosticRows.jet:3290-3358,7698` puts L0101 and L0538 in tier Tidy, and L0103/L0104 in ordinary lint tier Error with warning severity. That internal tier name does not make a warning a local error. `Compiler/JetFoundation/Source/Registry/Diagnostics.jet`, `diagnostic_is_tidy:473`, distinguishes tidy findings. `Docs/Spec/diagnostics.md`, Tier Semantics and command-mode sections, describes check/build versus run/dev/test and warning promotion.\n\nExecuted a0.0.46-dev baseline: the current snippet compiled, ran, and printed ran. Its check exited 1 with L0101 and L0103 errors and L0104 warning. A separate imported-text/parameter collision ran but failed check with Jet.NameSilentlyWins. The executable therefore predates the current registry's L0103 severity; the draft must not claim source and executable already match. No newer dev binary was available for this review.\n\nFormatter/fix probes on copies: fmt retained the import, helper, and local while changing layout. Fix applied three edits: removed the private helper and prefixed the unused import and local with underscores. Thus fix applies safe diagnostic cleanup, not necessarily wholesale deletion of every unused declaration.\n\n`Compiler/JetCLI/Source/CLI/FixCommands.jet`, `jet_cli_fix_collect:92`, uses shared diagnostic edits with safety filtering. `Docs/Spec/diagnostics.md` specifies layout-only fmt and fix cleanup. This is a distinction between CLI commands, not a claim that no editor action can remove imports. `Compiler/JetLSP/Source/LSP/Imports.jet:1-6` documents import cleanup from checked unused-import rows.\n\nResearch: https://go.dev/doc/faq#unused_variables_and_imports says Go rejects unused local variables and imports, and describes goimports. That does not mean Go rejects every unused private helper or shadowing case. The old Go analogy overstated its policy. Python's executed example prints ran; external lint tools can impose stricter rules independently.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Split the tiers",
+          "detail": "Treat unused local variables and silent shadowing as tidy errors in check/build. Treat unused imports and unused private functions as warnings locally. Run/dev/test keep their quick-loop tidy behavior. Warnings fail a command only when --deny-warnings is passed; release builds keep them advisory.",
+          "technical": "Preserve the existing diagnostic identities and one registry-driven command gate. Do not implement a second lint engine or a formatter-specific cleanup pass. Between CLI commands, fmt changes layout and fix applies registered cleanup edits.\n\nSafe cleanup must preserve initializer side effects and valid syntax in grouped imports and local functions. Do not blindly delete an unused binding whose initializer has effects; use the registered safe edit or intentional underscore form. Public APIs are not removed just because no local call is visible.\n\nTest all four findings under check/build/run/dev/test, deny-warnings and release, plus fix idempotence, grouped imports, effectful initializers, and formatter non-pruning. Refresh generated severity docs and snapshots from the registry rather than hand-maintaining a second table.",
+          "code": "use core.text // warning\npriv helper: fn() {} // warning\nrun: fn() {\n    total: 0 // tidy check error\n    print(\"ran\")\n}"
+        },
+        {
+          "key": "B",
+          "name": "Warn on all four",
+          "detail": "Make all four diagnostics ordinary local warnings, promoted to failures only by an explicit --deny-warnings. This favors uninterrupted refactoring and consistent local severity. It also permits accidental shadowing to pass a normal check.",
+          "technical": "Move all four rows into the warning behavior consistently. Preserve diagnostic identities and shared fix edits. Fmt remains layout-only; changing severity does not justify pruning code during formatting.",
+          "code": "use core.text // warning\npriv helper: fn() {} // warning\nrun: fn() {\n    total: 0 // warning\n    print(\"ran\")\n}"
+        },
+        {
+          "key": "C",
+          "name": "Fail checks on all four",
+          "detail": "Make all four findings tidy errors in check/build, while keeping quick runs free of tidy blocking. This is a coherent stricter cleanliness policy, not a claim that Go has the same four rules.",
+          "technical": "Use the same registry-driven tidy gate for all four. Preserve the same safe fixes and layout-only fmt. Do not accidentally promote cleanup findings into unconditional run-time compile errors.",
+          "code": "use core.text // tidy check error\npriv helper: fn() {} // tidy check error\nrun: fn() {\n    total: 0 // tidy check error\n    print(\"ran\")\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python",
+          "note": "The interpreter permits unused names; dedicated lint tools can choose stricter policy.",
+          "code": "import os\ndef helper(): pass\ntotal = 0\nprint(\"ran\")"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Make suspicious bindings blocking in checks without treating every unfinished helper as a local failure.",
+        "gains": [
+          "Preserves strict name checks and quick run loops."
+        ],
+        "losses": [
+          {
+            "loss": "There are two severities to learn.",
+            "mitigation": "Show the severity and suggested edit in each diagnostic."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "It lets suspicious local bindings and shadowing pass ordinary checks."
+          },
+          {
+            "key": "C",
+            "reason": "It makes temporary cleanup block checks without identifying a stronger correctness risk."
+          }
+        ],
+        "tradeoff": "Block suspicious bindings; leave cleanup as warnings locally."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Which unused-name diagnostics should fail ordinary tidy checks?",
+        "lesson": "A tidy check catches suspicious names without stopping quick runs. An unused local or shadowed name can hide a mistake. An unused import or private helper is often unfinished cleanup. The owner picked errors for the first pair and warnings for the second. Formatting stays layout-only under every option.",
+        "trio": {
+          "current": {
+            "note": "This runs and prints ran; the older executable check still errors on its unused import.",
+            "code": "use core.text\npriv helper: fn() {}\nrun: fn() {\n    total: 0\n    print(\"ran\")\n}"
+          },
+          "wild": {
+            "lang": "Python",
+            "note": "Python executes this without unused-name enforcement; that policy leaves checks to separate tools.",
+            "code": "import os\ndef helper(): pass\ntotal = 0\nprint(\"ran\")"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Split the tiers",
+            "gist": "Unused locals and shadowing fail checks; imports and helpers warn.",
+            "gains": [
+              "Suspicious bindings still need attention.",
+              "Cleanup can stay unfinished during local work."
+            ],
+            "losses": [
+              "Users must learn which findings are errors."
+            ],
+            "proposed": {
+              "code": "use core.text // warning\npriv helper: fn() {} // warning\nrun: fn() {\n    total: 0 // tidy check error\n    print(\"ran\")\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Warn on all four",
+            "gist": "None of these findings fails an ordinary local check.",
+            "gains": [
+              "Fewer interruptions while code is being reshaped."
+            ],
+            "losses": [
+              "Accidental shadowing can pass an ordinary check."
+            ],
+            "proposed": {
+              "code": "use core.text // warning\npriv helper: fn() {} // warning\nrun: fn() {\n    total: 0 // warning\n    print(\"ran\")\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Fail checks on all four",
+            "gist": "Every listed finding must be cleared before check passes.",
+            "gains": [
+              "One strict rule for every listed finding."
+            ],
+            "losses": [
+              "Temporary imports and private helpers interrupt checks."
+            ],
+            "proposed": {
+              "code": "use core.text // tidy check error\npriv helper: fn() {} // tidy check error\nrun: fn() {\n    total: 0 // tidy check error\n    print(\"ran\")\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Make suspicious bindings blocking in checks without treating every unfinished helper as a local failure.",
+          "gains": [
+            "Preserves strict name checks and quick run loops."
+          ],
+          "losses": [
+            {
+              "loss": "There are two severities to learn.",
+              "mitigation": "Show the severity and suggested edit in each diagnostic."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "It lets suspicious local bindings and shadowing pass ordinary checks."
+            },
+            {
+              "key": "C",
+              "reason": "It makes temporary cleanup block checks without identifying a stronger correctness risk."
+            }
+          ],
+          "tradeoff": "Block suspicious bindings; leave cleanup as warnings locally."
+        }
+      },
+      "reports": [
+        {
+          "title": "Jet authoring friction survey",
+          "path": "Docs/Research/jet-authoring-friction-2026-11-27.md",
+          "note": "Item G43, the request to warn on tidy lints and prune them automatically."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview1",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T01:57:57.366Z",
+      "outcome": "A",
+      "comment": "Matches the owner's recorded pick on this ballot: unused variables and shadowing fail tidy checks; unused imports and private functions warn. Release does not deny warnings. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-03T01:41:32.339Z"
+    },
+    {
+      "id": "D-TIDY-POLICY2",
+      "cardId": "c07z82uc",
+      "group": "diagnostics",
+      "title": "Reword the warning criterion to match the rules already chosen",
+      "situation": "The card's wording says all tidy findings warn and both cleanup commands prune source. The owner has since chosen a narrower warning split and layout-only formatting. This vote changes the criterion's words, not the language or compiler policy. It also keeps the current script and test-file exemptions instead of silently broadening them.",
+      "gist": "Update the card's words without voting on warning policy again.",
+      "lesson": "A criterion should describe the owner's latest rules, not an older draft. Correcting it does not prove the implementation finished: any remaining mismatch still needs its own evidence.",
+      "explainer": "A spells out the existing rules and keeps the built script and test-file exemptions. B leaves the old wording untouched. C replaces the policy wording with references only. None changes diagnostic meanings, command gates or exemptions.",
+      "story": "Mia reads the card and expects formatting to remove an unused import. The ratified rule says formatting only lays out source; fix applies registered cleanup. A corrects the card so she is not promised a different tool.",
+      "inWild": "This is a criterion edit, not a language comparison. The controlling evidence is the owner's ratified decisions and the current registry and command probes.",
+      "detail": "REWORD ONLY, #7057 c3. Ratified inputs: D-LINT-TIERS1=A keeps L0101/L0538 tidy, makes L0103/L0104 warnings, keeps release warnings advisory, makes fmt layout-only and assigns registered cleanup to fix. D-NO-WARNINGS1=A explicitly lists a zero divisor among tidy errors; L0532's current warning is an implementation mismatch, not a newly discovered policy choice.\n\nD-DEBUG-DENY1=A separately owns debug-trace warnings, test --deny-warnings, shipped/release hard refusal and publishing enforcement. This ballot does not amend those decisions, decide every other lint's tier, or take over another card's implementation. Ratified decisions remain authoritative; the replacement criterion is their acceptance summary.\n\nExact replacement c3 text begins:\nG43 & H45: Align the compiler, diagnostic registry, docs and Tower references with the ratified diagnostic rules. L0101 unused locals and L0538 silent shadowing remain tidy errors: they fail check/build, but do not block run/dev/test. L0103 unused imports and L0104 unused private functions are warnings; public API is not pruned merely for lacking local callers.\n\nOrdinary warnings remain advisory, including under --release alone; --deny-warnings and explicit package deny policy enforce them. fmt is layout-only; fix applies registered safe cleanup while preserving initializer effects and public API. Retain the already-ratified zero-divisor tidy rule for L0532. Preserve the separately ratified debug-trace warning, test-denial, shipped/release hard-error and publishing rules without adding their remaining implementation to this card.\n\nKeep H45 as built: L2401/L2421 exempt a module with a written or generated run entry, or a module containing #Test items whose path names a test file. Other public functions remain judged; private helpers are not public API. Verify command gates and exemptions with UI snapshots and tests.\nEnd replacement c3 text.\n\nH45's existing test paths are Tests/ or tests/ directories, test.jet, *_test.jet, *_tests.jet, *.test.jet, *Test.jet and *Tests.jet. The predicate is Compiler/JetSema/Source/Sema/FunctionHeaders.jet:199-217 in the dev worktree. This is a path-based exemption, not a guarantee that no outside caller exists. A non-test-named file with #Test still gets public-API warnings. All three options preserve this behavior rather than silently broadening the exemption.\n\nCurrent evidence: batch18 compiler SHA256 002adb4c50ddefd37006b845a895b3393fe1985931b5fc2a012c30f0736f2130. Reproduced the four author probe scripts on isolated copies in probes3/nowarn-review. A warning-only file passes check and release build; check/build --deny-warnings fail. A tidy local does not block run or a real test. Package policy can block run; an empty test selection can fail independently of tidiness. L0532 still warns on check (exit 0), builds (exit 0), and stops at runtime (exit 70); test --deny-warnings is still rejected (exit 2). Approval is NOT an implementation-complete finding.\n\nOutside this vote: build warning counts, separate error/warning summary counts, and fix summaries naming settled tidy errors. They belong in the later note and require their own acceptance and cost review. No new output, parser rule, marker, flag or registry row is authorized here.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Write the existing rules into the criterion",
+          "detail": "Approve the exact replacement text below the situation. It corrects the warning split and cleanup command names, preserves the built script/test exemption, and leaves implementation claims subject to evidence. No compiler policy changes.",
+          "technical": "Use the exact replacement c3 text in detail. D-LINT-TIERS1, D-NO-WARNINGS1's zero-divisor rule and D-DEBUG-DENY1 remain controlling inputs, not choices reopened here. The three new output ideas are excluded. H45 stays at FunctionHeaders.jet:199-217. Do not mark c3 met merely because this wording is approved.",
+          "code": "Criterion edit, not Jet source:\nkeep the ratified warning split and cleanup rules;\nkeep the existing script/test-file exemption;\nverify remaining implementation separately."
+        },
+        {
+          "key": "B",
+          "name": "Leave the literal criterion untouched",
+          "detail": "Keep the owner's original card text verbatim while the later ratified rules still govern implementation. This avoids rewriting the criterion, but leaves its all-tidy-warnings and formatting-prunes promises inconsistent with those rules.",
+          "technical": "No source or decision changes. Preserve the literal c3 text, including its jet fix/fmt pruning clause and broad tidy/style wording. Newer ratified decisions still take precedence under AGENTS.md; B does not restore no-warnings policy or demote tidy rows.",
+          "code": "Keep the existing criterion text:\n\"tidy/style lints warn in dev + auto-prune\nin jet fix/fmt and fail only under\n--deny-warnings\""
+        },
+        {
+          "key": "C",
+          "name": "Replace the policy prose with references only",
+          "detail": "Point the criterion to the three ratified decisions instead of summarizing their diagnostic rules. Keep the built script/test exemption and require evidence. This is shorter on the card, but readers must open the decisions to learn the acceptance rules.",
+          "technical": "Replace G43's policy prose with references to D-LINT-TIERS1=A, the surviving D-NO-WARNINGS1=A zero-divisor rule and D-DEBUG-DENY1=A, preserving their separate implementation ownership. Keep H45 exactly as built. No compiler policy changes and no output proposals.",
+          "code": "Criterion edit, not Jet source:\nfollow the three cited ratified decisions;\nkeep the existing script/test-file exemption;\nattach implementation evidence."
+        }
+      ],
+      "comparisons": [],
+      "rec": "A",
+      "recommendation": {
+        "why": "A makes the acceptance rules readable on the card without reopening them or claiming unfinished work is done. It keeps the built exemptions and authorizes no new compiler behavior.",
+        "gains": [
+          "The criterion no longer contradicts the ratified warning and formatting rules.",
+          "Readers can see the acceptance rules without opening three decisions.",
+          "Unfinished implementation and new output ideas are not passed off as completed work."
+        ],
+        "losses": [],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B preserves the original wording but leaves promises that the newer ratified rules reject."
+          },
+          {
+            "key": "C",
+            "reason": "C is concise and equally preserves policy, but makes readers follow references to learn the acceptance rules."
+          }
+        ],
+        "tradeoff": "The existing warning, tidy-error and filename-exemption costs remain fixed inputs under every option. A changes only their acceptance summary; it does not claim those existing rules have no costs. The cited decisions remain authoritative."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: SolZero. I checked the controlling decisions and reproduced the command probes on batch18; this final ballot changes criterion wording only, preserves the built exemptions, and does not certify the remaining implementation."
+      },
+      "checkInstructions": "Read the full D-NO-WARNINGS1, D-LINT-TIERS1 and D-DEBUG-DENY1 ballots with Tower's read-only decision show command. Compare the replacement with the literal #7057 c3 and FunctionHeaders.jet:199-217. Reproduce nowarn/probes/run.sh through run4.sh on isolated copies with JET=$JET_SCRATCH_ROOT/tmp/orch/land-batch18/D/jet and JET_TOOLCHAIN_ROOT set to the dev worktree. Read probes3/nowarn-review outputs.\n\nRun node probes2/check.mjs D-TIDY-POLICY2.post.json; it invokes Tower's real ballotGaps with draft:false. Do not treat approval or a passing posting check as proof that L0532 or the separately owned debug-trace work is built.",
+      "surface": {
+        "gist": "Correct the card's words, without changing warning policy?",
+        "lesson": "The owner already chose the warning split and cleanup commands. The card should say those rules clearly. Correct wording is not proof that every implementation task is finished.",
+        "trio": {
+          "current": {
+            "note": "The card still combines cleanup commands that the ratified rules separated.",
+            "code": "Existing criterion text, not Jet source:\n\"auto-prune in jet fix/fmt\""
+          },
+          "wild": {
+            "lang": "Ratified owner rules",
+            "note": "Use the existing decisions, not another language's policy.",
+            "code": "Acceptance summary, not Jet source:\nfmt lays out source; fix applies registered cleanup.\nUnused locals stay tidy; unused imports warn."
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Write the existing rules into the criterion",
+            "gist": "Use the exact replacement text; change no compiler policy.",
+            "gains": [
+              "The card states the acceptance rules directly.",
+              "Existing script/test exemptions stay unchanged.",
+              "Implementation still needs evidence."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "Criterion edit, not Jet source:\nkeep the ratified warning split and cleanup rules;\nkeep the existing script/test-file exemption;\nverify remaining implementation separately."
+            }
+          },
+          {
+            "key": "B",
+            "name": "Leave the literal criterion untouched",
+            "gist": "Keep the original words while newer rules govern the compiler.",
+            "gains": [
+              "The owner's original wording stays verbatim."
+            ],
+            "losses": [
+              "The criterion still contradicts the later warning and formatting rules."
+            ],
+            "proposed": {
+              "code": "Keep the existing criterion text:\n\"tidy/style lints warn in dev + auto-prune\nin jet fix/fmt and fail only under\n--deny-warnings\""
+            }
+          },
+          {
+            "key": "C",
+            "name": "Replace the policy prose with references only",
+            "gist": "Keep the card short and put the rules behind references.",
+            "gains": [
+              "Less policy prose is repeated on the card.",
+              "The same rules and built exemptions stay in force."
+            ],
+            "losses": [
+              "Readers must open the decisions to learn the acceptance rules."
+            ],
+            "proposed": {
+              "code": "Criterion edit, not Jet source:\nfollow the three cited ratified decisions;\nkeep the existing script/test-file exemption;\nattach implementation evidence."
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A makes the existing rules readable on the card without reopening them or pretending unfinished implementation is complete.",
+          "gains": [
+            "The criterion matches the chosen rules.",
+            "No new compiler behavior is authorized."
+          ],
+          "losses": [],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B keeps promises that the later decisions reject."
+            },
+            {
+              "key": "C",
+              "reason": "C is shorter but makes readers open the decisions to learn the rules."
+            }
+          ],
+          "tradeoff": "Existing policy costs remain under every option. This vote changes only the acceptance summary; the ratified decisions still control."
+        }
+      },
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "SolZero",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-29T23:00:14.929Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-29",
       "retiredAt": "2026-12-03T01:41:32.339Z"
     }
   ]
