@@ -288,12 +288,12 @@ stage3: fn(plan: Plan5, baseline: ^Checked2) -> [shared5.SourceChange] Error6! {
             checked_rename = true
             index: index5(plan.entry, ^baseline)!
             loop definition in index.definitions {
-                if definition.def.name == from && !core_module(definition.def.module_path) {
+                if definition.def.name == from && !core_module(baseline, definition.def.module_path) {
                     group_edit(^groups, ^positions, module_file(baseline, definition.def.module_path), foundation.TextEdit{span: definition.def.def_span.copy(), new_text: to.copy()})
                 }
             }
             loop reference in index.references {
-                if reference.name == from && !core_module(reference.module_path) {
+                if reference.name == from && !core_module(baseline, reference.module_path) {
                     group_edit(^groups, ^positions, module_file(baseline, reference.module_path), foundation.TextEdit{span: reference.span.copy(), new_text: to.copy()})
                 }
             }
@@ -307,20 +307,26 @@ stage3: fn(plan: Plan5, baseline: ^Checked2) -> [shared5.SourceChange] Error6! {
 
 // A rename edits the program's own files. A name of Core that happens to be the
 // same (a parameter `list` in the prelude) is another symbol and stays.
-core_module: fn(module_path: String) -> Bool { module_path.starts_with("<corelib>/") }
+core_module: fn(baseline: Checked2, module_path: String) -> Bool {
+    physical_path(baseline, module_path).starts_with("{shared4.CORE_SOURCE_ROOT}/")
+}
 
-// The canonical file of a checked index module path. The index names a module
-// by its display path; the retained projection's doc module carries the
-// physical file it was loaded from, as `jet codemod` maps it.
+// The canonical file of a checked index module path.
 module_file: fn(baseline: Checked2, module_path: String) -> String {
+    canonical3(physical_path(baseline, module_path))
+}
+
+// The index names a module by its display path; the retained projection's doc
+// module carries the physical file it was loaded from, as `jet codemod` maps it.
+physical_path: fn(baseline: Checked2, module_path: String) -> String {
     if baseline.checked.product == .RetainedCheckedProjection(projection) {
         loop doc_module in projection.compile.doc_modules {
             if doc_module.path == module_path {
-                return canonical3(doc_module.physical_path)
+                return doc_module.physical_path.copy()
             }
         }
     }
-    canonical3(module_path)
+    module_path.copy()
 }
 
 semantic_ops2: fn(plan: Plan5, baseline: ^Checked2) -> [shared5.SemOp] Error6! {
@@ -328,7 +334,7 @@ semantic_ops2: fn(plan: Plan5, baseline: ^Checked2) -> [shared5.SemOp] Error6! {
         index: index5(plan.entry, ^baseline)!
         ^targets: [shared5.SemOpTarget]{}
         loop fact in index.definition_facts {
-            if fact.name == from && !core_module(fact.module_path) {
+            if fact.name == from && !core_module(baseline, fact.module_path) {
                 targets.push(shared5.SemOpTarget{stable_id: fact.stable_id.copy(), before: fact.human_identity.copy(), after: types.renamed_identity(fact, to), kind: fact.kind.copy(), module_path: module_file(baseline, fact.module_path)})
             }
         }
