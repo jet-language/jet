@@ -9,6 +9,7 @@ use {
     sys: core.sys
     time: core.time
     fake
+    hostile
     infra
 }
 
@@ -648,6 +649,17 @@ priv spoiled_change: fn(at: Stage, workers: ^[infra.Provider], prior: infra.Stat
         if infra.plan(deployed("other"), kept) == .Err(.Unknown(_, _)) {} else {
             panic("{how}: planned over a doubt")
         }
+        // whatever is wrong with an answer, the id in it is on record
+        if ["short", "extra", "type", "inner", "unknown"].contains(how) {
+            answer: kept.answer("fake_box.a") ?? panic("{how}: no answer")
+            assert_eq("{how} {hostile.part(answer, "id")}", "{how} {Dyn.Text("box-1")}")
+        }
+        // enough of it is known to find the new resource with it
+        if action == "create" && how == "unknown" {
+            at.spoil("nothing", "")
+            found: infra.refresh(kept, ^workers) !! panic("{err.message()}")
+            assert_eq(recorded(found), "fake_box.a (half made)")
+        }
         // the provider still has it, so a look settles a change or a delete
         if action != "create" {
             at.spoil("nothing", "")
@@ -836,25 +848,30 @@ a_loose_provider_is_held_to_what_was_asked: fn() -[Env, Exec, FS, IO, Net, Rand,
     assert_eq(kept.text(), done.state.text())
     assert_eq(recorded(kept), "fake_box.a (not as asked: name)")
     assert_eq(wanted(kept).text(), "~ update fake_box.a because of another value than asked for in name\n")
-    // a provider that sees no difference, bound to its plans or not: still said
+    // it is said of a change that is only planned, too
+    at.spoil("PlanResourceChange", "loose_name nowhere")
+    ahead: infra.preview(wanted(kept), ^workers) !! panic("{err.message()}")
+    assert_eq(steps(ahead), "Update fake_box.a")
+    assert_eq(ahead.notes.join(" "), said)
+    // a provider that sees no difference, bound to its plans or not: the plan
+    // still has it, but it is no news
+    standing: "nothing to change, still not as asked: fake_box.a (name)\n"
     loop how in [String]{"loose_name elsewhere", "stray"} {
         at.spoil("PlanResourceChange", how)
         shown: infra.preview(wanted(kept), ^workers) !! panic("{err.message()}")
         row("loose", "preview, plan {how}", shown.text().replace("\n", " / "))
-        assert_eq(shown.text(), "? {said}\n")
-        again: infra.apply(wanted(opened(dir)), ^workers, dir, seal())
-        assert_eq("{problem(again)}{again.notes.join(" ")}", said)
-        assert_eq(steps(wanted(opened(dir))), "Update fake_box.a")
+        assert_eq(shown.text(), standing)
     }
-    // it is said of a change that is only planned, too
-    at.spoil("PlanResourceChange", "loose_name nowhere")
-    ahead: infra.preview(wanted(opened(dir)), ^workers) !! panic("{err.message()}")
-    assert_eq(steps(ahead), "Update fake_box.a")
-    assert_eq(ahead.notes.join(" "), said)
-    // mended, and then there is nothing left to say
+    // the provider tries again and ends elsewhere again: after that no more
+    at.spoil("ApplyResourceChange", "loose_name elsewhere")
+    again: infra.apply(wanted(opened(dir)), ^workers, dir, seal())
+    assert_eq("{problem(again)}{again.notes.join(" ")}", "")
+    row("loose", "second apply, same end", wanted(opened(dir)).text().replace("\n", " / "))
+    assert_eq(wanted(opened(dir)).text(), standing)
+    // another wish, done as asked, and then there is nothing left to say
     at.spoil("nothing", "")
-    mended: infra.apply(wanted(opened(dir)), ^workers, dir, seal())
-    assert_eq("{problem(mended)}{mended.notes.join(" ")}{wanted(opened(dir)).text()}", "nothing to change\n")
+    mended: infra.apply(planned(deployed("mended"), opened(dir)), ^workers, dir, seal())
+    assert_eq("{problem(mended)}{mended.notes.join(" ")}{planned(deployed("mended"), opened(dir)).text()}", "nothing to change\n")
     // an update that ends elsewhere, and a sensitive attribute: its name only
     at.spoil("ApplyResourceChange", "loose_token swapped-{TOKEN}")
     change: planned(deployed("third", token: TOKEN), mended.state)
@@ -863,11 +880,19 @@ a_loose_provider_is_held_to_what_was_asked: fn() -[Env, Exec, FS, IO, Net, Rand,
     assert_eq(swapped.notes.join(" "), said.replace("in name;", "in token;"))
     assert_eq(steps(planned(deployed("third", token: TOKEN), opened(dir))), "Update fake_box.a")
     assert(!"{swapped.state.text()}{lock_text(dir)}{swapped.notes.join(" ")}".contains("swapped"), "the value shows")
-    // nothing, written as the old plugin kit writes it, is no difference
+    // an empty map and an empty text where nothing was asked for are named, once
     folder: files.temp_dir("infra-loose") !! panic("{err}")
     at.spoil("ApplyResourceChange", "loose_empty")
-    quiet: infra.apply(wanted(infra.nothing()), ^workers, folder.path, seal())
-    assert_eq("{problem(quiet)}{quiet.notes.join(" ")}{wanted(opened(folder.path)).text()}", "nothing to change\n")
+    loop said_now in [String]{said.replace("in name;", "in tags, token;"), ""} {
+        done_now: infra.apply(
+            wanted(if said_now == "" { opened(folder.path) } else { infra.nothing() }),
+            ^workers,
+            folder.path,
+            seal(),
+        )
+        assert_eq("{problem(done_now)}{done_now.notes.join(" ")}", said_now)
+    }
+    assert_eq(wanted(opened(folder.path)).text(), "nothing to change, still not as asked: fake_box.a (tags, token)\n")
 }
 
 // A state that couldn't be read again is never saved: the last one stays, and
@@ -881,6 +906,8 @@ a_state_too_large_is_not_saved: fn() -[Env, FS, IO, Net, Rand, Secret, State, Ti
     assert(done.problem != None, "the lost state wasn't reported")
     assert_eq(kept.addresses(), ["fake_box.a"])
     assert(kept.text().contains("fake_box.b (may exist)"), kept.text())
+    // the id fits, and it is all there is to find the new box with
+    assert_eq(hostile.part(kept.answer("fake_box.b") ?? panic("no answer"), "id"), Dyn.Text("huge-2"))
     if infra.plan([fake.box("a", "one")], kept) == .Err(.Unknown(_, _)) {} else { panic("no mark") }
 }
 

@@ -200,12 +200,16 @@ priv settled: fn(value: Dyn) -> Dyn {
     if value == .Number(digits) {
         if Int.parse(digits) == .Ok(n) { return Dyn.Int(n) }
         if Float.parse(digits) == .Ok(n) {
-            if json.stringify(n) == digits { return Dyn.Float(n) }
+            if digits_of(written(Dyn.Float(n))) == digits_of(digits) { return Dyn.Float(n) }
         }
         return value.copy()
     }
     over(value, settled)
 }
+
+// `value` as JSON with every digit of its numbers. `json.stringify` writes them
+// as JavaScript does, which rounds whole numbers beyond 2^53.
+json_of: fn(value: Dyn) -> String { json.dumps(value) !! (json.dumps(storable(value)) !! "null") }
 
 unknown: fn() -> Dyn { msgpack.Extension{type: I8{0}, bytes: [U8]{0}}.encode() }
 
@@ -269,7 +273,7 @@ priv type_to_wire: fn(type: Dyn, value: Dyn) -> Dyn {
     if type == Dyn.Text("dynamic") {
         inner: get(value, "value")
         kind: get(value, "type")
-        return Dyn.Array([Dyn]{Dyn.Bytes(json.stringify(kind).bytes()), type_to_wire(kind, inner)})
+        return Dyn.Array([Dyn]{Dyn.Bytes(json_of(kind).bytes()), type_to_wire(kind, inner)})
     }
     // a number beyond int64 and float64 goes as text, which keeps it exact
     if value == .Number(digits) { return Dyn.Text(digits) }
@@ -321,7 +325,7 @@ priv has_keys: fn(value: Dyn, names: [String]) -> Bool {
     shape_of(value) == "object" && there.len() == names.len() && names.all(fn(name: String) -> Bool { there.contains(name) })
 }
 
-priv names_of: fn(block: Block) -> [String] {
+names_of: fn(block: Block) -> [String] {
     [loop attribute in block.attributes { attribute.name.copy() }].concat([loop nested in block.blocks { nested.name.copy() }])
 }
 
@@ -430,7 +434,8 @@ priv type_fault: fn(type: Dyn, value: Dyn, unknowns: Bool) -> String? {
         right: if name == {
             "string" -> shape_of(value) == "text"
             "bool" -> shape_of(value) == "bool"
-            "number" -> shape_of(value) == "number"
+            // infinity isn't one
+            "number" -> digits_of(written(value)) != None
             "dynamic" -> has_keys(value, [String]{"value", "type"})
             else -> return Val("its type can't be checked")
         }
@@ -480,71 +485,157 @@ priv type_fault: fn(type: Dyn, value: Dyn, unknowns: Bool) -> String? {
     None
 }
 
-// The first attribute in which `got` isn't what was `wanted`, by the schema's
-// name. Asked for a plan (`before` is what there was), a provider may choose
-// what the config leaves out and keep an old value it takes for the same. After
-// the change only what the plan had as unknown may be new.
-strays: fn(block: Block, wanted: Dyn, got: Dyn, before: Dyn?{None}) -> String? {
+// Comparing
+
+// What a wanted value is held against. Every comparison in this package goes
+// through `differing`, and every single value through `alike`.
+Against: struct {
+    // Where the config leaves something out, the plan says what is expected;
+    // what the provider computes is free then. None: `wanted` is all there is.
+    plan: Dyn?{None},
+    // What there was: asked for a plan, a provider may keep an old value that
+    // it takes for the same.
+    before: Dyn?{None},
+    // As in `alike`. A part that isn't known yet is no difference either.
+    loose: Bool{false},
+
+    priv at: fn(self, key: String) -> Against {
+        Against{plan: part_of(self.plan, key), before: part_of(self.before, key), loose: self.loose}
+    }
+}
+
+// The attributes and blocks, by the schema's names, in which `got` isn't what
+// was `wanted`. An unknown part of `wanted` may be anything.
+differing: fn(block: Block, wanted: Dyn, got: Dyn, against: Against{Against{}}) -> [String] {
+    ^out: [String]{}
     loop attribute in block.attributes {
-        part: get(wanted, attribute.name)
+        rest: against.at(attribute.name)
         there: get(got, attribute.name)
-        if before == .Val(old) {
-            if part == Dyn.Null && attribute.computed { skip }
-            last: get(old, attribute.name)
-            kept: attribute.nested.len() == 0 && matches(attribute.type, last, there)
-            if there != Dyn.Null && (kept || there == last) { skip }
+        ^asked: get(wanted, attribute.name)
+        if asked == Dyn.Null && against.plan != None {
+            if attribute.computed { skip }
+            asked = rest.plan.copy() ?? Dyn.Null
+        } else if rest.before == .Val(old) {
+            if there != Dyn.Null && attribute_fits(attribute, old, there, Against{}) { skip }
         }
-        right: if attribute.nested.len() == 1 {
-            nested_match(attribute.nested[0], part, there, part_of(before, attribute.name))
-        } else {
-            matches(attribute.type, part, there)
-        }
-        if !right { return Val(attribute.name.copy()) }
+        if !attribute_fits(attribute, asked, there, rest) { out.push(attribute.name.copy()) }
     }
     loop nested in block.blocks {
-        if !nested_match(nested, get(wanted, nested.name), get(got, nested.name), part_of(before, nested.name)) {
-            return Val(nested.name.copy())
+        rest: against.at(nested.name)
+        ^asked: no_block(nested, get(wanted, nested.name))
+        if asked == no_block(nested, Dyn.Null) {
+            asked = no_block(nested, rest.plan.copy() ?? Dyn.Null)
+        }
+        if !nested_fits(nested, asked, no_block(nested, get(got, nested.name)), rest) {
+            out.push(nested.name.copy())
         }
     }
-    None
+    out
 }
 
-priv part_of: fn(before: Dyn?, key: String) -> Dyn? {
-    if before == .Val(old) { return Val(get(old, key)) }
-    None
-}
-
-priv nested_match: fn(nested: Nested, wanted: Dyn, got: Dyn, before: Dyn?) -> Bool {
-    if is_unknown(wanted) { return true }
-    if is_unknown(got) { return false }
-    fits: fn(a: Dyn, b: Dyn, old: Dyn?) -> Bool { strays(nested.block, a, b, old) == None }
+// The protocol has no difference between no blocks and an empty list of them.
+priv no_block: fn(nested: Nested, value: Dyn) -> Dyn {
+    if value != Dyn.Null { return value.copy() }
     if nested.mode == {
-        .Single | .Group -> {
-            if wanted == Dyn.Null || got == Dyn.Null { return wanted == got }
-            return fits(wanted, got, before)
-        }
-        // no block and an empty list of them are the same
-        .List -> {
-            there: items_of(got)
-            asked: items_of(wanted)
-            if asked.len() != there.len() { return false }
-            loop (index, item) in asked {
-                if !fits(item, there[index], part_of(before, "{index}")) { return false }
-            }
-            return true
-        }
-        .Set -> {
-            // nothing says which old item belongs to which new one
-            if before != None { return items_of(wanted).len() == items_of(got).len() }
-            return same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { fits(a, b, None) })
-        }
-        .Map -> {
-            if !has_keys(got, keys(wanted)) {
-                return keys(wanted).len() == 0 && keys(got).len() == 0
-            }
-            return keys(wanted).all(fn(key: String) -> Bool { fits(get(wanted, key), get(got, key), part_of(before, key)) })
-        }
+        .Single | .Group -> Dyn.Null
+        .List | .Set -> Dyn.Array([Dyn]{})
+        .Map -> object([Entry]{})
     }
+}
+
+priv part_of: fn(value: Dyn?, key: String) -> Dyn? {
+    if value == .Val(whole) { return Val(get(whole, key)) }
+    None
+}
+
+priv attribute_fits: fn(attribute: Attribute, wanted: Dyn, got: Dyn, against: Against) -> Bool {
+    if attribute.nested.len() == 1 { return nested_fits(attribute.nested[0], wanted, got, against) }
+    alike(attribute.type, wanted, got, against.loose)
+}
+
+priv nested_fits: fn(nested: Nested, wanted: Dyn, got: Dyn, against: Against) -> Bool {
+    if is_unknown(wanted) { return true }
+    if is_unknown(got) { return against.loose }
+    if shape_of(wanted) != shape_of(got) { return false }
+    if wanted == Dyn.Null { return true }
+    if nested.mode == {
+        .Single | .Group -> return differing(nested.block, wanted, got, against).len() == 0
+        .List | .Map -> {
+            names: keys(wanted)
+            return same_names(names, keys(got)) && names.all(fn(name: String) -> Bool { differing(nested.block, get(wanted, name), get(got, name), against.at(name)).len() == 0 })
+        }
+        .Set -> return set_fits(nested.block, items_of(wanted), items_of(got), against)
+    }
+}
+
+// Nothing says which planned item became which. So an item of `wanted` may go
+// with every planned one that fits it, or with none.
+priv set_fits: fn(block: Block, wanted: [Dyn], got: [Dyn], against: Against) -> Bool {
+    planned: if against.plan == .Val(plan) { items_of(plan) } else { [Dyn]{} }
+    choices: [loop item in wanted {
+        ^rests: [Against]{Against{plan: if against.plan == None { None } else { Val(Dyn.Null) }, loose: against.loose}}
+        loop plan in planned {
+            rest: Against{plan: Val(plan.copy()), loose: true}
+            if differing(block, item, plan, rest).len() == 0 { rests.push(rest) }
+        }
+        rests
+    }]
+    fits: fn(index: Int, there: Dyn) -> Bool { choices[index].any(fn(rest: Against) -> Bool { differing(block, wanted[index], there, rest).len() == 0 }) }
+    places: [loop index in 0..<wanted.len() { index }]
+    places.all(fn(index: Int) -> Bool { got.any(fn(there: Dyn) -> Bool { fits(index, there) }) }) && got.all(fn(there: Dyn) -> Bool { places.any(fn(index: Int) -> Bool { fits(index, there) }) })
+}
+
+// Whether two values are the same. They are of one kind, or they differ: null,
+// a key that isn't there, an empty text, false and 0 are five things, and 1 is
+// not "1". Inside a kind there is more than one way to write the same only for
+//
+// - a number: 1, 1.0 and 10e-1, compared digit by digit,
+// - a set, in any order, and a map or an object, with its keys in any order,
+//
+// and, when `loose`, as for a provider that has its own notation, also for
+//
+// - a text that is a JSON object or list, in any layout,
+// - a text with or without a last line break.
+//
+// `type` is the schema's, Null where there is none, as within a JSON text. An
+// unknown `wanted` may be anything.
+alike: fn(type: Dyn, wanted: Dyn, got: Dyn, loose: Bool{false}) -> Bool {
+    if is_unknown(wanted) { return true }
+    if is_unknown(got) { return loose }
+    if type == Dyn.Text("dynamic") {
+        return alike(get(wanted, "type"), untyped(wanted), untyped(got), loose)
+    }
+    if shape_of(wanted) != shape_of(got) { return false }
+    if shape_of(wanted) == {
+        "number" -> same_number(wanted, got)
+        "text" -> wanted == got || (loose && same_text(as_name(wanted), as_name(got)))
+        "array" -> {
+            if get(type, "0") == Dyn.Text("set") {
+                inner: get(type, "1")
+                return same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { alike(inner, a, b, loose) })
+            }
+            return same_parts(type, wanted, got, loose)
+        }
+        "object" -> same_parts(type, wanted, got, loose)
+        // null, yes and no, and bytes have one form
+        else -> wanted == got
+    }
+}
+
+// A value for a "dynamic" attribute without its type.
+priv untyped: fn(value: Dyn) -> Dyn {
+    if has_keys(value, [String]{"value", "type"}) { get(value, "value") } else { value.copy() }
+}
+
+// What is there is compared before what it is: a key too few or too many is a
+// difference, whatever its value.
+priv same_parts: fn(type: Dyn, wanted: Dyn, got: Dyn, loose: Bool) -> Bool {
+    names: keys(wanted)
+    same_names(names, keys(got)) && names.all(fn(name: String) -> Bool { alike(type_at(type, name), get(wanted, name), get(got, name), loose) })
+}
+
+priv same_names: fn(a: [String], b: [String]) -> Bool {
+    a.len() == b.len() && a.all(fn(name: String) -> Bool { b.contains(name) })
 }
 
 // Every item of one has its like in the other, in any order.
@@ -552,148 +643,95 @@ priv same_set: fn(a: [Dyn], b: [Dyn], like: fn(Dyn, Dyn) -> Bool) -> Bool {
     a.all(fn(one: Dyn) -> Bool { b.any(fn(other: Dyn) -> Bool { like(one, other) }) }) && b.all(fn(other: Dyn) -> Bool { a.any(fn(one: Dyn) -> Bool { like(one, other) }) })
 }
 
-// The attributes, by the schema's names, in which `got` isn't what the config
-// asks for. This holds for every provider: one that doesn't keep to its plans
-// may do something else, but not unnoticed. What the config leaves out is
-// compared with the plan, unless the provider computes it. Only another way to
-// write the same passes: 1 and 1.0, JSON in another layout, a set in another
-// order, a last line break, and nothing for false, 0 or an empty text.
-departures: fn(block: Block, config: Dyn, planned: Dyn, got: Dyn) -> [String] {
-    ^out: [String]{}
-    loop attribute in block.attributes {
-        asked: get(config, attribute.name)
-        there: get(got, attribute.name)
-        foreseen: get(planned, attribute.name)
-        if asked == Dyn.Null && attribute.computed { skip }
-        wanted: if asked == Dyn.Null { foreseen.copy() } else { asked.copy() }
-        right: if attribute.nested.len() == 1 {
-            nested_alike(attribute.nested[0], wanted, foreseen, there)
-        } else {
-            matches(attribute.type, wanted, there, true)
-        }
-        if !right { out.push(attribute.name.copy()) }
-    }
-    loop nested in block.blocks {
-        asked: get(config, nested.name)
-        // a block the config leaves out is the provider's to fill
-        if is_nothing(asked) { skip }
-        if !nested_alike(nested, asked, get(planned, nested.name), get(got, nested.name)) {
-            out.push(nested.name.copy())
-        }
-    }
-    out
-}
-
-priv nested_alike: fn(nested: Nested, wanted: Dyn, planned: Dyn, got: Dyn) -> Bool {
-    if is_unknown(wanted) || is_unknown(got) || (is_nothing(wanted) && is_nothing(got)) {
-        return true
-    }
-    if is_nothing(wanted) || is_nothing(got) { return false }
-    fits: fn(a: Dyn, plan: Dyn, b: Dyn) -> Bool { departures(nested.block, a, plan, b).len() == 0 }
-    if nested.mode == {
-        .Single | .Group -> return fits(wanted, planned, got)
-        .List | .Map -> {
-            names: keys(wanted)
-            return has_all(got, names) && names.all(fn(name: String) -> Bool { fits(get(wanted, name), get(planned, name), get(got, name)) })
-        }
-        // nothing says which planned item became which
-        .Set -> return same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { fits(a, b, b) })
-    }
-}
-
-priv has_all: fn(value: Dyn, names: [String]) -> Bool {
-    there: keys(value)
-    there.len() == names.len() && names.all(fn(name: String) -> Bool { there.contains(name) })
-}
-
-// What Terraform's old plugin kit can't tell from a value that isn't there.
-priv is_nothing: fn(value: Dyn) -> Bool {
-    if value == {
-        .Null -> true
-        .Bool(on) -> !on
-        .Int(_) | .Float(_) | .Number(_) -> real(value) == 0.0
-        .Text(text) -> text == ""
-        .Array(items) -> items.len() == 0
-        .Object(entries) -> entries.len() == 0
-        .Bytes(_) | .DateTime(_) -> false
-    }
-}
-
-// Whether `got` is `wanted`; an unknown part of `wanted` may be anything.
-// `loosely` also lets other ways to write the same pass.
-priv matches: fn(type: Dyn, wanted: Dyn, got: Dyn, loosely: Bool{false}) -> Bool {
-    if is_unknown(wanted) || wanted == got { return true }
-    if loosely && (is_unknown(got) || (is_nothing(wanted) && is_nothing(got))) { return true }
-    if is_unknown(got) || wanted == Dyn.Null || got == Dyn.Null { return false }
-    if type == Dyn.Text("dynamic") {
-        return matches(get(wanted, "type"), get(wanted, "value"), get(got, "value"), loosely)
-    }
-    if type == Dyn.Text("number") {
-        a: real(wanted)
-        return a != None && a == real(got)
-    }
-    if type == Dyn.Text("string") { return loosely && same_text(as_name(wanted), as_name(got)) }
+// The type of the part `name` of a value of `type`.
+priv type_at: fn(type: Dyn, name: String) -> Dyn {
     inner: get(type, "1")
     if as_name(get(type, "0")) == {
-        "list" -> pairs_match(items_of(wanted), items_of(got), fn(_: Int) -> Dyn { inner.copy() }, loosely)
-        "tuple" -> pairs_match(items_of(wanted), items_of(got), fn(index: Int) -> Dyn { get(inner, "{index}") }, loosely)
-        "set" -> same_set(items_of(wanted), items_of(got), fn(a: Dyn, b: Dyn) -> Bool { matches(inner, a, b, loosely) })
-        "map" -> {
-            names: if loosely { keys(wanted).concat(keys(got)) } else { keys(wanted) }
-            (loosely || has_keys(got, names)) && names.all(fn(key: String) -> Bool { matches(inner, get(wanted, key), get(got, key), loosely) })
-        }
-        "object" -> keys(wanted).all(fn(key: String) -> Bool { matches(get(inner, key), get(wanted, key), get(got, key), loosely) })
-        else -> false
+        "list" | "set" | "map" -> inner
+        "tuple" | "object" -> get(inner, name)
+        else -> Dyn.Null
     }
 }
 
-priv pairs_match: fn(a: [Dyn], b: [Dyn], type_at: fn(Int) -> Dyn, loosely: Bool) -> Bool {
-    if a.len() != b.len() { return false }
-    loop (index, item) in a {
-        if !matches(type_at(index), item, b[index], loosely) { return false }
-    }
-    true
-}
-
-// The same text but for its last line break, or the same JSON.
 priv same_text: fn(a: String, b: String) -> Bool {
-    if a == b || "{a}\n" == b || "{b}\n" == a { return true }
-    first: a.trim().to_string()
-    if !first.starts_with("{{") && !first.starts_with("[") { return false }
+    if "{a}\n" == b || "{b}\n" == a { return true }
+    if !is_json(a) || !is_json(b) { return false }
     one: parse(a) ?? return false
     other: parse(b) ?? return false
-    same_json(one, other)
+    alike(Dyn.Null, one, other)
 }
 
-priv same_json: fn(a: Dyn, b: Dyn) -> Bool {
-    if a == b { return true }
-    if shape_of(a) != shape_of(b) { return false }
-    if shape_of(a) == "number" { return real(a) == real(b) }
-    names: keys(a)
-    if names.len() == 0 {
-        return keys(b).len() == 0 && shape_of(a) != "text" && shape_of(a) != "bool"
-    }
-    has_all(b, names) && names.all(fn(name: String) -> Bool { same_json(get(a, name), get(b, name)) })
+priv is_json: fn(text: String) -> Bool {
+    start: text.trim().to_string()
+    start.starts_with("{{") || start.starts_with("[")
 }
 
-// 1 and 1.0 are the same number.
-priv real: fn(value: Dyn) -> Float? {
+// By their digits and never through a Float, so that no number is too large or
+// too long.
+priv same_number: fn(a: Dyn, b: Dyn) -> Bool {
+    one: digits_of(written(a)) ?? return a == b
+    Val(one) == digits_of(written(b))
+}
+
+// A number as text, the shortest that has all its digits.
+written: fn(value: Dyn) -> String {
     if value == {
-        .Int(n) -> Val(Float{n})
-        .Float(n) -> Val(n)
-        .Number(digits) | .Text(digits) -> if Float.parse(digits) == .Ok(n) { Val(n) } else { None }
-        .Null | .Bool(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> None
+        .Int(n) -> "{n}"
+        .Float(n) -> json.stringify(n)
+        .Number(digits) -> digits.copy()
+        .Null | .Bool(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> ""
+    }
+}
+
+// The one way to write a decimal number: its sign, its digits without zeros at
+// either end, and the power of ten. Zero has no sign. None for infinity and
+// what isn't a number.
+priv digits_of: fn(text: String) -> String? {
+    ^digits: [U8]{}
+    ^power: 0
+    ^minus: false
+    ^fraction: false
+    raw: text.bytes()
+    loop (index, byte) in raw {
+        code: Int{byte}
+        if code >= 48 && code <= 57 {
+            if fraction { power -= 1 }
+            if digits.len() > 0 || code != 48 { digits.push(byte) }
+        } else if code == 46 && !fraction {
+            fraction = true
+        } else if code == 45 && index == 0 {
+            minus = true
+        } else if (code == 101 || code == 69) && index > 0 {
+            more: Int.parse(String.from_bytes_lossy(raw[index + 1..<raw.len()].copy()).replace("+", "")) !! return None
+            power += more
+            break
+        } else {
+            return None
+        }
+    }
+    if raw.len() == 0 { return None }
+    loop digits.len() > 0 && digits[digits.len() - 1] == U8{48} {
+        digits.pop().drop("a zero at the end")
+        power += 1
+    }
+    if digits.len() == 0 { return Val("0") }
+    Val("{if minus { "-" } else { "" }}{String.from_bytes_lossy(digits)}e{power}")
+}
+
+// `value` as JSON can hold it, whatever a provider sent: null in the place of
+// unknown parts, of bytes and of what is no number.
+storable: fn(value: Dyn) -> Dyn {
+    if is_unknown(value) { return Dyn.Null }
+    if value == {
+        .Bytes(_) | .DateTime(_) -> Dyn.Null
+        .Float(_) -> if digits_of(written(value)) == None { Dyn.Null } else { value.copy() }
+        .Null | .Bool(_) | .Int(_) | .Number(_) | .Text(_) | .Array(_) | .Object(_) -> over(value, storable)
     }
 }
 
 priv as_name: fn(value: Dyn) -> String {
     if value == .Text(text) { return text.copy() }
     ""
-}
-
-// `value` with nothing in the place of each unknown part.
-known_part: fn(value: Dyn) -> Dyn {
-    if is_unknown(value) { Dyn.Null } else { over(value, known_part) }
 }
 
 // The attribute or block a provider's path starts with, by the schema's name.
@@ -763,6 +801,20 @@ split: fn(block: Block, value: Dyn, own: [String], known: secrecy.Secrets) -> Sp
     Split{open: open, held: held}
 }
 
+// `value` as one secret.
+sealed: fn(value: Dyn) -> Held {
+    Held{path: [String]{}, value: Shared{crypto.Secret.from_text(json_of(value))}}
+}
+
+only_key: fn(value: Dyn, name: String) -> Dyn {
+    object([Entry]{{key: name.copy(), value: get(value, name)}})
+}
+
+// The attribute or block `name` of a config.
+only: fn(cut: Split, name: String) -> Split {
+    Split{open: only_key(cut.open, name), held: [loop held in cut.held if held.path[0] == name { held.copy() }]}
+}
+
 // `cut` with everything taken out that holds a secret of `known`: one that came
 // from another resource or provider, or that is written as ordinary text too.
 seal_more: fn(cut: Split, known: secrecy.Secrets) -> Split {
@@ -814,7 +866,7 @@ priv learn_leaves: fn(value: Dyn, known: ^secrecy.Secrets) {
     }
     if value == {
         .Text(text) -> known.add(text)
-        .Int(_) | .Float(_) | .Number(_) -> known.add(json.stringify(value))
+        .Int(_) | .Float(_) | .Number(_) -> known.add(written(value))
         .Array(_) | .Object(_) -> {
             loop item in items_of(value) { learn_leaves(item, ^known) }
         }
@@ -843,7 +895,7 @@ priv secret_keys: fn(value: Dyn, own: [String], known: secrecy.Secrets, path: [S
 priv take_out: fn(open: ^Dyn, held: ^[Held], path: [String]) {
     ^part: open.copy()
     loop key in path { part = get(part, key) }
-    held.push(Held{path: path.copy(), value: Shared{crypto.Secret.from_text(json.stringify(part))}})
+    held.push(Held{path: path.copy(), value: Shared{crypto.Secret.from_text(json_of(part))}})
     open = put(open, path, Dyn.Null)
 }
 
@@ -891,7 +943,7 @@ priv containing: fn(value: Dyn, own: [String], known: secrecy.Secrets, path: [St
     }
     text: if value == {
         .Text(word) -> word.copy()
-        .Int(_) | .Float(_) | .Number(_) -> json.stringify(value)
+        .Int(_) | .Float(_) | .Number(_) -> written(value)
         .Null | .Bool(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> ""
     }
     if holds_one(text, own, known) {
@@ -924,7 +976,7 @@ held_text: fn(held: Held) -[Secret]> String {
 same: fn(a: Split, b: Split) -> Bool { equal(a, cut_like(b, a)) }
 
 priv equal: fn(a: Split, b: Split) -> Bool {
-    if a.open != b.open || a.held.len() != b.held.len() { return false }
+    if !alike(Dyn.Null, a.open, b.open) || a.held.len() != b.held.len() { return false }
     loop (index, held) in a.held {
         other: b.held[index]
         mine: held.value.guard_read()

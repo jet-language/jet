@@ -73,8 +73,14 @@ holds when the program is killed or the provider's answer is lost. What was
 under way then is marked, and every plan stops with `Problem.Unknown`:
 
 - After a change or a delete, `infra.refresh` looks and settles it.
-- After a create, no one knows the new resource's id. Look for it and delete it
-  there, then call `state.forget(address)`; the next plan makes it again.
+- After a create, `state.answer(address)` has what the provider said of the new
+  resource, its id included. Look for it and delete it there, then call
+  `state.forget(address)`; the next plan makes it again. If the answer is good
+  enough to find it, `infra.refresh` does that for you. None says that no answer
+  came.
+
+The provider's answer is written, sealed, before Jet compares or shows any of it.
+So no answer, however odd, can cost you the id.
 
 A resource that was only half made is on record and is replaced next time.
 
@@ -101,16 +107,28 @@ the next plan      ~ update aws_db_instance.data because of another value than
                    asked for in engine_version
 ```
 
-Only the attribute is named, never the value. `infra.preview` asks the provider
-about that update. If it sees no difference either, the update goes and the note
-stays, in `notes` and in the plan's text: then the value is probably the same in
-the provider's notation, and you decide. Writing it that way in the deployment
-ends the note.
+Only the attribute is named, never the value. The next `apply` tries once more.
+If the provider ends at the same value again, or `infra.preview` finds that it
+sees no difference, you aren't told again: there is no update and no note. The
+plan and the state still say so in a few words:
 
-Nothing is said when both mean the same for certain: `1` and `1.0`, JSON laid
-out anew, a set in another order, a last line break, or nothing in the place of
-an empty text, `0` or `false`. Nor of what you left out: attributes the provider
-computes, defaults its plan had, and blocks.
+```
+nothing to change, still not as asked: aws_db_instance.data (engine_version)
+```
+
+It is news again when you ask for something else or the value changes. Writing
+the value the provider's way in the deployment ends it.
+
+A missing key, null, an empty text, `false` and `0` are five different values, `1`
+isn't `"1"`, and `a` isn't `A`. Only these are the same:
+
+- numbers with the same value: `1`, `1.0` and `10e-1`, compared digit by digit
+- a set in another order, and the keys of a map in another order
+- from a provider that doesn't keep to its plans: JSON in a text, laid out anew,
+  and a last line break
+
+Where you left something out, the provider's plan counts instead, and what it
+computes is free.
 
 ## State and secrets
 
