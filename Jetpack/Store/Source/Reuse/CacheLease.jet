@@ -347,6 +347,9 @@ CacheLease: struct {
     priv version: String,
     priv reference: String,
     priv store_root: String,
+    // Where the packages lie. The default user root keeps them in the cache
+    // home and `store_root`, its records, in the config home.
+    priv hangar_dir: String,
     priv consumption_status_value: ConsumptionStatus,
     // Logical `/nix/store/<name>` paths and the source a rootless namespace
     // binds there.
@@ -457,7 +460,7 @@ CacheLease: struct {
         if self.consumption_status_value != ConsumptionStatus.Consumable || self.expected_digest == "" || self.expected_digest.contains("/") || self.expected_digest.contains("\\") {
             return None
         }
-        hangar: files.join(self.store_root, "hangar")
+        hangar: self.hangar_dir.copy()
         expected: files.join(files.join(hangar, STORE_OBJECTS_DIR), self.expected_digest)
         if !store_reuse_same_path(self.out, expected) { return None }
         object_info: files.stat(expected) !! return None
@@ -736,7 +739,7 @@ CacheLease: struct {
     validate: fn(self) IOError! {
         self.require_consumable()!
         if self.direct_cas {
-            expected: files.join(files.join(files.join(self.store_root, "hangar"), STORE_OBJECTS_DIR), self.expected_digest)
+            expected: files.join(files.join(self.hangar_dir, STORE_OBJECTS_DIR), self.expected_digest)
             if !store_reuse_same_path(self.snapshot_root, expected) {
                 return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("direct CAS lease does not name its digest path")}))
             }
@@ -814,7 +817,7 @@ CacheLease: struct {
             }
             return
         }
-        hangar: files.join(self.store_root, "hangar")
+        hangar: self.hangar_dir.copy()
         expected: files.join(files.join(hangar, STORE_OBJECTS_DIR), binding.digest)
         if !store_reuse_same_path(binding.source, expected) {
             return Err(IOError.Other(IOContext{operation: .Read, resource: None, os_code: None, cause: Val("Nix projection `{binding.logical}` does not use its canonical Hangar object")}))
