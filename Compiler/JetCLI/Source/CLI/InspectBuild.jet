@@ -324,17 +324,13 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     }
     // Two outputs that would write over each other, or over Jet's own build
     // records, are refused before either is made.
-    loop target in selected.executables {
-        loop other in selected.executables {
-            problem: output_names.build_output_problem(target.name, other.name) ?? skip
-            return shared5.report_output("", "E3502", "build plan is invalid: {problem.what}", shared5.why3("E3502"), problem.fix, color, verbs.EXIT_USER_ERROR2)
-        }
+    if output_names.build_output_problem([loop target in selected.executables { target.name.copy() }]) == .Val(problem) {
+        return shared5.report_output("", "E3502", "build plan is invalid: {problem.what}", shared5.why3("E3502"), problem.fix, color, verbs.EXIT_USER_ERROR2)
     }
     loop row in graph.targets {
         if row.kind != "executable" || !selected.executables.any(fn(chosen) { chosen.name == row.name }) { skip }
-        built: shared5.build_toolchain_options(graph, row, selected_options)
-        if build_foreign_machine(built) {
-            shared5.write_notice("note: output `{row.name}` reads the facts of `{built.output_triple}`, but Jet writes only x86-64 Linux programs yet, so its file runs on x86-64 Linux\n")
+        if build_foreign_machine(shared5.build_toolchain_options(graph, row, selected_options)) == .Val(triple) {
+            shared5.write_notice("note: output `{row.name}` reads the facts of `{triple}`, but Jet writes only x86-64 Linux programs yet, so its file runs on x86-64 Linux\n")
         }
     }
     // The package's moment hooks run on the settled plan before any step
@@ -400,12 +396,14 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     output
 }
 
-// Whether an output's own toolchain names a machine Jet writes no code for:
-// its facts are that machine's, its image is x86-64 Linux all the same. Not
-// the host, x86-64 Linux or any WebAssembly triple.
-build_foreign_machine: fn(options: build_options.BuildOptions) -> Bool {
-    if options.output_triple == "" || options.output_triple == "host" || options.output_triple.starts_with("wasm") { return false }
-    !options.output_triple.starts_with("x86_64") || build_options.options_value(options, "os") != "linux"
+// The triple of an output whose own toolchain names a machine Jet writes no
+// code for: its facts are that machine's, its image is x86-64 Linux all the
+// same. None for the host, x86-64 Linux and any WebAssembly triple.
+build_foreign_machine: fn(options: build_options.BuildOptions) -> String? {
+    triple: options.output_triple.copy()
+    if triple == "" || triple == "host" || triple.starts_with("wasm") { return None }
+    if triple.starts_with("x86_64") && build_options.options_value(options, "os") == "linux" { return None }
+    Val(triple)
 }
 
 // The sources the selected targets declare that are neither a file under
