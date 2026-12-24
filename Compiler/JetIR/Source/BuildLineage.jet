@@ -1943,12 +1943,19 @@ lineage_query: fn(m: ^Module, p: Program, b: ^Builder, key: String, element: fou
 }
 
 // ---------------------------------------------------------------------------
-// Narrowed layout carriers for `Slots<T[, N]>`, `SlotEntry<T>`, and `ID<T>`
+// Narrowed layouts of `Slots<T[, N]>`, `SlotEntry<T>`, and `ID<T>`
 
 // Use at the nominal member-layout boundary, after generic substitution.
 // Keep the proof symbolic until here: a copy discovered in the first build
 // can refute the single-lineage assumption before the final build.
 lineage_field_type: fn(m: Module, p: Program, row: Int, args: [foundation.TypeID], name: String, declared: foundation.TypeID) -> foundation.TypeID {
+    // An `ID<T>` stays the struct Core declares, so Core's own `Display`,
+    // `Equatable` and the rest find it; only its two words are narrowed.
+    if args.len() == 1 && (name == "__index" || name == "__stamp") && lineage_id_head(p.types[row].key) {
+        width: lineage_fact(m, p, args[0])
+        if name == "__index" { return lineage_index_type(width.bits) }
+        return if width.single { foundation.TYPE_ID_UNIT } else { lineage_stamp_type(width.pinned) }
+    }
     if declared.id != foundation.TYPE_ID_U64.id { return declared }
     loop stamp in p.pools.stamps {
         if stamp.row != row || stamp.name != name { skip }
@@ -2019,15 +2026,6 @@ lineage_entry_carrier: fn(m: ^Module, p: Program, inner: foundation.TypeID, sing
     if !single { fields.push(foundation.TypeIDTupleField{name: "__stamp", ty: lineage_stamp_type(pinned)}) }
     opt_ty: type_make2(^m, p, foundation.TypeView.Option{inner: inner})
     fields.push(foundation.TypeIDTupleField{name: "__value", ty: opt_ty})
-    type_make2(^m, p, foundation.TypeView.Tuple{fields: fields})
-}
-
-// `ID<T>` layout: `{__index: U8|U16|U32|I64}` with one lineage, else
-// `{__index: ..., __stamp: U32|U64}`.
-lineage_id_carrier: fn(m: ^Module, p: Program, bits: Int, single: Bool, pinned: Bool) -> foundation.TypeID {
-    idx_ty: lineage_index_type(bits)
-    ^fields: [foundation.TypeIDTupleField]{foundation.TypeIDTupleField{name: "__index", ty: idx_ty}}
-    if !single { fields.push(foundation.TypeIDTupleField{name: "__stamp", ty: lineage_stamp_type(pinned)}) }
     type_make2(^m, p, foundation.TypeView.Tuple{fields: fields})
 }
 
@@ -2283,8 +2281,9 @@ slots_shape: fn(m: ^Module, p: Program, inner: foundation.TypeID) -> SlotsShape?
     entry: value_type2(^m, p, entry_carrier) ?? return None
     value: member_of_row(^m, p, entry, "__value") ?? return None
     element: value_type2(^m, p, inner) ?? return None
-    id_carrier: lineage_id_carrier(^m, p, fact.bits, fact.single, fact.pinned)
-    id: value_type2(^m, p, id_carrier) ?? return None
+    id_def: type_def(p, "{LINEAGE_MODULE}.ID") ?? type_def(p, "core.collections.lineage.ID") ?? return None
+    id_ty: type_make2(^m, p, foundation.TypeView.Apply{name: p.types[id_def].key.copy(), args: [foundation.TypeID]{inner}})
+    id: value_type2(^m, p, id_ty) ?? return None
     id_index: member_of_row(^m, p, id, "__index") ?? return None
     ^entry_stamp: -1
     ^id_stamp: -1
