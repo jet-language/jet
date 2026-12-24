@@ -48,6 +48,8 @@ TraceState: struct {
     // The project tree the command works on. A folder above it, or above
     // `own`, belongs to other projects too.
     root: String,
+    // Jet's own folders in the command's user cache (trace_caches).
+    caches: [String],
     inputs: [TraceInput]{[TraceInput]{}},
     // What the command changed among jet's products (trace_product).
     made: [String]{[String]{}},
@@ -111,12 +113,14 @@ TRACE_LINKS: 40
 trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^String, own: ^^[String]) -> InputTrace {
     // What listens before the command starts is another program's.
     ports: trace_ports()
+    caches: trace_caches(env)
     recorder: input_recorder.recorder_start(path, argv, env)
     ^state: TraceState{
         recorder: recorder,
         program: trace_files.canonicalize(path) !! path,
         own: own,
         root: root,
+        caches: caches,
         mount_space: trace_link("/proc/self/ns/mnt"),
         network_space: trace_link("/proc/self/ns/net"),
         mounts: trace_mounts(trace_files.read("/proc/self/mountinfo") !! ""),
@@ -149,7 +153,7 @@ trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^Strin
     // own: jet makes it again from the sources, whose reads are recorded.
     made: state.made.move()
     ^inputs: state.inputs.move()
-    inputs.retain(fn(input) { !trace_product(input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
+    inputs.retain(fn(input) { !trace_product(state.caches, state.root, input.path) || !made.any(fn(product) { trace_holds(product, input.path) || trace_holds(input.path, product) }) })
     InputTrace{status: status, inputs: inputs, refusal: state.refusal.move()}
 }
 
@@ -426,7 +430,7 @@ trace_change: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: 
 
 // The command changed `path`: allowed among jet's products alone.
 trace_wrote: fn(state: ^TraceState, path: ^^String, how: String) {
-    if !trace_product(path) {
+    if !trace_product(state.caches, state.root, path) {
         trace_refuse(^state, "it {how} {path}, outside its own folders")
     } else if !state.made.contains(path) {
         state.made.push(path)
@@ -668,12 +672,34 @@ trace_owned: fn(state: TraceState, path: String) -> Bool { state.own.any(fn(fold
 
 // Whether `path` is among what jet builds beside a package or in its cache.
 // The command may write there, but what it finds there is an input: a
-// compiler or a tool may have been built into it.
-trace_product: fn(path: String) -> Bool {
-    TRACE_PRODUCTS.any(fn(folder) { path.contains("{folder}/") || path.ends_with(folder) })
+// compiler or a tool may have been built into it. A project that lies inside
+// such a folder itself is no product.
+trace_product: fn(caches: [String], root: String, path: String) -> Bool {
+    if caches.any(fn(folder) { trace_holds(folder, path) }) { return true }
+    TRACE_PRODUCTS.any(fn(folder) {
+        parts: "{path}/".rpartition("{folder}/")
+        parts.sep != "" && !trace_holds("{parts.head}{folder}", root)
+    })
 }
 
-TRACE_PRODUCTS: ["/.jet/build", "/.jet/records", "/.jet/receipts", "/.jet/evidence", "/.cache/jet"]
+TRACE_PRODUCTS: ["/.jet/build", "/.jet/records", "/.jet/receipts", "/.jet/evidence"]
+
+// The folders jet makes in the user's cache for a command with `env`; any
+// other file there is somebody's own.
+trace_caches: fn(env: [String]) -> [String] {
+    value: fn(name: String) -> String {
+        loop row in env {
+            if row.starts_with("{name}=") { return row.slice(name.len() + 1..<row.len()) }
+        }
+        ""
+    }
+    ^cache: value("XDG_CACHE_HOME")
+    if !cache.starts_with("/") { cache = "{value("HOME")}/.cache" }
+    cache = trace_files.canonicalize(cache) !! cache
+    [loop name in TRACE_CACHES { "{cache}/jet/{name}" }]
+}
+
+TRACE_CACHES: ["ffi", "git-cache", "hangar", "registry-index", "scripts", "source-kinds", "sources"]
 
 // Where the path `text` leads: trace_walk, asked once for a path outside the
 // command's folders.
@@ -700,10 +726,10 @@ trace_seen: fn(state: ^TraceState, call: input_recorder.RecorderCall, text: ^^St
     if place == {
         // The command may change a product meanwhile.
         .Outside(path) -> {
-            if path == text && !trace_product(path) { state.places[key] = false }
+            if path == text && !trace_product(state.caches, state.root, path) { state.places[key] = false }
         }
         .Missing(path) -> {
-            if path == text && !trace_product(path) { state.places[key] = true }
+            if path == text && !trace_product(state.caches, state.root, path) { state.places[key] = true }
         }
         .Own | .Settled -> {}
     }
@@ -1010,6 +1036,20 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert_eq(started.refusal, "")
     assert(has(started, "contents", "{products}/tool") && has(started, "contents", "{products}/none"), "{started.inputs:Debug}")
     assert(!has(started, "contents", "{products}/made"), "{started.inputs:Debug}")
+    // A foreign file in the user's cache isn't jet's, and neither is anything
+    // of a project that lies in a product folder itself.
+    trace_files.create_dir_all("{root}/cache/jet/ffi") !! panic("{err}")
+    written: fn(path: String, tree: ^^String) -> String {
+        ^env: input_state.input_environment().filter(fn(row) { !row.starts_with("XDG_CACHE_HOME=") })
+        env.push("XDG_CACHE_HOME={root}/cache")
+        ran: trace_command("/bin/sh", [String]{"sh", "-c", "echo x > {path}"}, env, tree, [String]{"{root}/own"})
+        ran.refusal.move()
+    }
+    assert_eq(written("{root}/cache/jet/ffi/made", "{root}/tree"), "")
+    assert(written("{root}/cache/jet/mine", "{root}/tree").contains("outside its own folders"))
+    trace_files.create_dir_all("{products}/inner/.jet/build") !! panic("{err}")
+    assert(written("{products}/inner/out", "{products}/inner").contains("outside its own folders"))
+    assert_eq(written("{products}/inner/.jet/build/made", "{products}/inner"), "")
     trace_files.write("{own}/tool", "#! /bin/env x\n") !! panic("{err}")
     assert_eq(trace_interpreter("{own}/tool"), Val("/bin/env"))
 }
