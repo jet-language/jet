@@ -26,42 +26,46 @@ failure_label: fn(error: TaskFailure) -> String {
     }
 }
 
-// How the task ended, and whether it ended no earlier than its deadline,
+// Whether a function under a deadline of its own ran into it.
+timed_out: fn(result: Int TimeoutError!) -> Bool { if result == .Err(_) { true } else { false } }
+
+// How the task ended (its value: whether its own deadline passed), and
+// whether it ended no earlier than its deadline,
 // `low` ms after `watch` started, and before `high` ms. A deadline is kept
 // in whole milliseconds, so it can pass up to 1 ms before `low`.
-report: fn(name: String, handle: ^^Task<Int>, watch: time.Stopwatch, low: Int, high: Int) {
-    if handle.join() == {
-        .Ok(_) -> { print("{name}: finished") }
-        .Err(error) -> {
-            ms: time.elapsed(watch).ns /% 1000000
-            timing: if {
-                ms < low - 1 -> "early ({ms} ms)"
-                ms >= high -> "late ({ms} ms)"
-                else -> "on time"
-            }
-            print("{name}: {failure_label(error)}, {timing}")
-        }
+report: fn(name: String, handle: ^^Task<Bool>, watch: time.Stopwatch, low: Int, high: Int) {
+    end: if handle.join() == {
+        .Ok(passed) -> if passed { "deadline" } else { "finished" }
+        .Err(error) -> failure_label(error)
     }
+    ms: time.elapsed(watch).ns /% 1000000
+    timing: if {
+        ms < low - 1 -> "early ({ms} ms)"
+        ms >= high -> "late ({ms} ms)"
+        else -> "on time"
+    }
+    print("{name}: {end}, {timing}")
 }
 
 // The task this spawns inherits the function's deadline, which ends with
 // the function, long before the task does.
-#Deadline(40ms) spawn_under_a_deadline: fn() -> Task<Int> { #Task spin() }
+#Deadline(40ms) spawn_under_a_deadline: fn() -> Task<Bool> TimeoutError! { #Task { spin() < 0 } }
 
 // A spin under a deadline of its own, nested in its caller's.
-#Deadline(30ms) spin_for_30ms: fn() -> Int { spin() }
+#Deadline(30ms) spin_for_30ms: fn() -> Int TimeoutError! { spin() }
 
 // The outer deadline spin_for_30ms's own one shortens.
-#Deadline(60s) spin_for_30ms_within_60s: fn() -> Int { spin_for_30ms() }
+#Deadline(60s) spin_for_30ms_within_60s: fn() -> Int TimeoutError! { spin_for_30ms()! }
 
-// A spin under an 80 ms deadline, after an inner 10 ms one ends unpassed.
-#Deadline(80ms) spin_after_a_shorter_deadline: fn() -> Int {
-    #Deadline(10ms) { time.sleep(1ms) }
+// A spin under a 600 ms deadline, after an inner 400 ms one ends unpassed:
+// a busy machine may stretch the 1 ms sleep far past 10 ms.
+#Deadline(600ms) spin_after_a_shorter_deadline: fn() -> Int TimeoutError! {
+    #Deadline(400ms) { time.sleep(1ms) }
     spin()
 }
 
 // A spin under a 50 ms deadline, after a 20 ms wait under it.
-#Deadline(50ms) spin_after_a_wait: fn() -> Int {
+#Deadline(50ms) spin_after_a_wait: fn() -> Int TimeoutError! {
     time.sleep(20ms)
     spin()
 }
@@ -70,23 +74,23 @@ run: fn() {
     // An inner deadline shortens the one in force: its timer replaces the
     // outer one's, and the spinner stops at the inner deadline.
     nested_watch: time.start()
-    nested: #Task { spin_for_30ms_within_60s() }
+    nested: #Task { timed_out(spin_for_30ms_within_60s()) }
     report("nested", nested, nested_watch, 30, 30000)
 
     // An inner deadline that ends before it passes gives the outer one back:
     // the spinner stops at the outer deadline, not at the inner one.
     restored_watch: time.start()
-    restored: #Task { spin_after_a_shorter_deadline() }
-    report("restored", restored, restored_watch, 80, 30000)
+    restored: #Task { timed_out(spin_after_a_shorter_deadline()) }
+    report("restored", restored, restored_watch, 600, 30000)
 
     // A wait under the deadline that ends before it leaves the timer
     // running: the spin after the wait stops at the deadline.
     waited_watch: time.start()
-    waited: #Task { spin_after_a_wait() }
+    waited: #Task { timed_out(spin_after_a_wait()) }
     report("after a wait", waited, waited_watch, 50, 30000)
 
     // A task inherits its spawner's deadline with a timer of its own.
     inherited_watch: time.start()
-    inherited: spawn_under_a_deadline()!
+    inherited: spawn_under_a_deadline() !! panic("the spawn missed its deadline")
     report("inherited", inherited, inherited_watch, 40, 30000)
 }
