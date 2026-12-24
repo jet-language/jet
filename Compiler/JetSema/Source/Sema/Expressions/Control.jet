@@ -2693,11 +2693,19 @@ shared3: module {
 // 1-based byte column of the span's start and `caret` the span's byte length;
 // the backend, which holds the source text, supplies the report's source line
 // and character column.
-expression_panic_location: fn(environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable, span: foundation.Span) -> foundation.TPanicLoc {
+expression_panic_location: fn(environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable, written: foundation.Span) -> foundation.TPanicLoc {
     ^file: environment.source_file.copy()
     ^line: 0
     ^column: 0
     seg_guard: environment.source_segments.guard_read()
+    // Code a rule's template wrote has positions of its own, in no source
+    // file: its place is the call the rule lowered.
+    ^span: written
+    ^rule: scopes.lowering_rules.len()
+    loop rule > 0 && !panic_place_written(seg_guard.value, span) {
+        rule -= 1
+        span = scopes.lowering_rules[rule].call_span
+    }
     loop segment in seg_guard.value {
         if span.start >= segment.generated.start && span.start < segment.generated.end {
             file = segment.source_file.copy()
@@ -2720,6 +2728,13 @@ expression_panic_location: fn(environment: ScopeEnvironment, program: ProgramTab
     }
     function: scopes.location_function.copy() ?? environment.function_name.copy()
     foundation.TPanicLoc{file: file, source_line: "", line: line, column: column, caret: span.end - span.start, function: function, locals: [checked_mod.TPanicLocal]{}}
+}
+
+panic_place_written: fn(segments: [SourceSegment], span: foundation.Span) -> Bool {
+    loop segment in segments {
+        if span.start >= segment.generated.start && span.start < segment.generated.end { return true }
+    }
+    false
 }
 
 // The `SourceLocation` literal of `span`: `#here` at the place it
