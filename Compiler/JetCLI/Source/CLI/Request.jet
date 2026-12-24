@@ -1201,6 +1201,16 @@ walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_file
     None
 }
 
+// Queues in `pending` what `text`, the source `relative` under `root`, reaches.
+// False when only the whole folder can answer that (reach_sources).
+reached_sources: fn(text: String, root: String, relative: String, pending: ^[String]) -[FS]> Bool {
+    carrier: shared4.inline_package(text)
+    if carrier.found || carrier.error != None { return false }
+    if !["use", "routes", "module", "build", "#App"].any(fn(word) { text.contains(word) }) { return true }
+    parsed: shared5.parsed_program(text) ?? return true
+    shared5.reached_paths(parsed.names, root, relative, parsed.program, ^pending)
+}
+
 // The sources a loose entry reaches (jet_cli_prepare_snapshot), read into
 // `files` in walk order by the walk's placement, link, stat and read rules,
 // so an unrelated link or unreadable file elsewhere under its folder is never
@@ -1213,8 +1223,9 @@ walk_held_sources: fn(root: String, relative: String, depth: Int, held: cli_file
 // holds may name any file of the tree (the loader's module-name index),
 // `.routes(from:)` reads a directory's shape, or a reached source declares
 // the build entry `build: fn(b: Build)`, whose source lists may name any
-// file of the folder.
-reach_sources: fn(root: String, entry: String, files: ^[shared4.AuthorizedSourceFile], budget: ^shared5.SourceBudget) -[FS]> Bool status_read.ReadError! {
+// file of the folder. `files` keeps the text on disk; the caller puts the
+// overlays over it.
+reach_sources: fn(root: String, entry: String, overlays: [source_documents.SourceDocument], files: ^[shared4.AuthorizedSourceFile], budget: ^shared5.SourceBudget) -[FS, Env]> Bool status_read.ReadError! {
     ^pending: [String]{entry}
     loop stock in shared5.STOCK_ENTRIES {
         if stock != entry { pending.push(stock.copy()) }
@@ -1244,13 +1255,9 @@ reach_sources: fn(root: String, entry: String, files: ^[shared4.AuthorizedSource
         source: String.from_bytes(read.bytes.move()) !! return Err(status_read.read_error("cannot read `{path}`: file is not valid UTF-8"))
         // A script is a standalone program, never a source another file reaches.
         if relative != entry && shared5.is_script(source) { skip }
-        carrier: shared4.inline_package(source)
-        if carrier.found || carrier.error != None { return Ok(false) }
-        if source.contains("use") || source.contains("routes") || source.contains("module") || source.contains("build") || source.contains("#App") {
-            if shared5.parsed_program(source) == .Val(parsed) {
-                if !shared5.reached_paths(parsed.names, root, relative, parsed.program, ^pending) { return Ok(false) }
-            }
-        }
+        // What the file reaches is what its overlay says, when it has one.
+        known: if shared5.overlay_at(path, overlays) == .Val(at) { reached_sources(overlays[at].source, root, relative, ^pending) } else { reached_sources(source, root, relative, ^pending) }
+        if !known { return Ok(false) }
         ^at: files.len()
         loop (position, file) in files {
             if relative_precedes(relative, file.relative_path) {
@@ -4268,14 +4275,18 @@ core_test_files: fn(directory: String) -[FS, Env]> CoreTestFiles? {
     Val(found)
 }
 
+// Which of `overlays` holds the text of the file at `path`, if one does.
+overlay_at: fn(path: String, overlays: [source_documents.SourceDocument]) -[FS, Env]> Int? {
+    loop (index, overlay) in overlays {
+        if overlay_path(overlay.path) == path { return Val(index) }
+    }
+    None
+}
+
 // Whether the entry at `entry_path` (or its overlay) is a script: its first
 // line is a `#!/...` launch line (Authority.jet `jet_cli_is_script`).
 entry_is_script: fn(entry_path: String, overlays: [source_documents.SourceDocument]) -[FS, Env]> Bool {
-    loop overlay in overlays {
-        if overlay_path(overlay.path) == entry_path {
-            return is_script(overlay.source)
-        }
-    }
+    if overlay_at(entry_path, overlays) == .Val(at) { return is_script(overlays[at].source) }
     ^reader: cli_files.open(entry_path, .Refuse) !! return false
     head: reader.read_bytes(3) !! return false
     head == "#!/".bytes()
@@ -4285,8 +4296,9 @@ entry_is_script: fn(entry_path: String, overlays: [source_documents.SourceDocume
 // is a standalone program wherever it lives: its snapshot is rooted at its own
 // directory, never the package around it. A `#!` line changes nothing else,
 // so a script reaches the files it imports beside it as any loose entry does;
-// one that cannot (a directory holding `package.jet`, an inline `package:`
-// block, an unsaved buffer) is the script alone. So is an `alone` entry (`jet
+// also while an editor or `jet fmt` hands its text over; one that cannot (a
+// directory holding `package.jet`, an inline `package:` block, a script no
+// file holds yet) is the script alone. So is an `alone` entry (`jet
 // check --prelude`: the compiler embeds each Prelude source by itself, never
 // with its directory's other files). A loose entry's snapshot is the entry and
 // the sources it reaches, unless it is a build `target`'s entry: the target's
@@ -4311,11 +4323,11 @@ prepare_snapshot_with_held: fn(anchor: String, entry: String, overlays: [source_
     prefix: if root == "/" { "/" } else { "{root}/" }
     // A loose entry (no package around it, no unsaved buffer) holds only the
     // sources it reaches (jet_cli_reach_sources), never its whole folder; a
-    // script is one whatever its name.
-    loose: !alone && !target && (overlays.len() == 0 || appended) && (script || entry_path.ends_with(".jet")) && entry_path.starts_with(prefix) && (parent2(entry_path) ?? "") == root && !cli_files.exists(authority_path(root, "package.jet"))
+    // script is one whatever its name, with or without overlays.
+    loose: !alone && !target && (script || overlays.len() == 0 || appended) && (script || entry_path.ends_with(".jet")) && entry_path.starts_with(prefix) && (parent2(entry_path) ?? "") == root && !cli_files.exists(authority_path(root, "package.jet"))
     ^reached: false
     if loose {
-        reached = reach_sources(root, entry_path.slice(prefix.len()..<entry_path.len()), ^files, ^budget) !! return snapshot_refused("can't securely read the sources under `{root}`: {err.message}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
+        reached = reach_sources(root, entry_path.slice(prefix.len()..<entry_path.len()), overlays, ^files, ^budget) !! return snapshot_refused("can't securely read the sources under `{root}`: {err.message}", "remove the symbolic link or unreadable file, or check a file outside this tree", color)
         if !reached {
             files = [shared4.AuthorizedSourceFile]{}
             budget = SourceBudget{entries: 0, bytes: 0, files: 0}
