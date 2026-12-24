@@ -47,8 +47,16 @@ settle_scheduler: fn() {
     }
     _: rx.receive() !! 0
     if sent.join() == .Err(_) { print("the sender failed") }
+    // The wait counts only once its task runs: on a busy machine a sleep alone
+    // cancels it before it starts, and the process's one timer is then first
+    // made at a line under test.
+    { sender: started_tx, receiver: started_rx }: channel<Int>(capacity: 1)
     { sender: quiet_tx, receiver: quiet_rx }: channel<Int>(capacity: 1)
-    parked: #Task { quiet_rx.receive() !! 0 }
+    parked: #Task {
+        if started_tx.send(1) == .Err(_) { print("nobody waits for the start") }
+        quiet_rx.receive() !! 0
+    }
+    _: started_rx.receive() !! 0
     time.sleep(20ms)
     parked.cancel()
     if parked.join() == .Ok(_) { print("the wait was not canceled") }
