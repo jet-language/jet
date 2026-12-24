@@ -1,0 +1,51 @@
+// The list the compiler gave the built program `locked`, which only reads
+// files, refuses a socket: this program finds that list in the other's
+// file, installs it on itself and opens a socket by hand.
+use {
+    files: core.files
+    core.mem
+}
+
+#[Import(c), Raw("`text` is the address of `length` bytes that live as long as the program")]
+lock: fn(text: Int, length: Int) = "jet_rt_program_filter"
+
+#[Raw("socket(2) takes no pointers"), FFI(asm)]
+socket: fn(domain: I64, kind: I64, protocol: I64) -> I64 {
+    """
+    mov rdi, {domain}
+    mov rsi, {kind}
+    mov rdx, {protocol}
+    mov rax, 41
+    syscall
+    mov rax, rax ; -> return
+    ; clobbers rcx, r11, rdi, rsi, rdx
+    """
+}
+
+// Two lists of 112 letters `a` to `p`, then a line `number name` for each
+// refused call, up to the first byte that belongs to no such line.
+built_list: fn(image: [U8]) -> [U8] {
+    ^letters: 0
+    loop (at, byte) in image {
+        if letters >= 224 && byte >= 48 && byte <= 57 {
+            ^end: at
+            loop end < image.len() && (image[end] == 10 || image[end] == 32 || image[end] == 95 || (image[end] >= 48 && image[end] <= 57) || (image[end] >= 97 && image[end] <= 122)) { end += 1 }
+            return image[at - 224..<end]
+        }
+        letters = if byte >= 97 && byte <= 112 { letters + 1 } else { 0 }
+    }
+    [U8]{}
+}
+
+run: fn() {
+    text: built_list(files.read_bytes(".jet/build/locked") !! panic("build locked.jet first"))
+    assert(text.len() > 224, "the built program holds a list")
+    #Raw("the block is never freed: the filter's report reads it until the program ends") {
+        block: mem.alloc_raw(text.len(), 1) ?? panic("no memory for the filter")
+        mem.list_copy<U8>(block, text, 0, text.len())
+        lock(mem.address_of(block.*), text.len())
+    }
+    print("locked")
+    opened: #Raw("socket(2) takes no pointers") { socket(I64{2}, I64{1}, I64{0}) }
+    print("the socket is open: {opened}")
+}

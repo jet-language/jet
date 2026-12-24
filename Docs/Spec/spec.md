@@ -4694,7 +4694,7 @@ the implementation it runs.
 ### The system calls a Linux program may make
 
 A Linux program whose entry requires neither `Exec` nor `FFI` runs locked to
-the system calls its effects need. Before its first line the runtime gives the
+the system calls the runtime itself uses and the ones its effects need. Before its first line the runtime gives the
 kernel the list of calls: the ones the runtime itself makes, and for each
 effect the ones the Core functions under it make. A program that reads a file
 and prints has no way to open a socket, even when a bug lets injected code
@@ -4715,6 +4715,12 @@ number and name and the backtrace, never silently. The lock covers every
 thread and can't be lifted, and the program can't gain privileges from a
 set-user-ID executable.
 
+Where the system refuses the lock, as a container that forbids `seccomp` or a
+kernel built without it does, the program does not start: it stops before its
+first line with `R0818` and exit status 70, and says how to go on.
+`JET_SYSTEM_LOCK=off` in the environment runs the program without the lock,
+on any system; nothing else turns it off.
+
 - A program with `Exec` or `FFI` has no lock: the program it starts would
   inherit it, and no table knows what native code calls. `Exec.Args` and
   `Exec.Exit` don't count.
@@ -4724,7 +4730,13 @@ set-user-ID executable.
   outside as to any other.
 - `jet inspect rights` says which of the two a program is, and names the effect
   that leaves it unlocked: `System Calls on Linux: not locked, because the
-  program uses Exec`.
+  program uses Exec`. For a locked one it says `limited to the runtime's own &
+  the ones its effects need`.
+- The lock is no guard for files. Every program may still open, create, read
+  and write them (`open`, `openat`, `read`, `write`), whatever its effects: the
+  runtime opens the program's own image for a backtrace and the kernel's
+  processor counts, and writes output and crash reports. The checker holds a
+  program's own code to its file rights, not this lock.
 - A profiled or recorded run may also make the calls that profiling adds.
 - A program that makes a temporary folder with `testing.temp_dir` may make the
   calls that create and clear it, without a file right.
@@ -4732,7 +4744,8 @@ set-user-ID executable.
 
 `jet Tools/Agent/ProgramFilterRows.jet --check` proves the list: it follows
 every runtime function to the system calls it can reach and compares them with
-the effects that function declares.
+the effects that function declares. It also refuses a call that is allowed
+although nothing reaches it.
 
 ### The oldest Linux kernel
 

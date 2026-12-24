@@ -23,6 +23,11 @@
 // members that make a run's own temporary folder what `Temp` adds: only a build
 // that keeps one of them gets its list (JetCLI Host.jet native_program).
 //
+// The other way round, each call that an effect or list allows must be
+// reached under it, and each of the runtime's own must have a caller: a grant
+// that nothing needs only helps injected code. `Exec` and `FFI` are left out,
+// whose programs have no filter.
+//
 // Usage (from any directory; the checkout is the one holding this script):
 //   jet Tools/Agent/ProgramFilterRows.jet --check
 use {
@@ -67,6 +72,11 @@ UNREACHED: [Unreached]{
     Unreached{member: "watcher.poll", function: "watch_poll_port", reason: "it polls a port watch, which only watcher.port (Net) makes"},
     Unreached{member: "files.map_from_bytes", function: "jet_fd_lock_raw", reason: "a map made from bytes holds no file to unlock"},
 }
+
+// Calls of the runtime that no source of it names: a thread's end and a
+// signal handler's return are machine code the compiler writes, and the
+// kernel itself restarts a timed wait that a stop interrupted.
+UNWRITTEN: [String]{"exit", "rt_sigreturn", "restart_syscall"}
 
 // An exported function that compiled code calls outside the interface, with
 // the effects its callers declare.
@@ -200,14 +210,20 @@ allowed_calls: fn(table: String, numbers: ^[String:Bool]) -> [String:[String]] {
 }
 
 // Whether `effects` (or the runtime itself) allow system call `name`: an
-// effect covers the narrower ones below it.
-allows: fn(allowed: [String:[String]], effects: [String], name: String) -> Bool {
+// effect covers the narrower ones below it. Each grant that does goes into
+// `needed`.
+allows: fn(allowed: [String:[String]], effects: [String], name: String, needed: ^[String:Bool]) -> Bool {
+    ^found: false
     loop (effect_name, calls) in allowed {
         if !calls.contains(name) { skip }
-        if effect_name == "" { return true }
-        loop held in effects { if effect_name == held || effect_name.starts_with("{held}.") { return true } }
+        ^covers: effect_name == ""
+        loop held in effects { if effect_name == held || effect_name.starts_with("{held}.") { covers = true } }
+        if covers {
+            needed["{effect_name} {name}"] = true
+            found = true
+        }
     }
-    false
+    found
 }
 
 // Each system call reached from `root` without entering a function that
@@ -343,6 +359,7 @@ run: fn() {
         code[name] = Code{calls: calls, system: system}
     }
     ^differences: [String]{}
+    ^needed: [String:Bool]{}
     ^checked: 0
     ^unfiltered: 0
     ^used: [String:Bool]{}
@@ -377,7 +394,7 @@ run: fn() {
         starts.push(symbol.copy())
         loop start in starts {
             loop (call, way) in reached(code, start, cut) {
-                if !allows(allowed, effects, call) && !allows(allowed, own_files(symbol), call) {
+                if !allows(allowed, effects, call, ^needed) && !allows(allowed, own_files(symbol), call, ^needed) {
                     differences.push("{member} -[{effects.join(", ")}]> reaches {call}, which these effects don't allow: {way}")
                 }
             }
@@ -395,7 +412,7 @@ run: fn() {
         own += 1
         if unfiltered_row(effects) { skip }
         loop (call, way) in reached(code, name, OBSERVED) {
-            if !allows(allowed, effects, call) {
+            if !allows(allowed, effects, call, ^needed) {
                 differences.push("compiled code calls {name}, which reaches {call}, which not every program may call: {way}")
             }
         }
@@ -410,12 +427,23 @@ run: fn() {
         if !starts_with_any(name, OBSERVED) { skip }
         observed += 1
         loop (call, way) in reached(code, name, [String]{}) {
-            if !allows(allowed, [String]{"Observe"}, call) {
+            if !allows(allowed, [String]{"Observe"}, call, ^needed) {
                 differences.push("a profiled run reaches {call}, which `Observe` doesn't list: {way}")
             }
         }
     }
     if observed == 0 { differences.push("no function has one of the names a profiled run starts from") }
+    // What nothing needs.
+    loop call in UNWRITTEN { needed[" {call}"] = true }
+    loop (_, body) in code { loop call in body.system { needed[" {call}"] = true } }
+    loop (effect_name, calls) in allowed {
+        if unfiltered_row([String]{"{effect_name}"}) { skip }
+        loop call in calls {
+            if needed.has_key("{effect_name} {call}") { skip }
+            under: if effect_name == "" { "every program" } else { "`{effect_name}`" }
+            differences.push("{under} may call {call}, but nothing in the runtime reaches it so")
+        }
+    }
     if differences.len() > 0 {
         differences.sort()
         loop difference in differences { print(difference) }

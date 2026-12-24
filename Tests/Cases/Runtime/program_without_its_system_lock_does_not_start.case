@@ -1,0 +1,119 @@
+# Claim: a program whose lock the system refuses does not start: nothing of it
+# runs, and it says why and names the one switch, `JET_SYSTEM_LOCK=off`, that
+# runs it without the lock. So for a kernel without `seccomp` (ENOSYS), a
+# container that forbids it (EPERM) and one that forbids the `prctl` before
+# it, and for a buffer of the lock that can't be mapped, whichever of the
+# program's mappings that is. The switch also works where the lock could be
+# set, and no other value of it does. On O0, O1 and O2.
+requires: os-name:linux
+requires: arch:x86_64
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+copy: {root}/Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet leaves
+capture: seccomp = text file.after_first("\nOS_LEAF_INJECT_SECCOMP: ").line(0) leaves
+capture: mmap = text file.after_first("\nOS_LEAF_INJECT_MMAP: ").line(0) leaves
+capture: prctl = text file.after_first("\nOS_LEAF_INJECT_PRCTL: ").line(0) leaves
+write: mapping.sh = "# Refuses one mapping after the other until the one is found whose loss is\n# the lock's; the program must say so and print nothing.\nn=1\nwhile [ $n -le 60 ]; do\n    out=$(JET_LEAF_FAULT=$1:1:$n ./.jet/build/main 2>err); code=$?\n    if grep -q 'Jet.SystemLockUnavailable' err; then\n        echo \"exit $code, printed '$out'\"\n        exit 0\n    fi\n    n=$((n + 1))\ndone\necho 'no mapping was the lock'\nexit 1\n"
+copy: {root}/Tests/Cases/Runtime/ProgramFilterRefusesACallItsEffectsDontNeed.fixture/locked.jet main.jet
+step: jet build -O0 main.jet
+exit: 0
+step locked_o0: built
+exit: 0
+stdout: = "NoNewPrivs: 1\nSeccomp: 2\n"
+step kernel_refuses_o0: built
+env: JET_LEAF_FAULT={cap:seccomp}:38:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+step container_refuses_o0: built
+env: JET_LEAF_FAULT={cap:seccomp}:1:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+stderr: ~ "`JET_SYSTEM_LOCK=off`" # the switch is named where the person meets the fault
+step prctl_refuses_o0: built
+env: JET_LEAF_FAULT={cap:prctl}:1:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+step mapping_refused_o0: sh mapping.sh {cap:mmap}
+exit: 0
+stdout: = "exit 70, printed ''\n" # a lock without its buffer is no lock either
+step switched_off_o0: built
+env: JET_LEAF_FAULT={cap:seccomp}:1:1
+env: JET_SYSTEM_LOCK=off
+exit: 0
+stdout: = "NoNewPrivs: 0\nSeccomp: 0\n"
+stderr: empty
+step other_value_o0: built
+env: JET_SYSTEM_LOCK=on
+exit: 0
+stdout: = "NoNewPrivs: 1\nSeccomp: 2\n"
+step: jet build -O1 main.jet
+exit: 0
+step locked_o1: built
+exit: 0
+stdout: = "NoNewPrivs: 1\nSeccomp: 2\n"
+step kernel_refuses_o1: built
+env: JET_LEAF_FAULT={cap:seccomp}:38:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+step container_refuses_o1: built
+env: JET_LEAF_FAULT={cap:seccomp}:1:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+stderr: ~ "`JET_SYSTEM_LOCK=off`" # the switch is named where the person meets the fault
+step prctl_refuses_o1: built
+env: JET_LEAF_FAULT={cap:prctl}:1:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+step mapping_refused_o1: sh mapping.sh {cap:mmap}
+exit: 0
+stdout: = "exit 70, printed ''\n" # a lock without its buffer is no lock either
+step switched_off_o1: built
+env: JET_LEAF_FAULT={cap:seccomp}:1:1
+env: JET_SYSTEM_LOCK=off
+exit: 0
+stdout: = "NoNewPrivs: 0\nSeccomp: 0\n"
+stderr: empty
+step other_value_o1: built
+env: JET_SYSTEM_LOCK=on
+exit: 0
+stdout: = "NoNewPrivs: 1\nSeccomp: 2\n"
+step: jet build -O2 main.jet
+exit: 0
+step locked_o2: built
+exit: 0
+stdout: = "NoNewPrivs: 1\nSeccomp: 2\n"
+step kernel_refuses_o2: built
+env: JET_LEAF_FAULT={cap:seccomp}:38:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+step container_refuses_o2: built
+env: JET_LEAF_FAULT={cap:seccomp}:1:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+stderr: ~ "`JET_SYSTEM_LOCK=off`" # the switch is named where the person meets the fault
+step prctl_refuses_o2: built
+env: JET_LEAF_FAULT={cap:prctl}:1:1
+exit: 70
+stdout: empty
+stderr: ~ "Stop: Jet.SystemLockUnavailable: The program did not start"
+step mapping_refused_o2: sh mapping.sh {cap:mmap}
+exit: 0
+stdout: = "exit 70, printed ''\n" # a lock without its buffer is no lock either
+step switched_off_o2: built
+env: JET_LEAF_FAULT={cap:seccomp}:1:1
+env: JET_SYSTEM_LOCK=off
+exit: 0
+stdout: = "NoNewPrivs: 0\nSeccomp: 0\n"
+stderr: empty
+step other_value_o2: built
+env: JET_SYSTEM_LOCK=on
+exit: 0
+stdout: = "NoNewPrivs: 1\nSeccomp: 2\n"

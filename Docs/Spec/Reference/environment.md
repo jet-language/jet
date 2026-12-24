@@ -119,6 +119,7 @@ The registry's `.User` rows are the variables a person sets.
 | `JET_REPL_HISTORY_LIMIT` | `Compiler/JetCLI` | positive integer | 2000 |  | Sets the maximum persisted REPL entries. |
 | `JET_ROOT` | `Core/Time` | path | the installed runtime-data root |  | Overrides the installed Jet runtime-data root. |
 | `JET_SCHEDULER_THREADS` | `Compiler/JetRuntime` | positive integer | the runtime's own worker count |  | Sets the generated program's scheduler worker count. |
+| `JET_SYSTEM_LOCK` | `Compiler/JetRuntime` | `off` | the program runs locked, or stops with `R0818` where it can't be |  | Runs a Linux program without the lock to the system calls the runtime itself uses and the ones its effects need, for a container or kernel that can't set one. |
 | `JET_TARGET` | `Jetpack/CLI` | target triple | the host's |  | The target an environment's task facts, its entry receipt and a foreign bridge record, instead of the host's. |
 | `JET_TEST_ARTIFACTS` | `Core/Browser` | path | browser-tests.conf `artifacts`, else `.jet/browser-tests/artifacts` | browser-tests.conf `artifacts` | The directory browser tests write their artifacts to. |
 | `JET_TEST_BROWSER` | `Core/Browser` | engines, comma-separated | browser-tests.conf `browsers`, else `chromium` | browser-tests.conf `browsers`; `JET_TEST_BROWSERS` wins over it | Selects the engines browser tests open, when `JET_TEST_BROWSERS` is unset. |

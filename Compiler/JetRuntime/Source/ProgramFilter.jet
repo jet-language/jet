@@ -21,9 +21,10 @@ PROGRAM_FILTER_TRAP: I64{196608}
 
 // `text` holds two lists, the second for a run that is profiled or writes
 // production receipts, then a line `number name` for each call the first
-// refuses. A host that has no seccomp, or refuses it, runs the program
-// without a filter.
+// refuses. A host that has no seccomp, or refuses it, stops the program here
+// with R0818: it never runs unlocked unless the environment says so.
 #Export(c) jet_rt_program_filter: fn(text: I64, length: I64) {
+    if program_filter_turned_off() { return }
     sync_store(wrapping(alloc_root + STARTUP_FILTER_NAMES), wrapping(text + I64{2} * PROGRAM_FILTER_LETTERS))
     sync_store(wrapping(alloc_root + STARTUP_FILTER_NAMES_LENGTH), length - I64{2} * PROGRAM_FILTER_LETTERS)
     watched: sync_load(wrapping(alloc_root + STARTUP_OBSERVED)) != I64{0} || production_receipt_env(rt_static_text("receipt.dir")) != I64{0}
@@ -31,13 +32,24 @@ PROGRAM_FILTER_TRAP: I64{196608}
     // The sock_fprog in the first 16 bytes, then its instructions, at most
     // two for each call and a few more, then the edges they search.
     page: alloc_map_try(I64{12288})
-    if (page == I64{0}) { return }
+    if (page == I64{0}) { program_filter_missing() }
     count: program_filter_build(list, wrapping(page + I64{16}), wrapping(page + I64{8192}))
     trap_store(page, count)
     trap_store(wrapping(page + I64{8}), wrapping(page + I64{16}))
-    ^_: filter_install(rt_program_filter_signal_address(), page, HOST_SYS_RUNTIME)
+    answer: filter_install(rt_program_filter_signal_address(), page, HOST_SYS_RUNTIME)
+    // A thread the filter couldn't cover answers with its number.
+    if (answer.filtered != I64{0}) { program_filter_missing() }
     alloc_unmap(page, I64{12288})
 }
+
+// Whether the person who started the program turned its filter off.
+program_filter_turned_off: fn() -> Bool {
+    value: host_environment_value(env_name_jet_system_lock())
+    // The bytes of `off` and the 0 that ends them.
+    value != I64{0} && host_u8_get(value, I64{0}) == I64{111} && host_u8_get(value, I64{1}) == I64{102} && host_u8_get(value, I64{2}) == I64{102} && host_u8_get(value, I64{3}) == I64{0}
+}
+
+program_filter_missing: fn() { jet_rt_coded_stop(rt_static_text("R0818"), trap_what_r0818_text()) }
 
 // Installs the SIGSYS handler `handler` and then the seccomp program whose
 // sock_fprog lies at `program`, for this program and for the compiler's
