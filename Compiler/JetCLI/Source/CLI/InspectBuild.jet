@@ -22,6 +22,7 @@ use {
     effect_budget: jet_pkg_model.effect_budget
     foundation: jet_foundation.common
     manifest_mod: jet_pkg_model.manifest
+    output_names: jet_foundation.build_output_names
     record_mod: jet_pkg_model.record
     render: jet_foundation.render
     shared3: jet_driver.shared3
@@ -186,7 +187,13 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
                 query.plan == .Val(plan) -> {
                     if settings_package(snapshot) == .Val(package) {
                         recorded: record_build_contributions(plan, package, response.request, color)
-                        if recorded.move() == .Val(refusal) { refused = Val(refusal) }
+                        if recorded.move() == .Val(refusal) { refused = Val(refusal) } else if !locked {
+                            // The outputs build side by side and each receipt
+                            // names the lock, so its Core row stands before
+                            // the first of them starts.
+                            core: shared5.lock_core(file, false, color)
+                            if core.exit_code != verbs.EXIT_OK2 { refused = Val(core) }
+                        }
                     }
                     selection = Val(graph_mod.build_plan_selection(plan))
                     execution = Val(graph_mod.build_plan_execution(plan))
@@ -315,6 +322,17 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     if missing.len() > 0 {
         return shared5.build_failed("{if missing.len() == 1 { "a build target source doesn't" } else { "{missing.len()} build target sources don't" }} exist: {missing.join(", ")}", shared5.why3("E2105"), "create the file, or remove it from the target's sources in `build: fn`", color)
     }
+    // Two outputs that would write over each other, or over Jet's own build
+    // records, are refused before either is made.
+    if output_names.build_output_problem([loop target in selected.executables { target.name.copy() }]) == .Val(problem) {
+        return shared5.report_output("", "E3502", "build plan is invalid: {problem.what}", shared5.why3("E3502"), problem.fix, color, verbs.EXIT_USER_ERROR2)
+    }
+    loop row in graph.targets {
+        if row.kind != "executable" || !selected.executables.any(fn(chosen) { chosen.name == row.name }) { skip }
+        if build_foreign_machine(shared5.build_toolchain_options(graph, row, selected_options)) == .Val(triple) {
+            shared5.write_notice("note: output `{row.name}` reads the facts of `{triple}`, but Jet writes only x86-64 Linux programs yet, so its file runs on x86-64 Linux\n")
+        }
+    }
     // The package's moment hooks run on the settled plan before any step
     // runs or anything is written (jet_cli_moment_hooks_run).
     if moment_hooks.len() > 0 {
@@ -376,6 +394,16 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
         }
     }
     output
+}
+
+// The triple of an output whose own toolchain names a machine Jet writes no
+// code for: its facts are that machine's, its image is x86-64 Linux all the
+// same. None for the host, x86-64 Linux and any WebAssembly triple.
+build_foreign_machine: fn(options: build_options.BuildOptions) -> String? {
+    triple: options.output_triple.copy()
+    if triple == "" || triple == "host" || triple.starts_with("wasm") { return None }
+    if triple.starts_with("x86_64") && build_options.options_value(options, "os") == "linux" { return None }
+    Val(triple)
 }
 
 // The sources the selected targets declare that are neither a file under
