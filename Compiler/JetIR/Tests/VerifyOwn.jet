@@ -3223,12 +3223,15 @@ priv vo_husk: fn(m: ^shared3.Module, t: VOTypes, tail: Int, heads: [Int], tails:
     }
 }
 
-// `make().limit ?? 0`: the record's one owned member is read and tested for
-// null, and the record drops once after both arms, or on each arm.
+// `make().limit ?? 0`: a fresh record's one owned member is read and tested
+// for null, and the record drops once after both arms, or on each arm. Where
+// the member is null the record is still whole, so it may be read there.
 #Test("verify_own_record_whose_one_member_is_null_drops_once") {
-    loop mode in 0..<4 {
+    loop mode in 0..<6 {
         // 0: dropped after the join; 1: on each arm; 2: twice where the
-        // member is null (DOUBLE_DROP); 3: nowhere (LEAK)
+        // member is null (DOUBLE_DROP); 3: nowhere (LEAK); 4: read again where
+        // the member is null, then dropped after the join; 5: dropped where the
+        // member is present and again after the join (DOUBLE_DROP)
         { m: ^m, t: t }: vo_module()
         key: "#drop<Single>"
         tid: shared3.module_intern_tid(^m, foundation.Type.Named{name: "Single"})
@@ -3242,25 +3245,31 @@ priv vo_husk: fn(m: ^shared3.Module, t: VOTypes, tail: Int, heads: [Int], tails:
         _: shared3.emit2(^glue, shared3.Op2.Drop, -1, member, -1, -1, 1)
         _: shared3.emit2(^glue, shared3.Op2.Return, -1, -1, -1, -1, 1)
         _: vo_add(^m, glue)
+        ^maker: shared3.function_new(^m, "make_single", "test:vo.make_single", "", "vo.jet", 1)
+        maker.result = single
+        maker.asm = true
+        make_single: vo_add(^m, maker)
         ^f: vo_fn(^m, "null_member")
-        f.param_moved.push(true)
-        record: shared3.slot2(^f, single, shared3.SlotKind.Param, -1, 1)
+        record: shared3.slot2(^f, single, shared3.SlotKind.Temp, -1, 1)
         read: shared3.slot2(^f, t.handle, shared3.SlotKind.Temp, -1, 1)
         zero: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 1)
         present: shared3.slot2(^f, t.bool, shared3.SlotKind.Temp, -1, 1)
+        again: shared3.slot2(^f, t.word, shared3.SlotKind.Temp, -1, 4)
+        _: shared3.emit2(^f, shared3.Op2.Call, record, make_single, 0, 0, 1)
         _: shared3.emit2(^f, shared3.Op2.Load, read, record, 0, -1, 2)
         _: shared3.emit2(^f, shared3.Op2.Const, zero, 0, -1, -1, 2)
         _: shared3.emit2(^f, shared3.Op2.Ne, present, read, zero, -1, 2)
         shared3.open_if(^f, present, 3)
-        if mode == 1 || mode == 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, record, -1, -1, 3) }
+        if mode == 1 || mode == 2 || mode == 5 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, record, -1, -1, 3) }
         shared3.else2(^f, 4)
         if mode == 1 || mode == 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, record, -1, -1, 4) }
         if mode == 2 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, record, -1, -1, 4) }
+        if mode == 4 { _: shared3.emit2(^f, shared3.Op2.Load, again, record, 8, -1, 4) }
         shared3.end2(^f, 5)
-        if mode == 0 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, record, -1, -1, 6) }
+        if mode == 0 || mode == 4 || mode == 5 { _: shared3.emit2(^f, shared3.Op2.Drop, -1, record, -1, -1, 6) }
         _: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 7)
         _: vo_add(^m, f)
         findings: shared3.module4(^m, "ir.build", threads_mod.compiler_threads_single())
-        if mode < 2 { assert_eq(findings.len(), 0) } else { assert(vo_has_rule(findings, if mode == 2 { verify_own.DOUBLE_DROP } else { shared3.LEAK })) }
+        if mode < 2 || mode == 4 { assert_eq(findings.len(), 0) } else { assert(vo_has_rule(findings, if mode != 3 { verify_own.DOUBLE_DROP } else { shared3.LEAK })) }
     }
 }
