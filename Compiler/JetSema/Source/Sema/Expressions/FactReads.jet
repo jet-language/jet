@@ -1465,23 +1465,26 @@ enum_case_renamed: fn(old: String) -> RenamedEnumCase? {
     }
 }
 
+// The rename of `variant` on this enum, or None when `variant` is no old name
+// of a case that `variants` still declares.
+enum_renamed_row: fn(display_type_name: String, variant: String, variants: [String]) -> RenamedEnumCase? {
+    row: enum_case_renamed(variant) ?? return None
+    if !variants.contains(row.current) { return None }
+    if display_type_name != row.owner && !display_type_name.ends_with(".{row.owner}") { return None }
+    Val(row)
+}
+
 // The current name of the case `variant` was renamed to, or None. Checking goes
 // on with it after the report, so one old name raises no error elsewhere and
 // one check finds every old name.
 enum_current_case: fn(display_type_name: String, variant: String, variants: [String]) -> String? {
-    loop row in RENAMED_ENUM_CASES {
-        if row.old != variant || !variants.contains(row.current) { skip }
-        if display_type_name == row.owner || display_type_name.ends_with(".{row.owner}") { return Val(row.current.copy()) }
-    }
-    None
+    row: enum_renamed_row(display_type_name, variant, variants) ?? return None
+    Val(row.current.move())
 }
 
-// The report of a renamed case, for a value and a pattern alike. None when
-// `variant` is no old name of a case that `variants` still declares.
+// The report of a renamed case, for a value and a pattern alike.
 enum_renamed_case: fn(display_type_name: String, variant: String, variants: [String], span: foundation.Span, variant_span: foundation.Span?) -> foundation.Diagnostic? {
-    row: enum_case_renamed(variant) ?? return None
-    if !variants.contains(row.current) { return None }
-    if display_type_name != row.owner && !display_type_name.ends_with(".{row.owner}") { return None }
+    row: enum_renamed_row(display_type_name, variant, variants) ?? return None
     diagnostic: error2("E0304", span, "`{variant}` was renamed; use `{display_type_name}.{row.current}`", row.why, "replace `{variant}` with `{row.current}`")
     edit_span: variant_span ?? return Val(diagnostic)
     Val(diagnostic_mod.with_edit_grade(diagnostic, foundation.TextEdit{span: edit_span, new_text: row.current.move()}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving))
