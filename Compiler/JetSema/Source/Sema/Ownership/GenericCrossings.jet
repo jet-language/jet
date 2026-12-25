@@ -196,10 +196,18 @@ generic_call_note: fn(type_delta: ^[foundation.InternerDelta], callee: String, n
 // The substitutions of a method call: the method's own type arguments, then
 // each type argument of its receiver's generic struct or enum, which the
 // type's own methods read under the type's parameter names
-// (`Box<Ticket>.dup()` settles `T` as `Ticket`).
+// (`Box<Ticket>.dup()` settles `T` as `Ticket`). A `[K: V]` is Core's
+// `Map<K, V>`.
 generic_receiver_substitutions: fn(type_delta: ^[foundation.InternerDelta], receiver: foundation.TypeID, own: [InferenceBinding], environment: ScopeEnvironment, program: ProgramTables) -> [InferenceBinding] {
     ^substitutions: own.copy()
     graph: program.registration_graph
+    if foundation.types_view(graph.interner, type_delta, receiver) == .Map(key, _, value) {
+        loop map_row in registration_nominal_rows_named(graph, "Map") {
+            if graph.modules[map_row.module_index].module_name != "core.collections.map" { skip }
+            substitutions.extend(inference_bindings_for_type_args(inference_registration_params(graph.modules[map_row.module_index].nominals[map_row.row].generic_params), [key, value]))
+        }
+        return substitutions
+    }
     if !(foundation.types_view(graph.interner, type_delta, receiver) == .Apply(_, _)) { return substitutions }
     row: fork_row_at(^type_delta, receiver, graph, type_module_row(graph, environment.module_identity)) ?? return substitutions
     bound: generic_bindings(graph.interner, type_delta, graph.modules[row.module_index].nominals[row.row], receiver)

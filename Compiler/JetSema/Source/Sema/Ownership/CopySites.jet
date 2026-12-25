@@ -191,8 +191,10 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
             ^arms: [Int]{}
             copy_site_check_owned_row(^type_delta, tables, row, ^arms, program, environment, ^check, walk)
         }
+        // `map.get(key)` lends what the map keeps.
+        .MethodCall(_, _, _, _) -> walk.taken || shared3.copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check)
         // An authored copy or a window is not a payload move.
-        .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> true
+        .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .DistinctCtor(_) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> true
     }
 }
 
@@ -287,6 +289,7 @@ copy_site_row_place: fn(tree: foundation.Tree, row: Int) -> shared3.TExpr {
         kind == .Field(receiver, field) -> shared3.TExprKind.Field{receiver: copy_site_row_place(tree, receiver), field: field}
         kind == .OptField(base, member, flatten) -> shared3.TExprKind.OptField{base: copy_site_row_place(tree, base), member: member, flatten: flatten}
         kind == .Index(base, index, index_kind, access, checked_call, location) -> shared3.TExprKind.Index{base: copy_site_row_place(tree, base), index: copy_site_row_place(tree, index), kind: index_kind, access: access, checked_call: checked_call, location: location}
+        kind == .MethodCall(receiver, method, type_args, _) -> shared3.TExprKind.MethodCall{receiver: copy_site_row_place(tree, receiver), method: method, type_args: type_args, args: [shared3.TCallArg]{}}
         else -> shared3.TExprKind.Flat{index: row}
     }
     shared3.TExpr{ty: ty, kind: read, span: tree.nodes[at].span, type_id: ty}
@@ -955,6 +958,7 @@ copy_site_place_text: fn(value: TExpr) -> String {
 // E0211 here; true when the read is no such copy.
 copy_site_refuse_resource_copy: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     if scope_type_is_copy(^type_delta, value.ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
+    if !copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check) { return false }
     fix: copy_site_in_place_fix(value, check.scopes) ?? return true
     facts: classify(^type_delta, value.ty, Intent.Clone, environment, program, check.context.generic_params, false)
     if !facts.complete || !facts.holds_resource {
@@ -965,6 +969,39 @@ copy_site_refuse_resource_copy: fn(type_delta: ^[foundation.InternerDelta], valu
     val_ty_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))
     why_copy: place_duty_why(^type_delta, value.ty, program, environment, check)
     check.diagnostics.push(error2("E0211", value.span, "`{val_ty_name}` can't be copied out of the place it is read from", why_copy, fix))
+    false
+}
+
+// Whether `value` is `map.get(key)`, or a field of what it found, and holds a
+// resource. The map
+// keeps the value it found and closes it, so the call only lends it: a test, a
+// comparison or a `:` binding reads it there.
+copy_site_lent_lookup: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
+    if !copy_site_map_lookup(program.registration_graph.interner, type_delta, value) { return false }
+    facts: classify(^type_delta, value.ty, Intent.Clone, environment, program, check.context.generic_params, false)
+    facts.complete && facts.holds_resource
+}
+
+copy_site_map_lookup: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: TExpr) -> Bool {
+    if value.kind == .Field(base, _) | .OptField(base, _, _) { return copy_site_map_lookup(type_table, type_delta, base) }
+    if value.kind == .MethodCall(receiver, method, _, _) {
+        return method.name == "get" && foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, receiver.ty)) == .Map(_, _, _)
+    }
+    false
+}
+
+// An owning position (a changeable binding, a return, a stored argument, a
+// `??` result) can't take what `map.get(key)` lends: it and the map would both
+// close it. E0211, as a List's `.get(n)` is; a type parameter's argument
+// decides it at each call (GenericDuties.jet). True when `value` lends none.
+copy_site_refuse_lent_lookup: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    if !copy_site_map_lookup(program.registration_graph.interner, type_delta, value) { return true }
+    if !copy_site_lent_lookup(^type_delta, value, program, environment, check) {
+        generic_duty_note(type_delta, value.ty, "", false, environment, program, ^check.context)
+        return true
+    }
+    shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))
+    check.diagnostics.push(error2("E0211", value.span, "`.get(key)` can't give a copy of a value that holds a resource", "the result would be `{shown}`, whose resource the map still owns, so both would close it", "read the value where it is (`map[key]`, or `if map.get(key) == .Val(value)`), or take it out with `.remove(key)`"))
     false
 }
 

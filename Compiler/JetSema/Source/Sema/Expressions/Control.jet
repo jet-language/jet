@@ -1694,6 +1694,7 @@ expression_check_pattern_condition: fn(type_delta: ^[foundation.InternerDelta], 
     }
     ^facts: [foundation.TPatternBindingFact]{}
     ^bindings: [shared3.ConditionBinding]{}
+    lent_lookup: shared3.copy_site_lent_lookup(^type_delta, checked_subject, program, environment, check)
     checked.bindings.reverse()
     loop checked.bindings.len() > 0 {
         ^updated: checked.bindings.pop() ?? break
@@ -1728,7 +1729,7 @@ expression_check_pattern_condition: fn(type_delta: ^[foundation.InternerDelta], 
                 shared3.ownership_note_pattern_sources(^check.state, symbol, sources.copy())
             }
             error_value: if checked.pattern.shape == .Err(error_binding, _, error_inner, _) { error_binding == updated.name && error_inner == None } else { false }
-            bindings.push(shared3.ConditionBinding{symbol: symbol, key: key, window: window, sources: sources, error_value: error_value})
+            bindings.push(shared3.ConditionBinding{symbol: symbol, key: key, window: window, sources: sources, error_value: error_value, lent: lent_lookup})
         }
         facts.push(updated)
     }
@@ -1747,7 +1748,7 @@ expression_recovery_condition_bindings: fn(facts: [foundation.TPatternBindingFac
         key: types.symbol_key_text(types.SymbolKind.Local, local_module, owner, fact.name)
         id: shared3.symbol_id_of(program, ^context, key)
         symbol: types.Symbol{id: id, kind: types.SymbolKind.Local, name: fact.name.copy(), module_identity: module_identity, owner: Val(owner.copy()), span: fact.span, ty: fact.ty, visibility: 0}
-        shared3.ConditionBinding{symbol: symbol, key: key, window: window_names.contains(fact.name), sources: [foundation.ExprNode]{}, error_value: false}
+        shared3.ConditionBinding{symbol: symbol, key: key, window: window_names.contains(fact.name), sources: [foundation.ExprNode]{}, error_value: false, lent: false}
     }]
     bindings
 }
@@ -1769,7 +1770,7 @@ expression_unchecked_condition_bindings: fn(names: [foundation.BindName], bound:
         key: types.symbol_key_text(types.SymbolKind.Local, local_module, owner, shared3.name_text2(program, context, name.name))
         id: shared3.symbol_id_of(program, ^context, key)
         symbol: types.Symbol{id: id, kind: types.SymbolKind.Local, name: shared3.name_text2(program, context, name.name), module_identity: module_identity, owner: Val(owner.copy()), span: name.span, ty: foundation.type_none(), visibility: 0}
-        shared3.ConditionBinding{symbol: symbol, key: key, window: false, sources: [foundation.ExprNode]{}, error_value: false}
+        shared3.ConditionBinding{symbol: symbol, key: key, window: false, sources: [foundation.ExprNode]{}, error_value: false, lent: false}
     }]
     bindings
 }
@@ -3844,6 +3845,9 @@ expression_or_fallback_checked: fn(type_delta: ^[foundation.InternerDelta], tabl
     if or_fallback_view_copy(^type_delta, subject.ty, checked_route.payload, route_value, if fallible_spelled { "!!" } else { "??" }, program, environment, check) == .Val(refused) {
         check.diagnostics.push(refused)
     }
+    // The map keeps what `map.get(key)` read, and the fallback's value has no
+    // other owner: the one result would close the map's or leak its own.
+    ^_: copy_site_refuse_lent_lookup(^type_delta, subject, program, environment, ^check)
     // A `T? Never!` carrier, or a `T? E!` one under the refused `??`, has two
     // routes, so the recovery removes them one at a time: first its Result
     // route (where `err` is bound and a value fallback is lifted to
@@ -4027,7 +4031,7 @@ expression_if_bind_subject: fn(type_delta: ^[foundation.InternerDelta], tables: 
     bounds: tree_expr_known_bounds(init)
     // The hoisted local reads its subject's place in place when the subject
     // does, so the arms' payload bindings do too.
-    in_place: !window && expression_source_reads_in_place(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes)
+    in_place: !window && (expression_source_reads_in_place(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes) || copy_site_lent_lookup(^type_delta, init, program, environment, check))
     access: if window { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
     // A value table's internal subject lives in the table's own frame and
     // shadows an enclosing table's internal subject, as the statement form's
@@ -4069,6 +4073,9 @@ ConditionBinding: struct {
     // the subject's failure-rail views are its provenance
     // (sema_expression_record_error_value_views).
     error_value: Bool,
+    // The payload stays in the map `map.get(key)` read it from
+    // (sema_copy_site_lent_lookup).
+    lent: Bool,
 }
 
 // A condition check: the checked condition when it checked, and the bindings
@@ -4232,7 +4239,7 @@ expression_declare_condition_bindings: fn(type_delta: ^[foundation.InternerDelta
         extracted_view_mut: if !binding.window && !foundation.type_is_none(binding.symbol.ty) { if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, binding.symbol.ty)) == .Apply(view_name, _) { view_name == "ViewMut" } else { false } } else { false }
         access: if binding.window || extracted_view_mut { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
         // Resolved before the binding can shadow its subject's root name.
-        in_place: !binding.window && !extracted_view_mut && expression_sources_read_in_place(program.registration_graph.interner.names, tables, check.tables_own, binding.sources, check.scopes)
+        in_place: !binding.window && !extracted_view_mut && (binding.lent || expression_sources_read_in_place(program.registration_graph.interner.names, tables, check.tables_own, binding.sources, check.scopes))
         if !scope_declare_local(^check.scopes, binding.symbol, binding.key, binding.window, access, None, false) {
             if binding.window || !expression_refines_optional(program.registration_graph.interner, ^type_delta, check.scopes, binding.symbol) {
                 if track {

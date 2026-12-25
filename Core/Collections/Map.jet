@@ -292,9 +292,11 @@ Map: struct<K, V> {
     /// ```
     map: fn<W>(self, transform: fn(K, V) -> W) -> Map<K, W> {
         ^out: Map<K, W>{table: HashMapTable<K, W>.new()}
-        loop entry in self.ordered_pairs() {
-            next: transform(entry.key, entry.value)
-            _: out.table.insert(entry.key.copy(), ^^next)
+        loop key in self.table.keys_sorted() {
+            loop held in self.table.view_of(key) {
+                next: transform(key, held.value)
+                _: out.table.insert(key.copy(), ^^next)
+            }
         }
         out
     }
@@ -339,7 +341,9 @@ Map: struct<K, V> {
     /// names // => ann;bo;
     /// ```
     each: fn(self, visit: fn(K, V)) {
-        loop entry in self.ordered_pairs() { visit(entry.key, entry.value) }
+        loop key in self.table.keys_sorted() {
+            loop held in self.table.view_of(key) { visit(key, held.value) }
+        }
     }
 
     /// Whether `test(key, value)` accepts at least one entry.
@@ -349,8 +353,8 @@ Map: struct<K, V> {
     /// ages.any(fn(_name: String, age: Int) -> Bool { age > 30 }) // => true
     /// ```
     any: fn(self, test: fn(K, V) -> Bool) -> Bool {
-        loop entry in self.ordered_pairs() {
-            if test(entry.key, entry.value) { return true }
+        loop key in self.table.keys_sorted() {
+            loop held in self.table.view_of(key) { if test(key, held.value) { return true } }
         }
         false
     }
@@ -362,8 +366,8 @@ Map: struct<K, V> {
     /// ages.all(fn(_name: String, age: Int) -> Bool { age > 30 }) // => false
     /// ```
     all: fn(self, test: fn(K, V) -> Bool) -> Bool {
-        loop entry in self.ordered_pairs() {
-            if !test(entry.key, entry.value) { return false }
+        loop key in self.table.keys_sorted() {
+            loop held in self.table.view_of(key) { if !test(key, held.value) { return false } }
         }
         true
     }
@@ -376,7 +380,9 @@ Map: struct<K, V> {
     /// ```
     fold: fn<A>(self, seed: A, step: fn(A, K, V) -> A) -> A {
         ^total: seed.copy()
-        loop entry in self.ordered_pairs() { total = step(total, entry.key, entry.value) }
+        loop key in self.table.keys_sorted() {
+            loop held in self.table.view_of(key) { total = step(total, key, held.value) }
+        }
         total
     }
 
@@ -388,8 +394,8 @@ Map: struct<K, V> {
     /// ages.contains_value(28) // => false
     /// ```
     contains_value: fn(self, value: V) -> Bool {
-        loop entry in self.ordered_pairs() {
-            if mem.__key_equal<V>(entry.value, value) { return true }
+        loop key in self.table.keys_sorted() {
+            loop held in self.table.view_of(key) { if mem.__key_equal<V>(held.value, value) { return true } }
         }
         false
     }
@@ -473,11 +479,10 @@ Map: struct<K, V> {
         /// ```
         equal: fn(self, rhs: Map<K, V>) -> Bool {
             if self.len() != rhs.len() { return false }
-            loop entry in self.ordered_pairs() {
-                if rhs.table.get(entry.key) == .Val(theirs) {
-                    if !mem.__key_equal<V>(entry.value, theirs) { return false }
-                } else {
-                    return false
+            loop key in self.table.keys_sorted() {
+                if !rhs.table.has_key(key) { return false }
+                loop mine in self.table.view_of(key) {
+                    loop theirs in rhs.table.view_of(key) { if !mem.__key_equal<V>(mine.value, theirs.value) { return false } }
                 }
             }
             true
@@ -892,6 +897,12 @@ priv HashMapTable: struct<K, V> {
         found: self.probe(key, h)
         loop held in self.slots.view_at(found.entry) { return Val(held.value.copy()) }
         None
+    }
+
+    // The entry under `key` where the table keeps it, or no entry: a walk
+    // that only reads copies no value, so a value that closes stays the map's.
+    view_of: fn(self, key: K) -> View<HashMapEntry<K, V>> from self {
+        self.slots.view_at(self.probe(key, mem.table_hash<K>(key)).entry)
     }
 
     clear: fn(^self) {
