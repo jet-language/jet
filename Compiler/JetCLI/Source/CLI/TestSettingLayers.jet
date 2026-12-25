@@ -12,6 +12,7 @@ use {
     foundation: jet_foundation.common
     test_profiles: jet_pkg_model.test_profiles
     testkit: jet_testkit.common
+    exec: jet_testkit.exec
 }
 use {
     build_options: jet_foundation.build_options
@@ -429,13 +430,39 @@ test_none_ran_record: fn(name: String, report_id: String) -> evidence.Record2 {
     record
 }
 
+// Handed to every child of a run of several (members, levels, a package and
+// its Tests): a child whose filter selects nothing refuses, and the run that
+// started it takes that refusal back unless every child gave it.
+TEST_ANSWERS_EMPTY_KEY: "test.answers_empty"
+
+// Whether a filter that selects nothing is this run's to refuse. A child
+// handed its settings (TEST_SETTINGS_KEY) by a profile leaves it to the
+// profile, which counts every suite.
+test_answers_empty: fn() -> Bool {
+    evidence_io.handoff_get(test_settings.KEY) == None || evidence_io.handoff_get(TEST_ANSWERS_EMPTY_KEY) != None
+}
+
+TEST_ALLOW_EMPTY_HINT: "pass `--allow-empty` to accept an empty run"
+
+// The refusal of a run whose filter `needle` selects nothing.
+test_empty_refusal: fn(needle: String) -> verbs.VerbOutput {
+    verbs.VerbOutput{stdout: "", stderr: "jet test: {exec.kit_exec_nothing_selected(needle)}; {TEST_ALLOW_EMPTY_HINT}\n", exit_code: verbs.EXIT_USER_ERROR2}
+}
+
+// Whether a child ended with test_empty_refusal: it built, and ran no test
+// because the filter selects none of its own.
+test_ran_empty: fn(run: TestMemberRun) -> Bool {
+    run.code == verbs.EXIT_USER_ERROR2 && run.output == "" && run.errors.ends_with("{TEST_ALLOW_EMPTY_HINT}\n")
+}
+
 // The closing lines of a workspace run, one for each member that failed
 // before its tests ran, so the last thing it prints is never another
-// member's `0 failed`. A `--json` child says it itself.
+// member's `0 failed`. A `--json` child says it itself, and a member the
+// filter selects nothing of has nothing to say.
 test_none_ran_lines: fn(names: [String], runs: [TestMemberRun]) -> String {
     ^lines: ""
     loop run in runs {
-        if run.code == verbs.EXIT_OK2 || run.output.contains(" passed, ") || run.output.starts_with("{{") { skip }
+        if run.code == verbs.EXIT_OK2 || test_ran_empty(run) || run.output.contains(" passed, ") || run.output.starts_with("{{") { skip }
         lines = "{lines}{names[run.index]}: FAIL: {TEST_NONE_RAN}\n"
     }
     lines
@@ -447,8 +474,10 @@ test_none_ran_lines: fn(names: [String], runs: [TestMemberRun]) -> String {
         TestMemberRun{index: 1, done: true, code: 0, output: "adds: pass\n1 passed, 0 failed, 0 skipped\n", errors: ""},
         TestMemberRun{index: 2, done: true, code: 1, output: "0 passed, 1 failed, 0 skipped\n", errors: ""},
         TestMemberRun{index: 3, done: true, code: 0, output: "", errors: ""},
+        TestMemberRun{index: 4, done: true, code: 1, output: "", errors: test_empty_refusal("adds").stderr},
     }
-    assert_eq(test_none_ran_lines(["bad", "good", "red", "empty"], runs), "bad: FAIL: {TEST_NONE_RAN}\n")
+    assert(test_ran_empty(runs[4]) && !test_ran_empty(runs[0]), "a filter that selects nothing is no failed build")
+    assert_eq(test_none_ran_lines(["bad", "good", "red", "empty", "other"], runs), "bad: FAIL: {TEST_NONE_RAN}\n")
     row: test_none_ran("bad", "tests")
     assert_eq(row.status, "FAIL")
     assert_eq(row.case, "bad")

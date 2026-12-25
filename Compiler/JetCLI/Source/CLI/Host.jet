@@ -22,7 +22,6 @@ use {
     translate: jet_plugin.translate
     outputs_mod: jet_sema.outputs
     types_mod: jet_semindex.types
-    exec: jet_testkit.exec
     shared4_mod: jet_pkg_model.shared4
     syntax_registry: jetpack_foundation.syntax_registry
     sbom_mod: jetpack_publication.sbom
@@ -413,6 +412,11 @@ test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]
             shared5.test_row_handoff_push(^child_envs[index], evidence_io.EVIDENCE_REPORT_ID_KEY, report_id)
         }
     }
+    if workspace_command(member_args) == "test" {
+        loop index in 0..<child_envs.len() {
+            shared5.test_row_handoff_push(^child_envs[index], shared5.TEST_ANSWERS_EMPTY_KEY, "1")
+        }
+    }
     // Workspace member fan-out allows members without `#Test` blocks to succeed
     // under any build profile while keeping direct `jet test` strict on E0601.
     if workspace_command(member_args) == "test" && (heading == "member" || evidence_io.handoff_get(shared5.TEST_WORKSPACE_MEMBER_KEY) != None) {
@@ -449,19 +453,28 @@ test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]
     one_level: tiers.len() == 0 || tiers[0] == tiers[tiers.len() - 1]
     width: if heading == "member" && one_level && !workspace_serial(member_args) { shared5.native_test_width(cli_sys.cpu_count(), shared5.memory_available2(), shared5.JET_TEST_MEMBER_MEMORY) } else { 1 }
     ^exit_code: verbs.EXIT_OK2
-    runs: shared5.test_members_run("{workspace_command(member_args)}: {heading}", names, argvs, clean_envs, width, quiet)!
+    ^runs: shared5.test_members_run("{workspace_command(member_args)}: {heading}", names, argvs, clean_envs, width, quiet)!
+    // A child the filter selects nothing of is fine beside one it selects
+    // something of; when that is every child, their refusal is this run's.
+    ^problems: ""
+    ^codes: [Int]{}
     loop run in runs {
-        if run.code > exit_code { exit_code = run.code }
+        code: if shared5.test_ran_empty(run) { verbs.EXIT_OK2 } else { run.code }
+        if code > exit_code { exit_code = code }
+        codes.push(code)
+    }
+    if runs.len() > 0 && !runs.any(fn(run) { !shared5.test_ran_empty(run) }) && shared5.test_answers_empty() {
+        last: runs.pop() ?? panic("no child ran, so none refused its filter")
+        exit_code = last.code
+        problems = last.errors.move()
     }
     unrun: if workspace_command(member_args) == "test" { shared5.test_none_ran_lines(names, runs) } else { "" }
-    if scratch == "" { return verbs.VerbOutput{stdout: unrun, stderr: "", exit_code: exit_code} }
-    codes: [loop run in runs { run.code }]
-    ^problems: ""
+    if scratch == "" { return verbs.VerbOutput{stdout: unrun, stderr: problems, exit_code: exit_code} }
     if results != "" {
-        problems = shared5.test_runs_results_write(results, scratch, names, tiers, codes, program)
+        problems = "{shared5.test_runs_results_write(results, scratch, names, tiers, codes, program)}{problems}"
     }
     if handoff != "" {
-        problems = "{problems}{shared5.test_runs_report_write(handoff, scratch, names, codes, report_id)}"
+        problems = "{shared5.test_runs_report_write(handoff, scratch, names, codes, report_id)}{problems}"
     }
     if problems != "" && verbs.EXIT_USER_ERROR2 > exit_code {
         exit_code = verbs.EXIT_USER_ERROR2
@@ -2435,15 +2448,14 @@ test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], me
         return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: listed, stderr: "", exit_code: verbs.EXIT_OK2}}
     }
     // A filter that selects no test or output check fails the run, since a
-    // pass would prove nothing; `--allow-empty` passes it. A child of a
-    // parent run (TEST_SETTINGS_KEY) leaves that verdict to its parent.
-    if options.filter == .Val(needle) && selected.len() == 0 && !code_suite && evidence_io.handoff_get(test_settings.KEY) == None && !test_settings.settings_on(options.settings, "allow_empty") {
+    // pass would prove nothing; `--allow-empty` passes it.
+    if options.filter == .Val(needle) && selected.len() == 0 && !code_suite && shared5.test_answers_empty() && !test_settings.settings_on(options.settings, "allow_empty") {
         ^checked: false
         loop check in plan.output_checks {
             if check.name.contains(needle) { checked = true }
         }
         if !checked {
-            return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: "", stderr: "jet test: {exec.kit_exec_nothing_selected(needle)}; pass `--allow-empty` to accept an empty run\n", exit_code: verbs.EXIT_USER_ERROR2}}
+            return TestBuilt.Stopped{output: shared5.test_empty_refusal(needle)}
         }
     }
     // `record` binds its replay before the harness builds, so a refused
@@ -5383,7 +5395,8 @@ TestMemberRun: struct {
 // `jet <heading> <name>` header on stderr unless quiet, the heading naming
 // the command first: `test: member`) once it and every argv before it have
 // finished, so the streams keep argv order whatever order the children end
-// in. The runs come back in argv order.
+// in. A run the filter selects nothing of is silent. The runs come back in
+// argv order.
 test_members_run: fn(heading: String, names: [String], argvs: [[String]], envs: [[String]], width: Int, quiet: Bool) -> [TestMemberRun] Err! {
     ^runs: [loop index in 0..<argvs.len() { TestMemberRun{index: index, done: false, code: 0, output: "", errors: ""} }]
     ^started: 0
@@ -5402,8 +5415,10 @@ test_members_run: fn(heading: String, names: [String], argvs: [[String]], envs: 
             running -= 1
             runs[run.index] = run
             loop written < runs.len() && runs[written].done {
-                if !quiet { write_notice("jet {heading} `{names[written]}`\n") }
-                write_output(verbs.VerbOutput{stdout: runs[written].output.copy(), stderr: runs[written].errors.copy(), exit_code: runs[written].code})
+                if !shared5.test_ran_empty(runs[written]) {
+                    if !quiet { write_notice("jet {heading} `{names[written]}`\n") }
+                    write_output(verbs.VerbOutput{stdout: runs[written].output.copy(), stderr: runs[written].errors.copy(), exit_code: runs[written].code})
+                }
                 written += 1
             }
         }
