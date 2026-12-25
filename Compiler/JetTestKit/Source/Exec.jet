@@ -1070,6 +1070,8 @@ kit_exec_optional: fn(path: String) -> String? {
 // fixture's `.jet` is authored test data (locks, binding caches), while golden
 // and UI source trees may hold local compiler caches, so they copy only the
 // checked-in state the compiler reads there (KIT_EXEC_CHECKED_IN_STATE).
+// A link inside the tree is copied as a link: a program under test may treat
+// it unlike the file it names.
 kit_exec_copy_tree: fn(source: String, destination: String, fixture_state: Bool, authored_jet: Bool) {
     files.create_dir_all(destination) !! panic("mkdir {destination}: {err:Debug}")
     entries: files.list_dir(source) !! panic("list {source}: {err:Debug}")
@@ -1095,6 +1097,13 @@ kit_exec_copy_entry: fn(entry: files.DirEntry, destination: String, fixture_stat
     }
     name: if fixture_state && (entry.name == "state" || entry.name == "fixture-state") { ".jet" } else { entry.name.copy() }
     target: files.join(destination, name)
+    if files.is_symlink(entry.path) {
+        original: files.read_link(entry.path) !! panic("read link {entry.path}: {err:Debug}")
+        if !original.starts_with("/") {
+            files.symlink(original, target, replace: true) !! panic("link {target}: {err:Debug}")
+            return
+        }
+    }
     if entry.is_dir { kit_exec_copy_tree(entry.path, target, fixture_state, authored_jet) } else {
         kit_exec_copy_file(entry.path, target)
     }
