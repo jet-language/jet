@@ -46,13 +46,13 @@ class EventEmitter {
   dispose() { this.listeners.clear(); }
 }
 class CancellationTokenSource {
-  cancelled = new EventEmitter();
-  token = { isCancellationRequested: false, onCancellationRequested: this.cancelled.event };
+  canceled = new EventEmitter();
+  token = { isCancellationRequested: false, onCancellationRequested: this.canceled.event };
   cancel() {
     this.token.isCancellationRequested = true;
-    this.cancelled.fire();
+    this.canceled.fire();
   }
-  dispose() { this.cancelled.dispose(); }
+  dispose() { this.canceled.dispose(); }
 }
 
 // Any other part of the editor: a class to extend, an enum, or a function

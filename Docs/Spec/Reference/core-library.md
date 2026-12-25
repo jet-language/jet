@@ -2155,7 +2155,6 @@ chmod: fn(path: String, mode: Int) -[FS.Replace]> IOError!
 copy2: fn(from: String, to: String) -[FS]> IOError!
 copyfile: fn(from: String, to: String) -[FS]> IOError!
 mkdir: fn(path: String, parents: Bool) -[FS.Add]> IOError!
-joinpath: fn(a: String, b: String) -> String
 scandir: fn(path: String) -[FS.Read]> [DirEntry] IOError!
 gettempdir: fn() -[Env]> String
 read_lines: fn(path: String) -[FS.Read]> [String] IOError!
@@ -2223,8 +2222,6 @@ from_parts: fn(segments: [String]) -> Path
 cwd: fn() -[FS, Env]> Path IOError!
 home: fn() -[FS, Env]> Path IOError!
 join: fn(base: Path, other: String) -> Path
-join_path: fn(base: Path, other: Path) -> Path
-join_many: fn(base: Path, segments: [String]) -> Path
 parent: fn(target_path: Path) -> Path
 parents: fn(target_path: Path) -> [Path]
 name: fn(target_path: Path) -> String
