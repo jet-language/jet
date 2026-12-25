@@ -44,9 +44,9 @@ use {
 
 // Where a program file's asset folders are for the program that runs: the
 // reading file's directory from its package's root, the name that package's
-// files ship under ("" for the entry package, `@art/` for package `art`),
-// the package's root from the entry package's, and how many folders below
-// its root the entry file is.
+// files ship under ("" for the entry package, `@art/` for the package in the
+// folder `art`), the package's root from the entry package's, and how many
+// folders below its root the entry file is.
 AssetHome: struct {
     directory: String,
     shipped: String,
@@ -57,7 +57,7 @@ AssetHome: struct {
 // Reads the folder the `#Dir` at `site` names and rewrites the site into
 // its value; each refusal goes on `problems`, and a refused site is left as
 // written. Each entry that makes no field goes on `skips` (asset_skip_row).
-expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, site: foundation.ExprNode, inputs: shared4.SharedBuildInputs, base_dir: String, home: AssetHome, request: shared4.CompileRequest, skips: ^[String], problems: ^[foundation.Diagnostic]) -[FS.Read]> () {
+expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, site: foundation.ExprNode, inputs: shared4.SharedBuildInputs, base_dir: String, home: ^AssetHome, request: shared4.CompileRequest, skips: ^[String], problems: ^[foundation.Diagnostic]) -[FS.Read]> () {
     tainted: foundation.ast_expr_tainted(tables, site)
     span: tainted.span
     written: asset_dir_literal(names, tables, tainted.value) ?? {
@@ -80,10 +80,12 @@ expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables,
         problems.push(diagnostics_mod.diagnostic_from_registry("E0957", Val(span), "`#Dir` can't read this file's own directory", "that folder holds the program's source, and every file of an asset folder ships", "put the files in a folder beside this file and name it: `#Dir(\"Assets\")`"))
         return
     }
+    placed: shared4.build_join(home.directory, folder)
+    if home.shipped == "" && placed.starts_with("@") { home.shipped = "{shared4.ASSET_ENTRY_NAME}" }
     // The folder is recorded even when it is missing or refused, so that
     // making or mending it rebuilds.
-    record: "{body.JET_COMPTIME_DIR_PREFIX}{home.shipped}{shared4.build_join(home.directory, folder)}"
-    shipped: "{home.shipped}{shared4.build_join(home.directory, folder)}/"
+    record: "{body.JET_COMPTIME_DIR_PREFIX}{home.shipped}{placed}"
+    shipped: "{home.shipped}{placed}/"
     found: if shared4.build_checked_path(inputs, base_dir, folder) == {
         .Val(path) -> path
         .None -> {
@@ -289,14 +291,21 @@ asset_root_source: fn(entry: String, root: String) -> String {
 }
 
 shared4: module {
-// The name package root `index` of a program ships its assets under: "" for
-// the entry package, else `@`, the root folder's name and `/`, with the root's
-// index when an earlier root has the same name.
+// The names no two packages share, so that one's file never takes the other's
+// place: a dependency's is `@`, its root folder's name and `/`. No folder has
+// an empty name, so `@/` starts only the names made here: the entry package's
+// own folders that start with `@`, and `@/2/` for the dependency at index 2
+// whose folder is named as an earlier one's, capitals aside: some disks
+// can't tell those apart.
+ASSET_ENTRY_NAME: "@/entry/"
+
+// The name package root `index` of a program ships its assets under, "" for
+// the entry package.
 asset_root_name: fn(snapshot: AuthorizedSourceSnapshot, index: Int) -> String {
     if snapshot.roots[index].identity == snapshot.entry_root_identity { return "" }
     leaf: path_leaf(snapshot.roots[index].canonical_path)
     loop earlier in 0..<index {
-        if path_leaf(snapshot.roots[earlier].canonical_path) == leaf { return "@{leaf}-{index}/" }
+        if path_leaf(snapshot.roots[earlier].canonical_path).to_lower() == leaf.to_lower() { return "@/{index}/" }
     }
     "@{leaf}/"
 }
@@ -308,7 +317,9 @@ AssetRoot: struct {
 }
 
 asset_roots: fn(snapshot: AuthorizedSourceSnapshot) -> [AssetRoot] {
-    [loop index in 0..<snapshot.roots.len() { AssetRoot{name: asset_root_name(snapshot, index), path: snapshot.roots[index].canonical_path.copy()} }]
+    ^roots: [loop index in 0..<snapshot.roots.len() { AssetRoot{name: asset_root_name(snapshot, index), path: snapshot.roots[index].canonical_path.copy()} }]
+    roots.push(AssetRoot{name: "{ASSET_ENTRY_NAME}", path: entry_root_path(snapshot)})
+    roots
 }
 
 // Expands every `#Dir` of the loaded program files; false when one was
@@ -327,18 +338,18 @@ expand_asset_dirs: fn(names: ^names_mod.NameTable, modules: ^[LoadedModule], sou
         if sites.len() == 0 { skip }
         inputs: shared_build_inputs_opt_clone(request.build_inputs) ?? skip
         base_dir: parent_path(comptime_physical_file(request, unit.path))
-        home: AssetHome{
-            directory: parent_path(root.files[unit.file_index].relative_path),
-            shipped: asset_root_name(snapshot, unit.root_index),
-            source: asset_root_source(entry_root_path(snapshot), root.canonical_path),
-            depth: path_segments(snapshot.entry_path.removeprefix("{entry_root_path(snapshot)}/")).len() - 1,
-        }
         loop site in sites {
             tag: foundation.ast_expr_tainted(modules[index].program.tables, site).tag
             if names_mod.ast_name_text(names, tag) != marker_names.MARKER_DIR { skip }
+            ^home: AssetHome{
+                directory: parent_path(root.files[unit.file_index].relative_path),
+                shipped: asset_root_name(snapshot, unit.root_index),
+                source: asset_root_source(entry_root_path(snapshot), root.canonical_path),
+                depth: path_segments(snapshot.entry_path.removeprefix("{entry_root_path(snapshot)}/")).len() - 1,
+            }
             ^problems: [foundation.Diagnostic]{}
             ^skips: [String]{}
-            expand_asset_dir(^names, ^modules[index].program.tables, site, inputs, base_dir, home, request, ^skips, ^problems)
+            expand_asset_dir(^names, ^modules[index].program.tables, site, inputs, base_dir, ^home, request, ^skips, ^problems)
             modules[index].program.asset_skips.extend(skips)
             if problems.len() == 0 { skip }
             clean = false

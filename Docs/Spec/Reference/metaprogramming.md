@@ -311,7 +311,9 @@ and a missing folder is E0955. The folder's sorted membership is recorded as
 the glob `path/**`, so adding, removing or renaming a file rebuilds the
 value and makes `jet dev` rebuild
 ([`dev_rebuilds_when_a_dir_folder_changes.case`](../../../Tests/Cases/AssetDirs/dev_rebuilds_when_a_dir_folder_changes.case)).
-`embed_bytes(assets.hero)` bakes a file's bytes into the program instead.
+`#run embed_bytes(#Dir("Assets").hero)` bakes a file's bytes into the program
+instead; the call names the folder itself, since a local value such as `assets`
+isn't there yet while the program builds.
 
 These Tier 1 inputs are ordinary effect-governed calls: `embed_file`,
 `embed_bytes` and `find` read `FS.Read.Include` (a child of `FS.Read`, so

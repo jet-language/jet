@@ -42,7 +42,7 @@ The fact is "a file this program ships". Binding cutover list:
 | Android resources ([docs](https://developer.android.com/guide/topics/resources/providing-resources)) | Checked field per file, packaged with the program | Takes both. Leaves the build error for a stray name: a stray file is skipped with a reason |
 | Swift asset symbols ([docs](https://developer.apple.com/documentation/xcode/managing-assets-with-asset-catalogs)) | Typed value resolved in the app bundle | Takes both. Leaves the catalog: a plain folder is enough |
 | Bevy asset server ([docs](https://docs.rs/bevy_asset)) | Every handle against one root | Takes the one root. Leaves names checked only at run time |
-| Rust `include_dir` ([docs](https://docs.rs/include_dir)) | One binary, nothing to lose | Offered per file by `embed_bytes(assets.hero)`; not the default, because it makes programs large |
+| Rust `include_dir` ([docs](https://docs.rs/include_dir)) | One binary, nothing to lose | Offered per file by `#run embed_bytes(#Dir("Assets").hero)`; not the default, because it makes programs large |
 | Vite glob import ([docs](https://vite.dev/guide/features.html#glob-import)) | Hashed names for the browser's cache | Takes the hashed names, and keeps them out of the program |
 
 ## Attacks
@@ -58,11 +58,12 @@ The fact is "a file this program ships". Binding cutover list:
 | 7 | A symbolic link gives another machine other files, or leaves the package | Refused, E0958, in the folder and as the folder. Case `a_link_in_a_folder_is_refused` |
 | 8 | The read goes around the package's permissions | The site carries `FS.Read.Include`; what refuses `embed_file` refuses it. Case `a_forbidden_build_read_refuses_the_folder` |
 | 9 | A `--locked` build ships a file nobody recorded | The folder's digest is compared with the lock before anything is written, E3512. Case `a_locked_build_refuses_a_changed_folder` |
-| 10 | `jet dev` shows an old picture | A file's name and its modification time both start a rebuild. Case `dev_rebuilds_when_a_dir_folder_changes` |
+| 10 | `jet dev` shows an old picture | A file's name and its modification time both start a rebuild, compared with the folder as the build read it, so an edit made before the program has started is seen too. Case `dev_rebuilds_when_a_dir_folder_changes` |
 | 11 | A second way to name a shipped file | `ui.asset`, `UIAsset` and E2822 are deleted; the game library's image and sound calls take an `Asset` |
 | 12 | The build deletes a folder that is somebody else's | The build writes a mark into its folder and refuses one without it; the new folder is written beside the old one and then renamed |
-| 13 | A dependency's files collide with the program's | They ship under `@name/`; a second package with the same folder name also gets its number |
+| 13 | A dependency's files collide with the program's | They ship under `@name/`, a second package with the same folder name under `@/` and its number, and the program's own folders that start with `@` under `@/entry/`. No folder has an empty name, so no two packages share a name. Case `two_packages_keep_their_own_files` |
 | 14 | The program's own type is called `Asset` | The handle is made through a compiler name no source can write |
+| 15 | The folder's name is a pattern (`Art [a-z]*`) and another folder matches it | The folder is walked, never matched, so its name is only a name. The refusal of `*`, `?` and `[` is gone from `#Dir` |
 
 ## Gaps
 
