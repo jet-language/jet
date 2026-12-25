@@ -1,16 +1,16 @@
-# ScriptBench reasoning check: hidden behaviours, Jet against its peers
+# ScriptBench reasoning check: hidden behaviors, Jet against its peers
 
 Date: 2026-12-24. Programs: `Tools/Perf/Scriptbench/W01Hello` to `W15Sleep`,
 `run.jet` against each `peer.*`, run by the peers `manifest.json` pins.
 
-**Verdict: in all 15 programs the Jet source has fewer hidden behaviours than
+**Verdict: in all 15 programs the Jet source has fewer hidden behaviors than
 every peer: 0 in Jet, 1 to 4 in each peer.** The margin is thin where a program
 only prints (W01, W10, W12, W14, W15): there the one difference to Python, PHP,
 Perl or bash is that another line of the process can change what `print` does.
 
 ## The rule
 
-A hidden behaviour is something the program does, or fails to do, that its own
+A hidden behavior is something the program does, or fails to do, that its own
 source doesn't show. Every construct of a source that has one is counted once
 for that program, whether or not this input triggers it, and Jet is read by the
 same rule. Five kinds count:
@@ -147,7 +147,7 @@ W04 now counts with `counts[word] += 1`: a missing entry starts at 0.
 ## How each claim was checked
 
 The ones that decide the thin margins were run in the pinned peers and are
-below; the rest is each language's documented behaviour, read off its source.
+below; the rest is each language's documented behavior, read off its source.
 
 | Command | Prints |
 |---|---|
