@@ -16,11 +16,18 @@
 //                   `jet check --keep-going` of the compiler and
 //                   Tools/Agent/RuntimeGenerators.jet `--check`, ending in `rc=0`
 //   proofs/*.log    the landed cards' own proofs, ending in `rc=0`
+//   page.md         the page the word to land is given on. It holds what a
+//                   check from scratch costs with dev's compiler and with this
+//                   one, a row for each of COST_JOBS:
+//                   `| JOB | NAME SHA | NAME SHA | 9.10 s -> 9.20 s | +1.1% | WALL | PEAK |`
+//                   (SHA: the first 12 digits, the times: processor time), and
+//                   its first line names each change above COST_LIMIT percent
 //   accepted.tsv    `FINDING<TAB>WHO<TAB>WHY` for each finding the owner lets
 //                   through; the ready line counts them and the log names them
 // BEFORE needs only run.tsv, the profiles and the guards.
 use {
     files: core.files
+    math: core.math
     process: core.process
     sys: core.sys
     time: core.time
@@ -35,6 +42,12 @@ FAILING_VERDICTS: [String]{"FAIL", "ERROR", "TIMEOUT", "REFUSED"}
 STOPPED: [String]{"memory was nearly gone", "memory limit hit", "terminated by signal"}
 
 GATES: [String]{"check", "tables"}
+
+// What the landing page gives the cost of checking for, and by how many percent
+// it may rise before the page's first line has to say so.
+COST_JOBS: [String]{"core_row_refs.jet", "Compiler/JetCLI"}
+
+COST_LIMIT: 5.0
 
 // The folders of the repository a guard names a file in.
 TREES: [String]{"Compiler", "Core", "Docs", "Examples", "Jetpack", "Tests", "Tools"}
@@ -443,6 +456,43 @@ falling: fn(rows: [[Int]]) -> [[Int]] {
     out
 }
 
+// --- the landing page -------------------------------------------------------
+
+// What the landing page `page` lacks about the cost of checking with the
+// compiler `sha` beside dev's, `was`. A dearer check is no finding by itself,
+// one the first line keeps quiet about is.
+cost_findings: fn(page: String, sha: String, was: String) -> [String] {
+    if page.trim() == "" { return [String]{"no landing page (page.md)"} }
+    first: page.partition("\n").head
+    ^found: [String]{}
+    ^seen: [String]{}
+    loop line in page.lines() {
+        fields: line.split("|").map(fn(field) { field.trim().copy() }).to_list()
+        if fields.len() != 9 || !COST_JOBS.contains(fields[1]) || !names_compiler(fields[3], sha) { skip }
+        job: fields[1].copy()
+        times: fields[4].partition(" -> ")
+        before: seconds(times.head)
+        now: seconds(times.tail)
+        said_change: Float.parse(fields[5].removeprefix("+").removesuffix("%")) !! math.NAN
+        change: (now / before - 1.0) * 100.0
+        if !(before > 0.0 && now > 0.0 && said_change - change < 0.2 && change - said_change < 0.2) {
+            found.push("landing page: the cost row of {job} beside {fields[2]} is not a measurement: {fields[4]}, {fields[5]}")
+            skip
+        }
+        if names_compiler(fields[2], was) { seen.push(job.copy()) }
+        if said_change > COST_LIMIT && !first.contains(fields[5]) { found.push("landing page: its first line does not say that checking {job} costs {fields[5]} beside {fields[2]}") }
+    }
+    loop job in COST_JOBS {
+        if !seen.contains(job) { found.push("landing page: no cost of checking {job} beside dev's compiler") }
+    }
+    found
+}
+
+names_compiler: fn(field: String, sha: String) -> Bool { sha.len() >= 12 && field.ends_with(" {sha[0..<12]}") }
+
+// The seconds of `9.10 s`, not a number for anything else.
+seconds: fn(text: String) -> Float { if text.ends_with(" s") { Float.parse(text.removesuffix(" s")) !! math.NAN } else { math.NAN } }
+
 // --- accepted ---------------------------------------------------------------
 
 // `found` without the findings an `accepted.tsv` row names with who and why;
@@ -581,6 +631,9 @@ judge: fn(dir: String, ask: Ask, profiles: [String], work: String) -[Env, Exec, 
         if log_code(files.read(log.path) !! "") != 0 { found.push("proof {files.basename(log.path)} is not green") }
     }
     facts.push("gates: {GATES.join(", ")}; {proofs} proof(s)")
+
+    // The page the word is given on.
+    found.extend(cost_findings(files.read(files.join(ask.results, "page.md")) !! "", sha, run_field(ask.before, "jet")))
 
     ^accepted: [String]{}
     refused: unaccepted(found, files.read(files.join(ask.results, "accepted.tsv")) !! "", ^accepted)
@@ -841,6 +894,26 @@ absolute: fn(path: String) -[FS, Env]> String { files.absolute(path) !! path.cop
         "accepted.tsv: not FINDING<TAB>WHO<TAB>WHY: red cases b\t\tknown",
         "accepted.tsv: nothing found is `red cases z`",
     })
+}
+
+#Test("a landing page needs the cost of checking, and a dearer one in its first line") {
+    old: "aaaaaaaaaaaa1111"
+    new: "bbbbbbbbbbbb2222"
+    row: fn(job: String, now: String, change: String) -> String { "| {job} | dev aaaaaaaaaaaa | c9 bbbbbbbbbbbb | 100.00 s -> {now} s | {change} | 9.0 s -> 9.0 s | 1.50 GB -> 1.50 GB |\n" }
+    whole: row("Compiler/JetCLI", "99.00", "-1.0%")
+    page: "# c9\n{row("core_row_refs.jet", "105.00", "+5.0%")}{whole}"
+    dear: "# c9\n{row("core_row_refs.jet", "106.00", "+6.0%")}{whole}"
+    assert_eq(cost_findings(page, new, old), [String]{})
+    assert_eq(cost_findings("", new, old), [String]{"no landing page (page.md)"})
+    assert_eq(cost_findings("# c9\n", new, old).len(), 2)
+    assert_eq(cost_findings("# c9\n{whole}", new, old), [String]{"landing page: no cost of checking core_row_refs.jet beside dev's compiler"})
+    // Rows of another compiler, on either side, are not this landing's.
+    assert_eq(cost_findings(page, old, old).len(), 2)
+    assert_eq(cost_findings(page, new, new).len(), 2)
+    assert_eq(cost_findings(dear, new, old), [String]{"landing page: its first line does not say that checking core_row_refs.jet costs +6.0% beside dev aaaaaaaaaaaa"})
+    assert_eq(cost_findings("**Checking costs +6.0% more.**\n{dear}", new, old), [String]{})
+    // A change that does not follow from its times.
+    assert_eq(cost_findings(dear.replace("+6.0%", "+1.0%"), new, old).len(), 2)
 }
 
 // A guard's log whose one test stops with `text`.

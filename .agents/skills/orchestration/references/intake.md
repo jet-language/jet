@@ -374,7 +374,9 @@ A batch that is joined, built and tested already lands through the same loop
 in two steps. `cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE` judges the
 finished commit with its compiler and results against those of `dev`
 (`Tools/Agent/LandReady.jet` says how the folders look), writes the same cycle
-folder and stops. `cycle land ID COMMIT WHO` is the owner's or the
+folder and stops. The results hold the landing page with what checking costs
+beside `dev`'s compiler; more than 5 % dearer stands in its first line. `cycle
+land ID COMMIT WHO` is the owner's or the
 orchestrator's word: it judges everything again, moves `dev` by a fast-forward
 and reads it back. A finding that is let through stands by name in
 `accepted.tsv`, with who and why.
