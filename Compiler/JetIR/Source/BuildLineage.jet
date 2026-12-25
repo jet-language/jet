@@ -126,46 +126,44 @@ priv ir_lineage_function_generics: fn(p: shared3.Program, function: foundation.F
 
 // Pushes onto `held` each element type whose `Slots<T>`, `ID<T>`, or
 // `Lineage<T>` a value of `ty` may hold, walking through fields and enum cases.
-// With `stores` only a `Slots<T>` counts.
-lineage_held_in: fn(p: shared3.Program, ty: foundation.TypeID, seen: ^names_mod.NameTable, held: ^[foundation.TypeID], stores: Bool{false}) {
-    slots_el: shared3.slots_element_in(p.interner, ty)
-    if !foundation.type_is_none(slots_el) {
-        held.push(slots_el)
-        return
-    }
-    if type_views.type_view(p.interner, shared3.interner_untag(p.interner, ty)) == .Apply(aname, aargs) {
-        if (shared3.lineage_id_head(aname) || shared3.lineage_head(aname)) && aargs.len() == 1 {
-            if !stores { held.push(aargs[0]) }
-            return
-        }
-    }
-    if type_views.type_view(p.interner, ty) == {
-        .Named(name) -> lineage_held_named(p, name, [foundation.TypeID]{}, ^seen, ^held, stores)
+// With `stores` only a `Slots<T>` counts. `delta` holds the types only the
+// instance being built has (Module.type_delta).
+lineage_held_in: fn(p: shared3.Program, delta: [foundation.InternerDelta], ty: foundation.TypeID, seen: ^names_mod.NameTable, held: ^[foundation.TypeID], stores: Bool{false}) {
+    if foundation.types_view(p.interner, delta, ty) == {
+        .Named(name) -> lineage_held_named(p, delta, name, [foundation.TypeID]{}, ^seen, ^held, stores)
         .Apply(name, args) -> {
-            loop arg in args { lineage_held_in(p, arg, ^seen, ^held, stores) }
-            lineage_held_named(p, name, args, ^seen, ^held, stores)
+            if lineage_slots_head(name) && args.len() > 0 {
+                held.push(args[0])
+                return
+            }
+            if (shared3.lineage_id_head(name) || shared3.lineage_head(name)) && args.len() == 1 {
+                if !stores { held.push(args[0]) }
+                return
+            }
+            loop arg in args { lineage_held_in(p, delta, arg, ^seen, ^held, stores) }
+            lineage_held_named(p, delta, name, args, ^seen, ^held, stores)
         }
-        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> lineage_held_in(p, inner, ^seen, ^held, stores)
+        .List(inner) | .Shared(inner) | .Option(inner) | .Tagged(_, inner) | .Quantity(inner, _) | .Case(_, inner) | .InlineRange(inner, _, _) | .FixedList(inner, _) -> lineage_held_in(p, delta, inner, ^seen, ^held, stores)
         .Map(key, _, value) -> {
-            lineage_held_in(p, key, ^seen, ^held, stores)
-            lineage_held_in(p, value, ^seen, ^held, stores)
+            lineage_held_in(p, delta, key, ^seen, ^held, stores)
+            lineage_held_in(p, delta, value, ^seen, ^held, stores)
         }
         .Result(ok, err) -> {
-            lineage_held_in(p, ok, ^seen, ^held, stores)
-            lineage_held_in(p, err, ^seen, ^held, stores)
+            lineage_held_in(p, delta, ok, ^seen, ^held, stores)
+            lineage_held_in(p, delta, err, ^seen, ^held, stores)
         }
         .Tuple(fields) -> {
-            loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
+            loop field in fields { lineage_held_in(p, delta, field.ty, ^seen, ^held, stores) }
         }
         .Union(members) -> {
-            loop member in members { lineage_held_in(p, member, ^seen, ^held, stores) }
+            loop member in members { lineage_held_in(p, delta, member, ^seen, ^held, stores) }
         }
         .Fn(_, _, _, _, _, _) | .Int | .Float | .Bool | .String | .Char | .Float32 | .IntN(_, _) | .TraitObject(_) | .Measure(_) | .Never -> {}
     }
 }
 
 // `ir_lineage_held_in` over the fields and cases of the program's type `name`.
-lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeID], seen: ^names_mod.NameTable, held: ^[foundation.TypeID], stores: Bool{false}) {
+lineage_held_named: fn(p: shared3.Program, delta: [foundation.InternerDelta], name: String, args: [foundation.TypeID], seen: ^names_mod.NameTable, held: ^[foundation.TypeID], stores: Bool{false}) {
     ^key: name.copy()
     loop arg in args { key = "{key}:{arg.id}" }
     if names_mod.name_find(seen, key) != None { return }
@@ -174,24 +172,24 @@ lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeI
     first: held.len()
     if p.types[definition].kind == {
         .Struct(fields, _) -> {
-            loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
+            loop field in fields { lineage_held_in(p, delta, field.ty, ^seen, ^held, stores) }
         }
         .Enum(variants, _) -> {
             loop field in p.types[definition].enum_fields {
-                if !field.computed { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
+                if !field.computed { lineage_held_in(p, delta, field.ty, ^seen, ^held, stores) }
             }
             loop variant in variants {
                 if variant.payload == {
-                    .Single(value) -> lineage_held_in(p, value, ^seen, ^held, stores)
+                    .Single(value) -> lineage_held_in(p, delta, value, ^seen, ^held, stores)
                     .Named(fields) -> {
-                        loop field in fields { lineage_held_in(p, field.ty, ^seen, ^held, stores) }
+                        loop field in fields { lineage_held_in(p, delta, field.ty, ^seen, ^held, stores) }
                     }
                     .Unit -> {}
                 }
             }
         }
-        .Distinct(base, _) -> lineage_held_in(p, base, ^seen, ^held, stores)
-        .Alias(target) -> lineage_held_in(p, target, ^seen, ^held, stores)
+        .Distinct(base, _) -> lineage_held_in(p, delta, base, ^seen, ^held, stores)
+        .Alias(target) -> lineage_held_in(p, delta, target, ^seen, ^held, stores)
         .UnitFamily(_, _) -> {}
     }
     // A transparent generic constructor returns, e.g., Store<Int>, while
@@ -199,7 +197,7 @@ lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeI
     // declaration, not by assuming the element is its first argument.
     if args.len() == 0 { return }
     loop at in first..<held.len() {
-        if type_views.type_view(p.interner, held[at]) == .Named(param) {
+        if foundation.types_view(p.interner, delta, held[at]) == .Named(param) {
             loop (index, formal) in p.types[definition].generic_params {
                 if param == formal.name && index < args.len() {
                     held[at] = args[index]
@@ -215,7 +213,7 @@ lineage_held_named: fn(p: shared3.Program, name: String, args: [foundation.TypeI
 lineage_held: fn(p: shared3.Program, ty: foundation.TypeID, stores: Bool{false}) -> Bool {
     ^seen: names_mod.name_column_table()
     ^held: [foundation.TypeID]{}
-    lineage_held_in(p, ty, ^seen, ^held, stores)
+    lineage_held_in(p, [foundation.InternerDelta]{}, ty, ^seen, ^held, stores)
     held.len() > 0
 }
 
@@ -517,7 +515,7 @@ priv ir_lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, ind
             }
             if !counting { skip }
             if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .CtLit(_) {
-                lineage_held_in(p, body_mod.type(p.interner, function.tree, node.id), ^seen, ^held)
+                lineage_held_in(p, [foundation.InternerDelta]{}, body_mod.type(p.interner, function.tree, node.id), ^seen, ^held)
                 skip
             }
             if site.first >= 0 && p.lineage_transparent[site.first] { skip }
@@ -532,7 +530,7 @@ priv ir_lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, ind
                 }
             } else {
                 ^site_seen: names_mod.name_column_table()
-                lineage_held_in(p, made_ty, ^site_seen, ^site_elems)
+                lineage_held_in(p, [foundation.InternerDelta]{}, made_ty, ^site_seen, ^site_elems)
             }
             if site_elems.len() > 0 {
                 in_entry: p.entry >= 0 && function.key == p.functions[p.entry].key
@@ -555,7 +553,7 @@ priv ir_lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, ind
     if counting {
         first: p.constant_defs.len() * at /% workers
         last: p.constant_defs.len() * (at + 1) /% workers
-        loop row in first..<last { lineage_held_in(p, p.constant_defs[row].ty, ^seen, ^held) }
+        loop row in first..<last { lineage_held_in(p, [foundation.InternerDelta]{}, p.constant_defs[row].ty, ^seen, ^held) }
     }
     IRLineageTally{bindings: bindings, made: made, outside: outside, made_open: made_open, local: facts, held: held}
 }
@@ -1540,13 +1538,13 @@ priv(package) lineage_receiver_only: fn(p: Program, carriers: [LineageCarrier], 
     if !bounded { return false }
     ^seen: names_mod.name_column_table()
     ^held: [foundation.TypeID]{}
-    loop definition in p.constant_defs { lineage_held_in(p, definition.ty, ^seen, ^held) }
+    loop definition in p.constant_defs { lineage_held_in(p, [foundation.InternerDelta]{}, definition.ty, ^seen, ^held) }
     loop function in p.functions {
         loop (index, node) in function.tree.nodes {
             ty: foundation.expr_type_id(function.tree.expr_types, node.id) ?? skip
             if node.kind == .Wide(slot) {
                 wide: function.tree.wide_nodes[slot]
-                if wide == .CtLit(_) { lineage_held_in(p, ty, ^seen, ^held) }
+                if wide == .CtLit(_) { lineage_held_in(p, [foundation.InternerDelta]{}, ty, ^seen, ^held) }
                 if wide == .Call(_, args, _) && lineage_any_names_store(p, args, store) { return false }
                 if wide == .IndirectCall(_, args, _, _) && lineage_any_names_store(p, args, store) { return false }
                 if wide == .MethodCall(_, _, args, _) && lineage_any_names_store(p, args, store) { return false }
@@ -1908,18 +1906,7 @@ lineage_mark_call: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID
     if foundation.type_is_none(ty) { return }
     ^seen: names_mod.name_column_table()
     ^held: [foundation.TypeID]{}
-    result: untag2(m, p, ty)
-    if Int{result.id} >= foundation.type_count(p.interner) && type_view2(m, p, result) == .Apply(name, args) {
-        // A specialized result can live only in the builder's type delta.
-        // Visit the shared declaration, binding the delta arguments last.
-        if (lineage_head(name) || lineage_slots_head(name)) && args.len() > 0 {
-            held.push(args[0])
-        } else {
-            lineage_held_named(p, name, args, ^seen, ^held)
-        }
-    } else {
-        lineage_held_in(p, result, ^seen, ^held)
-    }
+    lineage_held_in(p, m.type_delta, ty, ^seen, ^held)
     loop elem in held {
         lineage_mark_site(^m, p, ^b, elem)
     }
@@ -2212,7 +2199,7 @@ lineage_reflect_row: fn(m: ^Module, p: Program, fields: [comptime_mod.TComptimeF
     if !p.pools.known {
         ^seen: names_mod.name_column_table()
         ^held: [foundation.TypeID]{}
-        lineage_held_in(p, ty_id, ^seen, ^held)
+        lineage_held_in(p, m.type_delta, ty_id, ^seen, ^held)
         loop element in held {
             elem_syntax: tid_syntax(m, p, element)
             elem_id: intern_tid(^m, p, elem_syntax)
