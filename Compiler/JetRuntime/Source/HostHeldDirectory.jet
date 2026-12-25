@@ -351,6 +351,16 @@ fs_held_open_inside: fn(key: I64, name: I64, flags: I64, mode: I64, if_exists: I
     fs_held_beneath_error(opened, operation, shown, true, error)
 }
 
+// Whether `part`, a borrowed NUL path below `directory`, ends in a link.
+fs_held_final_link: fn(directory: I64, part: I64) -> Bool {
+    buffer: jet_rt_alloc(I64{256}, I64{8})
+    // statx(directory, part, AT_SYMLINK_NOFOLLOW, STATX_TYPE, buffer); mode u16 @28.
+    result: host_sys_call_statx(HostSysFd{number: directory}, HostSysPath{address: part}, I64{256}, I64{1}, HostSysOutput{address: buffer})
+    mode: rt_text_word(wrapping(buffer + I64{24})) >> I64{32}
+    jet_rt_free(buffer, I64{256}, I64{8})
+    result == I64{0} && (mode & I64{61440}) == I64{40960}
+}
+
 // jet_fs_open_at. access: 0 read, 1 write and truncate, 2 append, 3 directory,
 // 4 read-write lock file (created when missing, never truncated); if_exists 1
 // refuses an existing name; mode < 0 is 0o666; links 1 refuses a final link,
@@ -403,8 +413,10 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
         part: fs_held_cpart(name, start, end, operation, shown, error)
         if (part != I64{0}) {
             opened: host_sys_call_openat(HostSysFd{number: directory}, HostSysPath{address: part}, flags, bits, HOST_SYS_PROGRAM)
+            // O_NOFOLLOW beside O_DIRECTORY reports a final link as ENOTDIR.
+            linked: links == I64{1} && (opened == I64{-40} || (opened == I64{-20} && access == I64{3} && fs_held_final_link(directory, part)))
             fs_held_cpart_drop(part, start, end)
-            if (opened >= I64{0}) { result = opened } else if (links == I64{1} && opened == I64{-40}) {
+            if (opened >= I64{0}) { result = opened } else if linked {
                 ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target instead"), error)
             } else if (if_exists == I64{1} && opened == I64{-17}) {
                 ^_: compiler_fs_error(HOST_IO_KIND_ALREADY_EXISTS, operation, shown, I64{17}, rt_static_text("this call refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
