@@ -39,12 +39,14 @@ generic_duty_diagnostic: fn(call: shared3.GenericCall, argument: shared3.Generic
             "move the value instead of copying it{site}, or call `{call.name}` with a type that copies",
         )
     }
+    copied: if duty.place == "" { "a `{argument.param}` value" } else { "`{duty.place}`" }
+    taken: if duty.place == "" { "the value" } else { "`{duty.place}.move()`" }
     shared3.error2(
         "E0211",
         call.span,
-        "`{call.name}` copies `{duty.place}`{site} out of the place it reads, and here `{argument.param}` is `{shown}`, which can't be copied",
+        "`{call.name}` copies {copied}{site} out of the place it reads, and here `{argument.param}` is `{shown}`, which can't be copied",
         "`{shown}` holds a resource, which has one cleanup owner, so the copy and the place would both close it; generic code is checked against each type it is called with",
-        "take the owner with `^^` and move `{duty.place}.move()`{site} out, or call `{call.name}` with a type that holds no resource",
+        "take the owner with `^^` and move {taken}{site} out, or call `{call.name}` with a type that holds no resource",
     )
 }
 
@@ -60,7 +62,7 @@ shared3: module {
 // leaves `place` (`b.item`): taken out of an owned place without `.move()`
 // (`moved`, E0209), copied out of a place it only reads (E0211), or copied
 // by a written copy (`written`: `.copy()`, a list spread, a struct update;
-// E0211, and `place` is empty where the copied value is no place).
+// E0211). `place` is empty where a copied value has no name to show.
 // `owner` is the function the site is in.
 GenericDuty: struct {
     param: String,
@@ -81,10 +83,10 @@ generic_duty_add: fn(duties: ^[GenericDuty], duty: ^^GenericDuty) -> Bool {
 
 // A site in a generic body where a value of type `ty` leaves `place`, a
 // name or field chain (`moved`: taken without `.move()`; else copied out of
-// a read place), and `ty` holds no resource only for want of its type
-// parameters.
+// a read place, `place` empty where it has no name to show, `xs[i + 1]`), and
+// `ty` holds no resource only for want of its type parameters.
 generic_duty_note: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, place: String, moved: Bool, environment: ScopeEnvironment, program: ProgramTables, context: ^CheckContext) {
-    if context.generic_params.len() == 0 || place == "" {
+    if context.generic_params.len() == 0 || (moved && place == "") {
         return
     }
     reaches: ownership_crossing_generic_reach(type_delta, ty, SendCrossing.TaskCapture, environment, program, context)
