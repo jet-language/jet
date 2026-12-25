@@ -1,0 +1,104 @@
+// Fixed-seed generator covering every small scalar type (Float, F32, U8, I32,
+// Bool, Char), struct fields, list items, tuples, branches, match arms and loops.
+KINDS: [String]{"Float", "F32", "U8", "I32", "Bool", "Char", "Pair", "List"}
+
+draw: fn(seed: ^Int, limit: Int) -> Int {
+    seed = (seed * 48271) % 2147483647
+    seed % limit
+}
+
+literal: fn(kind: String, i: Int) -> String {
+    n: 1 + i
+    if kind == {
+        "Float" -> "{n}.0"
+        "F32" -> "F32{{{n}.0}}"
+        "Bool" -> if i % 2 == 0 { "true" } else { "false" }
+        "Char" -> "'{n}'"
+        "Pair" -> "Pair{{x: {n}.0, y: {n + 5}.0}}"
+        "List" -> "[Float]{{{n}.0, {n + 5}.0}}"
+        else -> "{kind}{{{n}}}"
+    }
+}
+
+make_case: fn(id: Int, defs: ^String) -> String {
+    ^seed: 72241 + id * 271
+    kind: KINDS[id % KINDS.len()].copy()
+    count: 2 + draw(^seed, 4)
+    flow: draw(^seed, 3)
+    rounds: if flow == 2 { draw(^seed, 3) + 1 } else { 1 }
+    ^params: if flow == 2 { "times: Int" } else if flow == 1 { "on: Gate" } else { "on: Bool" }
+    ^args: if flow == 2 { "{rounds}" } else if flow == 1 { ".Go" } else { "true" }
+    ^body: ""
+    ^out: "{id} {kind}"
+    ^written: [Bool]{}
+    ^order: [Int]{}
+    loop i in 0..<count {
+        param_ty: if kind == "List" { "[Float]" } else { kind.copy() }
+        params += ", p{i}: {param_ty}"
+        args += ", {literal(kind, i)}"
+        written.push(false)
+        out += if kind == "Pair" {
+            " {{v{i}.x}}/{{v{i}.y}}"
+        } else if kind == "List" {
+            " {{v{i}[0]}}/{{v{i}[1]}}"
+        } else {
+            " {{v{i}}}"
+        }
+        order.push(i)
+    }
+    loop i in 1..<count {
+        j: draw(^seed, i + 1)
+        saved: order[i]
+        order[i] = order[j]
+        order[j] = saved
+    }
+    body += if flow == 0 { "    if on {{\n" } else if flow == 1 { "    if on == {{\n        .Go -> {{\n" } else { "    loop _ in 0..<times {{\n" }
+    steps: 1 + draw(^seed, 3)
+    loop s in 0..<steps {
+        style: draw(^seed, 6)
+        first: draw(^seed, count)
+        length: 2 + draw(^seed, count - 1)
+        a: order[first]
+        b: order[(first + 1) % count]
+        written[a] = true
+        if style != 0 || kind == "List" { written[b] = true }
+        if kind == "List" {
+            body += "        ^la{s}: v{a}[0]\n        ^lb{s}: v{b}[1]\n        lk{s}: la{s}.copy()\n        la{s} = lb{s}\n        lb{s} = lk{s}\n        v{a}[0] = la{s}\n        v{b}[1] = lb{s}\n"
+        } else if style == 0 {
+            body += "        v{a} = v{b}.copy()\n"
+        } else if style == 1 {
+            body += "        pair{s}: {{left: v{a}.copy(), right: v{b}.copy()}}\n        v{a} = pair{s}.right.copy()\n        v{b} = pair{s}.left.copy()\n"
+        } else if style == 2 && kind == "Pair" {
+            body += "        ^fx{s}: v{a}.x\n        ^fy{s}: v{b}.y\n        fk{s}: fx{s}.copy()\n        fx{s} = fy{s}\n        fy{s} = fk{s}\n        v{a}.x = fx{s}\n        v{b}.y = fy{s}\n"
+        } else {
+            suffix: if style == 3 { "" } else { ".copy()" }
+            body += "        saved{s}: v{a}{suffix}\n"
+            loop k in 1..<length {
+                left: order[(first + k - 1) % count]
+                right: order[(first + k) % count]
+                written[right] = true
+                body += "        v{left} = v{right}\n"
+            }
+            end_id: order[(first + length - 1) % count]
+            body += "        v{end_id} = saved{s}\n"
+        }
+    }
+    if flow == 1 { body += "        }}\n        .Stop -> {{}}\n" }
+    ^init: ""
+    loop i in 0..<count {
+        mark: if written[i] { "^" } else { "" }
+        init += "    {mark}v{i}: p{i}.copy()\n"
+    }
+    defs += "test_{id}: fn({params}) -> String {{\n{init}{body}    }}\n    \"{out}\"\n}}\n"
+    "    print(test_{id}({args}))\n"
+}
+
+run: fn() -[FS]> {
+    ^defs: "Gate: enum {{ Go, Stop }}\nPair: struct {{ x: Float, y: Float }}\n"
+    ^calls: ""
+    loop i in 0..<80 {
+        calls += make_case(i, ^defs)
+    }
+    program: "{defs}run: fn() {{\n{calls}}}\n"
+    FS.write_text("generated.jet", program) !! panic("failed to write generated.jet")
+}

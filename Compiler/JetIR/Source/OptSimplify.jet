@@ -1083,9 +1083,12 @@ priv opt_propagate: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.
 
 // Whether `x = move/copy y` at `at` has x's only read in instruction
 // `at + 1`, y is written more than once (so no Move/Copy of this sweep
-// replaces y itself) and its type has no drop.
+// replaces y itself), `at + 1` is not itself a Move/Copy (whose chained
+// propagation would read y past `at + 1`, after a later write of y), and
+// its type has no drop.
 opt_propagate_adjacent: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int, x: Int, y: Int) -> Bool {
     if facts.uses[x] != 1 || facts.defs[y] == 1 || at + 1 >= f.op.len() { return false }
+    if f.op[at + 1] == .Copy || f.op[at + 1] == .Move { return false }
     if m.types[f.slot_type[y]].drop != names.name_empty() { return false }
     ^reads: [Int]{}
     shared3.x64_reads_into(f, at + 1, ^reads)
@@ -2052,6 +2055,93 @@ priv opt_unwrap: fn(f: ^shared3.Function, open: ^[Int], targeted: ^[Bool]) -> In
     assert(f.op[at] == .Ne && f.a[at] == diff && f.b[at] == zero)
     assert_eq(shared3.code_line_site(f.code_line[at]), 1)
     assert_eq(shared3.code_line_source(f.code_line[at]), 5)
+}
+
+// `tmp = copy a; saved = copy tmp; a = copy b; b = copy saved` (and a
+// three-hop copy chain): `a` is written twice, so `tmp = copy a` must not
+// propagate through `saved = copy tmp` and make `b` read the overwritten `a`.
+#Test("Adjacent copy propagation does not chain through a following copy") {
+    loop level in 1..<3 {
+        loop hops in 2..<4 {
+            ^m: shared3.module_new()
+            flt: shared3.scalar_type_row(^m, foundation.TYPE_ID_FLOAT)
+            flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+            ^g: shared3.function_new(^m, "swap_copy", "test:swap_copy.jet.swap_copy", "", "swap_copy.jet", 1)
+            lo: shared3.slot2(^g, flt, shared3.SlotKind.Param, shared3.intern_name(^m, "lo"), 1)
+            hi: shared3.slot2(^g, flt, shared3.SlotKind.Param, shared3.intern_name(^m, "hi"), 1)
+            on: shared3.slot2(^g, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "on"), 1)
+            g.result = flt
+            a: shared3.slot2(^g, flt, shared3.SlotKind.Local, shared3.intern_name(^m, "a"), 2)
+            b: shared3.slot2(^g, flt, shared3.SlotKind.Local, shared3.intern_name(^m, "b"), 3)
+            ^_: shared3.emit2(^g, shared3.Op2.Copy, a, lo, -1, -1, 2)
+            ^_: shared3.emit2(^g, shared3.Op2.Copy, b, hi, -1, -1, 3)
+            ^_: shared3.open_if(^g, on, 4)
+            ^cur: a
+            loop hop in 0..<hops {
+                nxt: shared3.slot2(^g, flt, if hop + 1 == hops { shared3.SlotKind.Local } else { shared3.SlotKind.Temp }, -1, 0)
+                ^_: shared3.emit2(^g, shared3.Op2.Copy, nxt, cur, -1, -1, 5)
+                cur = nxt
+            }
+            ^_: shared3.emit2(^g, shared3.Op2.Copy, a, b, -1, -1, 6)
+            ^_: shared3.emit2(^g, shared3.Op2.Copy, b, cur, -1, -1, 7)
+            shared3.end2(^g, 8)
+            ^_: shared3.emit2(^g, shared3.Op2.Return, -1, b, -1, -1, 9)
+            m.entry = 0
+            shared3.function_bind_name(^m, g.key, 0)
+            m.functions.push(g)
+            ^options: shared3.options2(level)
+            options.verify = true
+            report: shared3.optimize_module(^m, options, threads.compiler_threads_single())
+            assert_eq(report.lint.len(), 0)
+            f: m.functions[0]
+            ^saw_overwrite: false
+            ^saw_restore: false
+            loop at in 0..<f.op.len() {
+                if (f.op[at] == .Copy || f.op[at] == .Move) && f.dst[at] == a && f.a[at] == b {
+                    saw_overwrite = true
+                } else if saw_overwrite && (f.op[at] == .Copy || f.op[at] == .Move) && f.dst[at] == b {
+                    assert(f.a[at] != a && f.a[at] != b, "restored slot must hold pre-overwrite snapshot")
+                    saw_restore = true
+                }
+            }
+            assert(saw_restore, "swap restore instruction must remain")
+        }
+    }
+}
+
+// `r2 = copy r; if r2` where `r` is written twice: the consumer is a branch,
+// not a transfer, so adjacent propagation still folds `r2` into the branch.
+#Test("Adjacent copy propagation still folds a copy read only by a following branch") {
+    ^m: shared3.module_new()
+    flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
+    ^f: shared3.function_new(^m, "branch_copy", "test:branch_copy.jet.branch_copy", "", "branch_copy.jet", 1)
+    p: shared3.slot2(^f, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "p"), 1)
+    q: shared3.slot2(^f, flag, shared3.SlotKind.Param, shared3.intern_name(^m, "q"), 1)
+    f.result = flag
+    r: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+    r2: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 0)
+    out: shared3.slot2(^f, flag, shared3.SlotKind.Local, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Copy, r, p, -1, -1, 2)
+    ^_: shared3.open_if(^f, p, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Copy, r, q, -1, -1, 3)
+    shared3.end2(^f, 3)
+    ^_: shared3.emit2(^f, shared3.Op2.Copy, r2, r, -1, -1, 4)
+    ^_: shared3.open_if(^f, r2, 5)
+    ^_: shared3.emit2(^f, shared3.Op2.Copy, out, q, -1, -1, 6)
+    shared3.end2(^f, 6)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, out, -1, -1, 7)
+    ^facts: shared3.facts3(f)
+    ^report: shared3.report2(1)
+    ^transfers: [Int]{}
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Copy || f.op[at] == .Move { transfers.push(at) }
+    }
+    assert_eq(opt_propagate(m, ^f, ^facts, ^report, transfers), 1)
+    ^checked_r: false
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .If && f.a[at] == r { checked_r = true }
+    }
+    assert(checked_r)
 }
 
 shared3: module {
