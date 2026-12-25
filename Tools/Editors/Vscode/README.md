@@ -20,7 +20,7 @@ compiler.
 The installer packages `vscode-languageclient` into a `.vsix` and installs it
 with the first available `cursor`, `codium`, or `code` command. If the editor
 is already running, reload the window after installation. The extension
-requires VS Code-compatible editor version 1.80 or newer.
+requires VS Code-compatible editor version 1.82 or newer.
 
 Open a trusted workspace containing a `.jet` file. Untrusted workspaces do not
 start the language server, debugger, or a workspace-selected executable.
