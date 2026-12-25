@@ -202,14 +202,18 @@ compile_core_check: fn(core: String, color: Bool, quiet: Bool, threads: Int?, js
         return verbs.check_outcome(manifest, manifest_text, [foundation.Diagnostic]{manifest_mod.pkg_manifest_parse_diagnostic(manifest, error)}, color, quiet)
     }
     scratch: cli_files.temp_dir("jet-check-core") !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't create a scratch directory for the Core entry: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
-    scratch_manifest: "{scratch.path}/package.jet"
-    cli_files.write(scratch_manifest, manifest_text) !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't write the Core manifest `{scratch_manifest}`: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     entry: "{scratch.path}/core.jet"
     source: shared5.core_check_source()
     cli_files.write(entry, source) !! return verbs.VerbOutput{stdout: "", stderr: "jet check: couldn't write the Core entry `{entry}`: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
     prepared: if shared5.prepare_snapshot(entry, entry, [source_documents.SourceDocument]{}, color, true) == {
         .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
-        .Held(snapshot) -> shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Check, Val(core), "", None, true)
+        .Held(held) -> {
+            // The entry lies outside Core and is compiled alone, so Core's
+            // `layers:` table reaches the compile as a workspace's does.
+            ^snapshot: held
+            snapshot.workspace_manifest = Val(source_documents.SourceDocument{path: manifest, source: manifest_text})
+            shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Check, Val(core), "", None, true)
+        }
     }
     compiled: shared5.compile_prepared(prepared, trace_sink, [build_options.BuildSettingOverride]{}, "", false, true)!
     ^output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
