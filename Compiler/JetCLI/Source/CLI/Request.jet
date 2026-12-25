@@ -1434,7 +1434,7 @@ path_dependency_links: fn(
             // E0603 at the declaration.
             batteries: shared5.batteries_dir(entry) !! return Val(shared5.batteries_refusal(err, color))
             battery: first_party_battery(name, source, batteries) ?? skip
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, battery, "", color) == .Val(refusal) {
+            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, battery, "", true, color) == .Val(refusal) {
                 return Val(refusal)
             }
             skip
@@ -1443,7 +1443,7 @@ path_dependency_links: fn(
             // The source-store entry `jet fetch` pinned in the project's
             // lock; checking it against the lock is `jet build --locked`.
             directory: locked_git_root(lock, name) ?? return Val(shared5.report_output("", "E1202", "git dependency `{name}` is not fetched: {git_root_absence(lock, name)}", shared5.diagnostic_copy2("E1202").why, "run `jet fetch`, then build again", color, verbs.EXIT_USER_ERROR2))
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, directory, locked_content_hash(lock, name), color) == .Val(refusal) {
+            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, directory, locked_content_hash(lock, name), false, color) == .Val(refusal) {
                 return Val(refusal)
             }
             skip
@@ -1461,7 +1461,7 @@ path_dependency_links: fn(
             if !is_entry && !declared_by_root && !dependency_within(canonical, parent) {
                 return Val(path_dependency_escape(name, relative, parent, color))
             }
-            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, canonical, locked_content_hash(lock, name), color) == .Val(refusal) {
+            if authorize_dependency_root(^roots, held_roots, ^queue, ^visited_held, canonical, locked_content_hash(lock, name), false, color) == .Val(refusal) {
                 return Val(refusal)
             }
         }
@@ -1561,8 +1561,9 @@ first_party_battery: fn(name: String, source: String, batteries: String) -[FS]> 
 // already holds it (in `roots` or `held_roots`); the refusal when its tree
 // can't be read securely.
 // `content_hash` is what the project's lock records for the dependency
-// (jet_cli_locked_content_hash), "" for a first-party battery.
-authorize_dependency_root: fn(roots: ^[shared4.AuthorizedSourceRoot], held_roots: [shared4.AuthorizedSourceRoot], queue: ^[DepQueueItem], visited_held: ^[Int], canonical: String, content_hash: String, color: Bool) -[FS, Env]> verbs.VerbOutput? {
+// (jet_cli_locked_content_hash), "" for a first-party battery, which is the
+// `toolchain`'s own.
+authorize_dependency_root: fn(roots: ^[shared4.AuthorizedSourceRoot], held_roots: [shared4.AuthorizedSourceRoot], queue: ^[DepQueueItem], visited_held: ^[Int], canonical: String, content_hash: String, toolchain: Bool, color: Bool) -[FS, Env]> verbs.VerbOutput? {
     loop existing in roots {
         if existing.canonical_path == canonical { return None }
     }
@@ -1583,7 +1584,7 @@ authorize_dependency_root: fn(roots: ^[shared4.AuthorizedSourceRoot], held_roots
     if shared5.walk_sources(canonical, "", 0, ^files, ^directories, true, ^budget) == .Val(problem) {
         return Val(shared5.report_output("", "E2105", "can't securely read the sources under `{canonical}`: {problem}", shared5.why3("E2105"), "remove the symbolic link or unreadable file, or check a file outside this tree", color, verbs.EXIT_USER_ERROR2))
     }
-    roots.push(shared4.AuthorizedSourceRoot{canonical_path: canonical.copy(), identity: shared5.identity_key("directory", stat), allow_hardlinks: false, files: files, directories: directories, content_hash: content_hash.copy()})
+    roots.push(shared4.AuthorizedSourceRoot{canonical_path: canonical.copy(), identity: shared5.identity_key("directory", stat), allow_hardlinks: false, files: files, directories: directories, content_hash: content_hash.copy(), toolchain: toolchain})
     queue.push(DepQueueItem{from_held: false, slot: roots.len() - 1})
     None
 }
