@@ -2118,14 +2118,22 @@ slots_reactive_facts: fn(p: Program, generics: names.NameTable, facts: ^PoolFact
     }
 }
 
+// Whether `ty` is a private type of the observer module: its observer table,
+// engine and signal states, whose nodes it tracks itself. Tracking the table
+// would recurse on its own lock. A user's cell of a public one (`Signal<T>`)
+// is a cell like any other.
+observer_own_state: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
+    name: nominal_name(m, p, untag2(m, p, ty)) ?? return false
+    row: names.name_column_value(p.type_rows_keys, p.type_rows, name) ?? return false
+    !p.types[row].public && p.types[row].key == "<corelib>/{OBSERVER_MODULE}.{p.types[row].name}"
+}
+
 // Whether `ty` (a `Shared<T>`/`Cell<T>` inner type or `Slots<T>` element type)
 // is read in any reactive scope of program `p`. Non-tracked types emit zero
 // reactive tracking or notification instructions.
 reactive_type_tracked: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool {
+    if observer_own_state(m, p, ty) { return false }
     identity: trait_identity(m, p, ty)
-    // Named states use the declaration key; generic states use the
-    // carrier identity. Tracking the observer table would recurse on lock.
-    if identity.starts_with("decl:type:<corelib>/core.reactive.") || identity.starts_with("<corelib>/core.reactive.") { return false }
     if p.pools.known {
         if !p.pools.has_reactive { return false }
         if p.pools.reactive_open { return true }
