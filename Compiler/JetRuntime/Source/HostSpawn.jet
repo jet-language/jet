@@ -20,14 +20,14 @@
 // scriptFallback I64@16, searched I64@24 (Linux ignores searched), and Core's
 // NUL argv/env pointer columns. Source alone computes PATH and fallback policy.
 // no PATH search, environment read/write, authority, digest, or error policy.
-// Child120 shared carrier: mutex0,pid8,reaped16,status24,stdin32,stdout40,
+// Child128 shared carrier: mutex0,pid8,reaped16,status24,stdin32,stdout40,
 // stderr48,pty56,refs64, and the reap's rusage: peak_rss_kib72 (-2 when
 // the reap cannot attribute a peak to the child), user_cpu_ns80,
 // system_cpu_ns88 (-1 until reaped); scope96, the owned
 // memory_scope directory text or 0, removed at the reap or the last drop;
 // status page104 (a sandboxed spawn's page its init writes the program's
 // status to, sandbox_init, else 0) and program112 (that program's pid here,
-// or 0).
+// or 0); tied120, 1 while the scheduler counts it (spawn_tie).
 // A native descriptor of -1 is absent/closed.
 // shared aliases; last release closes streams. Source owns kill/reap/drop
 // cleanup policy and calls the corresponding raw operations explicitly.
@@ -197,7 +197,7 @@ spawn_close: fn(number: I64) {
     if (number >= I64{0}) { ^_: host_sys_call_close(HostSysFd{number: number}, HOST_SYS_PROGRAM) }
 }
 
-SPAWN_CHILD_BYTES: I64{120}
+SPAWN_CHILD_BYTES: I64{128}
 
 spawn_child_new: fn() -> I64 {
     child: jet_rt_alloc(SPAWN_CHILD_BYTES, I64{8})
@@ -216,7 +216,24 @@ spawn_child_new: fn() -> I64 {
     fd_put(child, I64{96}, I64{0})
     fd_put(child, I64{104}, I64{0})
     fd_put(child, I64{112}, I64{0})
+    fd_put(child, I64{120}, I64{0})
     child
+}
+
+// A child that dies with this process (PR_SET_PDEATHSIG) really dies with the
+// thread that started it, so the scheduler keeps its threads until the child
+// is reaped (Scheduler.jet scheduler_carrier_excess). Tied before the clone:
+// no thread may leave in between. A child dropped unreaped stays tied, as it
+// may still run.
+spawn_tie: fn(child: I64) {
+    fd_put(child, I64{120}, I64{1})
+    scheduler_tie(I64{1})
+}
+
+spawn_untie: fn(child: I64) {
+    if (fd_word(child, I64{120}) == I64{0}) { return }
+    fd_put(child, I64{120}, I64{0})
+    scheduler_tie(I64{-1})
 }
 
 // The status page of a sandboxed spawn: one word, the program's wait status
@@ -647,7 +664,9 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     fd_put(args, I64{112}, spawn_flag_word(cpu))
     fd_put(args, I64{120}, spawn_flag_word(memory))
     fd_put(args, I64{128}, spawn_flag_word(files_value))
-    fd_put(args, I64{136}, if (parent_death || sandbox_enabled(isolation)) { host_sys_getpid(HOST_SYS_PROGRAM) } else { I64{0} })
+    tied: parent_death || sandbox_enabled(isolation)
+    fd_put(args, I64{136}, if tied { host_sys_getpid(HOST_SYS_PROGRAM) } else { I64{0} })
+    if tied { spawn_tie(child) }
     fd_put(args, I64{144}, affinity)
     fd_put(args, I64{152}, ioprio)
     fd_put(args, I64{160}, scope)
@@ -893,6 +912,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         spawn_close(fd_word(child, I64{48}))
         spawn_close(fd_word(child, I64{56}))
         spawn_status_drop(child)
+        spawn_untie(child)
         jet_rt_free(child, SPAWN_CHILD_BYTES, I64{8})
     }
     jet_rt_free(scratch, I64{128}, I64{8})
@@ -1003,6 +1023,7 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
             fd_put(child, I64{72}, peak_kib)
             fd_put(child, I64{80}, spawn_timeval_ns(usage))
             fd_put(child, I64{88}, spawn_timeval_ns(wrapping(usage + I64{16})))
+            spawn_untie(child)
             fd_put(child, I64{16}, I64{1})
         } else { fd_put(child, I64{16}, I64{0}) }
         sync_mutex_unlock(child)

@@ -1281,13 +1281,14 @@ scheduler_yield_wait: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline: B
     jet_scheduler_native_propagate()
 }
 
-// Scheduler328: lock0 FIFOhead8/tail16 idleHead24 watch32 live40 parked48
+// Scheduler336: lock0 FIFOhead8/tail16 idleHead24 watch32 live40 parked48
 // fibers56 pooled64 pool72 completionLo80/Hi88 nextTask96 timerRoot104
 // poolSize112 idle120 carriers128 fiberTimers136 stop144 started152
 // woken160 readyHead168 readyTail176 stackBytes184 gsMode192 fiberSpace200
 // blocked208 monitorArmed216 monitor224 sizedPools232 liveLock240
 // liveTasks248 queued256 waitLock264 spare272 settled280 rings288
-// armed controls (count296 capacity304 data312), channel ledger escape320.
+// armed controls (count296 capacity304 data312), channel ledger escape320,
+// tied328.
 // waitLock is the mutex under which tasks arm and disarm waits and deliver
 // deadlocks (WaitCycle.jet).
 // liveTasks heads the list of every task state not yet freed, under its own
@@ -1362,7 +1363,10 @@ scheduler_yield_wait: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline: B
 // futex wait); blocked is that count,
 // and up to poolSize + blocked carriers may run. A carrier that finds no work
 // while more than poolSize + blocked run retires, unless it would leave the
-// fiber timers unwatched. The call path is
+// fiber timers unwatched or a tied child lives. tied counts the children that
+// die with this process (HostSpawn.jet spawn_tie): Linux sends their signal at
+// the exit of the thread that started them, so no carrier may leave before
+// they are reaped. The call path is
 // unchanged, so a short foreign call costs what it did. The fiber a carrier
 // is still running a tick later has its turn asked for (SCHEDULER_TCB_TURN),
 // and gives the carrier to the waiting work at its next stop check, so a
@@ -1372,7 +1376,10 @@ scheduler_yield_wait: fn(wait_kind: I64, slot: I64, timeout_ns: I64, deadline: B
 // starting, -2: its start was refused, and the pool goes on without it).
 ^scheduler_root: I64{0}
 
-SCHEDULER_ROOT_BYTES: I64{328}
+SCHEDULER_ROOT_BYTES: I64{336}
+
+// The Scheduler word counting the living children tied to this process.
+SCHEDULER_TIED: I64{328}
 
 SCHEDULER_CONTROL_BYTES: I64{272}
 
@@ -1716,8 +1723,10 @@ scheduler_carrier_room: fn(root: I64) -> Bool {
 // Whether more carriers run than the pool size plus the blocked ones, so an
 // idle one retires; never while the fiber timers wait with no carrier
 // watching them, since the retiring carrier would leave them unwatched
-// (scheduler_carrier_idle). The root lock is held.
+// (scheduler_carrier_idle), nor while a tied child lives (tied328). The root
+// lock is held.
 scheduler_carrier_excess: fn(root: I64) -> Bool {
+    if (sync_load(wrapping(root + SCHEDULER_TIED)) != I64{0}) { return false }
     pool: sync_load(wrapping(root + I64{112}))
     if (pool <= I64{0}) { return false }
     timers: sync_load(wrapping(root + I64{136}))
@@ -1725,6 +1734,12 @@ scheduler_carrier_excess: fn(root: I64) -> Bool {
         return false
     }
     sync_load(wrapping(root + I64{152})) > wrapping(pool + sync_load(wrapping(root + I64{208})))
+}
+
+// Counts `change` children that die with this process (tied328).
+scheduler_tie: fn(change: I64) {
+    root: scheduler_root
+    if (root != I64{0}) { ^_: sync_add(wrapping(root + SCHEDULER_TIED), change) }
 }
 
 // Whether a join on this thread would wait on a queued child no carrier is
@@ -2182,7 +2197,7 @@ scheduler_pop_any: fn(root: I64, record: I64) -> I64 {
 
 // A job just taken off the run queue or a ring counts in live before it
 // leaves queued, so no reader that loads queued, then live, finds both zero
-// meanwhile (Scheduler328).
+// meanwhile (Scheduler336).
 scheduler_job_taken: fn(root: I64) {
     ^_: sync_add(wrapping(root + I64{40}), I64{1})
     ^_: sync_add(wrapping(root + I64{256}), I64{-1})
