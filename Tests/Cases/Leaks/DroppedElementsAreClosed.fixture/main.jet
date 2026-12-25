@@ -1,0 +1,391 @@
+// Each step takes Tokens out of a collection. Every one closes at that step,
+// once; the ones kept close when their collection ends, after the step's last
+// line.
+Token: struct {
+    name: String,
+    id: Int,
+
+    impl Close { close: fn(^^self) { print("  close {self.name}") } }
+
+    impl Equatable { equal: fn(self, rhs: Token) -> Bool { self.id == rhs.id } }
+
+    impl Comparable { compare: fn(self, rhs: Token) -> Ordering { self.id <=> rhs.id } }
+}
+
+// An item of a Set: equal by every field.
+Key: struct {
+    name: String,
+
+    impl Close { close: fn(^^self) { print("  close {self.name}") } }
+}
+
+Row: struct { items: [Token], one: Token }
+
+token: fn(name: String, id: Int) -> Token { Token{name: name.copy(), id: id} }
+
+three: fn() -> [Token] { [Token]{token("a", 1), token("b", 2), token("c", 3)} }
+
+by_name: fn() -> [String: Token] { ["a": token("a", 1), "b": token("b", 2), "c": token("c", 3)] }
+
+clear_all: fn<T>(items: ^[T]) { items.clear() }
+
+list_clear: fn() {
+    print("list clear")
+    ^xs: three()
+    xs.clear()
+    print("  kept {xs.len()}")
+    xs.push(token("later", 4))
+}
+
+list_clear_generic: fn() {
+    print("list clear through a type parameter")
+    ^xs: three()
+    clear_all(^xs)
+    print("  kept {xs.len()}")
+}
+
+list_clear_field: fn() {
+    print("list clear in a field")
+    ^row: Row{items: three(), one: token("one", 5)}
+    row.items.clear()
+    print("  kept {row.items.len()}")
+}
+
+list_clear_nested: fn() {
+    print("list clear of lists")
+    ^xss: [[Token]]{three(), three()}
+    xss.clear()
+    print("  kept {xss.len()}")
+}
+
+list_clear_optional: fn() {
+    print("list clear of optionals")
+    ^xs: [Token?]{Val(token("a", 1)), None}
+    xs.clear()
+    print("  kept {xs.len()}")
+}
+
+list_assign: fn() {
+    print("list assigned")
+    ^xs: three()
+    xs = [Token]{token("new", 9)}
+    print("  kept {xs.len()}")
+}
+
+list_overwrite: fn() {
+    print("list element overwritten")
+    ^xs: three()
+    xs[1] = token("new", 9)
+    print("  kept {xs.len()}")
+}
+
+list_retain: fn() {
+    print("list retain")
+    ^xs: three()
+    xs.retain(fn(x: Token) -> Bool { x.id == 2 })
+    print("  kept {xs.len()}")
+}
+
+list_pop: fn() {
+    print("list pop")
+    ^xs: three()
+    _: xs.pop()
+    print("  kept {xs.len()}")
+}
+
+list_remove_slot: fn() {
+    print("list remove by position")
+    ^xs: three()
+    _: xs.remove(0, .Slot)
+    _: xs.remove(9, .Slot)
+    print("  kept {xs.len()}")
+}
+
+list_remove_value: fn() {
+    print("list remove by value")
+    ^xs: three()
+    _: xs.remove(token("probe", 2), .Val)
+    _: xs.remove(token("no such", 7), .Val)
+    print("  kept {xs.len()}")
+}
+
+list_replace: fn() {
+    print("list replace")
+    ^xs: three()
+    print("  {xs.replace(token("probe", 2), token("new", 9))}")
+    print("  {xs.replace(token("no such", 7), token("unused", 8))}")
+    print("  kept {xs.len()}")
+}
+
+list_update_first: fn() {
+    print("list update_first")
+    ^xs: three()
+    print("  {xs.update_first(fn(x: Token) -> Bool { x.id == 2 }, token("new", 9))}")
+    print("  {xs.update_first(fn(x: Token) -> Bool { x.id == 7 }, token("unused", 8))}")
+    print("  kept {xs.len()}")
+}
+
+list_drain_visit: fn() {
+    print("list drain that reads, and stops at the first")
+    ^xs: three()
+    xs.drain(0..<2, fn(x: Token) -> DrainStep {
+        print("  saw {x.name}")
+        .Stop
+    })
+    print("  kept {xs.len()}")
+}
+
+list_drain_take: fn() {
+    print("list drain that takes")
+    ^xs: three()
+    ^taken: [Token]{}
+    xs.drain(0..<2, fn(^taken, x: ^^Token) -> DrainStep {
+        taken.push(x)
+        .Continue
+    })
+    print("  kept {xs.len()}, taken {taken.len()}")
+}
+
+list_extract: fn() {
+    print("list extract_if")
+    ^xs: three()
+    xs.extract_if(fn(x: Token) -> Bool { x.id != 2 }, fn(x: Token) -> DrainStep {
+        print("  saw {x.name}")
+        .Continue
+    })
+    print("  kept {xs.len()}")
+}
+
+list_splice: fn() {
+    print("list splice")
+    ^xs: three()
+    xs.splice(0..<2, [Token]{token("new", 9)})
+    print("  kept {xs.len()}")
+}
+
+list_splice_visit: fn() {
+    print("list splice, canceled")
+    ^xs: three()
+    xs.splice(0..<2, [Token]{token("unused", 9)}, fn(x: Token) -> SpliceStep {
+        print("  saw {x.name}")
+        .Cancel
+    })
+    print("  kept {xs.len()}")
+}
+
+field_assign: fn() {
+    print("field assigned")
+    ^row: Row{items: three(), one: token("one", 5)}
+    row.one = token("new", 9)
+    print("  kept {row.items.len()}")
+}
+
+map_clear: fn() {
+    print("map clear")
+    ^m: by_name()
+    m.clear()
+    print("  kept {m.len()}")
+    m["later"] = token("later", 4)
+}
+
+map_remove: fn() {
+    print("map remove")
+    ^m: by_name()
+    _: m.remove("b")
+    _: m.remove("no such")
+    print("  kept {m.len()}")
+}
+
+map_overwrite: fn() {
+    print("map value overwritten")
+    ^m: by_name()
+    m["a"] = token("new", 9)
+    _: m.add("b", token("newer", 10))
+    print("  {m.add_new("c", token("unused", 11))}")
+    print("  kept {m.len()}")
+}
+
+map_assign: fn() {
+    print("map assigned")
+    ^m: by_name()
+    m = ["n": token("new", 9)]
+    print("  kept {m.len()}")
+}
+
+has: fn<V>(m: [String: V], key: String) -> Bool {
+    found: m.get(key)
+    if m.get(key) == .Val(_) { return found != None }
+    false
+}
+
+map_reads: fn() {
+    print("map walks close nothing")
+    m: by_name()
+    m.each(fn(key: String, x: Token) { print("  {key} is {x.name}") })
+    print("  any {m.any(fn(_: String, x: Token) -> Bool { x.id == 2 })}, all {m.all(fn(_: String, x: Token) -> Bool { x.id == 2 })}")
+    print("  sum {m.fold(0, fn(sum: Int, _: String, x: Token) -> Int { sum + x.id })}")
+    print("  ids {m.map(fn(_: String, x: Token) -> Int { x.id }).values().to_list()}")
+    found: m.get("a")
+    print("  found {found != None} {has(m, "a")} {has(m, "z")}")
+    print("  kept {m.len()}")
+}
+
+set_of: fn() -> Set<Key> {
+    ^s: Set<Key>{}
+    _: s.add(Key{name: "a"})
+    _: s.add(Key{name: "b"})
+    s
+}
+
+set_clear: fn() {
+    print("set clear")
+    ^s: set_of()
+    s.clear()
+    print("  kept {s.len()}")
+}
+
+set_remove: fn() {
+    print("set remove")
+    ^s: set_of()
+    s.remove(Key{name: "a"})
+    print("  kept {s.len()}")
+}
+
+set_add_twice: fn() {
+    print("set given an equal item")
+    ^s: set_of()
+    print("  {s.add(Key{name: "a"})}")
+    print("  kept {s.len()}")
+}
+
+set_assign: fn() {
+    print("set assigned")
+    ^s: set_of()
+    s = Set<Key>{}
+    print("  kept {s.len()}")
+}
+
+queue_of: fn() -> Queue<Token> {
+    ^q: Queue<Token>.new()
+    q.push_back(token("a", 1))
+    q.push_back(token("b", 2))
+    q.push_back(token("c", 3))
+    q
+}
+
+queue_clear: fn() {
+    print("queue clear")
+    ^q: queue_of()
+    q.clear()
+    print("  kept {q.len()}")
+}
+
+queue_pop: fn() {
+    print("queue popped at both ends")
+    ^q: queue_of()
+    _: q.pop_front()
+    _: q.pop_back()
+    print("  kept {q.len()}")
+}
+
+queue_delete: fn() {
+    print("queue delete")
+    ^q: queue_of()
+    q.delete(token("probe", 2))
+    print("  kept {q.len()}")
+}
+
+queue_assign: fn() {
+    print("queue assigned")
+    ^q: queue_of()
+    q = Queue<Token>.new()
+    print("  kept {q.len()}")
+}
+
+priority_queue: fn() {
+    print("priority queue popped, then cleared")
+    ^q: PriorityQueue.by(fn(x: Token) { x.id })
+    q.push(token("b", 2))
+    q.push(token("a", 1))
+    q.push(token("c", 3))
+    _: q.pop()
+    print("  kept {q.len()}")
+    q.clear()
+    print("  kept {q.len()}")
+}
+
+cache_full: fn() {
+    print("cache of two, given a third, then cleared")
+    ^c: Cache<String, Token>.new(2)
+    _: c.add("a", token("a", 1))
+    _: c.add("b", token("b", 2))
+    _: c.add("c", token("c", 3))
+    print("  kept {c.len()}")
+    _: c.add("c", token("newer c", 4))
+    _: c.remove("b")
+    print("  kept {c.len()}")
+    c.clear()
+    print("  kept {c.len()}")
+}
+
+slots: fn() {
+    print("slots removed & overwritten")
+    ^s: Slots<Token>.new()
+    a: s.add(token("a", 1))
+    b: s.add(token("b", 2))
+    _: s.remove(a)
+    s[b] = token("new", 9)
+    print("  kept {s.len()}")
+    s = Slots<Token>.new()
+    print("  kept {s.len()}")
+}
+
+slots_bounded: fn() {
+    print("slots of two, given a third")
+    ^s: Slots<Token, 2>.new()
+    a: s.add(token("a", 1)) !! panic("full")
+    _: s.add(token("b", 2)) !! panic("full")
+    if s.add(token("too many", 3)) == .Err(_) { print("  full") }
+    _: s.remove(a)
+    print("  kept {s.len()}")
+}
+
+run: fn() {
+    list_clear()
+    list_clear_generic()
+    list_clear_field()
+    list_clear_nested()
+    list_clear_optional()
+    list_assign()
+    list_overwrite()
+    list_retain()
+    list_pop()
+    list_remove_slot()
+    list_remove_value()
+    list_replace()
+    list_update_first()
+    list_drain_visit()
+    list_drain_take()
+    list_extract()
+    list_splice()
+    list_splice_visit()
+    field_assign()
+    map_clear()
+    map_remove()
+    map_overwrite()
+    map_assign()
+    map_reads()
+    set_clear()
+    set_remove()
+    set_add_twice()
+    set_assign()
+    queue_clear()
+    queue_pop()
+    queue_delete()
+    queue_assign()
+    priority_queue()
+    cache_full()
+    slots()
+    slots_bounded()
+    print("end")
+}
