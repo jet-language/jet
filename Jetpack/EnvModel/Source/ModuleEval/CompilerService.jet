@@ -57,7 +57,7 @@ priv CompilerSessionState: struct {
 priv ENVMODEL_COMPILER_SESSION: Shared{CompilerSessionState{active: None, spawn_count: 0, attach_count: 0}}
 
 // Parsed validated workspace session descriptor from `.jet/session`.
-priv EnvModelSessionDescriptor: struct {
+priv SessionDescriptor: struct {
     socket: String,
     nonce: String,
     toolchain: String,
@@ -65,13 +65,13 @@ priv EnvModelSessionDescriptor: struct {
 
 // One parsed `jet.session.v1` reply: its `jet.report/v4` diagnostics and
 // terminal `response` object.
-priv EnvModelSessionReply: struct {
+priv SessionReply: struct {
     response: Dyn,
     reports: [foundation.Diagnostic],
 }
 
 // Kind of session request to encode once a request id is assigned.
-priv EnvModelSessionOp: enum {
+priv SessionOp: enum {
     Evaluate(program: String, base_dir: String),
     CheckEntry(file: String, source: String),
 }
@@ -133,7 +133,7 @@ priv envmodel_child_shutdown: fn(session: CompilerSessionChild) {
     session.child.wait().drop("reap compiler session child")
 }
 
-priv envmodel_encode_request: fn(req_id: Int, op: EnvModelSessionOp) -> String {
+priv envmodel_encode_request: fn(req_id: Int, op: SessionOp) -> String {
     if op == {
         .Evaluate(program, base_dir) -> compiler_service.evaluate_request(req_id, program.copy(), base_dir.copy())
         .CheckEntry(file, source) -> compiler_service.check_entry_request(req_id, file.copy(), source.copy())
@@ -251,7 +251,7 @@ priv envmodel_check_private_dir: fn(dir: String, euid: Int) -> Bool {
     (info.mode & 0o077) == 0
 }
 
-priv envmodel_read_session_descriptor_in: fn(dir: String, jet_binary: String, euid: Int) -> EnvModelSessionDescriptor? {
+priv envmodel_read_session_descriptor_in: fn(dir: String, jet_binary: String, euid: Int) -> SessionDescriptor? {
     jet_dir: files.join(dir, ".jet")
     jet_info: files.lstat(jet_dir) !! return None
     if jet_info.is_symlink || !jet_info.is_dir { return None }
@@ -278,10 +278,10 @@ priv envmodel_read_session_descriptor_in: fn(dir: String, jet_binary: String, eu
     sock_info: files.lstat(socket) !! return None
     if sock_info.is_symlink || sock_info.is_file || sock_info.is_dir { return None }
     if sock_info.owner != Val(euid) || (sock_info.mode & 0o077) != 0 { return None }
-    Val(EnvModelSessionDescriptor{socket: socket, nonce: nonce, toolchain: toolchain})
+    Val(SessionDescriptor{socket: socket, nonce: nonce, toolchain: toolchain})
 }
 
-priv envmodel_discover_session_walk: fn(start_dir: String, jet_binary: String, euid: Int) -> EnvModelSessionDescriptor? {
+priv envmodel_discover_session_walk: fn(start_dir: String, jet_binary: String, euid: Int) -> SessionDescriptor? {
     if start_dir == "" { return None }
     ^dir: files.canonicalize(start_dir) !! start_dir.copy()
     if files.is_file(dir) { dir = files.dirname(dir) }
@@ -296,7 +296,7 @@ priv envmodel_discover_session_walk: fn(start_dir: String, jet_binary: String, e
     None
 }
 
-priv envmodel_discover_session_descriptor: fn(hint_dir: String, jet_binary: String) -> EnvModelSessionDescriptor? {
+priv envmodel_discover_session_descriptor: fn(hint_dir: String, jet_binary: String) -> SessionDescriptor? {
     euid: sys.geteuid()
     if envmodel_discover_session_walk(hint_dir, jet_binary, euid) == .Val(found) {
         return Val(found)
@@ -310,7 +310,7 @@ priv envmodel_discover_session_descriptor: fn(hint_dir: String, jet_binary: Stri
 
 // Attempt to answer `op` through a running workspace `--serve` session over
 // its private Unix domain socket (spawning zero `jet` child processes).
-priv envmodel_try_serve_request: fn(hint_dir: String, jet_binary: String, op: EnvModelSessionOp) -> EnvModelSessionReply? {
+priv envmodel_try_serve_request: fn(hint_dir: String, jet_binary: String, op: SessionOp) -> SessionReply? {
     desc: envmodel_discover_session_descriptor(hint_dir, jet_binary) ?? return None
     euid: sys.geteuid()
     ^stream: net.unix_connect(desc.socket) !! return None
@@ -380,7 +380,7 @@ priv envmodel_try_serve_request: fn(hint_dir: String, jet_binary: String, op: En
     stream.write_bytes(exit_line.bytes()).drop("best-effort socket exit")
     net.unix_close(stream).drop("close session socket")
     resp: response_obj ?? return None
-    Val(EnvModelSessionReply{response: resp, reports: reports})
+    Val(SessionReply{response: resp, reports: reports})
 }
 
 priv envmodel_spawn_listen_child: fn(jet: String) -> CompilerSessionChild Error! {
@@ -416,7 +416,7 @@ priv envmodel_spawn_listen_child: fn(jet: String) -> CompilerSessionChild Error!
 // Send one `jet.session.v1` request, attaching to a running workspace `--serve`
 // session when available (0 spawned children) or reusing the single process-wide
 // `jet check --listen -` child (1 spawned child per Jetpack command).
-priv envmodel_session_request: fn(hint_dir: String, op: EnvModelSessionOp) -> EnvModelSessionReply Error! {
+priv envmodel_session_request: fn(hint_dir: String, op: SessionOp) -> SessionReply Error! {
     jet: envmodel_find_jet_binary()
     // Asked before the lock: the serving session has its own connection for
     // each request, and only the shared child below takes one at a time.
@@ -476,7 +476,7 @@ priv envmodel_session_request: fn(hint_dir: String, op: EnvModelSessionOp) -> En
             rid: compiler_service.service_int(obj, "id")
             if rid == None || (rid ?? -1) == req_id {
                 held.value.active = Val(session)
-                return Ok(EnvModelSessionReply{response: obj, reports: reports})
+                return Ok(SessionReply{response: obj, reports: reports})
             }
         }
     }
@@ -508,7 +508,7 @@ module_values_program: fn(items: [foundation.Item], source: String, environment:
 // `evaluate` request (JetCLI `jet_config_module_values`), or the first
 // `jet.report/v4` diagnostic of its check, at its span in the program.
 module_values_evaluate: fn(program: ^^String, base_dir: String) -> compiler_service.JetModuleValuesOutcome Error! {
-    reply: envmodel_session_request(base_dir, EnvModelSessionOp.Evaluate{program: program, base_dir: base_dir.copy()})!
+    reply: envmodel_session_request(base_dir, SessionOp.Evaluate{program: program, base_dir: base_dir.copy()})!
     status: compiler_service.service_text(reply.response, "status") ?? ""
     if status == "ok" {
         outcome: compiler_service.module_values_from_response(reply.response) ?? return Err(Error{detail: "the compiler's answer is not a module-values response"})
@@ -526,7 +526,7 @@ module_values_evaluate: fn(program: ^^String, base_dir: String) -> compiler_serv
 // compiler order (decoded from standard `jet.report/v4` lines).
 envmodel_compiler_check_entry: fn(file: String, source: String) -> [foundation.Diagnostic] Error! {
     hint_dir: files.dirname(file)
-    reply: envmodel_session_request(hint_dir, EnvModelSessionOp.CheckEntry{file: file.copy(), source: source.copy()})!
+    reply: envmodel_session_request(hint_dir, SessionOp.CheckEntry{file: file.copy(), source: source.copy()})!
     status: compiler_service.service_text(reply.response, "status") ?? ""
     if status == "error" {
         msg: compiler_service.service_text(reply.response, "message") ?? ""

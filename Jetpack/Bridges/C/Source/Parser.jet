@@ -80,56 +80,56 @@ HeaderPlan: struct {
     raw_source: String,
 }
 
-priv CProto: struct {
+priv Proto: struct {
     ret: String,
     name: String,
     params: [String],
 }
 
-priv CRawRecord: struct {
+priv RawRecord: struct {
     struct_tag: String,
     alias: String,
     body: String,
 }
 
-priv CAliasRow: struct {
+priv AliasRow: struct {
     alias: String,
     target: String,
 }
 
-priv CNameRow: struct {
+priv NameRow: struct {
     c_name: String,
     jet_name: String,
 }
 
-priv CTypeCatalog: struct {
-    aliases: [CAliasRow],
-    names: [CNameRow],
+priv TypeCatalog: struct {
+    aliases: [AliasRow],
+    names: [NameRow],
     records: [RecordDef],
 }
 
-priv C_CALLBACK_MARKER: "__jet_callback__"
+priv CALLBACK_MARKER: "__jet_callback__"
 
-priv c_is_space: fn(code: Int) -[]> Bool {
+priv is_space: fn(code: Int) -[]> Bool {
     code == 32 || code == 9 || code == 10 || code == 12 || code == 13
 }
 
-priv c_is_word: fn(code: Int) -[]> Bool {
+priv is_word: fn(code: Int) -[]> Bool {
     (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95
 }
 
-priv c_is_ident: fn(value: String) -[]> Bool {
+priv is_ident: fn(value: String) -[]> Bool {
     bytes: value.trim().bytes()
     if bytes.len() == 0 { return false }
     first: Int{bytes[0]}
     if first >= 48 && first <= 57 { return false }
     loop byte in bytes {
-        if !c_is_word(Int{byte}) { return false }
+        if !is_word(Int{byte}) { return false }
     }
     true
 }
 
-priv c_ascii_lower: fn(text: String) -[]> String {
+priv ascii_lower: fn(text: String) -[]> String {
     ^out: [U8]{}
     loop byte in text.bytes() {
         code: Int{byte}
@@ -144,7 +144,7 @@ priv c_ascii_lower: fn(text: String) -[]> String {
 
 // `raw` in snake_case: a capital after a small letter starts a word, a run of
 // capitals is one word, and only ASCII letters and digits stay.
-priv c_snake_name: fn(raw: String, fallback: String) -[]> String {
+priv snake_name: fn(raw: String, fallback: String) -[]> String {
     small_then_capital: regex.compile("([a-z])([A-Z])") !! panic("a fixed pattern compiles")
     word: regex.compile("[A-Za-z0-9]+") !! panic("a fixed pattern compiles")
     words: regex.find_all(word, regex.replace(small_then_capital, raw, "$1 $2"))
@@ -156,7 +156,7 @@ priv c_snake_name: fn(raw: String, fallback: String) -[]> String {
     }
 }
 
-priv c_pascal_name: fn(raw: String, fallback: String) -[]> String {
+priv pascal_name: fn(raw: String, fallback: String) -[]> String {
     trimmed: if raw.ends_with("_t") && raw.len() > 2 { raw.removesuffix("_t") } else { raw.copy() }
     bytes: trimmed.bytes()
     ^out: [U8]{}
@@ -189,7 +189,7 @@ priv c_pascal_name: fn(raw: String, fallback: String) -[]> String {
     String.from_bytes(out) !! fallback.copy()
 }
 
-priv c_unique_name: fn(used: ^[String], preferred: String) -[]> String {
+priv unique_name: fn(used: ^[String], preferred: String) -[]> String {
     base: if preferred == "" { "value" } else { preferred.copy() }
     if !used.contains(base) {
         used.push(base.copy())
@@ -206,7 +206,7 @@ priv c_unique_name: fn(used: ^[String], preferred: String) -[]> String {
     }
 }
 
-priv c_strip_quotes: fn(text: String) -[]> String {
+priv strip_quotes: fn(text: String) -[]> String {
     trimmed: text.trim()
     if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
         return trimmed.removeprefix("\"").removesuffix("\"")
@@ -214,7 +214,7 @@ priv c_strip_quotes: fn(text: String) -[]> String {
     trimmed.copy()
 }
 
-priv c_starts_at: fn(bytes: [U8], at: Int, needle: [U8]) -[]> Bool {
+priv starts_at: fn(bytes: [U8], at: Int, needle: [U8]) -[]> Bool {
     if at < 0 || at + needle.len() > bytes.len() { return false }
     loop i in 0..<needle.len() {
         if bytes[at + i] != needle[i] { return false }
@@ -222,17 +222,17 @@ priv c_starts_at: fn(bytes: [U8], at: Int, needle: [U8]) -[]> Bool {
     true
 }
 
-priv c_find_bytes: fn(bytes: [U8], needle: String, from: Int) -[]> Int {
+priv find_bytes: fn(bytes: [U8], needle: String, from: Int) -[]> Int {
     raw: needle.bytes()
     ^i: if from < 0 { 0 } else { from }
     loop i + raw.len() <= bytes.len() {
-        if c_starts_at(bytes, i, raw) { return i }
+        if starts_at(bytes, i, raw) { return i }
         i += 1
     }
     -1
 }
 
-priv c_rfind_byte: fn(bytes: [U8], code: Int) -[]> Int {
+priv rfind_byte: fn(bytes: [U8], code: Int) -[]> Int {
     ^i: bytes.len() - 1
     loop i >= 0 {
         if (Int{bytes[i]}) == code { return i }
@@ -241,12 +241,12 @@ priv c_rfind_byte: fn(bytes: [U8], code: Int) -[]> Int {
     -1
 }
 
-priv c_words: fn(text: String) -[]> [String] {
+priv split_words: fn(text: String) -[]> [String] {
     bytes: text.bytes()
     ^out: [String]{}
     ^start: -1
     loop i in 0..<bytes.len() {
-        if c_is_space(Int{bytes[i]}) {
+        if is_space(Int{bytes[i]}) {
             if start >= 0 {
                 out.push(DSLSpan.byte_slice(bytes, start, i))
                 start = -1
@@ -259,9 +259,9 @@ priv c_words: fn(text: String) -[]> [String] {
     out
 }
 
-priv c_normalize_type: fn(c_type: String) -[]> String {
+priv normalize_type: fn(c_type: String) -[]> String {
     ^kept: [String]{}
-    loop token in c_words(c_type) {
+    loop token in split_words(c_type) {
         if token == {
             "const" | "volatile" | "register" | "restrict" | "extern" -> {}
             else -> kept.push(token)
@@ -270,8 +270,8 @@ priv c_normalize_type: fn(c_type: String) -[]> String {
     kept.join(" ")
 }
 
-priv c_canonical_type: fn(c_type: String) -[]> String {
-    norm: c_normalize_type(c_type)
+priv canonical_type: fn(c_type: String) -[]> String {
+    norm: normalize_type(c_type)
     if {
         norm.starts_with("struct ") -> norm.removeprefix("struct ")
         norm.starts_with("union ") -> norm.removeprefix("union ")
@@ -280,34 +280,34 @@ priv c_canonical_type: fn(c_type: String) -[]> String {
     }
 }
 
-priv c_pointer_base: fn(c_type: String) -[]> {base: String, depth: Int} {
-    norm: c_normalize_type(c_type)
+priv pointer_base: fn(c_type: String) -[]> {base: String, depth: Int} {
+    norm: normalize_type(c_type)
     ^depth: 0
     loop byte in norm.bytes() {
         if (Int{byte}) == 42 { depth += 1 }
     }
-    {base: c_canonical_type(norm.replace("*", " ")), depth: depth}
+    {base: canonical_type(norm.replace("*", " ")), depth: depth}
 }
 
 // Whether C reads the pointee of the outermost pointer in `c_type` as
 // `const`: a `const` among the qualifiers left of its last `*` and right of
 // the `*` before that. `const Point *` and `Point const *` are; `Point *
 // const`, whose pointer alone is `const`, is not, so C may write through it.
-priv c_pointer_is_const: fn(c_type: String) -[]> Bool {
+priv pointer_is_const: fn(c_type: String) -[]> Bool {
     bytes: c_type.bytes()
-    last: c_rfind_byte(bytes, 42)
+    last: rfind_byte(bytes, 42)
     if last < 0 { return false }
     ^first: last - 1
     loop first >= 0 && (Int{bytes[first]}) != 42 { first -= 1 }
-    c_words(DSLSpan.byte_slice(bytes, first + 1, last)).contains("const")
+    split_words(DSLSpan.byte_slice(bytes, first + 1, last)).contains("const")
 }
 
-priv c_is_void_ptr: fn(c_type: String) -[]> Bool {
-    ptr: c_pointer_base(c_type)
+priv is_void_ptr: fn(c_type: String) -[]> Bool {
+    ptr: pointer_base(c_type)
     ptr.depth == 1 && ptr.base == "void"
 }
 
-priv c_layout_scalar: fn(c_type: String) -[]> String? {
+priv layout_scalar: fn(c_type: String) -[]> String? {
     if c_type == {
         "char" | "signed char" | "int8_t" -> Val("I8")
         "unsigned char" | "uint8_t" -> Val("U8")
@@ -326,19 +326,19 @@ priv c_layout_scalar: fn(c_type: String) -[]> String? {
 
 // The affixes that mark a parameter name as a length. A length whose name is
 // a pointer's name with one of them (`a_len`, `count_a`) is named for it.
-priv C_LENGTH_SUFFIXES: [String]{"_len", "_length", "_count", "_size", "_num", "_number"}
-priv C_LENGTH_PREFIXES: [String]{"len_", "length_", "count_", "size_", "num_", "number_"}
+priv LENGTH_SUFFIXES: [String]{"_len", "_length", "_count", "_size", "_num", "_number"}
+priv LENGTH_PREFIXES: [String]{"len_", "length_", "count_", "size_", "num_", "number_"}
 
-priv c_is_length_name: fn(name: String) -[]> Bool {
-    lower: c_ascii_lower(name)
+priv is_length_name: fn(name: String) -[]> Bool {
+    lower: ascii_lower(name)
     if lower == {
         "n" | "len" | "length" | "count" | "size" | "num" | "number" -> return true
         else -> {}
     }
-    loop s in C_LENGTH_SUFFIXES {
+    loop s in LENGTH_SUFFIXES {
         if lower.ends_with(s) { return true }
     }
-    loop p in C_LENGTH_PREFIXES {
+    loop p in LENGTH_PREFIXES {
         if lower.starts_with(p) { return true }
     }
     false
@@ -346,19 +346,19 @@ priv c_is_length_name: fn(name: String) -[]> Bool {
 
 // Whether the length parameter `length` is named for the pointer `list`:
 // `list` with a length affix. Both are lowercase.
-priv c_length_named_for: fn(length: String, list: String) -[]> Bool {
-    loop s in C_LENGTH_SUFFIXES {
+priv length_named_for: fn(length: String, list: String) -[]> Bool {
+    loop s in LENGTH_SUFFIXES {
         expected: "{list}{s}"
         if length == expected { return true }
     }
-    loop p in C_LENGTH_PREFIXES {
+    loop p in LENGTH_PREFIXES {
         expected: "{p}{list}"
         if length == expected { return true }
     }
     false
 }
 
-priv c_strip_comments_and_directives: fn(src: String) -[]> String {
+priv strip_comments_and_directives: fn(src: String) -[]> String {
     bytes: src.bytes()
     n: bytes.len()
     ^out: [U8]{}
@@ -407,10 +407,10 @@ priv c_strip_comments_and_directives: fn(src: String) -[]> String {
         out.push(bytes[i])
         i += 1
     }
-    c_strip_extern_c(String.from_bytes(out) !! "")
+    strip_extern_c(String.from_bytes(out) !! "")
 }
 
-priv c_matching_brace: fn(bytes: [U8], open: Int) -[]> Int? {
+priv matching_brace: fn(bytes: [U8], open: Int) -[]> Int? {
     ^depth: 0
     ^quote: -1
     ^escaped: false
@@ -439,30 +439,30 @@ priv c_matching_brace: fn(bytes: [U8], open: Int) -[]> Int? {
     None
 }
 
-priv c_strip_extern_c: fn(src: String) -[]> String {
+priv strip_extern_c: fn(src: String) -[]> String {
     ^result: src.bytes()
     ^search: 0
     loop search < result.len() {
-        start: c_find_bytes(result, "extern", search)
+        start: find_bytes(result, "extern", search)
         if start < 0 { break }
-        if (start > 0 && c_is_word(Int{result[start - 1]})) || (start + 6 < result.len() && c_is_word(Int{result[start + 6]})) {
+        if (start > 0 && is_word(Int{result[start - 1]})) || (start + 6 < result.len() && is_word(Int{result[start + 6]})) {
             search = start + 6
             skip
         }
         ^cursor: start + 6
-        loop cursor < result.len() && c_is_space(Int{result[cursor]}) { cursor += 1 }
-        if !c_starts_at(result, cursor, "\"C\"".bytes()) {
+        loop cursor < result.len() && is_space(Int{result[cursor]}) { cursor += 1 }
+        if !starts_at(result, cursor, "\"C\"".bytes()) {
             search = cursor
             skip
         }
         cursor += 3
-        loop cursor < result.len() && c_is_space(Int{result[cursor]}) { cursor += 1 }
+        loop cursor < result.len() && is_space(Int{result[cursor]}) { cursor += 1 }
         if cursor >= result.len() || (Int{result[cursor]}) != 123 {
             search = cursor
             skip
         }
         open: cursor
-        close: c_matching_brace(result, open) ?? break
+        close: matching_brace(result, open) ?? break
         loop idx in start..<(open + 1) { result[idx] = U8{32} }
         result[close] = U8{32}
         search = start
@@ -470,7 +470,7 @@ priv c_strip_extern_c: fn(src: String) -[]> String {
     DSLSpan.byte_slice(result, 0, result.len())
 }
 
-priv c_split_declarations: fn(src: String) -[]> [String] {
+priv split_declarations: fn(src: String) -[]> [String] {
     bytes: src.bytes()
     ^out: [String]{}
     ^start: 0
@@ -507,7 +507,7 @@ priv c_split_declarations: fn(src: String) -[]> [String] {
     out
 }
 
-priv c_split_params: fn(src: String) -[]> [String]? {
+priv split_params: fn(src: String) -[]> [String]? {
     text: src.trim()
     if text == "" || text == "void" { return Val([String]{}) }
     bytes: text.bytes()
@@ -539,15 +539,15 @@ priv c_split_params: fn(src: String) -[]> [String]? {
     Val(out)
 }
 
-priv c_split_param_type_and_name: fn(input: String, idx: Int) -[]> {ty: String, name: String} {
+priv split_param_type_and_name: fn(input: String, idx: Int) -[]> {ty: String, name: String} {
     raw: input.trim()
     bytes: raw.bytes()
     ^pos: bytes.len() - 1
-    loop pos >= 0 && c_is_word(Int{bytes[pos]}) { pos -= 1 }
+    loop pos >= 0 && is_word(Int{bytes[pos]}) { pos -= 1 }
     if pos >= 0 {
         tail: DSLSpan.byte_slice(bytes, pos + 1, bytes.len())
         sep: Int{bytes[pos]}
-        if c_is_ident(tail) && (sep == 42 || c_is_space(sep)) {
+        if is_ident(tail) && (sep == 42 || is_space(sep)) {
             ty: DSLSpan.byte_slice(bytes, 0, pos + 1).trim()
             if ty != "" { return {name: tail, ty: ty} }
         }
@@ -555,29 +555,29 @@ priv c_split_param_type_and_name: fn(input: String, idx: Int) -[]> {ty: String, 
     {name: "arg{idx}", ty: raw.copy()}
 }
 
-priv c_parse_prototype: fn(decl: String) -[]> CProto? {
+priv parse_prototype: fn(decl: String) -[]> Proto? {
     if decl.contains("{{") { return None }
     bytes: decl.bytes()
-    open: c_find_bytes(bytes, "(", 0)
+    open: find_bytes(bytes, "(", 0)
     if open < 0 { return None }
-    close: c_rfind_byte(bytes, 41)
+    close: rfind_byte(bytes, 41)
     if close < open || DSLSpan.byte_slice(bytes, close + 1, bytes.len()).trim() != "" { return None }
     before: DSLSpan.byte_slice(bytes, 0, open).trim()
     params_src: DSLSpan.byte_slice(bytes, open + 1, close).trim()
     before_bytes: before.bytes()
     ^name_start: before_bytes.len()
-    loop name_start > 0 && c_is_word(Int{before_bytes[name_start - 1]}) { name_start -= 1 }
+    loop name_start > 0 && is_word(Int{before_bytes[name_start - 1]}) { name_start -= 1 }
     name: DSLSpan.byte_slice(before_bytes, name_start, before_bytes.len())
-    if !c_is_ident(name) { return None }
+    if !is_ident(name) { return None }
     ret: DSLSpan.byte_slice(before_bytes, 0, name_start).trim()
     if ret == "" { return None }
-    params: c_split_params(params_src) ?? return None
-    Val(CProto{ret: ret, name: name, params: params})
+    params: split_params(params_src) ?? return None
+    Val(Proto{ret: ret, name: name, params: params})
 }
 
-priv c_parse_complete_record: fn(decl: String) -[]> CRawRecord? {
+priv parse_complete_record: fn(decl: String) -[]> RawRecord? {
     ^has_struct: false
-    loop token in c_words(decl) {
+    loop token in split_words(decl) {
         if token == "struct" {
             has_struct = true
             break
@@ -585,160 +585,160 @@ priv c_parse_complete_record: fn(decl: String) -[]> CRawRecord? {
     }
     if !has_struct { return None }
     bytes: decl.bytes()
-    kw: c_find_bytes(bytes, "struct", 0)
+    kw: find_bytes(bytes, "struct", 0)
     if kw < 0 { return None }
-    open: c_find_bytes(bytes, "{{", kw)
+    open: find_bytes(bytes, "{{", kw)
     if open < 0 { return None }
-    close: c_rfind_byte(bytes, 125)
+    close: rfind_byte(bytes, 125)
     if close <= open { return None }
     prefix: DSLSpan.byte_slice(bytes, kw + 6, open).trim()
     suffix: DSLSpan.byte_slice(bytes, close + 1, bytes.len()).trim()
     ^tag: ""
-    loop tok in c_words(prefix) {
-        if c_is_ident(tok) {
+    loop tok in split_words(prefix) {
+        if is_ident(tok) {
             tag = tok
             break
         }
     }
     ^alias: ""
-    loop tok in c_words(suffix) {
-        if c_is_ident(tok) {
+    loop tok in split_words(suffix) {
+        if is_ident(tok) {
             alias = tok
             break
         }
     }
     if tag == "" && alias == "" { return None }
-    Val(CRawRecord{struct_tag: tag, alias: alias, body: DSLSpan.byte_slice(bytes, open + 1, close)})
+    Val(RawRecord{struct_tag: tag, alias: alias, body: DSLSpan.byte_slice(bytes, open + 1, close)})
 }
 
-priv c_parse_typedef_alias: fn(raw_decl: String) -[]> CAliasRow? {
+priv parse_typedef_alias: fn(raw_decl: String) -[]> AliasRow? {
     decl: raw_decl.trim()
-    tokens: c_words(decl.copy())
+    tokens: split_words(decl.copy())
     if tokens.len() < 3 || tokens[0] != "typedef" || decl.contains("{{") || decl.contains("(") {
         return None
     }
     alias: tokens[tokens.len() - 1]
-    if !c_is_ident(alias) { return None }
+    if !is_ident(alias) { return None }
     ^parts: [String]{}
     loop i in 1..<(tokens.len() - 1) { parts.push(tokens[i].copy()) }
     target: parts.join(" ").trim()
-    if target == "" || c_normalize_type(target) == c_normalize_type(alias) { return None }
-    Val(CAliasRow{alias: alias.copy(), target: target})
+    if target == "" || normalize_type(target) == normalize_type(alias) { return None }
+    Val(AliasRow{alias: alias.copy(), target: target})
 }
 
-priv c_parse_callback_typedef: fn(raw_decl: String) -[]> CAliasRow? {
+priv parse_callback_typedef: fn(raw_decl: String) -[]> AliasRow? {
     text: raw_decl.trim()
     if !text.starts_with("typedef ") || !text.contains("(*") { return None }
     bytes: text.bytes()
-    pointer: c_find_bytes(bytes, "(*", 0)
-    alias_end: c_find_bytes(bytes, ")", pointer + 2)
+    pointer: find_bytes(bytes, "(*", 0)
+    alias_end: find_bytes(bytes, ")", pointer + 2)
     if alias_end < 0 { return None }
     alias: DSLSpan.byte_slice(bytes, pointer + 2, alias_end).trim()
-    if !c_is_ident(alias) { return None }
-    params_open: c_find_bytes(bytes, "(", alias_end + 1)
+    if !is_ident(alias) { return None }
+    params_open: find_bytes(bytes, "(", alias_end + 1)
     if params_open < 0 { return None }
-    params_close: c_rfind_byte(bytes, 41)
+    params_close: rfind_byte(bytes, 41)
     if params_close <= params_open || DSLSpan.byte_slice(bytes, params_close + 1, bytes.len()).trim() != "" {
         return None
     }
-    ret: c_normalize_type(DSLSpan.byte_slice(bytes, 8, pointer).trim())
+    ret: normalize_type(DSLSpan.byte_slice(bytes, 8, pointer).trim())
     if ret == "" { return None }
-    params: c_split_params(DSLSpan.byte_slice(bytes, params_open + 1, params_close)) ?? return None
+    params: split_params(DSLSpan.byte_slice(bytes, params_open + 1, params_close)) ?? return None
     ^types: [String]{}
-    loop p in params { types.push(c_split_param_type_and_name(p, 0).ty) }
-    Val(CAliasRow{alias: alias, target: "{C_CALLBACK_MARKER}{ret}|{types.join("|")}"})
+    loop p in params { types.push(split_param_type_and_name(p, 0).ty) }
+    Val(AliasRow{alias: alias, target: "{CALLBACK_MARKER}{ret}|{types.join("|")}"})
 }
 
-priv c_catalog_lookup_alias: fn(catalog: CTypeCatalog, name: String) -[]> String? {
+priv catalog_lookup_alias: fn(catalog: TypeCatalog, name: String) -[]> String? {
     loop row in catalog.aliases {
         if row.alias == name { return Val(row.target.copy()) }
     }
     None
 }
 
-priv c_catalog_lookup_name: fn(catalog: CTypeCatalog, name: String) -[]> String? {
+priv catalog_lookup_name: fn(catalog: TypeCatalog, name: String) -[]> String? {
     loop row in catalog.names {
         if row.c_name == name { return Val(row.jet_name.copy()) }
     }
     None
 }
 
-priv c_catalog_resolved_scalar: fn(catalog: CTypeCatalog, c_type: String) -[]> String? {
-    ^current: c_canonical_type(c_type)
+priv catalog_resolved_scalar: fn(catalog: TypeCatalog, c_type: String) -[]> String? {
+    ^current: canonical_type(c_type)
     ^seen: [String]{}
     loop {
         if seen.contains(current) { return None }
         seen.push(current.copy())
-        if c_layout_scalar(current) == .Val(s) { return Val(s) }
-        next: c_catalog_lookup_alias(catalog, current) ?? return None
-        current = c_canonical_type(next)
+        if layout_scalar(current) == .Val(s) { return Val(s) }
+        next: catalog_lookup_alias(catalog, current) ?? return None
+        current = canonical_type(next)
     }
 }
 
-priv c_catalog_resolved_record_name: fn(catalog: CTypeCatalog, c_type: String) -[]> String? {
-    ^current: c_canonical_type(c_type)
+priv catalog_resolved_record_name: fn(catalog: TypeCatalog, c_type: String) -[]> String? {
+    ^current: canonical_type(c_type)
     ^seen: [String]{}
     loop {
         if seen.contains(current) { return None }
         seen.push(current.copy())
-        if c_catalog_lookup_name(catalog, current) == .Val(n) { return Val(n) }
-        next: c_catalog_lookup_alias(catalog, current) ?? return None
-        current = c_canonical_type(next)
+        if catalog_lookup_name(catalog, current) == .Val(n) { return Val(n) }
+        next: catalog_lookup_alias(catalog, current) ?? return None
+        current = canonical_type(next)
     }
 }
 
-priv c_catalog_map_layout: fn(catalog: CTypeCatalog, c_type: String) -[]> String? {
-    ptr: c_pointer_base(c_type)
+priv catalog_map_layout: fn(catalog: TypeCatalog, c_type: String) -[]> String? {
+    ptr: pointer_base(c_type)
     if ptr.depth != 0 { return None }
-    if c_catalog_resolved_scalar(catalog, ptr.base) == .Val(s) { return Val(s) }
-    c_catalog_resolved_record_name(catalog, ptr.base)
+    if catalog_resolved_scalar(catalog, ptr.base) == .Val(s) { return Val(s) }
+    catalog_resolved_record_name(catalog, ptr.base)
 }
 
-priv c_catalog_map_callback: fn(catalog: CTypeCatalog, c_type: String) -[]> String? {
-    target: c_catalog_lookup_alias(catalog, c_canonical_type(c_type)) ?? return None
-    if !target.starts_with(C_CALLBACK_MARKER) { return None }
-    pieces: target.removeprefix(C_CALLBACK_MARKER).split("|").to_list()
+priv catalog_map_callback: fn(catalog: TypeCatalog, c_type: String) -[]> String? {
+    target: catalog_lookup_alias(catalog, canonical_type(c_type)) ?? return None
+    if !target.starts_with(CALLBACK_MARKER) { return None }
+    pieces: target.removeprefix(CALLBACK_MARKER).split("|").to_list()
     if pieces.len() == 0 { return None }
     ret: pieces[0].trim()
     ^params: [String]{}
     loop i in 1..<pieces.len() {
         p: pieces[i].trim()
         if p == "" || p == "void" { skip }
-        scalar: c_layout_scalar(c_normalize_type(p)) ?? return None
+        scalar: layout_scalar(normalize_type(p)) ?? return None
         params.push(scalar)
     }
     if ret == "void" { return Val("fn({params.join(", ")})") }
-    res: c_layout_scalar(c_normalize_type(ret)) ?? return None
+    res: layout_scalar(normalize_type(ret)) ?? return None
     Val("fn({params.join(", ")}) -> {res}")
 }
 
-priv c_build_catalog: fn(declarations: [String], handles: [HandleSpec]) -[]> CTypeCatalog {
-    ^catalog: CTypeCatalog{aliases: [CAliasRow]{}, names: [CNameRow]{}, records: [RecordDef]{}}
+priv build_catalog: fn(declarations: [String], handles: [HandleSpec]) -[]> TypeCatalog {
+    ^catalog: TypeCatalog{aliases: [AliasRow]{}, names: [NameRow]{}, records: [RecordDef]{}}
     ^used: [String]{}
     loop h in handles { used.push(h.jet_name.copy()) }
-    ^raw_records: [{jet_name: String, record: CRawRecord}]{}
+    ^raw_records: [{jet_name: String, record: RawRecord}]{}
     loop decl in declarations {
-        if c_parse_complete_record(decl) == .Val(rec) {
+        if parse_complete_record(decl) == .Val(rec) {
             seed: if rec.alias != "" { rec.alias.copy() } else { rec.struct_tag.copy() }
-            jet_name: c_unique_name(^used, c_pascal_name(seed, "CRecord"))
-            if rec.struct_tag != "" { catalog.names.push(CNameRow{c_name: rec.struct_tag.copy(), jet_name: jet_name.copy()}) }
+            jet_name: unique_name(^used, pascal_name(seed, "CRecord"))
+            if rec.struct_tag != "" { catalog.names.push(NameRow{c_name: rec.struct_tag.copy(), jet_name: jet_name.copy()}) }
             if rec.alias != "" {
-                catalog.names.push(CNameRow{c_name: rec.alias.copy(), jet_name: jet_name.copy()})
-                if rec.struct_tag != "" { catalog.aliases.push(CAliasRow{alias: rec.alias.copy(), target: rec.struct_tag.copy()}) }
+                catalog.names.push(NameRow{c_name: rec.alias.copy(), jet_name: jet_name.copy()})
+                if rec.struct_tag != "" { catalog.aliases.push(AliasRow{alias: rec.alias.copy(), target: rec.struct_tag.copy()}) }
             }
             raw_records.push({jet_name: jet_name, record: rec})
             skip
         }
-        if c_parse_callback_typedef(decl) == .Val(cb) {
+        if parse_callback_typedef(decl) == .Val(cb) {
             catalog.aliases.push(cb)
             skip
         }
-        if c_parse_typedef_alias(decl) == .Val(td) {
+        if parse_typedef_alias(decl) == .Val(td) {
             catalog.aliases.push(td)
         }
     }
     loop entry in raw_records {
-        decls: c_split_declarations(entry.record.body)
+        decls: split_declarations(entry.record.body)
         if decls.len() == 0 { skip }
         ^fields: [RecordField]{}
         ^valid: true
@@ -748,16 +748,16 @@ priv c_build_catalog: fn(declarations: [String], handles: [HandleSpec]) -[]> CTy
                 valid = false
                 break
             }
-            split: c_split_param_type_and_name(d, i)
-            if !c_is_ident(split.name) {
+            split: split_param_type_and_name(d, i)
+            if !is_ident(split.name) {
                 valid = false
                 break
             }
-            mapped: c_catalog_map_layout(catalog, split.ty) ?? {
+            mapped: catalog_map_layout(catalog, split.ty) ?? {
                 valid = false
                 break
             }
-            fields.push(RecordField{name: c_snake_name(split.name, "field"), ty: mapped})
+            fields.push(RecordField{name: snake_name(split.name, "field"), ty: mapped})
         }
         if valid && fields.len() > 0 {
             c_name: if entry.record.alias != "" { entry.record.alias.copy() } else { entry.record.struct_tag.copy() }
@@ -767,8 +767,8 @@ priv c_build_catalog: fn(declarations: [String], handles: [HandleSpec]) -[]> CTy
     catalog
 }
 
-priv c_handle_for_type: fn(handles: [HandleSpec], c_type: String) -[]> HandleSpec? {
-    base: c_pointer_base(c_type).base
+priv handle_for_type: fn(handles: [HandleSpec], c_type: String) -[]> HandleSpec? {
+    base: pointer_base(c_type).base
     loop h in handles {
         if h.typedef_name == base || h.jet_name == base { return Val(h.copy()) }
     }
@@ -776,27 +776,27 @@ priv c_handle_for_type: fn(handles: [HandleSpec], c_type: String) -[]> HandleSpe
 }
 
 // The integer widths a length parameter may have.
-priv C_COUNT_WIDTHS: [String]{"I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"}
+priv COUNT_WIDTHS: [String]{"I8", "U8", "I16", "U16", "I32", "U32", "I64", "U64"}
 
 // Whether `c_type` points at elements a length parameter can count: one
 // level of pointer to a scalar or a record that isn't a declared handle.
-priv c_is_countable_pointer: fn(c_type: String, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> Bool {
-    if c_handle_for_type(handles, c_type) != None { return false }
-    ptr: c_pointer_base(c_type)
+priv is_countable_pointer: fn(c_type: String, catalog: TypeCatalog, handles: [HandleSpec]) -[]> Bool {
+    if handle_for_type(handles, c_type) != None { return false }
+    ptr: pointer_base(c_type)
     if ptr.depth != 1 { return false }
-    c_catalog_resolved_scalar(catalog, ptr.base) != None || c_catalog_resolved_record_name(catalog, ptr.base) != None
+    catalog_resolved_scalar(catalog, ptr.base) != None || catalog_resolved_record_name(catalog, ptr.base) != None
 }
 
 // Whether a C parameter is a length: an integer named like one (`n`, `len`,
 // `*_count`, …).
-priv c_is_length_param: fn(c_type: String, name: String, catalog: CTypeCatalog) -[]> Bool {
-    if c_pointer_base(c_type).depth != 0 || !c_is_length_name(name) { return false }
-    width: c_catalog_resolved_scalar(catalog, c_type) ?? return false
-    C_COUNT_WIDTHS.contains(width)
+priv is_length_param: fn(c_type: String, name: String, catalog: TypeCatalog) -[]> Bool {
+    if pointer_base(c_type).depth != 0 || !is_length_name(name) { return false }
+    width: catalog_resolved_scalar(catalog, c_type) ?? return false
+    COUNT_WIDTHS.contains(width)
 }
 
 // The names of the parameters at `at`, each in backticks.
-priv c_quoted_names: fn(names: [String], at: [Int]) -[]> String {
+priv quoted_names: fn(names: [String], at: [Int]) -[]> String {
     ^out: [String]{}
     loop i in at { out.push("`{names[i]}`") }
     out.join(", ")
@@ -814,7 +814,7 @@ priv c_quoted_names: fn(names: [String], at: [Int]) -[]> String {
 //   `const char *`, which C reads up to its NUL and crosses as a `String`;
 // - every other shape is ambiguous, and `reason` says why, so the prototype
 //   is skipped rather than paired by position.
-priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> {counts: [Int], reason: String} {
+priv pair_counts: fn(proto: Proto, catalog: TypeCatalog, handles: [HandleSpec]) -[]> {counts: [Int], reason: String} {
     ^counts: [Int]{}
     ^names: [String]{}
     ^lists: [Int]{}
@@ -822,12 +822,12 @@ priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [HandleSpe
     ^lengths: [Int]{}
     loop i in 0..<proto.params.len() {
         counts.push(-1)
-        split: c_split_param_type_and_name(proto.params[i], i)
+        split: split_param_type_and_name(proto.params[i], i)
         names.push(split.name.copy())
-        if c_is_countable_pointer(split.ty, catalog, handles) {
+        if is_countable_pointer(split.ty, catalog, handles) {
             lists.push(i)
-            if c_pointer_base(split.ty).base == "char" && c_pointer_is_const(split.ty) { texts.push(i) }
-        } else if c_is_length_param(split.ty, split.name, catalog) {
+            if pointer_base(split.ty).base == "char" && pointer_is_const(split.ty) { texts.push(i) }
+        } else if is_length_param(split.ty, split.name, catalog) {
             lengths.push(i)
         }
     }
@@ -837,14 +837,14 @@ priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [HandleSpe
     loop l in lists {
         ^named: [Int]{}
         loop n in lengths {
-            if c_length_named_for(c_ascii_lower(names[n]), c_ascii_lower(names[l])) { named.push(n) }
+            if length_named_for(ascii_lower(names[n]), ascii_lower(names[l])) { named.push(n) }
         }
         if named.len() == 0 {
             unpaired.push(l)
             skip
         }
         if named.len() > 1 {
-            return {counts: counts, reason: "can't tell which of {c_quoted_names(names, named)} counts `{names[l]}`: each is named for it"}
+            return {counts: counts, reason: "can't tell which of {quoted_names(names, named)} counts `{names[l]}`: each is named for it"}
         }
         if paired.contains(named[0]) {
             return {counts: counts, reason: "can't tell which pointer `{names[named[0]]}` counts: it's named for more than one"}
@@ -862,48 +862,48 @@ priv c_pair_counts: fn(proto: CProto, catalog: CTypeCatalog, handles: [HandleSpe
             if !texts.contains(l) { uncounted.push(l) }
         }
         if uncounted.len() > 0 {
-            return {counts: counts, reason: "can't tell what counts {c_quoted_names(names, uncounted)}: every length is named for another pointer"}
+            return {counts: counts, reason: "can't tell what counts {quoted_names(names, uncounted)}: every length is named for another pointer"}
         }
         return {counts: counts, reason: ""}
     }
     if unpaired.len() == 0 {
-        return {counts: counts, reason: "can't tell which pointer is counted by {c_quoted_names(names, left)}: every pointer has a length named for it"}
+        return {counts: counts, reason: "can't tell which pointer is counted by {quoted_names(names, left)}: every pointer has a length named for it"}
     }
     if left.len() > 1 {
-        return {counts: counts, reason: "can't tell which of {c_quoted_names(names, left)} counts {c_quoted_names(names, unpaired)}: name each length for its pointer, like `{names[unpaired[0]]}_len`"}
+        return {counts: counts, reason: "can't tell which of {quoted_names(names, left)} counts {quoted_names(names, unpaired)}: name each length for its pointer, like `{names[unpaired[0]]}_len`"}
     }
     loop l in unpaired { counts[l] = left[0] }
     {counts: counts, reason: ""}
 }
 
-priv c_map_value_type: fn(c_type: String, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> String? {
-    if c_catalog_map_callback(catalog, c_type) == .Val(cb) { return Val(cb) }
-    if c_handle_for_type(handles, c_type) == .Val(h) { return Val(h.jet_name.copy()) }
-    ptr: c_pointer_base(c_type)
+priv map_value_type: fn(c_type: String, catalog: TypeCatalog, handles: [HandleSpec]) -[]> String? {
+    if catalog_map_callback(catalog, c_type) == .Val(cb) { return Val(cb) }
+    if handle_for_type(handles, c_type) == .Val(h) { return Val(h.jet_name.copy()) }
+    ptr: pointer_base(c_type)
     if ptr.depth == 1 && ptr.base == "char" { return Val("String") }
     if ptr.depth > 0 { return None }
-    norm: c_canonical_type(c_type).trim()
+    norm: canonical_type(c_type).trim()
     if norm == "void" { return None }
-    if c_catalog_resolved_scalar(catalog, norm) == .Val(s) { return Val(s) }
-    c_catalog_resolved_record_name(catalog, norm)
+    if catalog_resolved_scalar(catalog, norm) == .Val(s) { return Val(s) }
+    catalog_resolved_record_name(catalog, norm)
 }
 
 // How one C parameter crosses: `value` is its Jet type, or the reason it isn't
 // bindable. `by_address` marks a `const` record pointer whose wrapper lends a
 // copy of the caller's value. `count` is the C index of the length parameter
-// that `c_pair_counts` gave this parameter, or -1; the result keeps it only
+// that `pair_counts` gave this parameter, or -1; the result keeps it only
 // on a list.
-priv c_map_param_type: fn(proto: CProto, count: Int, c_type: String, catalog: CTypeCatalog, handles: [HandleSpec]) -[]> {ok: Bool, value: String, by_address: Bool, count: Int} {
-    if c_handle_for_type(handles, c_type) == .Val(h) {
+priv map_param_type: fn(proto: Proto, count: Int, c_type: String, catalog: TypeCatalog, handles: [HandleSpec]) -[]> {ok: Bool, value: String, by_address: Bool, count: Int} {
+    if handle_for_type(handles, c_type) == .Val(h) {
         access: if h.close_fn == proto.name { "^^" } else { "^" }
         return {ok: true, value: "{access}{h.jet_name}", by_address: false, count: -1}
     }
-    ptr: c_pointer_base(c_type)
+    ptr: pointer_base(c_type)
     if ptr.depth == 1 {
         if count >= 0 {
-            elem: c_catalog_resolved_scalar(catalog, ptr.base) ?? (c_catalog_resolved_record_name(catalog, ptr.base) ?? "")
+            elem: catalog_resolved_scalar(catalog, ptr.base) ?? (catalog_resolved_record_name(catalog, ptr.base) ?? "")
             if elem != "" {
-                access: if c_pointer_is_const(c_type) { "" } else { "^" }
+                access: if pointer_is_const(c_type) { "" } else { "^" }
                 return {ok: true, value: "{access}[{elem}]", by_address: false, count: count}
             }
         }
@@ -911,23 +911,23 @@ priv c_map_param_type: fn(proto: CProto, count: Int, c_type: String, catalog: CT
             // C reads a `const char *` up to its NUL, which a `String` crosses
             // with. C may write through a plain `char *` past the string's
             // bytes, and with no length parameter nothing bounds it.
-            if c_pointer_is_const(c_type) { return {ok: true, value: "String", by_address: false, count: -1} }
+            if pointer_is_const(c_type) { return {ok: true, value: "String", by_address: false, count: -1} }
             return {ok: false, value: "type `{c_type.trim()}` isn't bindable: C may write through it, and no length parameter bounds how far", by_address: false, count: -1}
         }
     }
-    if c_map_value_type(c_type, catalog, handles) == .Val(mapped) {
+    if map_value_type(c_type, catalog, handles) == .Val(mapped) {
         return {ok: true, value: mapped, by_address: false, count: -1}
     }
-    if ptr.depth == 1 && !c_is_void_ptr(c_type) {
-        inner: c_catalog_map_layout(catalog, ptr.base) ?? ""
+    if ptr.depth == 1 && !is_void_ptr(c_type) {
+        inner: catalog_map_layout(catalog, ptr.base) ?? ""
         if inner == "Bool" {
             return {ok: false, value: "type `{c_type.trim()}` isn't bindable: a `bool` behind a pointer has no by-address C marshaling", by_address: false, count: -1}
         }
-        if c_catalog_resolved_scalar(catalog, ptr.base) != None {
+        if catalog_resolved_scalar(catalog, ptr.base) != None {
             // A written scalar is the caller's `^` place. C may read any
             // number of scalars through a `const` pointer, and with no length
             // parameter nothing says how many the caller must supply.
-            if c_pointer_is_const(c_type) {
+            if pointer_is_const(c_type) {
                 return {ok: false, value: "type `{c_type.trim()}` isn't bindable: C may read any number of `{inner}` through it, and no length parameter says how many", by_address: false, count: -1}
             }
             return {ok: true, value: "^{inner}", by_address: false, count: -1}
@@ -936,28 +936,28 @@ priv c_map_param_type: fn(proto: CProto, count: Int, c_type: String, catalog: CT
             // C reads or writes one record through the pointer, so it crosses
             // by address either way. A read record passed by value would have
             // C dereference its bytes as the address.
-            if c_pointer_is_const(c_type) { return {ok: true, value: inner, by_address: true, count: -1} }
+            if pointer_is_const(c_type) { return {ok: true, value: inner, by_address: true, count: -1} }
             return {ok: true, value: "^{inner}", by_address: false, count: -1}
         }
     }
     {ok: false, value: "type `{c_type.trim()}` isn't bindable", by_address: false, count: -1}
 }
 
-priv c_parse_handle_directive: fn(value: String) -[]> HandleSpec? {
-    words: c_words(value)
+priv parse_handle_directive: fn(value: String) -[]> HandleSpec? {
+    words: split_words(value)
     if words.len() < 3 { return None }
-    typedef_name: c_strip_quotes(words[0])
-    if !c_is_ident(typedef_name) { return None }
+    typedef_name: strip_quotes(words[0])
+    if !is_ident(typedef_name) { return None }
     ^close_fn: ""
     loop i in 1..<words.len() {
         if words[i] == "close:" && i + 1 < words.len() {
-            close_fn = c_strip_quotes(words[i + 1])
+            close_fn = strip_quotes(words[i + 1])
         } else if words[i].starts_with("close:") {
-            close_fn = c_strip_quotes(words[i].removeprefix("close:"))
+            close_fn = strip_quotes(words[i].removeprefix("close:"))
         }
     }
-    if !c_is_ident(close_fn) { return None }
-    Val(HandleSpec{typedef_name: typedef_name.copy(), jet_name: c_pascal_name(typedef_name, "CHandle"), close_fn: close_fn})
+    if !is_ident(close_fn) { return None }
+    Val(HandleSpec{typedef_name: typedef_name.copy(), jet_name: pascal_name(typedef_name, "CHandle"), close_fn: close_fn})
 }
 
 /// Parses a `CHeader{ ... }` DSL body into a `CHeaderPlan` and semantic tokens.
@@ -980,11 +980,11 @@ header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
         if {
             line.starts_with("library:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                library = c_strip_quotes(line.removeprefix("library:"))
+                library = strip_quotes(line.removeprefix("library:"))
             }
             line.starts_with("dep_key:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                dep_key = c_strip_quotes(line.removeprefix("dep_key:"))
+                dep_key = strip_quotes(line.removeprefix("dep_key:"))
             }
             line.starts_with("dep:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
@@ -992,30 +992,30 @@ header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
             }
             line.starts_with("header:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                value: c_strip_quotes(line.removeprefix("header:"))
+                value: strip_quotes(line.removeprefix("header:"))
                 if value != "" { headers.push(value) }
             }
             line.starts_with("link:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                value: c_strip_quotes(line.removeprefix("link:"))
+                value: strip_quotes(line.removeprefix("link:"))
                 if value != "" { direct_links.push(value) }
             }
             line.starts_with("transitive:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                value: c_strip_quotes(line.removeprefix("transitive:"))
+                value: strip_quotes(line.removeprefix("transitive:"))
                 if value != "" { transitive_links.push(value) }
             }
             line.starts_with("target:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                target = c_strip_quotes(line.removeprefix("target:"))
+                target = strip_quotes(line.removeprefix("target:"))
             }
             line.starts_with("toolchain:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                toolchain = c_strip_quotes(line.removeprefix("toolchain:"))
+                toolchain = strip_quotes(line.removeprefix("toolchain:"))
             }
             line.starts_with("handle:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                if c_parse_handle_directive(line.removeprefix("handle:")) == .Val(h) {
+                if parse_handle_directive(line.removeprefix("handle:")) == .Val(h) {
                     handles.push(h)
                 }
             }
@@ -1024,20 +1024,20 @@ header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
         offset += line_len + 1
     }
     header_src: header_lines.join("\n")
-    cleaned: c_strip_comments_and_directives(header_src)
-    declarations: c_split_declarations(cleaned)
-    catalog: c_build_catalog(declarations, handles)
+    cleaned: strip_comments_and_directives(header_src)
+    declarations: split_declarations(cleaned)
+    catalog: build_catalog(declarations, handles)
     ^used_names: [String]{}
     loop h in handles { used_names.push(h.jet_name.copy()) }
     loop r in catalog.records { used_names.push(r.jet_name.copy()) }
     ^bound: [BoundFunction]{}
     ^skipped: [SkippedProto]{}
     loop decl in declarations {
-        proto: c_parse_prototype(decl) ?? skip
+        proto: parse_prototype(decl) ?? skip
         ^ret_jet: ""
-        ret_norm: c_normalize_type(proto.ret)
+        ret_norm: normalize_type(proto.ret)
         if ret_norm != "void" {
-            mapped_ret: c_map_value_type(proto.ret, catalog, handles) ?? {
+            mapped_ret: map_value_type(proto.ret, catalog, handles) ?? {
                 skipped.push(SkippedProto{name: proto.name.copy(), reason: "return type `{proto.ret.trim()}` isn't bindable"})
                 skip
             }
@@ -1045,7 +1045,7 @@ header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
         }
         // Lengths pair with lists over the whole prototype first: a pointer
         // whose count is ambiguous is skipped for that, not for lacking one.
-        pairing: c_pair_counts(proto, catalog, handles)
+        pairing: pair_counts(proto, catalog, handles)
         if pairing.reason != "" {
             skipped.push(SkippedProto{name: proto.name.copy(), reason: pairing.reason.copy()})
             skip
@@ -1060,14 +1060,14 @@ header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
                 skip_reason = "variadic (`...`) parameters aren't bindable"
                 break
             }
-            split: c_split_param_type_and_name(raw_param, idx)
-            pname: c_unique_name(^used_params, c_snake_name(split.name, "arg"))
-            mapped_param: c_map_param_type(proto, pairing.counts[idx], split.ty, catalog, handles)
+            split: split_param_type_and_name(raw_param, idx)
+            pname: unique_name(^used_params, snake_name(split.name, "arg"))
+            mapped_param: map_param_type(proto, pairing.counts[idx], split.ty, catalog, handles)
             if !mapped_param.ok {
                 skip_reason = mapped_param.value.copy()
                 break
             }
-            lend: if mapped_param.by_address { c_unique_name(^used_params, "{pname}_copy") } else { "" }
+            lend: if mapped_param.by_address { unique_name(^used_params, "{pname}_copy") } else { "" }
             params.push(BoundParam{name: pname, ty: mapped_param.value.copy(), lend: lend, count: ""})
             counts.push(mapped_param.count)
         }
@@ -1080,7 +1080,7 @@ header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
         loop at in 0..<params.len() {
             if counts[at] >= 0 { params[at].count = params[counts[at]].name.copy() }
         }
-        fn_name: c_unique_name(^used_names, c_snake_name(proto.name, "function"))
+        fn_name: unique_name(^used_names, snake_name(proto.name, "function"))
         bound.push(BoundFunction{jet_name: fn_name, c_symbol: proto.name.copy(), params: params, return_type: ret_jet})
     }
     plan: HeaderPlan{
@@ -1102,5 +1102,5 @@ header_parse_body: fn(raw: String) -[]> DSLParseResult<HeaderPlan, DSLSlot> {
 }
 
 bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
-    c_snake_name(raw, fallback)
+    snake_name(raw, fallback)
 }

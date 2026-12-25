@@ -130,22 +130,22 @@ bridge_check_signature_match: fn(func: Function, rust_arity: Int, rust_returns_v
     None
 }
 
-priv rust_is_word: fn(code: Int) -[]> Bool {
+priv is_word: fn(code: Int) -[]> Bool {
     (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95
 }
 
-priv rust_is_ident: fn(value: String) -[]> Bool {
+priv is_ident: fn(value: String) -[]> Bool {
     bytes: value.trim().bytes()
     if bytes.len() == 0 { return false }
     first: Int{bytes[0]}
     if first >= 48 && first <= 57 { return false }
     loop byte in bytes {
-        if !rust_is_word(Int{byte}) { return false }
+        if !is_word(Int{byte}) { return false }
     }
     true
 }
 
-priv rust_strip_quotes: fn(text: String) -[]> String {
+priv strip_quotes: fn(text: String) -[]> String {
     trimmed: text.trim()
     if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
         return trimmed.removeprefix("\"").removesuffix("\"")
@@ -153,7 +153,7 @@ priv rust_strip_quotes: fn(text: String) -[]> String {
     trimmed.copy()
 }
 
-priv rust_find_byte: fn(bytes: [U8], target: Int, from: Int) -[]> Int {
+priv find_byte: fn(bytes: [U8], target: Int, from: Int) -[]> Int {
     ^i: if from < 0 { 0 } else { from }
     loop i < bytes.len() {
         if (Int{bytes[i]}) == target { return i }
@@ -162,7 +162,7 @@ priv rust_find_byte: fn(bytes: [U8], target: Int, from: Int) -[]> Int {
     -1
 }
 
-priv rust_words: fn(text: String) -[]> [String] {
+priv split_words: fn(text: String) -[]> [String] {
     bytes: text.bytes()
     ^out: [String]{}
     ^start: -1
@@ -183,7 +183,7 @@ priv rust_words: fn(text: String) -[]> [String] {
 
 // `raw` in snake_case: a capital after a small letter starts a word, a run of
 // capitals is one word, and only ASCII letters and digits stay.
-priv rust_snake_ident: fn(raw: String, fallback: String) -[]> String {
+priv snake_ident: fn(raw: String, fallback: String) -[]> String {
     small_then_capital: regex.compile("([a-z])([A-Z])") !! panic("a fixed pattern compiles")
     word: regex.compile("[A-Za-z0-9]+") !! panic("a fixed pattern compiles")
     words: regex.find_all(word, regex.replace(small_then_capital, raw, "$1 $2"))
@@ -191,50 +191,50 @@ priv rust_snake_ident: fn(raw: String, fallback: String) -[]> String {
     if name == "" { fallback.copy() } else { name }
 }
 
-priv rust_valid_path: fn(path: String) -[]> Bool {
+priv valid_path: fn(path: String) -[]> Bool {
     trimmed: path.trim()
     if trimmed == "" || trimmed.contains(" ") || trimmed.contains("\t") { return false }
     parts: trimmed.split("::").to_list()
     if parts.len() == 0 { return false }
     loop seg in parts {
-        if !rust_is_ident(seg) { return false }
+        if !is_ident(seg) { return false }
     }
     true
 }
 
-priv rust_is_handle_type: fn(handles: [Handle], ty: String) -[]> Bool {
+priv is_handle_type: fn(handles: [Handle], ty: String) -[]> Bool {
     loop h in handles {
         if h.name == ty { return true }
     }
     false
 }
 
-priv rust_boundary_type_allowed: fn(raw_ty: String, handles: [Handle]) -[]> Bool {
+priv boundary_type_allowed: fn(raw_ty: String, handles: [Handle]) -[]> Bool {
     ty: raw_ty.trim()
     if ty == "" { return false }
     if ty.starts_with("*") || ty.starts_with("fn(") || ty.starts_with("dyn ") || ty.contains("|") {
         return false
     }
     if ty.starts_with("[") && ty.ends_with("]") && ty.len() > 2 {
-        return rust_boundary_type_allowed(ty.removeprefix("[").removesuffix("]"), handles)
+        return boundary_type_allowed(ty.removeprefix("[").removesuffix("]"), handles)
     }
     if ty.ends_with("?") && ty.len() > 1 {
-        return rust_boundary_type_allowed(ty.removesuffix("?"), handles)
+        return boundary_type_allowed(ty.removesuffix("?"), handles)
     }
     if ty == {
         "Int" | "Float" | "F32" | "Bool" | "Char" | "String" | "Unit" -> return true
         "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> return true
         else -> {}
     }
-    if rust_is_handle_type(handles, ty.copy()) { return true }
-    rust_is_ident(ty.copy())
+    if is_handle_type(handles, ty.copy()) { return true }
+    is_ident(ty.copy())
 }
 
-priv rust_parse_handle_directive: fn(text: String) -[]> Handle? {
-    words: rust_words(text)
+priv parse_handle_directive: fn(text: String) -[]> Handle? {
+    words: split_words(text)
     if words.len() < 3 { return None }
-    name: rust_strip_quotes(words[0])
-    if !rust_is_ident(name) { return None }
+    name: strip_quotes(words[0])
+    if !is_ident(name) { return None }
     ^close_fn: ""
     ^finish_fn: ""
     ^finish_ret: "Unit"
@@ -242,22 +242,22 @@ priv rust_parse_handle_directive: fn(text: String) -[]> Handle? {
     loop i < words.len() {
         w: words[i]
         if w == "close:" && i + 1 < words.len() {
-            close_fn = rust_strip_quotes(words[i + 1])
+            close_fn = strip_quotes(words[i + 1])
             i += 2
             skip
         }
         if w.starts_with("close:") {
-            close_fn = rust_strip_quotes(w.removeprefix("close:"))
+            close_fn = strip_quotes(w.removeprefix("close:"))
             i += 1
             skip
         }
         if w == "finish:" && i + 1 < words.len() {
-            finish_fn = rust_strip_quotes(words[i + 1])
+            finish_fn = strip_quotes(words[i + 1])
             i += 2
             skip
         }
         if w.starts_with("finish:") {
-            finish_fn = rust_strip_quotes(w.removeprefix("finish:"))
+            finish_fn = strip_quotes(w.removeprefix("finish:"))
             i += 1
             skip
         }
@@ -268,17 +268,17 @@ priv rust_parse_handle_directive: fn(text: String) -[]> Handle? {
         }
         i += 1
     }
-    if !rust_is_ident(close_fn) { return None }
+    if !is_ident(close_fn) { return None }
     Val(Handle{name: name, close_fn: close_fn, finish_fn: finish_fn, finish_return: finish_ret})
 }
 
-priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> [Param] {
+priv parse_params: fn(params_src: String, is_unsafe: Bool, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> [Param] {
     ^out: [Param]{}
     if params_src.trim() == "" { return out }
     loop raw in params_src.split(",") {
         part: raw.trim()
         bytes: part.bytes()
-        colon: rust_find_byte(bytes, 58, 0)
+        colon: find_byte(bytes, 58, 0)
         if colon < 0 {
             errors.push(bridge_boundary_error("parameter `{part}`", "every foreign Rust parameter needs an explicit Jet type", "Write `name: Type`.", span))
             return out
@@ -294,11 +294,11 @@ priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [Handle
             access = ParamAccess.RustWrite
             base_ty = raw_ty.removeprefix("^").trim()
         }
-        if !rust_boundary_type_allowed(base_ty, handles) {
+        if !boundary_type_allowed(base_ty, handles) {
             errors.push(bridge_boundary_error("type `{raw_ty}`", "the type has no checked layout agreed across the Rust boundary", "Use an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
             return out
         }
-        is_handle: rust_is_handle_type(handles, base_ty)
+        is_handle: is_handle_type(handles, base_ty)
         if access != ParamAccess.RustRead && !is_unsafe && !is_handle {
             errors.push(bridge_boundary_error("`{access.sigil()}{base_ty}` outside an audited `#Raw` boundary", "`{access.sigil()}` gives foreign Rust code mutable or consuming access to Jet storage", "Pass a read-only value, use an owned handle, or mark the binding `#Raw`.", span))
             return out
@@ -308,7 +308,7 @@ priv rust_parse_params: fn(params_src: String, is_unsafe: Bool, handles: [Handle
     out
 }
 
-priv rust_parse_fn_line: fn(line: String, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> Function? {
+priv parse_fn_line: fn(line: String, handles: [Handle], span: DSLSpan, errors: ^[DSLError]) -[]> Function? {
     ^rest: line.trim()
     ^is_unsafe: false
     if rest.starts_with("#Raw") {
@@ -320,7 +320,7 @@ priv rust_parse_fn_line: fn(line: String, handles: [Handle], span: DSLSpan, erro
     if rest.starts_with("fn ") {
         after_fn: rest.removeprefix("fn ").trim()
         bytes: after_fn.bytes()
-        open: rust_find_byte(bytes, 40, 0)
+        open: find_byte(bytes, 40, 0)
         if open < 0 { return None }
         fname = DSLSpan.byte_slice(bytes, 0, open).trim()
         sig = DSLSpan.byte_slice(bytes, open, bytes.len())
@@ -331,18 +331,18 @@ priv rust_parse_fn_line: fn(line: String, handles: [Handle], span: DSLSpan, erro
     } else {
         return None
     }
-    if !rust_is_ident(fname) {
+    if !is_ident(fname) {
         errors.push(bridge_signature_mismatch_error(fname, "invalid Jet function name", span))
         return None
     }
     sig_bytes: sig.bytes()
-    close: rust_find_byte(sig_bytes, 41, 1)
+    close: find_byte(sig_bytes, 41, 1)
     if close < 0 {
         errors.push(bridge_signature_mismatch_error(fname, "unclosed parameter list", span))
         return None
     }
     before_errs: errors.len()
-    params: rust_parse_params(DSLSpan.byte_slice(sig_bytes, 1, close), is_unsafe, handles, span, ^errors)
+    params: parse_params(DSLSpan.byte_slice(sig_bytes, 1, close), is_unsafe, handles, span, ^errors)
     if errors.len() > before_errs { return None }
     tail: DSLSpan.byte_slice(sig_bytes, close + 1, sig_bytes.len()).trim()
     eq_split: tail.split_once("=") ?? {
@@ -353,13 +353,13 @@ priv rust_parse_fn_line: fn(line: String, handles: [Handle], span: DSLSpan, erro
     ^ret_ty: ""
     if ret_part.starts_with("->") {
         ret_ty = ret_part.removeprefix("->").trim()
-        if !rust_boundary_type_allowed(ret_ty, handles) {
+        if !boundary_type_allowed(ret_ty, handles) {
             errors.push(bridge_boundary_error("return type `{ret_ty}`", "the return type has no checked layout agreed across the Rust boundary", "Return an FFI-safe scalar, `String`, list, option, or declared handle type.", span))
             return None
         }
     }
-    rust_path: rust_strip_quotes(eq_split.after)
-    if !rust_valid_path(rust_path) {
+    rust_path: strip_quotes(eq_split.after)
+    if !valid_path(rust_path) {
         errors.push(bridge_signature_mismatch_error(rust_path, "invalid Rust path spelling", span))
         return None
     }
@@ -391,7 +391,7 @@ bridge_parse_body: fn(raw: String) -[]> DSLParseResult<BridgePlan, DSLSlot> {
         if {
             line.starts_with("crate:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                raw_crate: rust_strip_quotes(line.removeprefix("crate:"))
+                raw_crate: strip_quotes(line.removeprefix("crate:"))
                 if raw_crate.contains("@") {
                     parts: raw_crate.split_once("@") ?? {before: raw_crate.copy(), after: ""}
                     crate_name = parts.before.trim()
@@ -402,13 +402,13 @@ bridge_parse_body: fn(raw: String) -[]> DSLParseResult<BridgePlan, DSLSlot> {
             }
             line.starts_with("dep_key:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                dep_key = rust_strip_quotes(line.removeprefix("dep_key:"))
+                dep_key = strip_quotes(line.removeprefix("dep_key:"))
             }
             line.starts_with("dep:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
                 dep_spec = line.removeprefix("dep:").trim()
                 if dep_spec.starts_with("c@") {
-                    inner: rust_strip_quotes(dep_spec.removeprefix("c@"))
+                    inner: strip_quotes(dep_spec.removeprefix("c@"))
                     if inner.contains("@") {
                         parts: inner.split_once("@") ?? {before: inner.copy(), after: ""}
                         if crate_name == "" { crate_name = parts.before.trim() }
@@ -420,29 +420,29 @@ bridge_parse_body: fn(raw: String) -[]> DSLParseResult<BridgePlan, DSLSlot> {
             }
             line.starts_with("path:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                crate_path = rust_strip_quotes(line.removeprefix("path:"))
+                crate_path = strip_quotes(line.removeprefix("path:"))
                 if dep_spec == "" { dep_spec = "c@\"{crate_path}\"" }
             }
             line.starts_with("version:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                crate_version = rust_strip_quotes(line.removeprefix("version:"))
+                crate_version = strip_quotes(line.removeprefix("version:"))
             }
             line.starts_with("target:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                target = rust_strip_quotes(line.removeprefix("target:"))
+                target = strip_quotes(line.removeprefix("target:"))
             }
             line.starts_with("toolchain:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                toolchain = rust_strip_quotes(line.removeprefix("toolchain:"))
+                toolchain = strip_quotes(line.removeprefix("toolchain:"))
             }
             line.starts_with("handle:") -> {
                 tokens.push(DSLToken.keyword(offset, offset + line_len))
-                if rust_parse_handle_directive(line.removeprefix("handle:")) == .Val(h) {
+                if parse_handle_directive(line.removeprefix("handle:")) == .Val(h) {
                     handles.push(h)
                 }
             }
             else -> {
-                if rust_parse_fn_line(line.copy(), handles, span, ^errors) == .Val(func) {
+                if parse_fn_line(line.copy(), handles, span, ^errors) == .Val(func) {
                     tokens.push(DSLToken.func(offset, offset + line_len))
                     functions.push(func)
                 }
@@ -469,5 +469,5 @@ bridge_parse_body: fn(raw: String) -[]> DSLParseResult<BridgePlan, DSLSlot> {
 }
 
 bridge_snake_ident: fn(raw: String, fallback: String) -[]> String {
-    rust_snake_ident(raw, fallback)
+    snake_ident(raw, fallback)
 }
