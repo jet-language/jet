@@ -976,7 +976,16 @@ SharedBound: struct {
 // Whether a value of a statement that binds first (SemaSharedBound) binds
 // ahead of the edit: it may lock, or it is a plain read.
 binds_first: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, scopes: ScopeTable) -> Bool {
-    expr_may_lock(type_table, ^type_delta, ast_names, tables, own, value, scopes) || expr_is_plain_read(tables, own, value)
+    expr_may_lock(type_table, ^type_delta, ast_names, tables, own, value, scopes) || (expr_is_plain_read(tables, own, value) && !expr_is_fixed_name(ast_names, tables, own, value, scopes))
+}
+
+// A name nothing can write: no bound value changes what it reads, and binding
+// it would take a read parameter's value from its owner.
+priv expr_is_fixed_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, scopes: ScopeTable) -> Bool {
+    if foundation.ast_over_expr_kind(tables, own, value) != .Ident { return false }
+    index: shared3.scope_resolve_index(scopes, foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, value).name)) ?? return false
+    kind: scopes.bindings[index].symbol.kind
+    !scopes.bindings[index].mutable && (kind == types.SymbolKind.Local || kind == types.SymbolKind.Parameter)
 }
 
 // The name a binding ahead of the edit gives `value`
