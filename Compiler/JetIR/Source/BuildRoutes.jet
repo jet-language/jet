@@ -1251,7 +1251,7 @@ list_remove_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     shared3.emit2(^b.f, shared3.Op2.Br, -1, 2, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.walk_close(p, ^m, ^b, walk)
-    shared3.release3(m, ^b, needle)
+    shared3.end_operand(^m, p, ^b, needle, span)
 }
 
 // `[T#N].filled(value)` where N is a number parameter (Sema
@@ -1584,7 +1584,7 @@ builtin_route: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     if operation == .ListMinMax && operands.len() >= 1 && operands[0] >= 0 {
         if shared3.list_element2(^m, p, b, operands[0]) == .Val(row) {
             both: list_min_max(^m, p, ^b, ty, operands[0], row, span)
-            shared3.release3(m, ^b, operands[0])
+            shared3.end_operand(^m, p, ^b, operands[0], span)
             return both
         }
     }
@@ -1644,8 +1644,8 @@ list_value_builtin: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     waiting: shared3.ir_guard_pending(^m, p, ^b, needle, span)
     found: list_binary_search(^m, p, ^b, list, element, SearchProbe{value: needle, kind: kind}, result_row, span)
     shared3.unguard_lent_handle_base(^b, waiting)
-    shared3.release3(m, ^b, needle)
-    shared3.release3(m, ^b, list)
+    shared3.end_operand(^m, p, ^b, needle, span)
+    shared3.end_operand(^m, p, ^b, list, span)
     Val(found)
 }
 
@@ -4559,9 +4559,9 @@ ordering_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     result
 }
 
-// `xs.replace(old, value)` in place: the first element equal to `old` drops
-// and takes `value` over, and the result is whether there was one; with
-// none, `value` is dropped and the List is unchanged.
+// `xs.replace(old, value)` in place: the first element equal to `old` closes
+// and drops, `value` takes its place, and the result is whether there was one;
+// with none, `value` closes and drops and the List is unchanged.
 list_replace: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, list: Int, row: Int, old: Int, incoming: Int, span: foundation.Span) -> Int {
     found: shared3.word_const(^m, ^b, -1)
     list_remove_value(^m, p, ^b, list, row, old, found, span)
@@ -4571,21 +4571,23 @@ list_replace: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, li
     owned: shared3.own3(^m, p, ^b, value)
     zero: shared3.word_const(^m, ^b, 0)
     hit: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ge, found, zero)
-    drops: m.types[row].drop.id != U32{0}
+    glue: shared3.close_glue2(^m, p, ^b, row, false, span)
+    if shared3.failed2(b) { return -1 }
+    ends: glue >= 0 || m.types[row].drop.id != U32{0}
     shared3.open_if(^b.f, hit, b.line)
     data: shared3.load_word(p, ^m, ^b, list, 16)
     stride: shared3.list_stride(m, row)
     address: shared3.element_address(p, ^m, ^b, data, found, stride)
-    if drops {
+    if ends {
         replaced: shared3.load_at2(m, ^b, address, 0, row)
-        shared3.emit2(^b.f, shared3.Op2.Drop, -1, replaced, -1, -1, b.line)
+        list_drop_item(^m, p, ^b, row, glue, replaced, false)
     }
     b.fresh[owned] = true
     shared3.store_at(^m, p, ^b, address, 0, owned)
     shared3.move_stored(^m, p, ^b, row, address, 0)
-    if drops {
+    if ends {
         shared3.else2(^b.f, b.line)
-        shared3.emit2(^b.f, shared3.Op2.Drop, -1, owned, -1, -1, b.line)
+        list_drop_item(^m, p, ^b, row, glue, owned, false)
     }
     shared3.end2(^b.f, b.line)
     b.fresh[owned] = false
