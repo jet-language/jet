@@ -55,6 +55,22 @@ connect_with_the_last: fn(addr: String) -> TCPStream {
     }
 }
 
+// Waits until the server has taken the first connection, however late its task
+// starts: the process then has three sockets, the listener & both ends of the
+// connection. Taken later, with no descriptor free, it could never be answered.
+wait_until_served: fn() {
+    loop _ in 0..<1000 {
+        ^sockets: [String]{}
+        loop entry in files.listdir("/proc/self/fd") !! panic("listing descriptors") {
+            target: files.read_link("/proc/self/fd/{entry}") !! ""
+            if target.starts_with("socket:") && !sockets.contains(target) { sockets.push(target) }
+        }
+        if sockets.len() == 3 { return }
+        time.sleep(10ms)
+    }
+    panic("the server took no connection within 10 seconds")
+}
+
 run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     app: web.app().get("/hi", fn() { Ok(server.response(200, "hi")) })
     listening: app.bind("127.0.0.1:0")!
@@ -64,7 +80,7 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     }
     ^active: net.tcp_connect(addr)!
     active.write_bytes("GET /hi HTTP/1.1{crlf()}".bytes())!
-    time.sleep(100ms)
+    wait_until_served()
 
     limit: sys.open_file_limit()!
     held: (files.listdir("/proc/self/fd") !! panic("listing descriptors")).len()
