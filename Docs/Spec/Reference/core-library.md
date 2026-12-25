@@ -4196,18 +4196,18 @@ document. Import it with `use core.undo.[History]`. The marker
 `#UndoGroup(label)` is written bare
 (see [`UndoGroups.jet`](../../../Examples/Types/UndoGroups.jet)).
 
-```text
-History<T>.new: fn(limit: Int) -> History<T>
-history.add: fn(value: ^^T) -> ID<T>?
-history.edit: fn(id: ID<T>, patch: ^^T.Patch) -> Bool
-history.remove: fn(id: ID<T>) -> Bool
-history.get: fn(id: ID<T>) -> T?
-history.has: fn(id: ID<T>) -> Bool
-history.undo: fn() -> Bool
-history.redo: fn() -> Bool
-history.undo_label: fn() -> String?
-history.redo_label: fn() -> String?
-```
+- `History<T>.new(limit: Int) -> History<T>`
+- `history.add(value: ^^T) -> ID<T>?`
+- `history.edit(id: ID<T>, patch: ^^T.Patch) -> Bool`
+- `history.remove(id: ID<T>) -> Bool`
+- `history.get(id: ID<T>) -> T?`
+- `history.has(id: ID<T>) -> Bool`
+- `history.undo() -> Bool`
+- `history.redo() -> Bool`
+- `history.undo_label() -> String?`
+- `history.redo_label() -> String?`
+
+What they answer when nothing changes:
 
 - `add` is `None`, and `edit` and `remove` are `false`, while a group that is
   not around the call holds the history. `edit` is also `false` for a value
