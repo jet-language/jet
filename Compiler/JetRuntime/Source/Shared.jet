@@ -412,14 +412,14 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
     }
 }
 
-priv shared_stm_current: fn() -> I64 {
+shared_stm_current: fn() -> I64 {
     if stm_key == I64{0} { return I64{0} }
     jet_rt_tls_get(stm_key)
 }
 
 // The owned slot descriptor has two private trailing words: a static
 // publication hook and the last published slot. The cell ABI stays unchanged.
-priv shared_event: fn(cell: I64, meta: I64, kind: I64) {
+shared_event: fn(cell: I64, meta: I64, kind: I64) {
     if meta == I64{0} { return }
     hook: sync_load(wrapping(meta + I64{72}))
     if hook != I64{0} { coll_call2_unit(hook, cell, kind) }
@@ -538,7 +538,9 @@ priv shared_copy_out: fn(shared: I64, payload: I64, out: I64) {
     if stm_state != I64{0} && invoke == I64{0} {
         staged: stm_staged(stm_state, shared)
         if staged != I64{0} {
-            shared_copy_out(shared, staged, out)
+            if !shared_acquire_checked(staged, false) { return }
+            shared_copy_out(shared, sync_load(wrapping(staged + I64{64})), out)
+            shared_release(staged, false)
             return
         }
     } else if stm_state != I64{0} {
@@ -723,14 +725,30 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 
 // A wait that stopped the task releases its retain and returns 0: the caller's
 // immediate stop check unwinds without dropping the return value.
+// Inside a transaction the guard is one of the transaction's stage
+// (SharedTransactions.jet stm_guarded), so its writes commit or roll back with
+// the block. The `_direct` entries always guard the cell itself: Core's own
+// guards take them, whose cells hold the state of a device (a connection, a
+// file's buffer, a semaphore) that no copy can put back.
 #Export(c) jet_rt_native_shared_guard_read: fn(shared: I64) -> I64 {
+    held: stm_guarded(shared, false, true)
+    jet_rt_native_shared_guard_read_direct(held)
+}
+
+#Export(c) jet_rt_native_shared_guard_edit: fn(shared: I64) -> I64 {
+    held: stm_guarded(shared, true, true)
+    if held == I64{0} { return I64{0} }
+    jet_rt_native_shared_guard_edit_direct(held)
+}
+
+#Export(c) jet_rt_native_shared_guard_read_direct: fn(shared: I64) -> I64 {
     shared_retain(shared)
     if shared_acquire_checked(shared, false) { return shared }
     jet_rt_native_shared_drop(shared)
     I64{0}
 }
 
-#Export(c) jet_rt_native_shared_guard_edit: fn(shared: I64) -> I64 {
+#Export(c) jet_rt_native_shared_guard_edit_direct: fn(shared: I64) -> I64 {
     shared_retain(shared)
     if shared_acquire_checked(shared, true) {
         shared_guard_barrier(shared, I64{1})
@@ -744,6 +762,11 @@ shared_guard_payload: fn(guard: I64) -> I64 {
 // answers true when the permit (edit when `editable` is nonzero) is free
 // now; false leaves `out` alone. It never waits, so no deadline reaches it.
 #Export(c) jet_rt_native_shared_try_guard: fn(shared: I64, editable: I64, out: I64) -> Bool {
+    held: stm_guarded(shared, editable != I64{0}, false)
+    held != I64{0} && jet_rt_native_shared_try_guard_direct(held, editable, out)
+}
+
+#Export(c) jet_rt_native_shared_try_guard_direct: fn(shared: I64, editable: I64, out: I64) -> Bool {
     shared_retain(shared)
     if !shared_acquire_until(shared, editable != I64{0}, sync_deadline(I64{0}), false, false) {
         jet_rt_native_shared_drop(shared)
@@ -1050,6 +1073,9 @@ shared_count_release: fn(shared: I64, pin: Bool, confined: Bool) {
         coll_meta_drop(trap_word(wrapping(meta + I64{56})))
         coll_meta_drop(trap_word(wrapping(meta + I64{64})))
         jet_rt_free(meta, I64{88}, I64{8})
+    } else if payload != (I64{0}) {
+        // A transaction's stage has no descriptor; +80 is the cell it stands for.
+        stm_stage_end(payload, drop_code)
     }
     if next == (I64{0}) { shared_weak_release(shared, confined) }
     if temporary_weak { shared_weak_release(shared, confined) }

@@ -1589,6 +1589,14 @@ shared_new: fn(m: ^Module, p: Program, b: ^Builder, inputs: [Int], shared_ty: fo
     cell
 }
 
+// Whether a guard built here holds the cell itself, even inside a
+// transaction (Shared.jet jet_rt_native_shared_guard_edit_direct): Core's own
+// guards do, whose cells hold the state of a device.
+shared_guard_direct: fn(p: Program, b: Builder) -> Bool {
+    row: b.row ?? return true
+    names.module_is_core(p.functions[row].module_identity)
+}
+
 // `shared.guard_read()` / `shared.guard_edit()`: the runtime takes the lock
 // and hands back the permit; the guard's checked read/edit provenance must
 // match the method. `confined`: a local Cell's, whose permit is the Cell
@@ -1609,9 +1617,12 @@ shared_guard: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, rec
             observer_key_call(^m, p, ^b, false, shared, slot_word, wild, span)
         }
     }
+    direct: shared_guard_direct(p, b)
     name: if {
         confined && editable -> "jet_rt_native_cell_guard_edit"
         confined -> "jet_rt_native_cell_guard_read"
+        direct && editable -> "jet_rt_native_shared_guard_edit_direct"
+        direct -> "jet_rt_native_shared_guard_read_direct"
         editable -> "jet_rt_native_shared_guard_edit"
         else -> "jet_rt_native_shared_guard_read"
     }
@@ -1640,7 +1651,11 @@ shared_try_guard: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID,
     out: out_slot(p, ^m, ^b, 1)
     bool_row: type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     mode: word_const(^m, ^b, if editable { 1 } else { 0 })
-    name: if confined { "jet_rt_native_cell_try_guard" } else { "jet_rt_native_shared_try_guard" }
+    name: if {
+        confined -> "jet_rt_native_cell_try_guard"
+        shared_guard_direct(p, b) -> "jet_rt_native_shared_try_guard_direct"
+        else -> "jet_rt_native_shared_try_guard"
+    }
     taken: runtime3(^m, ^b, name, [Int]{shared, mode, out}, bool_row)
     result: temp2(m, ^b, row)
     option_none(m, ^b, result)

@@ -3445,7 +3445,12 @@ for the bounded-queue shape.
 Inside `#Transact`, writes to `Shared` values are buffered and commit atomically.
 The body runs exactly once. At commit, touched values are write-locked together
 in stable-address order, buffered writes are applied, and the locks are released.
-Contention waits; it does not retry the body. Irreversible `Net`, `FS`, or `Exec`
+Contention waits; it does not retry the body. This covers every write the body
+reaches, also in a function it calls and through a guard taken there. Such a
+guard lends the transaction's own copy, which no other task can change, so a
+`guard.wait` whose predicate is false returns an error at once. State that Core
+guards for itself (a connection, a file's buffer, a semaphore's permits) is not
+part of the transaction. Irreversible `Net`, `FS`, or `Exec`
 effects, and package effects whose `irreversible` returns `true`, inside the body
 are E0746, written there or reached through a call; move them after the
 transaction or into a `#Defer(.Ok, scope: .Transact)` cleanup, which runs only

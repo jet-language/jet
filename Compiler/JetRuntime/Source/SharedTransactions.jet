@@ -7,6 +7,11 @@
 // revision56, borrowed cell descriptor64. Each part retains the combined native
 // cell allocation until disposal; its descriptor and staged/drop functions
 // therefore cannot outlive their owner.
+// A stage is a Cell104 of its own that only this transaction's task reaches:
+// the working value at +64, its permits, no descriptor (+56 is 0) and the
+// retained cell it stands for at +80. A guard taken inside the transaction is
+// a guard of the stage, so it lends the working value, excludes the other
+// accesses as outside a transaction, and keeps the stage alive.
 ^stm_root: I64{0}
 
 ^stm_key: I64{0}
@@ -140,6 +145,7 @@ stm_part: fn(state: I64, cell: I64) -> I64 {
     part
 }
 
+// The stage of `cell` this transaction or one around it wrote, or 0.
 stm_staged: fn(state: I64, cell: I64) -> I64 {
     if state == (I64{0}) || sync_load(wrapping(state + I64{24})) == (I64{0}) { return I64{0} }
     ^part: sync_load(wrapping(state + I64{16}))
@@ -166,41 +172,82 @@ stm_clone: fn(source: I64, meta: I64) -> I64 {
     target
 }
 
+// A stage of `cell` holding a copy of what `source` (the cell itself, or an
+// outer transaction's stage of it) holds. `wait`: whether it waits for
+// `source`'s read permit; 0 when it got none or the clone stopped.
+stm_stage_new: fn(cell: I64, source: I64, meta: I64, wait: Bool) -> I64 {
+    taken: if wait { shared_acquire_checked(source, false) } else { shared_acquire_until(source, false, sync_deadline(I64{0}), false, false) }
+    if !taken { return I64{0} }
+    value: stm_clone(sync_load(wrapping(source + I64{64})), meta)
+    revision: sync_load(wrapping(source + I64{48}))
+    shared_release(source, false)
+    if value == I64{0} { return I64{0} }
+    stage: jet_rt_alloc(I64{104}, I64{8})
+    thread_zero(stage, I64{104})
+    shared_retain(cell)
+    sync_store(stage, I64{1})
+    sync_store(wrapping(stage + I64{48}), revision)
+    sync_store(wrapping(stage + I64{64}), value)
+    sync_store(wrapping(stage + I64{80}), cell)
+    sync_store(wrapping(stage + I64{88}), I64{1})
+    sync_store(wrapping(stage + I64{96}), replay_object_new())
+    stage
+}
+
+// The stage this transaction writes `cell` through, made on its first write;
+// 0 when that could not be (stm_stage_new).
+stm_stage_own: fn(state: I64, cell: I64, wait: Bool) -> I64 {
+    part: stm_part(state, cell)
+    ^stage: sync_load(wrapping(part + I64{16}))
+    if stage == I64{0} {
+        outer: stm_staged(sync_load(wrapping(state + I64{8})), cell)
+        stage = stm_stage_new(cell, if outer != I64{0} { outer } else { cell }, sync_load(wrapping(part + I64{64})), wait)
+        if stage == I64{0} { return I64{0} }
+        sync_store(wrapping(part + I64{16}), stage)
+    }
+    sync_store(wrapping(part + I64{24}), I64{1})
+    stage
+}
+
+// The cell a guard of `cell` holds: inside a transaction the stage it wrote
+// (an edit guard makes one), else `cell` itself. 0: no stage could be made.
+stm_guarded: fn(cell: I64, editable: Bool, wait: Bool) -> I64 {
+    state: shared_stm_current()
+    if state == I64{0} { return cell }
+    if !editable {
+        staged: stm_staged(state, cell)
+        return if staged != I64{0} { staged } else { cell }
+    }
+    shared_event(cell, sync_load(wrapping(cell + I64{56})), I64{3})
+    stage: stm_stage_own(state, cell, wait)
+    // An edit guard is a write from acquisition, as outside a transaction.
+    if stage != I64{0} { sync_store(wrapping(stm_part(state, cell) + I64{32}), I64{1}) }
+    stage
+}
+
+// The end of a stage: its working value by the descriptor of the cell it
+// stands for, then its hold on that cell.
+stm_stage_end: fn(value: I64, cell: I64) {
+    coll_slot_free(value, sync_load(wrapping(cell + I64{56})))
+    jet_rt_native_shared_drop(cell)
+}
+
 #Export(c) jet_rt_native_shared_read_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) {
     ^_: stm_part(state, cell)
     staged: stm_staged(state, cell)
-    if staged != (I64{0}) {
-        ^_: coll_call3(invoke, env, staged, out)
-        return
-    }
-    if !shared_acquire_checked(cell, false) { return }
-    ^_: coll_call3(invoke, env, sync_load(wrapping(cell + I64{64})), out)
-    shared_release(cell, false)
+    held: if staged != (I64{0}) { staged } else { cell }
+    if !shared_acquire_checked(held, false) { return }
+    ^_: coll_call3(invoke, env, sync_load(wrapping(held + I64{64})), out)
+    shared_release(held, false)
 }
 
 #Export(c) jet_rt_native_shared_edit_txn: fn(cell: I64, state: I64, env: I64, invoke: I64, out: I64) {
-    part: stm_part(state, cell)
-    ^staged: sync_load(wrapping(part + I64{16}))
-    if staged == (I64{0}) {
-        meta: sync_load(wrapping(part + I64{64}))
-        inherited: stm_staged(sync_load(wrapping(state + I64{8})), cell)
-        if {
-            inherited != (I64{0}) -> staged = stm_clone(inherited, meta)
-            else -> {
-                if !shared_acquire_checked(cell, false) { return }
-                staged = stm_clone(sync_load(wrapping(cell + I64{64})), meta)
-                shared_release(cell, false)
-            }
-        }
-        if staged == (I64{0}) {
-            return
-        }
-        sync_store(wrapping(part + I64{16}), staged)
-    }
-    sync_store(wrapping(part + I64{24}), I64{1})
-    ^_: coll_call3(invoke, env, staged, out)
+    stage: stm_stage_own(state, cell, true)
+    if stage == (I64{0}) || !shared_acquire_checked(stage, true) { return }
+    ^_: coll_call3(invoke, env, sync_load(wrapping(stage + I64{64})), out)
     // The commit hook is installed only after the synchronous body returns.
-    if jet_rt_session_propagate() == (I64{0}) { sync_store(wrapping(part + I64{32}), I64{1}) }
+    if jet_rt_session_propagate() == (I64{0}) { sync_store(wrapping(stm_part(state, cell) + I64{32}), I64{1}) }
+    shared_release(stage, true)
 }
 
 stm_parts_drop: fn(first: I64) {
@@ -208,7 +255,7 @@ stm_parts_drop: fn(first: I64) {
     loop part != (I64{0}) {
         following: sync_load(part)
         meta: sync_load(wrapping(part + I64{64}))
-        coll_slot_free(sync_load(wrapping(part + I64{16})), meta)
+        jet_rt_native_shared_drop(sync_load(wrapping(part + I64{16})))
         coll_slot_free(sync_load(wrapping(part + I64{40})), meta)
         coll_slot_free(sync_load(wrapping(part + I64{48})), meta)
         jet_rt_native_shared_drop(sync_load(wrapping(part + I64{8})))
@@ -248,7 +295,7 @@ stm_merge: fn(parent: I64, first: I64) {
             // its staged authority. No clone or partial-merge failure path.
             sync_store(wrapping(target + I64{16}), staged)
             sync_store(wrapping(child + I64{16}), I64{0})
-            coll_slot_free(previous, sync_load(wrapping(target + I64{64})))
+            jet_rt_native_shared_drop(previous)
         }
         if sync_load(wrapping(child + I64{24})) != (I64{0}) {
             sync_store(wrapping(target + I64{24}), I64{1})
@@ -308,7 +355,7 @@ stm_merge: fn(parent: I64, first: I64) {
                     // The commit hook clones the working value. Preserve the
                     // observable clone count; prepare all copies before any
                     // participant publishes.
-                    value: stm_clone(sync_load(wrapping(part + I64{16})), sync_load(wrapping(part + I64{64})))
+                    value: stm_clone(sync_load(wrapping(sync_load(wrapping(part + I64{16})) + I64{64})), sync_load(wrapping(part + I64{64})))
                     if {
                         value == (I64{0}) -> prepared = false
                         else -> {

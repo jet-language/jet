@@ -1,0 +1,95 @@
+// What a function called inside `#Transact` writes to a Shared belongs to the
+// block, however the function writes it: a plain field, an edit guard, a try
+// guard, or a projected guard. It rolls back and commits with the block.
+use core.tasks.[Semaphore]
+
+#Error
+Full: struct { why: String }
+
+Town: struct { people: Int, names: [String] }
+
+GLOBAL: Shared{0}
+
+plain: fn(town: Shared<Town>) {
+    town.people += 1
+    town.names.push("plain")
+}
+
+guarded: fn(town: Shared<Town>) {
+    ^guard: town.guard_edit()
+    guard.value.people += 10
+    guard.value.names.push("guarded")
+}
+
+tried: fn(town: Shared<Town>) {
+    ^guard: town.try_guard_edit() ?? return
+    guard.value.people += 100
+}
+
+mapped: fn(town: Shared<Town>) {
+    ^people: town.guard_edit().map(fn(value) { value.people })
+    people.value += 1000
+}
+
+global: fn() {
+    ^guard: GLOBAL.guard_edit()
+    guard.value += 1
+}
+
+seen: fn(town: Shared<Town>) -> String {
+    guard: town.guard_read()
+    "{guard.value.people} {guard.value.names.join(",")}"
+}
+
+all: fn(town: Shared<Town>) {
+    plain(town)
+    guarded(town)
+    tried(town)
+    mapped(town)
+    global()
+}
+
+fails: fn(town: Shared<Town>) Full! {
+    #Transact {
+        all(town)
+        print("inside: {seen(town)}")
+        return Err(Full{why: "no room"})
+    }
+}
+
+inner_fails: fn(town: Shared<Town>) Full! {
+    #Transact {
+        guarded(town)
+        return Err(Full{why: "inner"})
+    }
+}
+
+waits: fn(town: Shared<Town>, changed: Condition) -> String {
+    ^guard: town.guard_edit()
+    guard.wait(changed, fn(value) { value.people < 0 }) !! return "{err}"
+    "changed"
+}
+
+run: fn() {
+    town: Shared{Town{people: 0, names: []}}
+    fails(town) !! print("{err.why}")
+    print("after a failure: {seen(town)}|{GLOBAL.guard_read().value}")
+
+    #Transact {
+        guarded(town)
+        inner_fails(town) !! print("{err.why}")
+        guarded(town)
+    }
+    print("committed: {seen(town)}")
+
+    // Core's own guarded state is no value of the block: a permit taken in it
+    // stays taken.
+    permits: Semaphore.new(1)
+    #Transact {
+        print("{permits.acquire()}")
+    }
+    print("permits: {permits.value()}")
+
+    // No other task can change the block's own copy, so the wait says so.
+    #Transact { print(waits(town, Condition.new())) }
+}
