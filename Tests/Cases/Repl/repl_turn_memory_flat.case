@@ -1,0 +1,24 @@
+# `jet repl` keeps no turn's compile: the nine turns of
+# repl_core_data_query_plans_and_typed_joins (a held query, its plan and
+# collect, an inner and a left join) stay under 1 GiB, and the last four of
+# them add less than 16 MiB each (about 600 MiB each when every turn's
+# compile was kept). The peak resident set is the kernel's VmHWM, which
+# `jet perf attach --lens counts` reports as `peak_rss_bytes` from the reap.
+requires: os-name:linux
+requires: tool:sh
+requires: probe sh -c 'set -- /sys/bus/event_source/devices/cpu*; test -e "$1"' # the CPU's own counters
+requires: probe sh -c 'test "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 2' # this user may count its own processes
+fixture: ReplTurnMemoryFlat.fixture
+env: NO_COLOR=1
+env: XDG_CONFIG_HOME={work}/state
+step: jet perf attach --lens counts --out five.jettrace -- {jet} repl
+stdin: ReplTurnMemoryFlat.fixture/five.txt
+exit: 0
+json: file five.jettrace doc $.content.receipt_sections[?name="counts"][0].value.peak_rss_bytes > 0 # the fifth line made a plan
+capture: five file five.jettrace doc $.content.receipt_sections[?name="counts"][0].value.peak_rss_bytes
+step: jet perf attach --lens counts --out nine.jettrace -- {jet} repl
+stdin: ReplCoreDataQueryPlansAndTypedJoinsStayFlatOverNineTurns.fixture/nine.txt
+exit: any # as in repl_core_data_query_plans_and_typed_joins, the join rows prove the turns ran
+stdout: ~ "DataJoin { left: 2, right: null }" # the ninth turn ran, so the peak covers all nine
+json: file nine.jettrace doc $.content.receipt_sections[?name="counts"][0].value.peak_rss_bytes < 1073741824 # nine turns stay under 1 GiB
+json: file nine.jettrace doc $.content.receipt_sections[?name="counts"][0].value.peak_rss_bytes < {cap:five}+67108864 # four more turns add under 64 MiB
