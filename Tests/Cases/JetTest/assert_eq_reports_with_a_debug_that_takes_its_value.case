@@ -1,0 +1,27 @@
+# The report of a failed `assert_eq` borrows both sides. A type whose `debug`
+# takes its value (every date and time in core.time) is copied for it, so a
+# side that is a call's result still ends once. The same holds for the
+# `encode()` of an optional Dyn: the Dyn it finds stays its owner's. Both
+# stopped the compiler with an ownership fault.
+env: NO_COLOR=1
+env: JET_TOOLCHAIN_ROOT={root}
+
+write: main.jet = "use {\n    json: core.encoding.json\n    time: core.time\n}\n\nD: struct {\n    name: String,\n\n    impl Debug { debug: fn(^^self) -> String { \"D {self.name}\" } }\n}\n\nmk: fn(name: String) -> D { D{name: \"{name}, long enough to live on the heap\"} }\n\nkept: fn<T: Encode>(value: T) -> Dyn { value.encode() }\n\nrun: fn() {\n    b: mk(\"b\")\n    loop _ in 0..<3 {\n        assert_eq(mk(\"b\"), b)\n        assert_eq(b, mk(\"b\"))\n        assert_eq(mk(\"c\"), mk(\"c\"))\n        assert_eq(time.new(2024, 12, 31).add_days(1), time.new(2025, 1, 1))\n    }\n    some: Dyn?{Val(Dyn.Text(\"a text long enough to live on the heap\"))}\n    none: Dyn?{None}\n    print(json.to_string(some) !! \"bad\")\n    print(json.to_string(some) !! \"bad\")\n    print(json.to_string(none) !! \"bad\")\n    print(\"{kept(some) == kept(some)}\")\n    assert_eq(mk(\"x\"), b)\n}\n"
+
+step: jet run -O0 --checked-alloc main.jet
+exit: 70
+stdout: = "\"a text long enough to live on the heap\"\n\"a text long enough to live on the heap\"\nnull\ntrue\n"
+stderr: ~ "expected: D b, long enough to live on the heap, got: D x, long enough to live on the heap"
+stderr: !~ "live at exit" # every value is freed once
+
+step: jet run -O1 --checked-alloc main.jet
+exit: 70
+stdout: = "\"a text long enough to live on the heap\"\n\"a text long enough to live on the heap\"\nnull\ntrue\n"
+stderr: ~ "expected: D b, long enough to live on the heap, got: D x, long enough to live on the heap"
+stderr: !~ "live at exit" # every value is freed once
+
+step: jet run -O2 --checked-alloc main.jet
+exit: 70
+stdout: = "\"a text long enough to live on the heap\"\n\"a text long enough to live on the heap\"\nnull\ntrue\n"
+stderr: ~ "expected: D b, long enough to live on the heap, got: D x, long enough to live on the heap"
+stderr: !~ "live at exit" # every value is freed once
