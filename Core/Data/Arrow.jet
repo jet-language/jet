@@ -1,6 +1,6 @@
 use {
     core: core
-    core.data.[DataError, Query]
+    core.data.[DataError, DataErrorKind, Query, data_error]
 }
 
 // core.data.arrow — one checked owner for a foreign Arrow batch.
@@ -18,18 +18,24 @@ DataArrowBatch: struct<T> {
 /// Import is an ownership-preserving move.  The checked provider has already
 /// validated the foreign buffers before this value reaches Jet.
 ///
-/// ```text
-/// // Called with a foreign-owned DataArrowBatch supplied by the Arrow host adapter:
-/// keep: fn(batch: ^^DataArrowBatch<Int>) -> DataArrowBatch<Int> { import<Int>(batch) }
+/// ```jet
+/// // A host adapter hands the batch in; without one there is none.
+/// handed: DataArrowBatch<Int>?{None}
+/// kept: if handed == .Val(batch) { Val(import<Int>(batch)) } else { None }
+/// kept == None // => true
 /// ```
 import: fn<T>(batch: ^^DataArrowBatch<T>) -> DataArrowBatch<T> { batch }
 
-/// Query execution is delegated to the checked provider row adapter. The
-/// provider enforces bounded output and converts owned rows into the canonical
-/// deferred `Query<T>` carrier before returning.
+/// The deferred query over the batch's rows. No Arrow host adapter ships with
+/// Jet yet, so there is nobody to read the foreign buffers and every call
+/// answers an `Unsupported` error.
 ///
-/// ```text
-/// // Called with a foreign-owned DataArrowBatch supplied by the Arrow host adapter:
-/// run_query: fn(batch: ^^DataArrowBatch<Int>) -> Query<Int> DataError! { query<Int>(batch)! }
+/// ```jet
+/// // A host adapter hands the batch in; without one there is none.
+/// handed: DataArrowBatch<Int>?{None}
+/// rows: if handed == .Val(batch) { query<Int>(batch)!.collect()!.len() } else { 0 }
+/// rows // => 0
 /// ```
-query: fn<T>(batch: ^^DataArrowBatch<T>) -> Query<T> DataError! { core.data.arrow.query(batch)! }
+query: fn<T>(batch: ^^DataArrowBatch<T>) -> Query<T> DataError! {
+    Err(data_error(DataErrorKind.Unsupported, "no Arrow host adapter reads this batch", "data.arrow.query"))
+}
