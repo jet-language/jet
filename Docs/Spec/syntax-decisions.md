@@ -599,7 +599,7 @@ recovery block (`!! {}` or `!! { _: err }`) is a compile error (`E0459`,
 
 **D-UNDO-GROUP1=A — `#UndoGroup`, and `#Compensate` for foreign calls**:
 `#UndoGroup("label") { … }` (`core.undo`) makes every `History` change inside
-the marked code one labelled undo step. Nested groups merge into the outermost,
+the marked code one labeled undo step. Nested groups merge into the outermost,
 and a failed block takes back its own changes. The marker on a foreign binding
 that names its reversing function is `#Compensate(inverse)`; it was `#Undo`.
 

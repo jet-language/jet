@@ -1189,7 +1189,7 @@ failure may clear, waiting `d` and doubling the wait before each later call
 ([`TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet)).
 
 Core's `#UndoGroup(label)` (from `core.undo`) is one too: it runs the marked
-code once, and every `History` change made inside becomes one labelled
+code once, and every `History` change made inside becomes one labeled
 step. The group travels to the changes in a `#ContextKey`, so functions the
 block calls and tasks it starts belong to it, and a `#Defer(.Err)` in the wrap
 marks a failed group, whose changes are then taken back

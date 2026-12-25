@@ -3515,7 +3515,7 @@ step under that label:
 ```
 
 - A group inside a group joins the outermost one, whose label counts.
-- A block that fails, panics or is cancelled takes back its own changes and
+- A block that fails, panics or is canceled takes back its own changes and
   leaves no step, and what could be redone stays. When the code around an inner
   group handles its failure, only the inner group's changes are taken back.
 - Each history the block changes gets a step of its own. A group that changes
