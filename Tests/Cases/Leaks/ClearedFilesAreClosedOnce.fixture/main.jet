@@ -1,7 +1,8 @@
-// Each step puts open files into a collection and empties it. The files end
-// there, once: the process holds as many descriptors as before the step.
+// Each step puts open files or tasks into a collection and empties it. They
+// end there, once: the process holds as many descriptors as before.
 use {
     files: core.files
+    time: core.time
 }
 
 Held: struct { file: FileReader, name: String }
@@ -94,6 +95,32 @@ queue_clear: fn() {
     report("queue", before, xs.len())
 }
 
+work: fn(n: Int) -> String { "a task's result that is long enough for the heap: {n}" }
+
+slow_work: fn(n: Int) -> String {
+    time.sleep(40ms)
+    work(n)
+}
+
+// Finished tasks hold their result when the List lets them go, running ones
+// end later. The List is filled again afterwards.
+task_clear: fn() {
+    ^xs: [Task<String>]{}
+    loop _ in 0..<5 {
+        loop n in 0..<8 { xs.push(#Task work(n)) }
+        time.sleep(5ms)
+        xs.clear()
+    }
+    print("finished tasks: kept {xs.len()}")
+    loop _ in 0..<3 {
+        loop n in 0..<8 { xs.push(#Task slow_work(n)) }
+        xs.clear()
+    }
+    print("running tasks: kept {xs.len()}")
+    xs.push(#Task work(99))
+    loop task in xs { print(task.join() !! panic("join")) }
+}
+
 map_overwrite: fn() {
     before: descriptors()
     ^m: [Int: FileReader]{}
@@ -115,5 +142,6 @@ run: fn() {
     list_retain()
     list_splice()
     queue_clear()
+    task_clear()
     map_overwrite()
 }
