@@ -13,6 +13,7 @@
 // chosen (`web_reason`).
 use items_mod: jet_foundation.items
 use {
+    body_mod: jet_foundation.body
     foundation: jet_foundation.common
     names: jet_foundation.names
     owned_traits: jet_foundation.owned_traits
@@ -502,6 +503,41 @@ web_fn_debug: fn(type_table: foundation.Interner, type_delta: [foundation.Intern
     "Fn {{ params: {web_type_debug_list(type_table, type_delta, params)}, ret: {web_type_debug_option(type_table, type_delta, ret)}, effect_bound: {bound} }}"
 }
 
+// Refuses each `#Task(.Group)` of a Core function the program's own code
+// reaches along `callees` (the edges of `metas`, WebEdges): the browser host
+// has no thread for the group's children. The check of a Core body leaves its
+// groups to this walk (taskgroup_web_refused), as most of them no program
+// calls.
+web_core_groups: fn(modules: [shared3.GraphModuleResult], graph: shared3.RegistrationGraph, metas: [WebMeta], callee_first: [Int], callees: [Int], diagnostics: ^[foundation.Diagnostic]) {
+    ^reached: [Bool]{}
+    ^waiting: [Int]{}
+    loop (at, meta) in metas {
+        own: !names.module_is_core(graph.modules[meta.registration].module_identity)
+        reached.push(own)
+        if own { waiting.push(at) }
+    }
+    loop waiting.len() > 0 {
+        at: waiting.pop() ?? break
+        loop edge in callee_first[at]..<callee_first[at + 1] {
+            callee: callees[edge]
+            if reached[callee] { skip }
+            reached[callee] = true
+            waiting.push(callee)
+        }
+    }
+    loop (at, meta) in metas {
+        if !reached[at] || meta.row < 0 || !names.module_is_core(graph.modules[meta.registration].module_identity) { skip }
+        ^found: [foundation.Diagnostic]{}
+        tree: modules[meta.slot].functions[meta.row].tree
+        loop row in 0..<tree.stmts.len() {
+            if body_mod.stmt_at(tree, row) == .TaskGroup(_, _, _, span) { found.push(shared3.taskgroup_web_unsupported(graph.target_machine.name, span)) }
+        }
+        if found.len() == 0 { skip }
+        shared3.attach_diagnostic_source_locations(^found, 0, graph.modules[meta.registration].source_segments)
+        loop diagnostic in found { diagnostics.push(diagnostic) }
+    }
+}
+
 shared3: module {
 check12: fn(type_delta: ^[foundation.InternerDelta], modules: ^[GraphModuleResult], graph: RegistrationGraph, diagnostics: ^[foundation.Diagnostic], threads: threads_mod.CompilerThreads) Err! {
     // Only the checks of a program that opts in read the declarations for the
@@ -588,6 +624,7 @@ check12: fn(type_delta: ^[foundation.InternerDelta], modules: ^[GraphModuleResul
     if !active {
         return
     }
+    if graph.target_machine.name == "wasm.browser" { web_core_groups(modules, graph, metas, callee_first, callees, ^diagnostics) }
     loop at in 0..<metas.len() {
         meta: metas[at]
         ^found: [foundation.Diagnostic]{}
@@ -626,6 +663,11 @@ check12: fn(type_delta: ^[foundation.InternerDelta], modules: ^[GraphModuleResul
         attach_diagnostic_source_locations(^found, 0, graph.modules[meta.registration].source_segments)
         loop diagnostic in found { diagnostics.push(diagnostic) }
     }
+}
+
+// The refusal of a `#Task(.Group)` at `span` by the web target named `target`.
+taskgroup_web_unsupported: fn(target: String, span: foundation.Span) -> foundation.Diagnostic {
+    error2("E-WEB-UNSUPPORTED", span, "the web target `{target}` cannot run a task group", "the browser host runs the program on one JavaScript thread, so a group's children have no thread of their own to run on", "do this work without `#Task(.Group)` on the web, or build it for a native target")
 }
 
 // Whether a program opts in to the partition's checks: a module has a file

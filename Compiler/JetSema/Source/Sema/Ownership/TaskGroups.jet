@@ -242,13 +242,16 @@ TASKGROUP_STACK_MAXIMUM: 8589934592
 
 // The browser host runs a program on its one JavaScript thread, so a group's
 // children have nothing to run on: a web build refuses the group rather than
-// emitting code that cannot run.
+// emitting code that cannot run. A program that opts in to the web partition
+// checks every Core body, called or not, so there the partition refuses the
+// groups of the Core functions the program reaches (web_core_groups).
 taskgroup_web_refused: fn(span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     // Snapshot: target machine selection lives on the full program graph, so a lone Snapshot program has none.
     if program.registration_graph.mode == .Snapshot { return false }
     machine: program.registration_graph.target_machine
     if machine.name != "wasm.browser" { return false }
-    check.diagnostics.push(shared3.error2("E-WEB-UNSUPPORTED", span, "the web target `{machine.name}` cannot run a task group", "the browser host runs the program on one JavaScript thread, so a group's children have no thread of their own to run on", "do this work without `#Task(.Group)` on the web, or build it for a native target"))
+    if names_mod.module_is_core(environment.module_identity) && shared3.active2(program.registration_graph) { return false }
+    check.diagnostics.push(shared3.taskgroup_web_unsupported(machine.name, span))
     true
 }
 
