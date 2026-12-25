@@ -276,8 +276,8 @@ ui_slot_run_end: fn(base: I64, id: I64) {
     ui_slot_run_end(ui_click_slots(), id)
 }
 
-// The UTF-8 text a web host hands over, the item it is dropping or what a
-// text input now holds: the host writes its `length` bytes into the bytes
+// The bytes a web host hands over, the items it is dropping or the UTF-8 text
+// a text input now holds: the host writes its `length` bytes into the bytes
 // jet_ui_web_text_buffer returns, then passes both to jet_ui_web_drop or
 // jet_ui_web_change, which take them.
 #Export(c) jet_ui_web_text_buffer: fn(length: I64) -> I64 { jet_rt_alloc(wrapping(length + I64{1}), I64{1}) }
@@ -289,19 +289,34 @@ ui_web_text_take_into: fn(out: I64, bytes: I64, length: I64) {
     jet_rt_free(bytes, wrapping(length + I64{1}), I64{1})
 }
 
-// A web host's drop of one item on a scene element: the drop of a Text
-// (kind 0) or URI (kind 1) item over the text in the `length` bytes at
-// `bytes` (jet_ui_web_text_buffer) on drop slot `id` (ui_drop_run).
-#Export(c) jet_ui_web_drop: fn(id: I64, kind: I64, bytes: I64, length: I64) {
-    text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
-    ui_web_text_take_into(text, bytes, length)
-    ui_drop_run(id, kind, text)
-    jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
+// A web host's drop on a scene element: the handler drop slot `id` keeps runs
+// on each item in the `length` bytes at `bytes` (jet_ui_web_text_buffer),
+// which are freed. An item is its kind (Text 0, URI 1), its text's length,
+// each one word, then the text up to the next whole word. The whole drop is
+// one run of the slot: a handler that repaints ends the input it runs for,
+// and the items after it still reach it.
+#Export(c) jet_ui_web_drop: fn(id: I64, bytes: I64, length: I64) {
+    run: ui_slot_run_start(ui_drop_slots(), id)
+    if (run.invoke != I64{0}) {
+        text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+        end: wrapping(bytes + length)
+        ^at: bytes
+        loop at < end {
+            size: event_word(wrapping(at + I64{8}))
+            rt_text_copy_into(text, wrapping(at + I64{16}), size)
+            ^_: coll_call3(run.invoke, run.env, event_word(at), text)
+            at = wrapping(at + I64{16} + (size + I64{7}) / I64{8} * I64{8})
+        }
+        jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
+        ui_slot_run_end(ui_drop_slots(), id)
+    }
+    jet_rt_free(bytes, wrapping(length + I64{1}), I64{1})
 }
 
-// jet.runtime.ui.drop: a native window's drop of one item on a text input, as
-// jet_ui_web_drop, over a clone of the borrowed text. The id and kind are lent
-// exact-Int carriers, read saturated (Int.jet int_saturated).
+// jet.runtime.ui.drop: a native window's drop of one Text (kind 0) or URI
+// (kind 1) item on a text input, over a clone of the borrowed text; the window
+// holds the tree it dropped on until the last item ran. The id and kind are
+// lent exact-Int carriers, read saturated (Int.jet int_saturated).
 #Export(c) jet_ui_drop: fn(id: I64, kind: I64, text: I64) {
     item: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     jet_rt_string_clone_into(item, text)

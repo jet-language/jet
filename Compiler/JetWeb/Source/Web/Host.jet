@@ -1989,8 +1989,9 @@ class Host {
   // reads one: nonempty `text/plain` is one Text item (kind 0) and each
   // `text/uri-list` line that is neither empty nor a `#` comment one URI item
   // (kind 1). The items are read while the drop is dispatched; then, once
-  // the program's run returned 0, each runs the element's handler in order
-  // as the next entry (turn), and the page shows what they changed (show).
+  // the program's run returned 0, the element's handler runs on each in order
+  // as the next entry (turn), and the page shows what they changed (show). They
+  // go over in one call, so the handler outlives its own element's repaint.
   // A promise of the last handler's end.
   drop(id, data) {
     if (!data) return Promise.resolve();
@@ -2003,12 +2004,20 @@ class Host {
     }
     return this.turn(async () => {
       if (this.outcome !== 0) return;
-      for (const [kind, value] of items) {
-        const bytes = encoder.encode(value);
-        const at = this.rt.jet_ui_web_text_buffer(BigInt(bytes.length));
-        this.u8().set(bytes, Number(at));
-        await this.waitableCall(this.rt.jet_ui_web_drop, BigInt(id), BigInt(kind), at, BigInt(bytes.length));
+      const parts = items.map(([kind, value]) => [kind, encoder.encode(value)]);
+      const length = parts.reduce((sum, [, bytes]) => sum + 16 + Math.ceil(bytes.length / 8) * 8, 0);
+      const buffer = new Uint8Array(length);
+      const words = new DataView(buffer.buffer);
+      let to = 0;
+      for (const [kind, bytes] of parts) {
+        words.setBigInt64(to, BigInt(kind), true);
+        words.setBigInt64(to + 8, BigInt(bytes.length), true);
+        buffer.set(bytes, to + 16);
+        to += 16 + Math.ceil(bytes.length / 8) * 8;
       }
+      const at = this.rt.jet_ui_web_text_buffer(BigInt(length));
+      this.u8().set(buffer, Number(at));
+      await this.waitableCall(this.rt.jet_ui_web_drop, BigInt(id), at, BigInt(length));
       await this.show();
     });
   }
