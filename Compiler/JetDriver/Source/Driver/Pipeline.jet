@@ -9633,8 +9633,9 @@ effect_varies: fn(effect_name: String) -> Bool { effect_name == "Time" || effect
 // for the time or a random number is known only when it runs, so any use of
 // the engine's own sources counts. `provider_effects` holds what a function
 // reaches through an effect provider (`effects.Time.now_ms()`): no edge leads
-// there.
-unseen_reads: fn(functions: [foundation.FnBody], starts: [Bool], provider_effects: [String:[String]]) -> [String] {
+// there. `seal` is the seal of the Core image the program binds to, whose
+// stand-ins say what they reach (JetSema CoreSeal.jet).
+unseen_reads: fn(functions: [foundation.FnBody], starts: [Bool], provider_effects: [String:[String]], seal: shared3.CoreSeal?) -> [String] {
     by_key: build_mod.first_function_rows(functions)
     ^pending: [Int]{}
     ^reads: [String]{}
@@ -9656,9 +9657,8 @@ unseen_reads: fn(functions: [foundation.FnBody], starts: [Bool], provider_effect
             if effect_varies(effect_name) { reads.push(authority.effect_action(effect_name)) }
             if effect_name == "FFI" || effect_name.starts_with("FFI(") { reads.push("calls foreign code") }
         }
+        if functions[row].module_name.starts_with("core.") { reads.extend(core_seal.unseen(seal, functions[row].key)) }
         if functions[row].module_name == {
-            "core.files" -> { if functions[row].name == "stat_from_row" { reads.push("reads a file's times") } }
-            "core.sys" -> { if functions[row].name == "getpid" || functions[row].name == "getppid" { reads.push("asks for a process ID") } }
             "__core_db_os" -> {
                 if functions[row].name == {
                     "os_current_time" | "os_unix_ms" -> reads.push(authority.effect_action("Time"))

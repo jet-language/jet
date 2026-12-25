@@ -13,6 +13,8 @@
 //      sema_core_seal_stand_in_failure);
 //   P  it reaches a stop (`Panic`);
 //   W  it, or a function it reaches, writes module state;
+//   T  it, or a function it reaches, reads a file's times;
+//   N  it, or a function it reaches, asks for a process ID;
 //   I  the failure solve proves it infallible over what it reaches alone,
 //      none of it taken as a value;
 //   G  its failure union is the general `Err` (sema_failure_union_infer).
@@ -38,6 +40,10 @@ PANIC: "P"
 WRITES: "W"
 
 READS: "R"
+
+FILE_TIMES: "T"
+
+PROCESS_ID: "N"
 
 INFALLIBLE: "I"
 
@@ -202,6 +208,20 @@ line2: fn(seal: shared3.CoreSeal, key: String) -> shared3.Line? {
     None
 }
 
+// What the Core function `key` does, or reaches where `seal` holds its line,
+// that no effect names and two runs can answer differently, in words that
+// follow "a program that" (JetDriver Pipeline.jet unseen_reads).
+unseen: fn(seal: shared3.CoreSeal?, key: String) -> [String] {
+    ^flags: shared3.unseen_flag(key)
+    if seal == .Val(held) {
+        if line2(held, key) == .Val(line) { flags = line.flags.move() }
+    }
+    ^words: [String]{}
+    if flags.contains(FILE_TIMES) { words.push("reads a file's times") }
+    if flags.contains(PROCESS_ID) { words.push("asks for a process ID") }
+    words
+}
+
 // How the key of the seal line at byte `start` of `bytes` sorts against the
 // key bytes `wanted`: below 0 before it, 0 the same, above 0 after it. Byte
 // order is the order the seal's lines are sorted in, as a line's key ends
@@ -268,6 +288,18 @@ Effects: struct {
     panic: Bool,
     writes: Bool,
     reads: Bool{false},
+    // The flags of what its reach does that no effect names (unseen_flag).
+    unseen: String{""},
+}
+
+// The seal flag of the Core function `key` when it does itself what a T or N
+// flag says, or "".
+unseen_flag: fn(key: String) -> String {
+    if key == {
+        "function:<corelib>/core.files.stat_from_row" -> FILE_TIMES
+        "function:<corelib>/core.sys.getpid" | "function:<corelib>/core.sys.getppid" -> PROCESS_ID
+        else -> ""
+    }
 }
 
 failure_none: fn() -> Failure {
@@ -357,6 +389,7 @@ lines2: fn(graph: RegistrationGraph, failure: Failure, effects: [Effects]) -> [S
         if summary.panic { flags = "{flags}{PANIC}" }
         if summary.writes { flags = "{flags}{WRITES}" }
         if summary.reads { flags = "{flags}{READS}" }
+        flags = "{flags}{summary.unseen}"
         if failure.infallible.get(row) ?? false { flags = "{flags}{INFALLIBLE}" }
         if failure.general.get(row) ?? false { flags = "{flags}{GENERAL}" }
         ^line: "{summary.key}\t{flags}"
