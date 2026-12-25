@@ -77,7 +77,7 @@ Grammar: struct {
         /// Scans for the matching closing `}` of a grammar literal starting at `start`.
         ///
         /// ```jet
-        /// Grammar.scan_end("item : 'a' ; }}", 0) // => Val(13)
+        /// Grammar.scan_end("item : 'a' ; }}", 0) // => 13
         /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? {
             grammar_notation_scan_end(source, start)
@@ -136,7 +136,7 @@ Grammar: struct {
         /// ```jet
         /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
         /// gram: Grammar{plan: plan}
-        /// expanded: gram.expand_items("Mini")
+        /// expanded: gram.expand_items("Item")
         /// expanded.errors.len() // => 0
         /// expanded.source.len() > 0 // => true
         /// ```
@@ -150,7 +150,7 @@ Grammar: struct {
         /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
         /// gram: Grammar{plan: plan}
         /// data: gram.expand_data()
-        /// data.scanner.tokens.len() > 0 // => true
+        /// data.scanner.names.len() > 0 // => true
         /// ```
         expand_data: fn(self) -[]> GrammarData {
             expand_grammar_data(self.plan)
@@ -180,8 +180,8 @@ Grammar: struct {
     /// ```jet
     /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
     /// gram: Grammar{plan: plan}
-    /// Grammar.dsl_scan_end_opt(Val(gram), "hello }}", 0) // => Val(6)
-    /// Grammar.dsl_scan_end_opt(None, "hello }}", 0) // => None
+    /// Grammar.dsl_scan_end_opt(Val(gram), "hello }}", 0) // => 6
+    /// Grammar.dsl_scan_end_opt(None, "hello }}", 0) // => null
     /// ```
     dsl_scan_end_opt: fn(g: Grammar?, source: String, start: Int) -[]> Int? {
         if g == .Val(gram) { return grammar_dsl_scan_end(gram.plan, source, start) }
@@ -205,7 +205,7 @@ Grammar: struct {
     /// ```jet
     /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
     /// gram: Grammar{plan: plan}
-    /// gram.dsl_scan_end("hello }}", 0) // => Val(6)
+    /// gram.dsl_scan_end("hello }}", 0) // => 6
     /// ```
     dsl_scan_end: fn(self, source: String, start: Int) -[]> Int? {
         grammar_dsl_scan_end(self.plan, source, start)
@@ -774,6 +774,9 @@ priv plan_of: fn(text: String) -> GrammarPlan {
     }
 }
 
+/// What a grammar error's debug form tells, without the offset: `line:column: ` and the text.
+priv placed: fn(error: GrammarError) -> String { "{error.line}:{error.column}: {grammar_error_text(error.expected, error.found)}" }
+
 /// The token kind of the keyword `word` spells, or -1.
 priv kind_of: fn(keywords: GrammarKeywords, word: String) -> Int {
     bytes: word.bytes()
@@ -846,7 +849,7 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int {
 
 #Test("a grammar-backed DSL body is checked by the grammar, a hole only at a HOLE") {
     plan: plan_of("doc : items+=entry+ EOF ;\nentry : key=IDENT '=' item=value ';' ;\nvalue : text=NUM # Number | HOLE<slot=Value> # Spliced ;\nIDENT : [a-z]+ ;\nNUM : [0-9]+ ;\nWS : ' '+ -> skip ;")
-    good: grammar_dsl_parse(plan, "a = {n}; b = 2;")
+    good: grammar_dsl_parse(plan, "a = {{n}}; b = 2;")
     assert_eq(good.errors.len(), 0)
     assert_eq(good.holes.len(), 1)
     assert_eq(good.holes[0].span.start, 5)
@@ -856,7 +859,7 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int {
     assert_eq(missing.errors.len(), 1)
     assert_eq(missing.errors[0].span.start, 4)
     assert(missing.shape == None)
-    misplaced: grammar_dsl_parse(plan, "{n} = 1;")
+    misplaced: grammar_dsl_parse(plan, "{{n}} = 1;")
     assert_eq(misplaced.errors.len(), 1)
     assert_eq(misplaced.errors[0].span.start, 0)
 }
@@ -888,7 +891,7 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int {
     masked: plan_of("a : word=WORD ;\nWORD : \\p{{L}}+ ;")
     assert(!plain.lexer.masked)
     assert(masked.lexer.masked)
-    loop lexer in [plain.lexer, masked.lexer] {
+    loop lexer in [plain.lexer.copy(), masked.lexer.copy()] {
         assert_eq(lexer.ascii.len(), 128)
         loop cp in 0..<128 {
             assert_eq(runtime.lexer_column(lexer, cp), runtime.bounds_column(lexer, cp))
@@ -988,13 +991,13 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     name: scanner_kind(scanner, "NAME")
     comma: scanner_kind(scanner, "\",\"")
     ^cursor: runtime.cursor_of("[ a , b ]")
-    _: runtime.cursor_expect(cursor, scanner, [open])
+    _: runtime.cursor_expect(^cursor, scanner, [open])
     item: runtime.scan(scanner, cursor, [name])
     after: runtime.scan_after(scanner, cursor, item, [comma])
     assert_eq(after.kind, comma)
     assert_eq(after.start, 4)
     assert_eq(cursor.at, 1)
-    runtime.cursor_take(cursor, item)
+    runtime.cursor_take(^cursor, item)
     assert_eq(cursor.at, 3)
 }
 
@@ -1016,19 +1019,19 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     close: scanner_kind(scanner, "\"]\"")
     comma: scanner_kind(scanner, "\",\"")
     ^cursor: runtime.cursor_of("[a,\n  #é")
-    _: runtime.cursor_expect(cursor, scanner, [open])
-    _: runtime.cursor_expect(cursor, scanner, [name])
-    _: runtime.cursor_expect(cursor, scanner, [comma, close])
+    _: runtime.cursor_expect(^cursor, scanner, [open])
+    _: runtime.cursor_expect(^cursor, scanner, [name])
+    _: runtime.cursor_expect(^cursor, scanner, [comma, close])
     stray: runtime.scan(scanner, cursor, [name])
-    runtime.cursor_fail(cursor, scanner, stray, [name, name])
+    runtime.cursor_fail(^cursor, scanner, stray, [name, name])
     assert_eq(cursor.errors.len(), 1)
-    assert_eq("{cursor.errors[0]}", "2:3: expected NAME, found \"#\"")
+    assert_eq(placed(cursor.errors[0]), "2:3: expected NAME, found \"#\"")
     assert_eq(cursor.errors[0].offset, 6)
     ^ended: runtime.cursor_of("[a")
-    _: runtime.cursor_expect(ended, scanner, [open])
-    _: runtime.cursor_expect(ended, scanner, [name])
-    _: runtime.cursor_expect(ended, scanner, [comma, close])
-    assert_eq("{ended.errors[0]}", "1:3: expected \",\" or \"]\", found end of input")
+    _: runtime.cursor_expect(^ended, scanner, [open])
+    _: runtime.cursor_expect(^ended, scanner, [name])
+    _: runtime.cursor_expect(^ended, scanner, [comma, close])
+    assert_eq(placed(ended.errors[0]), "1:3: expected \",\" or \"]\", found end of input")
 }
 
 #Test("a newline the parser cannot take is found as the end of a line") {
@@ -1037,10 +1040,10 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     name: scanner_kind(scanner, "NAME")
     close: scanner_kind(scanner, "\"]\"")
     ^cursor: runtime.cursor_of("[a\n]")
-    _: runtime.cursor_expect(cursor, scanner, [open])
-    _: runtime.cursor_expect(cursor, scanner, [name])
-    _: runtime.cursor_expect(cursor, scanner, [close])
-    assert_eq("{cursor.errors[0]}", "1:3: expected \"]\", found end of line")
+    _: runtime.cursor_expect(^cursor, scanner, [open])
+    _: runtime.cursor_expect(^cursor, scanner, [name])
+    _: runtime.cursor_expect(^cursor, scanner, [close])
+    assert_eq(placed(cursor.errors[0]), "1:3: expected \"]\", found end of line")
 }
 
 #Test("one error per resync point: after an error the parser is quiet to the next stop") {
@@ -1050,21 +1053,21 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     close: scanner_kind(scanner, "\"]\"")
     comma: scanner_kind(scanner, "\",\"")
     ^cursor: runtime.cursor_of("[a, #b c, %]")
-    _: runtime.cursor_expect(cursor, scanner, [open])
-    _: runtime.cursor_expect(cursor, scanner, [name])
-    _: runtime.cursor_expect(cursor, scanner, [comma, close])
-    stray: runtime.cursor_expect(cursor, scanner, [name])
+    _: runtime.cursor_expect(^cursor, scanner, [open])
+    _: runtime.cursor_expect(^cursor, scanner, [name])
+    _: runtime.cursor_expect(^cursor, scanner, [comma, close])
+    stray: runtime.cursor_expect(^cursor, scanner, [name])
     assert_eq(stray.kind, runtime.NO_TOKEN)
-    _: runtime.cursor_expect(cursor, scanner, [name])
+    _: runtime.cursor_expect(^cursor, scanner, [name])
     assert_eq(cursor.errors.len(), 1)
-    stop: runtime.cursor_resync(cursor, scanner, [comma, close])
+    stop: runtime.cursor_resync(^cursor, scanner, [comma, close])
     assert_eq(stop.kind, comma)
     assert_eq(stop.start, 8)
-    runtime.cursor_take(cursor, stop)
-    _: runtime.cursor_expect(cursor, scanner, [name])
+    runtime.cursor_take(^cursor, stop)
+    _: runtime.cursor_expect(^cursor, scanner, [name])
     assert_eq(cursor.errors.len(), 2)
-    assert_eq("{cursor.errors[1]}", "1:11: expected NAME, found \"%\"")
-    last: runtime.cursor_resync(cursor, scanner, [comma, close])
+    assert_eq(placed(cursor.errors[1]), "1:11: expected NAME, found \"%\"")
+    last: runtime.cursor_resync(^cursor, scanner, [comma, close])
     assert_eq(last.kind, close)
     assert_eq(last.start, 11)
 }
@@ -1076,12 +1079,12 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     comma: scanner_kind(scanner, "\",\"")
     close: scanner_kind(scanner, "\"]\"")
     ^cursor: runtime.cursor_of("[# a b")
-    _: runtime.cursor_expect(cursor, scanner, [open])
-    _: runtime.cursor_expect(cursor, scanner, [name])
-    end: runtime.cursor_resync(cursor, scanner, [comma, close])
+    _: runtime.cursor_expect(^cursor, scanner, [open])
+    _: runtime.cursor_expect(^cursor, scanner, [name])
+    end: runtime.cursor_resync(^cursor, scanner, [comma, close])
     assert_eq(end.kind, 0)
     assert_eq(end.start, 6)
-    runtime.cursor_fail(cursor, scanner, end, [close])
+    runtime.cursor_fail(^cursor, scanner, end, [close])
     assert_eq(cursor.errors.len(), 1)
 }
 
@@ -1092,49 +1095,49 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     comma: scanner_kind(scanner, "\",\"")
     close: scanner_kind(scanner, "\"]\"")
     ^cursor: runtime.cursor_of_parts(["[a %, b c]"])
-    _: runtime.cursor_expect(cursor, scanner, [open])
-    assert(runtime.cursor_enter(cursor))
+    _: runtime.cursor_expect(^cursor, scanner, [open])
+    assert(runtime.cursor_enter(^cursor))
     depth: runtime.cursor_depth(cursor)
-    _: runtime.cursor_expect(cursor, scanner, [name])
-    assert(runtime.cursor_enter(cursor))
-    _: runtime.cursor_expect(cursor, scanner, [comma, close])
-    assert(runtime.check_resync(cursor, scanner, depth, [comma, close], comma))
+    _: runtime.cursor_expect(^cursor, scanner, [name])
+    assert(runtime.cursor_enter(^cursor))
+    _: runtime.cursor_expect(^cursor, scanner, [comma, close])
+    assert(runtime.check_resync(^cursor, scanner, depth, [comma, close], comma))
     assert_eq(runtime.cursor_depth(cursor), depth)
-    _: runtime.cursor_expect(cursor, scanner, [comma])
-    _: runtime.cursor_expect(cursor, scanner, [name])
-    _: runtime.cursor_expect(cursor, scanner, [comma, close])
-    assert(!runtime.check_resync(cursor, scanner, depth, [comma, close], comma))
-    _: runtime.cursor_expect(cursor, scanner, [close])
-    runtime.cursor_leave(cursor)
-    errors: runtime.check_errors(cursor, scanner, true)
+    _: runtime.cursor_expect(^cursor, scanner, [comma])
+    _: runtime.cursor_expect(^cursor, scanner, [name])
+    _: runtime.cursor_expect(^cursor, scanner, [comma, close])
+    assert(!runtime.check_resync(^cursor, scanner, depth, [comma, close], comma))
+    _: runtime.cursor_expect(^cursor, scanner, [close])
+    runtime.cursor_leave(^cursor)
+    errors: runtime.check_errors(^cursor, scanner, true)
     assert_eq(errors.len(), 2)
-    assert_eq("{errors[0]}", "1:4: expected \",\" or \"]\", found \"%\"")
-    assert_eq("{errors[1]}", "1:9: expected \",\" or \"]\", found \"c\"")
+    assert_eq(placed(errors[0]), "1:4: expected \",\" or \"]\", found \"%\"")
+    assert_eq(placed(errors[1]), "1:9: expected \",\" or \"]\", found \"c\"")
     ^trailing: runtime.cursor_of_parts(["[a b"])
-    _: runtime.cursor_expect(trailing, scanner, [open])
-    _: runtime.cursor_expect(trailing, scanner, [name])
-    left: runtime.check_errors(trailing, scanner, true)
+    _: runtime.cursor_expect(^trailing, scanner, [open])
+    _: runtime.cursor_expect(^trailing, scanner, [name])
+    left: runtime.check_errors(^trailing, scanner, true)
     assert_eq(left.len(), 1)
-    assert("{left[0]}".starts_with("1:4: expected end of input"))
+    assert(placed(left[0]).starts_with("1:4: expected end of input"))
     ^whole: runtime.cursor_of_parts(["[a]"])
-    _: runtime.cursor_expect(whole, scanner, [open])
-    _: runtime.cursor_expect(whole, scanner, [name])
-    _: runtime.cursor_expect(whole, scanner, [close])
-    assert_eq(runtime.check_errors(whole, scanner, true).len(), 0)
+    _: runtime.cursor_expect(^whole, scanner, [open])
+    _: runtime.cursor_expect(^whole, scanner, [name])
+    _: runtime.cursor_expect(^whole, scanner, [close])
+    assert_eq(runtime.check_errors(^whole, scanner, true).len(), 0)
 }
 
 #Test("a check's hole and errors sit at their bytes, and a refused check has no shape") {
     plan: plan_of("s : name=NAME HOLE<slot=Value> ';' ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
     scanner: runtime.grammar_scanner(plan)
     ^cursor: runtime.cursor_of_parts(["ab ", ";"])
-    ran: grammar_check_rule(plan, scanner, cursor, grammar_dsl_start(plan))
+    ran: grammar_check_rule(plan, scanner, ^cursor, grammar_dsl_start(plan))
     assert_eq(runtime.check_hole_span(cursor).start, 3)
-    taken: runtime.check_dsl_errors(cursor, scanner, ran)
+    taken: runtime.check_dsl_errors(^cursor, scanner, ran)
     assert_eq(taken.len(), 0)
     assert(runtime.check_shape(["ab ", ";"], taken) == Val([String]{"ab ", ";"}))
     ^refused: runtime.cursor_of_parts(["ab ;"])
-    stopped: grammar_check_rule(plan, scanner, refused, grammar_dsl_start(plan))
-    missing: runtime.check_dsl_errors(refused, scanner, stopped)
+    stopped: grammar_check_rule(plan, scanner, ^refused, grammar_dsl_start(plan))
+    missing: runtime.check_dsl_errors(^refused, scanner, stopped)
     assert_eq(missing.len(), 1)
     assert_eq(missing[0].span.start, 3)
     assert(runtime.check_shape(["ab ;"], missing) == None)
@@ -1147,29 +1150,29 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     ^cursor: runtime.cursor_of_parts(["ab ", " cd"])
     first: runtime.scan(scanner, cursor, [name])
     assert_eq(first.end, 2)
-    runtime.cursor_take(cursor, first)
+    runtime.cursor_take(^cursor, first)
     assert_eq(runtime.scan(scanner, cursor, [name]).kind, runtime.NO_HOLE)
     at: runtime.scan(scanner, cursor, [hole])
     assert_eq(at.kind, hole)
     assert_eq(at.start, 3)
-    runtime.cursor_take(cursor, at)
+    runtime.cursor_take(^cursor, at)
     second: runtime.scan(scanner, cursor, [name])
     assert_eq(second.start, 4)
     assert_eq(second.end, 6)
     glued: runtime.scan(scanner, runtime.cursor_of_parts(["ab", "cd"]), [name])
     assert_eq(glued.end, 2)
     ^refused: runtime.cursor_of_parts(["ab", "cd"])
-    _: runtime.cursor_expect(refused, scanner, [name])
-    _: runtime.cursor_expect(refused, scanner, [name])
-    assert_eq("{refused.errors[0]}", "1:3: expected NAME, found a hole")
+    _: runtime.cursor_expect(^refused, scanner, [name])
+    _: runtime.cursor_expect(^refused, scanner, [name])
+    assert_eq(placed(refused.errors[0]), "1:3: expected NAME, found a hole")
 }
 
 #Test("nesting deeper than the bound is an error, not a stack overflow") {
     ^cursor: runtime.cursor_of("x")
-    loop _ in 0..<runtime.GRAMMAR_MAX_DEPTH { assert(runtime.cursor_enter(cursor)) }
-    assert(!runtime.cursor_enter(cursor))
-    assert_eq("{cursor.errors[0]}", "1:1: unexpected nesting deeper than {runtime.GRAMMAR_MAX_DEPTH} rules")
-    runtime.cursor_leave(cursor)
+    loop _ in 0..<runtime.GRAMMAR_MAX_DEPTH { assert(runtime.cursor_enter(^cursor)) }
+    assert(!runtime.cursor_enter(^cursor))
+    assert_eq(placed(cursor.errors[0]), "1:1: unexpected nesting deeper than {runtime.GRAMMAR_MAX_DEPTH} rules")
+    runtime.cursor_leave(^cursor)
     assert_eq(cursor.depth, runtime.GRAMMAR_MAX_DEPTH)
 }
 
@@ -1178,15 +1181,15 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     scanner: runtime.grammar_scanner(plan)
     decision: plan.decision_of[plan.tree.rules[0].body]
     ^set: runtime.cursor_of("a = b")
-    assert_eq(runtime.parse_decide(set, scanner, decision), 0)
+    assert_eq(runtime.parse_decide(^set, scanner, decision), 0)
     assert_eq(set.at, 0)
     ^call: runtime.cursor_of("a ( )")
-    assert_eq(runtime.parse_decide(call, scanner, decision), 1)
+    assert_eq(runtime.parse_decide(^call, scanner, decision), 1)
     assert_eq(call.errors.len(), 0)
     ^neither: runtime.cursor_of("a ;")
-    assert_eq(runtime.parse_decide(neither, scanner, decision), -1)
+    assert_eq(runtime.parse_decide(^neither, scanner, decision), -1)
     assert_eq(neither.errors.len(), 1)
-    assert("{neither.errors[0]}".starts_with("1:3: expected "))
+    assert(placed(neither.errors[0]).starts_with("1:3: expected "))
 }
 
 #Test("a parse takes tokens by kind, reads their text and ends at the end of the input") {
@@ -1194,22 +1197,22 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     name: scanner_kind(scanner, "NAME")
     equals: scanner_kind(scanner, "\"=\"")
     ^cursor: runtime.cursor_of("ab = cd")
-    assert_eq(runtime.parse_text(cursor, scanner, name) ?? "", "ab")
-    assert(runtime.parse_token(cursor, scanner, equals))
-    assert_eq(runtime.parse_text(cursor, scanner, name) ?? "", "cd")
-    assert(runtime.parse_end(cursor, scanner))
+    assert_eq(runtime.parse_text(^cursor, scanner, name) ?? "", "ab")
+    assert(runtime.parse_token(^cursor, scanner, equals))
+    assert_eq(runtime.parse_text(^cursor, scanner, name) ?? "", "cd")
+    assert(runtime.parse_end(^cursor, scanner))
     ^trailing: runtime.cursor_of("ab = cd ef")
-    _: runtime.parse_text(trailing, scanner, name)
-    _: runtime.parse_token(trailing, scanner, equals)
-    _: runtime.parse_text(trailing, scanner, name)
-    assert(!runtime.parse_end(trailing, scanner))
-    assert("{runtime.parse_error(trailing)}".starts_with("1:9: expected "))
+    _: runtime.parse_text(^trailing, scanner, name)
+    _: runtime.parse_token(^trailing, scanner, equals)
+    _: runtime.parse_text(^trailing, scanner, name)
+    assert(!runtime.parse_end(^trailing, scanner))
+    assert(placed(runtime.parse_error(trailing)).starts_with("1:9: expected "))
     ^wrong: runtime.cursor_of("ab cd")
-    _: runtime.parse_text(wrong, scanner, name)
-    assert(!runtime.parse_token(wrong, scanner, equals))
+    _: runtime.parse_text(^wrong, scanner, name)
+    assert(!runtime.parse_token(^wrong, scanner, equals))
     assert_eq(wrong.errors.len(), 1)
-    assert("{runtime.parse_error(wrong)}".starts_with("1:4: expected \"=\""))
-    assert(!runtime.parse_end(wrong, scanner))
+    assert(placed(runtime.parse_error(wrong)).starts_with("1:4: expected \"=\""))
+    assert(!runtime.parse_end(^wrong, scanner))
 }
 
 #Test("a printer writes tokens apart only where they would run together") {
@@ -1219,10 +1222,10 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     equals: scanner_kind(scanner, "\"=\"")
     ^out: [U8]{}
     ^pen: runtime.pen_of(out)
-    assert(runtime.print_text(out, pen, scanner, plan.printer, "name", "ab", name))
-    runtime.print_token(out, pen, plan.printer, equals)
-    assert(runtime.print_text(out, pen, scanner, plan.printer, "value", "cd", name))
-    assert(runtime.print_text(out, pen, scanner, plan.printer, "value", "ef", name))
+    assert(runtime.print_text(^out, ^pen, scanner, plan.printer, "name", "ab", name))
+    runtime.print_token(^out, ^pen, plan.printer, equals)
+    assert(runtime.print_text(^out, ^pen, scanner, plan.printer, "value", "cd", name))
+    assert(runtime.print_text(^out, ^pen, scanner, plan.printer, "value", "ef", name))
     assert_eq(runtime.print_result(out), "ab=cd ef")
 }
 
@@ -1234,25 +1237,25 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
     ^out: [U8]{}
     loop b in "> ".bytes() { out.push(b) }
     ^pen: runtime.pen_of(out)
-    assert(runtime.print_text(out, pen, scanner, plan.printer, "name", "ab", name))
-    assert(runtime.print_text_in(out, pen, scanner, plan.printer, "op", "-", kinds))
-    assert(!runtime.print_text_in(out, pen, scanner, plan.printer, "op", "*", kinds))
-    assert(!runtime.print_text(out, pen, scanner, plan.printer, "name", "a b", name))
-    assert_eq("{runtime.print_error(out, pen)}", "1:4: expected \"+\" or \"-\" for `op`, found \"*\"")
+    assert(runtime.print_text(^out, ^pen, scanner, plan.printer, "name", "ab", name))
+    assert(runtime.print_text_in(^out, ^pen, scanner, plan.printer, "op", "-", kinds))
+    assert(!runtime.print_text_in(^out, ^pen, scanner, plan.printer, "op", "*", kinds))
+    assert(!runtime.print_text(^out, ^pen, scanner, plan.printer, "name", "a b", name))
+    assert_eq(placed(runtime.print_error(^out, pen)), "1:4: expected \"+\" or \"-\" for `op`, found \"*\"")
     assert_eq(runtime.print_result(out), "> ")
     ^empty: [U8]{}
     ^blank: runtime.pen_of(empty)
-    assert(!runtime.print_text(empty, blank, scanner, plan.printer, "name", "", name))
-    assert_eq("{runtime.print_error(empty, blank)}", "1:1: expected NAME for `name`, found \"\"")
+    assert(!runtime.print_text(^empty, ^blank, scanner, plan.printer, "name", "", name))
+    assert_eq(placed(runtime.print_error(^empty, blank)), "1:1: expected NAME for `name`, found \"\"")
     ^missing_pen: runtime.pen_of(empty)
-    assert(!runtime.print_missing(empty, missing_pen, "value"))
-    assert_eq("{runtime.print_error(empty, missing_pen)}", "1:1: expected a value for `value`, found none")
+    assert(!runtime.print_missing(empty, ^missing_pen, "value"))
+    assert_eq(placed(runtime.print_error(^empty, missing_pen)), "1:1: expected a value for `value`, found none")
     ^extra_pen: runtime.pen_of(empty)
-    assert(!runtime.print_extra(empty, extra_pen, "items"))
-    assert_eq("{runtime.print_error(empty, extra_pen)}", "1:1: expected the end of `items`, found another element")
+    assert(!runtime.print_extra(empty, ^extra_pen, "items"))
+    assert_eq(placed(runtime.print_error(^empty, extra_pen)), "1:1: expected the end of `items`, found another element")
     ^ungrouped_pen: runtime.pen_of(empty)
-    assert(!runtime.print_ungrouped(empty, ungrouped_pen, "Add"))
-    assert_eq("{runtime.print_error(empty, ungrouped_pen)}", "1:1: expected a value that binds as tightly as its place, found `Add`, which the grammar cannot parenthesize")
+    assert(!runtime.print_ungrouped(empty, ^ungrouped_pen, "Add"))
+    assert_eq(placed(runtime.print_error(^empty, ungrouped_pen)), "1:1: expected a value that binds as tightly as its place, found `Add`, which the grammar cannot parenthesize")
 }
 
 /// A sink that writes each event it receives as text.
@@ -1274,13 +1277,13 @@ priv EventText: struct {
     space: scanner_kind(scanner, "WS")
     ^cursor: runtime.cursor_of(" [ ab x")
     ^sink: EventText{text: ""}
-    assert(runtime.into_token(cursor, scanner, open, sink))
-    assert(runtime.into_token(cursor, scanner, name, sink))
+    assert(runtime.into_token(^cursor, scanner, open, ^sink))
+    assert(runtime.into_token(^cursor, scanner, name, ^sink))
     if runtime.into_result(cursor) == {
         .Ok(at) -> assert_eq(at, 5)
         .Err(error) -> panic("{error:Debug}")
     }
-    assert(!runtime.into_token(cursor, scanner, close, sink))
+    assert(!runtime.into_token(^cursor, scanner, close, ^sink))
     assert_eq(sink.text, "{space}:0-1 {open}:1-2 {space}:2-3 {name}:3-5 ")
     if runtime.into_result(cursor) == {
         .Ok(at) -> panic("ended at {at}")
