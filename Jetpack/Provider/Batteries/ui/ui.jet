@@ -227,23 +227,39 @@ apply_text: fn(state: EditorState, replacement: String) -> EditorState {
     commit_edit(state, edit.text, edit.selection, "edited")
 }
 
-// The state while an input method composes, or after it stopped.
-composing: fn(state: EditorState, composition: String, status: String) -> EditorState {
+priv with_composition: fn(state: EditorState, composition: String) -> EditorState {
     ^state_after: state.copy()
     state_after.composition = composition.copy()
+    state_after
+}
+
+priv with_status: fn(state: EditorState, status: String) -> EditorState {
+    ^state_after: state.copy()
     state_after.status = status.copy()
     state_after
 }
 
-start_composition: fn(state: EditorState) -> EditorState { composing(state, "", "composing") }
+// The state with these settings.
+priv with_session: fn(state: EditorState, session: SessionSettings) -> EditorState {
+    ^state_after: state.copy()
+    state_after.theme = session.theme.copy()
+    state_after.settings_open = session.settings_open
+    state_after
+}
 
-update_composition: fn(state: EditorState, composition: String) -> EditorState { composing(state, composition, "composing") }
+start_composition: fn(state: EditorState) -> EditorState { update_composition(state, "") }
+
+update_composition: fn(state: EditorState, composition: String) -> EditorState {
+    with_status(with_composition(state, composition), "composing")
+}
 
 commit_composition: fn(state: EditorState, composition: String) -> EditorState {
     apply_text(state, if composition == "" { state.composition.copy() } else { composition.copy() })
 }
 
-cancel_composition: fn(state: EditorState) -> EditorState { composing(state, "", "composition-canceled") }
+cancel_composition: fn(state: EditorState) -> EditorState {
+    with_status(with_composition(state, ""), "composition-canceled")
+}
 
 drop_text: fn(state: EditorState, dropped: String) -> EditorState { apply_text(state, dropped) }
 
@@ -261,24 +277,16 @@ redo: fn(state: EditorState) -> EditorState {
 }
 
 set_theme: fn(state: EditorState, theme: String) -> EditorState {
-    ^state_after: state.copy()
-    state_after.theme = theme.copy()
-    state_after
+    with_session(state, SessionSettings{theme: theme.copy(), settings_open: state.settings_open})
 }
 
 set_settings_open: fn(state: EditorState, open: Bool) -> EditorState {
-    ^state_after: state.copy()
-    state_after.settings_open = open
-    state_after
+    with_session(state, SessionSettings{theme: state.theme.copy(), settings_open: open})
 }
 
 mark_saved: fn(state: EditorState) -> EditorState { mark_error(state, "saved") }
 
-mark_error: fn(state: EditorState, message: String) -> EditorState {
-    ^state_after: state.copy()
-    state_after.status = message.copy()
-    state_after
-}
+mark_error: fn(state: EditorState, message: String) -> EditorState { with_status(state, message) }
 
 // Keep body and UI settings as separate records. This lets a reload recover
 // the Unicode document even when a host cancels its settings transaction.
@@ -292,7 +300,9 @@ persisted_session: fn(state: EditorState) -> String {
 restore_session: fn(raw: String) -> SessionSettings {
     parts: text.splitn(raw, "|", 3)
     version: parts.get(0) ?? ""
-    if version != "JET-GUI-SESSION-1" { return SessionSettings{theme: "dark", settings_open: false} }
+    if version != "JET-GUI-SESSION-1" {
+        return SessionSettings{theme: "dark", settings_open: false}
+    }
     ^theme: parts.get(1) ?? "dark"
     if theme == "" { theme = "dark" }
     mode: parts.get(2) ?? "closed"
@@ -300,10 +310,7 @@ restore_session: fn(raw: String) -> SessionSettings {
 }
 
 recover: fn(body: String, raw_session: String, title: String) -> EditorState {
-    session: restore_session(raw_session)
-    base: new_editor(body, title)
-    themed: set_theme(base, session.theme.copy())
-    set_settings_open(themed, session.settings_open)
+    with_session(new_editor(body, title), restore_session(raw_session))
 }
 
 status_label: fn(state: EditorState) -> String {
@@ -362,7 +369,11 @@ menu_view: fn() -> UINode {
 // Fixed child order is the identity policy for the portable tree. Hosts can
 // reconcile this same order while a future keyed-node core gate is pending.
 editor_view: fn(body: String, selected: Int, theme: String, settings_open: Bool) -> UINode {
-    background: if theme == "dark" { Color{r: 21, g: 24, b: 29, a: 255} } else { Color{r: 248, g: 244, b: 234, a: 255} }
+    background: if theme == "dark" {
+        Color{r: 21, g: 24, b: 29, a: 255}
+    } else {
+        Color{r: 248, g: 244, b: 234, a: 255}
+    }
     input: ui.text_input(body, .Native)
     ui.box(
         [
