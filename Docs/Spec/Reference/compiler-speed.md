@@ -54,7 +54,8 @@ another. There are two levels:
   or looked for, the settings, the environment variables and the compiler. When
   the whole record still holds, the result is reused. When one item differs, the
   command compiles as if nothing were kept.
-- **Parts of a compile**, kept only with `JET_INCREMENTAL_PARTS=1`: parsed files,
+- **Parts of a compile**, not kept at the moment: a reused part can give a wrong
+  answer, so `JET_INCREMENTAL_PARTS=1` is refused. These are parsed files,
   values worked out while compiling, checked function bodies and x86-64 machine
   code. Each part's key covers what it was made from, so after an edit only the
   parts the edit reaches are made again. Findings about a whole module are always
