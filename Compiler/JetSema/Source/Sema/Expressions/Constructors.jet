@@ -1659,6 +1659,25 @@ dsl_private_field_attempt: fn(type_delta: ^[foundation.InternerDelta], tables: f
     None
 }
 
+// Whether a body written without backticks is one quoted text: a quote at
+// each end and none between them.
+dsl_body_wrapped_in_quotes: fn(body: foundation.TypedLitBody, raw: String) -> Bool {
+    if expressions.typed_lit_body_as_dsl(body) == .Val(dsl) && dsl.fenced { return false }
+    raw.count_bytes() > 2 && raw.starts_with("\"") && raw.ends_with("\"") && raw.split("\"").len() == 3
+}
+
+// The warning for a Regex body in quotes, with the edit that removes them.
+dsl_quoted_regex: fn(raw: String, raw_span: foundation.Span) -> foundation.Diagnostic {
+    diagnostic: shared3.lint2(
+        "L3407",
+        raw_span,
+        "These quotes are part of the pattern",
+        "A `Regex{{…}}` body is the pattern itself, so it needs no quotes, and this one matches only text that has them",
+        "Remove the quotes. To match text in quotes, write the pattern between backticks",
+    )
+    diagnostic_mod.with_edit(diagnostic, foundation.TextEdit{span: raw_span, new_text: raw.remove_prefix("\"").remove_suffix("\"")})
+}
+
 // Raw text and source span extracted from a DSL literal body.
 DSLRawBody: struct {
     raw: String,
@@ -1751,6 +1770,9 @@ expression_dsl_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foun
     raw_text: extracted.raw
     raw_span: extracted.raw_span
     source_bytes: extracted.source_bytes
+    if type_name_value == "{names_mod.MODULE_CORE_PREFIX}core.regex.Regex" && dsl_body_wrapped_in_quotes(body, raw_text) {
+        check.diagnostics.push(dsl_quoted_regex(raw_text, raw_span))
+    }
     // Step 1: Build compile-time `Type.parse(raw)` call (or `grammar()`-derived parse).
     parse_call: dsl_parse_call(program.registration_graph.interner.names, ^check.context, ^check.tables_own, type_name_value, target, raw_text, span)
     // A function a compile-time run calls is checked while building
