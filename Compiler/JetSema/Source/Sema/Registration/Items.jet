@@ -4856,7 +4856,7 @@ priv sema_registration_inline_sources: fn(type_table: foundation.Interner, ast_n
     Ok(sources.move())
 }
 
-registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, module_table: ^^names_mod.ModuleTable, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, compilation_names: ^^names_mod.NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, core_image: Bool{true}, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.RegistrationGraph Err! {
+registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleInput], edges: [shared3.RegistrationImportEdge], package_identity: String, entry_module_identity: names_mod.ModuleID, canonical_effect_module_identity: names_mod.ModuleID, module_table: ^^names_mod.ModuleTable, foreign_providers: [shared3.ForeignProviderInput], target_machine: foundation.TargetMachine, build_facts: shared3.BuildFacts, counting: Bool, threads: threads_mod.CompilerThreads, derive_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, compilation_names: ^^names_mod.NameTable, attach_derives: Bool{true}, capture_derives: Bool{false}, core_marker_laws: Bool{false}, core_image: Bool{true}, package_entry: String{""}, trace_sink: trace.CompilerTraceSink?{None}) -> shared3.RegistrationGraph Err! {
     ^graph_interner: foundation.interner()
     ^prep_delta: [foundation.InternerDelta]{}
     ^ast_names: compilation_names.move()
@@ -5522,7 +5522,7 @@ registration_prepare_graph_with_hooks: fn(inputs: ^^[shared3.RegistrationModuleI
     shared3.registration_flush_delta(^graph, ^type_delta)
     sema_registration_trace_end(trace_sink, "register.post_index.impl_traits", graph.modules.len())
     sema_registration_trace_begin(trace_sink, "register.post_index.thunks")
-    registration_synthesize_entry_thunks(^type_delta, ^graph)
+    registration_synthesize_entry_thunks(^type_delta, ^graph, package_entry)
     shared3.registration_flush_delta(^graph, ^type_delta)
     sema_registration_trace_end(trace_sink, "register.post_index.thunks", graph.modules.len())
     sema_registration_trace_begin(trace_sink, "register.post_index.guest_budget")
@@ -5575,6 +5575,12 @@ entry_output_wrapper: fn(address: String) -> String {
     "{ENTRY_RUN_NAME}_{address.to_lower()}"
 }
 
+// The thunk of the function a manifest's `entry:` names: `run` keeps its own.
+entry_function_wrapper: fn(name: String) -> String {
+    if name == "run" { return ENTRY_RUN_NAME }
+    "__jet_entry_fn_{name}"
+}
+
 priv SemaEntryThunkTarget: struct {
     wrapper: String,
     callee: String,
@@ -5591,8 +5597,10 @@ priv SemaEntryThunkTarget: struct {
 //    that does not satisfy `EntryArgs`.
 // 3. Synthesizes `__jet_entry_run` / `__jet_entry_run_<lower(const)>` thunks
 //    with `compiler_generated = true` and `toolchain_entry = true` for any
-//    1-param `run` or `Output.Executable` whose parameter satisfies `EntryArgs`.
-registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph) {
+//    1-param `run` or `Output.Executable` whose parameter satisfies `EntryArgs`,
+//    and `__jet_entry_fn_<name>` for the function `package_entry` that the
+//    manifest's `outputs:` starts at ("" names none).
+registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, package_entry: String) {
     // 1. Propagate `toolchain_entry` and `is_cold` onto compiler-generated
     //    `EntryArgs` / `EntryDispatch` impl methods across all modules.
     loop mod_idx in 0..<graph.modules.len() {
@@ -5649,7 +5657,7 @@ registration_synthesize_entry_thunks: fn(type_delta: ^[foundation.InternerDelta]
     ^added_any: false
     loop mod_idx in 0..<graph.modules.len() {
         if names_mod.module_is_core(graph.modules[mod_idx].module_identity) { skip }
-        targets: sema_registration_collect_entry_targets(^type_delta, graph, mod_idx)
+        targets: sema_registration_collect_entry_targets(^type_delta, graph, mod_idx, package_entry)
         if targets.len() == 0 { skip }
         ^thunks: [foundation.Func]{}
         loop target in targets {
@@ -5759,11 +5767,17 @@ priv sema_registration_one_param_fn_fallible: fn(graph: shared3.RegistrationGrap
     false
 }
 
-priv sema_registration_collect_entry_targets: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_idx: Int) -> [SemaEntryThunkTarget] {
+priv sema_registration_collect_entry_targets: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, mod_idx: Int, package_entry: String) -> [SemaEntryThunkTarget] {
     ^targets: [SemaEntryThunkTarget]{}
     run_param: sema_registration_find_one_param_fn(^type_delta, graph, mod_idx, "run")
     if !foundation.type_is_none(run_param) {
         targets.push(SemaEntryThunkTarget{wrapper: ENTRY_RUN_NAME, callee: "run", param_ty: run_param, target_mod_idx: mod_idx, alias: None, fallible: sema_registration_one_param_fn_fallible(graph, mod_idx, "run")})
+    }
+    if package_entry != "run" {
+        entry_param: sema_registration_find_one_param_fn(^type_delta, graph, mod_idx, package_entry)
+        if !foundation.type_is_none(entry_param) {
+            targets.push(SemaEntryThunkTarget{wrapper: entry_function_wrapper(package_entry), callee: package_entry.copy(), param_ty: entry_param, target_mod_idx: mod_idx, alias: None, fallible: sema_registration_one_param_fn_fallible(graph, mod_idx, package_entry)})
+        }
     }
     output_ty: foundation.types_syntax(graph.interner, type_delta, foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: "Output"}))
     loop item in graph.modules[mod_idx].program.items {
@@ -5779,7 +5793,8 @@ priv sema_registration_collect_entry_targets: fn(type_delta: ^[foundation.Intern
                         fn_name: shared3.graph_name_text(graph, foundation.ast_expr_ident(graph.modules[mod_idx].program.tables, value).name)
                         param_ty: sema_registration_find_one_param_fn(^type_delta, graph, mod_idx, fn_name)
                         if !foundation.type_is_none(param_ty) {
-                            targets.push(SemaEntryThunkTarget{wrapper: wrapper, callee: fn_name.copy(), param_ty: param_ty, target_mod_idx: mod_idx, alias: None, fallible: sema_registration_one_param_fn_fallible(graph, mod_idx, fn_name)})
+                            fallible: sema_registration_one_param_fn_fallible(graph, mod_idx, fn_name)
+                            targets.push(SemaEntryThunkTarget{wrapper: wrapper, callee: fn_name, param_ty: param_ty, target_mod_idx: mod_idx, alias: None, fallible: fallible})
                         }
                     } else if shared3.output_path2(graph.interner.names, graph.modules[mod_idx].program.tables, value) == .Val(path) && path.members.len() == 1 {
                         alias: path.root

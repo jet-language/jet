@@ -1205,7 +1205,17 @@ resolve_entry_key: fn(load: shared4.LoadResult, ast_names: names_mod.NameTable, 
     }
     function_key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(table, target_module_identity), "", entry.function_name)
     count: function_key_count(functions, function_key)
-    if count == 1 { return Val(function_key) }
+    if count == 1 {
+        // A typed entry (`run: fn(args: T)`) starts at the thunk that reads
+        // the program's flags into its one parameter.
+        thunk_key: types_mod.symbol_key_text(types_mod.SymbolKind.Function, names_mod.module_text(table, target_module_identity), "", items_mod.entry_function_wrapper(entry.function_name))
+        loop function in functions {
+            if function.key == function_key && function.params.len() == 1 && function_key_count(functions, thunk_key) == 1 {
+                return Val(thunk_key)
+            }
+        }
+        return Val(function_key)
+    }
     if count > 1 {
         diagnostics.push(shared4.diagnostic_at_source("E0003", entry.span, entry.source_path, 0, "the declared package entry has no unique checked function identity", "the private entry binding is resolved from its exact registered function symbol", "retain the canonical function key through checking"))
     } else {
@@ -1245,15 +1255,17 @@ default_run_key: fn(load: shared4.LoadResult, functions: [foundation.FnBody]) ->
 // Collects the `jet.command` metadata record for the entry program by reading
 // the entry parameter type's evaluated `__jet_section_command_<T>` `[U8]`
 // constant (when present) and wrapping it with the entry module's `JobRegistry`
-// facts via `cli_schema_wrap_with_jobs`.
-collect_command_record: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, comptime_values: [shared3.ComptimeItemValue]) -> [U8] {
+// facts via `cli_schema_wrap_with_jobs`. The entry is the function the
+// manifest starts at (`package_entry`), else `run`.
+collect_command_record: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, comptime_values: [shared3.ComptimeItemValue], package_entry: String) -> [U8] {
+    entry_name: if package_entry == "" { "run" } else { package_entry }
     ^jobs: [schema.JobFact]{}
     loop module_row in graph.modules {
         if module_row.module_identity != graph.entry_module_identity { skip }
         jobs = schema.JobRegistry.from_items(graph.interner.names, graph.module_table, module_row.program.tables, module_row.declarations).jobs
         ^param_ty: foundation.type_none()
         loop item in module_row.program.items {
-            if item == .Func(function) && names_mod.ast_name_text(graph.interner.names, function.name) == "run" && function.params.len() == 1 {
+            if item == .Func(function) && names_mod.ast_name_text(graph.interner.names, function.name) == entry_name && function.params.len() == 1 {
                 param_ty = foundation.types_intern_syntax(graph.interner, ^type_delta, function.params[0].ty)
                 break
             }
@@ -10925,6 +10937,12 @@ entry_selection: fn(load: LoadResult) -> PackageEntry? {
     None
 }
 
+// The function name the entry package's manifest starts at; "" when it names none.
+entry_selection_name: fn(load: LoadResult) -> String {
+    ^entry: entry_selection(load) ?? return ""
+    entry.function_name.move()
+}
+
 empty_compile_trace: fn() -> CompileTrace {
     CompileTrace{stdout: [String]{}, stderr: [String]{}, soft_stop: false, exit_code: None}
 }
@@ -12413,6 +12431,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         core_marker_laws: request.every_core_body && !comptime_batch,
         compilation_names: ^^loaded_names,
         core_image: core_image_mounts(request),
+        package_entry: shared4.entry_selection_name(load),
         trace_sink: request.trace_sink,
     )!
     if eval_probes != None { registration_graph.eval_probes = eval_probes }
@@ -13370,7 +13389,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
     trace_step_begin(request.trace_sink, "driver.prelower.registration")
     c_export_rows: c_export_rows2(registration_graph, load.entry_module_identity)
     job_rows: job_rows2(registration_graph, load.entry_module_identity)
-    command_record: collect_command_record(^td_reg, registration_graph, comptime_values)
+    command_record: collect_command_record(^td_reg, registration_graph, comptime_values, shared4.entry_selection_name(load))
     budget_spans: effect_budget_name_spans(load, registration_graph)
     budget_roots: package_effect_roots(load, registration_graph)
     // A user module only compile-time code uses is left out like an
