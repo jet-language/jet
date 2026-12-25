@@ -6,7 +6,9 @@
 use {
     foundation: jet_foundation.common
     core.build.[BuildGraph, BuildGraphAction, BuildGraphFile]
+    build_options: jet_foundation.build_options
     eval_values: jet_eval.eval_values
+    foundation_options: jet_foundation.shared4
     shared3_mod: jet_ir.shared3
 }
 use {
@@ -85,6 +87,7 @@ build_session_input: fn(data: foundation.TComptimeValue) -> shared3.BuildSession
                 }
                 return None
             }
+            if shared3_mod.short_name(name) == "BuildOptions" { return build_options_input(data) }
             session: build_field(data, "session") ?? return None
             id: build_field(data, "id") ?? return None
             if session == .Int(owner) && id == .Int(index) {
@@ -99,10 +102,93 @@ build_session_input: fn(data: foundation.TComptimeValue) -> shared3.BuildSession
     None
 }
 
+// A `BuildOptions` value as the session takes it: the list of its texts.
+priv build_options_input: fn(data: foundation.TComptimeValue) -> shared3.BuildSessionValue? {
+    ^texts: build_options_texts(data) ?? return None
+    Val(shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: [loop text in texts.move() { shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: text} }]})
+}
+
+// The texts of a `BuildOptions` value: its profile's name, then the name and
+// value of each row it has a field for.
+build_options_texts: fn(data: foundation.TComptimeValue) -> [String]? {
+    ^texts: [String]{}
+    if (build_field(data, "profile") ?? return None) == .String(profile) { texts.push(profile) } else { return None }
+    loop row in foundation_options.JET_BUILD_OPTIONS {
+        if !build_options.build_option_of_output(row.name) { skip }
+        text: if (build_field(data, row.name) ?? return None) == {
+            .Bool(flag) -> if flag { "true" } else { "false" }
+            .Int(number) -> "{number}"
+            .String(written) -> written
+            .Enum(_, variant, _) -> build_options.build_option_value_of_variant(row, variant) ?? return None
+            .List(items) -> {
+                ^words: ""
+                loop (index, item) in items {
+                    if item == .String(word) { words = if index == 0 { "{word}" } else { "{words}\n{word}" } } else { return None }
+                }
+                words
+            }
+            .Unit | .Float(_, _) | .Char(_) | .BigInt(_) | .Bytes(_) | .Map(_) | .Struct(_, _) | .Present(_) | .Failed(_) | .Function(_) -> return None
+        }
+        texts.push(row.name.copy())
+        texts.push(text)
+    }
+    Val(texts)
+}
+
+// The `BuildOptions` value of such a list (build_options_texts): each row's
+// value as its field's type holds it.
+build_options_value: fn(texts: ^^[String]) -> foundation.TComptimeValue {
+    ^fields: [comptime_mod.TComptimeField]{}
+    ^row: foundation_options.BuildOptionRow?{None}
+    loop (at, text) in texts.move() {
+        if at == 0 {
+            fields.push(comptime_mod.TComptimeField{name: "profile", value: foundation.TComptimeValue.String{value: text}})
+            skip
+        }
+        if at % 2 == 1 {
+            row = foundation_options.build_option_row(text)
+            skip
+        }
+        ^known: row.move() ?? skip
+        if !build_options.build_option_of_output(known.name) { skip }
+        value: if known.kind == {
+            .Bool -> foundation.TComptimeValue.Bool{value: text != "false"}
+            .Choice | .Level -> foundation.TComptimeValue.Enum{type_name: "", variant: build_options.build_option_argument(known, text).removeprefix("."), args: [comptime_mod.TComptimeEnumArg]{}}
+            .Int -> foundation.TComptimeValue.Int{value: build_options.build_option_int(text) ?? 0}
+            .Size -> foundation.TComptimeValue.Int{value: build_options.build_option_size_bytes(text) ?? 0}
+            .List | .Hooks -> foundation.TComptimeValue.List{values: [loop item in build_options.build_option_items(text) { build_graph_text(item) }]}
+            .Text | .Hook | .Duration -> foundation.TComptimeValue.String{value: text}
+        }
+        fields.push(comptime_mod.TComptimeField{name: known.name.move(), value: value})
+    }
+    foundation.TComptimeValue.Struct{type_name: "BuildOptions", fields: fields}
+}
+
+#Test("a build's options become a value and come back the same, but for how a value is spelled") {
+    ^sent: [String]{"small"}
+    ^stock: build_options.options_stock("build")
+    loop choice in stock.values.move() {
+        if !build_options.build_option_of_output(choice.name) { skip }
+        value: if choice.name == { "debug_info" -> "split", "temp_storage" -> "64KiB", "inline" -> "always_marked", "libs" -> "z\nbz2", else -> choice.value.move() }
+        sent.push(choice.name.move())
+        sent.push(value)
+    }
+    back: build_session_input(build_options_value(sent.copy())) ?? panic("the options were lost")
+    assert_eq(back.values.len(), sent.len())
+    loop at in 0..<sent.len() {
+        if at % 2 == 1 || at == 0 {
+            assert_eq(back.values[at].text, sent[at])
+            skip
+        }
+        row: foundation_options.build_option_row(sent[at - 1]) ?? panic("no row `{sent[at - 1]}`")
+        assert(build_options.build_option_unchanged(row, sent[at], back.values[at].text))
+    }
+}
+
 build_session_output: fn(value: shared3.BuildSessionValue) -> foundation.TComptimeValue {
     if value.kind == {
         .Unit -> foundation.TComptimeValue.Unit
-        .Text -> foundation.TComptimeValue.String{value: value.text.copy()}
+        .Text -> build_graph_text(value.text)
         .Bool -> foundation.TComptimeValue.Bool{value: value.flag}
         .Int -> foundation.TComptimeValue.Int{value: value.number}
         .Char -> eval_values.char_value(value.ch)
@@ -261,14 +347,14 @@ build_failed_diagnostic: fn(value: foundation.TComptimeValue, fallback: foundati
             last: build_field_int(source, "end") ?? return None
             span = foundation.Span{start: first, end: last}
         }
-        report: session_mod.build_session_plan_report(message, span.start, span.end)
+        ^report: session_mod.build_session_plan_report(message, span.start, span.end)
+        ^diagnostic: diagnostics.diagnostic_from_registry(report.code, Val(span), report.what, report.why, report.fix)
         // The structured code is the one the typed error carries (E3502),
         // whichever row the message's report reads.
-        ^code: report.code.copy()
+        ^code: report.code.move()
         if build_field_present(error, "code") == .Val(carried) {
             if carried == .String(text) { code = text }
         }
-        ^diagnostic: diagnostics.diagnostic_from_registry(report.code, Val(span), report.what, report.why, report.fix)
         diagnostic.structured = Val(foundation.Structured.BuildError{
             report: diagnostic_mod.BuildFault{
                 code: Val(code),

@@ -405,8 +405,8 @@ one `--post-link tools.sign` per step. A value that is no hook path, such as
 `jet build` runs the link hook on each executable it writes, on every build.
 It writes the link inputs, the program object, the runtime and any C or Core
 libraries, under `.jet/build/link/<name>/`, and calls the hook on a
-`LinkInputs` holding their paths, the `link_args` words and the
-executable's name and path, each relative to the package root. The hook
+`LinkInputs` holding their paths, the `link_args` words, the output and the
+`path` it is written to, each path relative to the package root. The hook
 returns a `build.BuildAction`. One with no command (`inputs.default`, or
 any action whose `run` is empty) is Jet's own link, in process, over the
 action's `inputs` to its one output, the executable; it reads only relative

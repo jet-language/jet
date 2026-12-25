@@ -28,10 +28,12 @@ CompilerEvent: struct {
 
 // One field of a payload struct: its name and its type as Core spells it
 // (`String`, `Int`, `Bool`, `Effect`, `[String]`, another payload,
-// `CheckedProgram`, or a Core record, `[FunctionInfo]`).
+// `CheckedProgram`, or a Core record, `[FunctionInfo]`). `json` is false for a
+// field only a hook is given: the output it may change (`Output`).
 CompilerEventField: struct {
     name: String,
     ty: String,
+    json: Bool{true},
 }
 
 // One payload struct and its fields, in declaration order, and the Core
@@ -87,10 +89,18 @@ COMPILER_EVENTS: [CompilerEvent]{
 // it.
 COMPILER_EVENT_PAYLOADS: [CompilerEventPayload]{
     CompilerEventPayload{
+        name: "Output",
+        fields: [CompilerEventField]{
+            CompilerEventField{name: "name", ty: "String"},
+            CompilerEventField{name: "moment", ty: "String"},
+        },
+    },
+    CompilerEventPayload{
         name: "File",
         fields: [CompilerEventField]{
             CompilerEventField{name: "path", ty: "String"},
             CompilerEventField{name: "module", ty: "String"},
+            CompilerEventField{name: "output", ty: "Output", json: false},
         },
     },
     CompilerEventPayload{
@@ -98,6 +108,7 @@ COMPILER_EVENT_PAYLOADS: [CompilerEventPayload]{
         fields: [CompilerEventField]{
             CompilerEventField{name: "name", ty: "String"},
             CompilerEventField{name: "files", ty: "[String]"},
+            CompilerEventField{name: "output", ty: "Output", json: false},
         },
     },
     CompilerEventPayload{
@@ -107,12 +118,14 @@ COMPILER_EVENT_PAYLOADS: [CompilerEventPayload]{
             CompilerEventField{name: "module", ty: "String"},
             CompilerEventField{name: "calls", ty: "[String]"},
             CompilerEventField{name: "complete", ty: "Bool"},
+            CompilerEventField{name: "output", ty: "Output", json: false},
         },
     },
     CompilerEventPayload{
         name: "CheckedProgram",
         fields: [CompilerEventField]{
             CompilerEventField{name: "declarations", ty: "[Declaration]"},
+            CompilerEventField{name: "output", ty: "Output", json: false},
         },
     },
     CompilerEventPayload{
@@ -124,12 +137,13 @@ COMPILER_EVENT_PAYLOADS: [CompilerEventPayload]{
             CompilerEventField{name: "functions", ty: "[FunctionInfo]"},
             CompilerEventField{name: "types", ty: "[TypeInfo]"},
             CompilerEventField{name: "entry_module", ty: "String"},
+            CompilerEventField{name: "output", ty: "Output", json: false},
         },
     },
     CompilerEventPayload{
         name: "Artifact",
         fields: [CompilerEventField]{
-            CompilerEventField{name: "output", ty: "String"},
+            CompilerEventField{name: "output", ty: "Output"},
             CompilerEventField{name: "path", ty: "String"},
             CompilerEventField{name: "next", ty: "String"},
         },
@@ -140,6 +154,7 @@ COMPILER_EVENT_PAYLOADS: [CompilerEventPayload]{
             CompilerEventField{name: "ok", ty: "Bool"},
             CompilerEventField{name: "errors", ty: "Int"},
             CompilerEventField{name: "warnings", ty: "Int"},
+            CompilerEventField{name: "output", ty: "Output", json: false},
         },
     },
     CompilerEventPayload{
@@ -162,8 +177,8 @@ COMPILER_EVENT_PAYLOADS: [CompilerEventPayload]{
             CompilerEventField{name: "objects", ty: "[String]"},
             CompilerEventField{name: "libraries", ty: "[String]"},
             CompilerEventField{name: "args", ty: "[String]"},
-            CompilerEventField{name: "output_name", ty: "String"},
-            CompilerEventField{name: "output", ty: "String"},
+            CompilerEventField{name: "output", ty: "Output"},
+            CompilerEventField{name: "path", ty: "String"},
             CompilerEventField{name: "default", ty: "BuildAction"},
         },
     },
@@ -211,15 +226,13 @@ compiler_event_payload: fn(payload: String, values: ^^[common.TComptimeValue]) -
         if row.name == payload { at = index }
     }
     ^fields: [comptime.TComptimeField]{}
-    ^home: "core.compiler"
     if at >= 0 {
-        home = COMPILER_EVENT_PAYLOADS[at].home.copy()
         loop value in values.move() {
             if fields.len() >= COMPILER_EVENT_PAYLOADS[at].fields.len() { break }
             fields.push(comptime.TComptimeField{name: COMPILER_EVENT_PAYLOADS[at].fields[fields.len()].name.copy(), value: value})
         }
     }
-    common.TComptimeValue.Struct{type_name: "<corelib>/{home}.{payload}", fields: fields}
+    common.TComptimeValue.Struct{type_name: "<corelib>/{if at >= 0 { COMPILER_EVENT_PAYLOADS[at].home } else { "core.compiler" }}.{payload}", fields: fields}
 }
 
 // The record of the moment `name`, its payload's field values given in the
@@ -227,6 +240,14 @@ compiler_event_payload: fn(payload: String, values: ^^[common.TComptimeValue]) -
 compiler_event_record: fn(name: String, values: ^^[common.TComptimeValue]) -> CompilerEventRecord {
     CompilerEventRecord{name: name.copy(), data: compiler_event_payload(compiler_event_payload_name(name), ^^values)}
 }
+
+// The `Output` of the output `name` as a hook of the moment `moment` gets it.
+compiler_event_output: fn(name: String, moment: String) -> common.TComptimeValue {
+    compiler_event_payload("Output", [common.TComptimeValue]{compiler_event_text(name), compiler_event_text(moment)})
+}
+
+// `text` as the value of a payload's String field.
+compiler_event_text: fn(text: String) -> common.TComptimeValue { common.TComptimeValue.String{value: text.copy()} }
 
 // The `core.compiler.Event` of the moment `name` with payload `data`: the
 // variant its row names, carrying `data` as its one field.
@@ -245,10 +266,18 @@ compiler_event_json: fn(record: CompilerEventRecord) -> String {
     "{{\"event\":{json.quote2(record.name)},\"data\":{compiler_event_value_json(record.data)}}}"
 }
 
+// Whether the JSON of the payload struct `payload` has its field `at`.
+priv compiler_event_written: fn(payload: String, at: Int) -> Bool {
+    loop row in COMPILER_EVENT_PAYLOADS {
+        if row.name == payload { return at >= row.fields.len() || row.fields[at].json }
+    }
+    true
+}
+
 // The JSON of one payload value: a String, Int or Bool field as a JSON
-// string, integer or boolean, an `Effect` as its name, a list as an array
-// and a payload struct as an object of its fields. A payload holds nothing
-// else; anything else is null.
+// string, integer or boolean, an `Effect` or an `Output` as its name, a list
+// as an array and a payload struct as an object of its fields. A payload
+// holds nothing else; anything else is null.
 compiler_event_value_json: fn(value: common.TComptimeValue) -> String {
     if value == {
         .String(text) -> json.quote2(text)
@@ -259,8 +288,13 @@ compiler_event_value_json: fn(value: common.TComptimeValue) -> String {
             loop item in values { items.push(compiler_event_value_json(item)) }
             "[{items.join(",")}]"
         }
-        .Struct(_, fields) -> {
-            members: [loop field in fields { "{json.quote2(field.name)}:{compiler_event_value_json(field.value)}" }]
+        .Struct(type_name, fields) -> {
+            leaf: type_name.rpartition(".").tail
+            if leaf == "Output" && fields.len() > 0 { return compiler_event_value_json(fields[0].value) }
+            ^members: [String]{}
+            loop (index, field) in fields {
+                if compiler_event_written(leaf, index) { members.push("{json.quote2(field.name)}:{compiler_event_value_json(field.value)}") }
+            }
             "{{{members.join(",")}}}"
         }
         .Enum(enum_name, variant, args) -> if enum_name.ends_with(".Effect") && args.len() == 0 { json.quote2(variant) } else { "null" }
@@ -285,9 +319,12 @@ compiler_event_schema: fn() -> String {
         defs.push(compiler_event_schema_object(row.name, properties, [String]{"\"event\"", "\"data\""}))
     }
     loop payload in COMPILER_EVENT_PAYLOADS {
+        // An output is written as its name.
+        if payload.name == "Output" { skip }
         ^properties: [String]{}
         ^required: [String]{}
         loop field in payload.fields {
+            if !field.json { skip }
             properties.push("        {json.quote2(field.name)}: {compiler_event_schema_type(field.ty)}")
             required.push(json.quote2(field.name))
         }
@@ -308,7 +345,7 @@ compiler_event_schema_object: fn(name: String, properties: String, required: [St
 // `FunctionInfo`) as an object.
 compiler_event_schema_type: fn(ty: String) -> String {
     if ty == {
-        "String" | "Effect" -> return "{{\"type\": \"string\"}}"
+        "String" | "Effect" | "Output" -> return "{{\"type\": \"string\"}}"
         "Int" -> return "{{\"type\": \"integer\"}}"
         "Bool" -> return "{{\"type\": \"boolean\"}}"
         else -> {}

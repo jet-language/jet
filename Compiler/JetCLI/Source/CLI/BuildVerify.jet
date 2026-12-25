@@ -10,6 +10,7 @@ use {
     descriptor: jet_plugin.descriptor
     verbs: jet_driver.verbs
     build_options: jet_foundation.build_options
+    build_reports: jet_driver.build_reports
     shared4_mod: jet_pkg_model.shared4
 }
 use {
@@ -152,7 +153,9 @@ build_receipt_bytes: fn(file: String, output_path: String, options: build_option
         assets: "{{\"authority_sha256\":\"{verify_crypto.sha256(needs).hex()}\",\"translator_path_sha256\":\"{verify_crypto.sha256(translator).hex()}\"}}"
         plugin = "\"plugin\":{{\"abi\":{descriptor.PLUG_DESC_VERSION},\"binary_sha256\":\"{output_sha256}\",\"component_sources_sha256\":\"{verify_crypto.sha256(sources).hex()}\",\"native_libraries\":\"trusted-in-process\",\"panic_containment\":\"component-only\",\"runtime\":\"JetRuntime\",\"source_sha256\":\"{canonical.input_sha256}\",\"system_assets\":{assets},\"target\":{json_mod.quote2(triple)},\"toolchain\":{json_mod.quote2(shared4_mod.JET_VERSION)}}},"
     }
-    body: "{{\"entry\":{json_mod.quote2(entry_rel)},\"inputs\":{inputs_json},\"output_path\":{json_mod.quote2(output_rel)},\"output_sha256\":{json_mod.quote2(output_sha256)},\"output_size\":{output_size},{plugin}\"profile\":{json_mod.quote2(options.profile)},\"schema\":\"jet.build.receipt\",\"settings\":{settings_json},\"target_inputs_sha256\":{json_mod.quote2(canonical.input_sha256)},\"target_triple\":{json_mod.quote2(triple)},\"tool_version\":{json_mod.quote2(shared4_mod.JET_VERSION)},\"version\":1}}\n"
+    // Only a build whose hooks changed an option has the field.
+    changed: if options.changed.len() == 0 { "" } else { "\"changed\":{build_reports.output_changes_json(options.changed)}," }
+    body: "{{{changed}\"entry\":{json_mod.quote2(entry_rel)},\"inputs\":{inputs_json},\"output_path\":{json_mod.quote2(output_rel)},\"output_sha256\":{json_mod.quote2(output_sha256)},\"output_size\":{output_size},{plugin}\"profile\":{json_mod.quote2(options.profile)},\"schema\":\"jet.build.receipt\",\"settings\":{settings_json},\"target_inputs_sha256\":{json_mod.quote2(canonical.input_sha256)},\"target_triple\":{json_mod.quote2(triple)},\"tool_version\":{json_mod.quote2(shared4_mod.JET_VERSION)},\"version\":1}}\n"
     bytes: body.bytes()
     artifact_id: verify_crypto.sha256(bytes).hex()
     held: RootedDirectory.open_cache(root, [String]{".jet", "build", "receipts"}, true) !! return
@@ -256,6 +259,10 @@ run3: fn(artifact_id: String, root_hint: String, color: Bool, json: Bool, thread
     receipt: build_receipt_parse(receipt_bytes) !! return render2(artifact_id, "error", err.message, "", "", "", "", 0, json)
     if receipt.target_triple == "" || receipt.tool_version == "" {
         return render2(artifact_id, "error", "build receipt is missing target triple or tool version", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
+    }
+    // The rebuild below is native, so it can't answer for a web output.
+    if receipt.target_triple.starts_with("wasm") {
+        return render2(artifact_id, "error", "`jet build --verify` rebuilds native outputs only, and `{receipt.output_path}` is a web output: compare its sha256 after a fresh `jet build`", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)
     }
     if receipt.target_inputs_sha256 != entry.identity.target_inputs_sha256 {
         return render2(artifact_id, "error", "build receipt target identity disagrees with record index", receipt.entry, receipt.output_path, receipt.output_sha256, "", receipt.output_size, json)

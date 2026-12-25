@@ -60,6 +60,7 @@ declaration_value: fn(row: Declared) -> foundation.TComptimeValue {
         foundation.TComptimeValue.String{value: row.module.copy()},
         foundation.TComptimeValue.List{values: calls},
         foundation.TComptimeValue.Bool{value: row.complete},
+        compiler_events.compiler_event_output("", ""),
     }
     compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_DECLARED), ^^values)
 }
@@ -174,12 +175,12 @@ load_events: fn(load: LoadResult) -> [compiler_events.CompilerEventRecord] {
     event_order(^order)
     ^events: [compiler_events.CompilerEventRecord]{}
     loop row in order {
-        events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_PARSED, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: row.path.copy()}, foundation.TComptimeValue.String{value: load.modules[row.index].module_name.copy()}}))
+        events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_PARSED, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: row.path.copy()}, foundation.TComptimeValue.String{value: load.modules[row.index].module_name.copy()}, compiler_events.compiler_event_output("", "")}))
     }
     loop row in order {
         if load.modules[row.index].module_identity == load.entry_module_identity { skip }
         files: foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: row.path.copy()}}}
-        events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_IMPORTED, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: load.modules[row.index].module_name.copy()}, files}))
+        events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_IMPORTED, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: load.modules[row.index].module_name.copy()}, files, compiler_events.compiler_event_output("", "")}))
     }
     events
 }
@@ -198,15 +199,16 @@ entry_module_name: fn(registration: shared3.RegistrationGraph) -> String {
 // package's declarations, `FunctionInfo` rows and `TypeInfo` rows, built once
 // across compiler threads without materializing per-declaration events or
 // dependency packages. Without `calls` each FunctionInfo's `calls` is empty
-// (settled_calls_read).
-settled_round: fn(graph: shared3.GraphResult, registration: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, calls: Bool{true}) -> foundation.TComptimeValue {
+// (settled_calls_read). `output` is the output being built, None in a check.
+settled_round: fn(graph: shared3.GraphResult, registration: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, calls: Bool{true}, output: OutputHooks?{None}) -> foundation.TComptimeValue {
     // Run the three extractions sequentially so RegistrationGraph and GraphResult
     // are never deep-cloned into #Task workers; settled_records and declaration_list
     // still parallelize internally over the extracted row lists.
     declared: checked_declared(graph, registration, true)
     decl_list: declaration_list(declared, threads)
-    program: compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_CHECKED), [foundation.TComptimeValue]{decl_list.copy()})
-    compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_SETTLED), [foundation.TComptimeValue]{foundation.TComptimeValue.Int{value: 1}, program.move(), decl_list.move(), settled_functions2(registration, graph, threads, calls: calls), settled_types2(registration, threads), foundation.TComptimeValue.String{value: entry_module_name(registration)}})
+    program: compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_CHECKED), [foundation.TComptimeValue]{decl_list.copy(), compiler_events.compiler_event_output("", "")})
+    given: if output == .Val(hooked) { compiler_events.compiler_event_output(hooked.name, compiler_events.COMPILER_EVENT_SETTLED) } else { compiler_events.compiler_event_output("", compiler_events.COMPILER_EVENT_SETTLED) }
+    compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_SETTLED), [foundation.TComptimeValue]{foundation.TComptimeValue.Int{value: 1}, program.move(), decl_list.move(), settled_functions2(registration, graph, threads, calls: calls), settled_types2(registration, threads), foundation.TComptimeValue.String{value: entry_module_name(registration)}, compiler_events.given})
 }
 
 checked_events: fn(graph: shared3.GraphResult, registration: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}) -> [compiler_events.CompilerEventRecord] {
@@ -218,9 +220,9 @@ checked_events: fn(graph: shared3.GraphResult, registration: shared3.Registratio
         events.push(compiler_events.CompilerEventRecord{name: compiler_events.COMPILER_EVENT_DECLARED, data: declaration_value(row)})
     }
     decl_list: declaration_list(declared, threads)
-    program: compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_CHECKED), [foundation.TComptimeValue]{decl_list.copy()})
-    events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_CHECKED, [foundation.TComptimeValue]{decl_list.copy()}))
-    events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_SETTLED, [foundation.TComptimeValue]{foundation.TComptimeValue.Int{value: 1}, program.move(), decl_list.move(), settled_functions.move(), settled_types.move(), foundation.TComptimeValue.String{value: entry_module_name(registration)}}))
+    program: compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_CHECKED), [foundation.TComptimeValue]{decl_list.copy(), compiler_events.compiler_event_output("", "")})
+    events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_CHECKED, [foundation.TComptimeValue]{decl_list.copy(), compiler_events.compiler_event_output("", "")}))
+    events.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_SETTLED, [foundation.TComptimeValue]{foundation.TComptimeValue.Int{value: 1}, program.move(), decl_list.move(), settled_functions.move(), settled_types.move(), foundation.TComptimeValue.String{value: entry_module_name(registration)}, compiler_events.compiler_event_output("", "")}))
     events
 }
 
@@ -233,7 +235,7 @@ finished_event: fn(result: CompileResult) -> compiler_events.CompilerEventRecord
         if diagnostic.severity == foundation.LINT { warnings += 1 }
     }
     ok: result.complete && errors == 0
-    compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_FINISHED, [foundation.TComptimeValue]{foundation.TComptimeValue.Bool{value: ok}, foundation.TComptimeValue.Int{value: errors}, foundation.TComptimeValue.Int{value: warnings}})
+    compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_FINISHED, [foundation.TComptimeValue]{foundation.TComptimeValue.Bool{value: ok}, foundation.TComptimeValue.Int{value: errors}, foundation.TComptimeValue.Int{value: warnings}, compiler_events.compiler_event_output("", "")})
 }
 
 // What `meta.stages()` lists for the build of a checked program: its load's

@@ -1,0 +1,73 @@
+# A compiler hook changes the options of the output being built through its
+# payload's `output` until Jet uses them: the build links what it added and its
+# record names the hook. A change that comes too late, two hooks that disagree
+# and a pinned option are refused, and a flag goes over a hook's value.
+requires: os-name:linux
+requires: tool:cc
+fixture: BuildOutputHooks.fixture
+env: NO_COLOR=1
+step: sh -c "mkdir -p vendor && cc -c greet.c -o greet.o && ar rcs vendor/libgreet.a greet.o"
+cwd: links
+exit: 0
+step: jet build run.jet
+cwd: links
+exit: 0
+step links: {work}/links/.jet/build/run
+exit: 0
+stdout: = "answer 42\n"
+step record: jet inspect build --options run.jet
+cwd: links
+exit: 0
+stdout: ~ "optimize\tO1\tcode\tfalse\tby the `compiler.declared` hook `tools.link_greet` at tools.jet:"
+stdout: ~ "link_args\tvendor/libgreet.a\tcode\tfalse\tby the `compiler.declared` hook `tools.link_greet` at tools.jet:"
+stdout: ~ "link_args\twhen it is linked\ttools.link_greet, tools.seen"
+step receipt: sh -c "cat .jet/build/receipts/*.json"
+cwd: links
+exit: 0
+stdout: ~ "\"changed\":[{\"option\":\"optimize\",\"before\":\"O2\",\"after\":\"O1\",\"moment\":\"compiler.declared\",\"hook\":\"tools.link_greet\""
+step explain: jet explain build.link_args run.jet
+cwd: links
+exit: 0
+stdout: ~ "Fixed when it is linked; until then these hooks may change it: tools.link_greet, tools.seen"
+stdout: ~ "in force\tvendor/libgreet.a\tby the `compiler.declared` hook `tools.link_greet`"
+step late: jet build run.jet
+cwd: late
+exit: nonzero
+stderr: ~ "Error: Jet.OptionChangeTooLate"
+stderr: ~ "`os` of output `run` is fixed when compiling starts"
+stderr: ~ "Set it in `build: fn`"
+file: late/.jet/build/run absent
+step late_check: jet check run.jet
+cwd: late
+exit: 0 # a check makes no output to change
+step differ: jet build run.jet
+cwd: differ
+exit: nonzero
+stderr: ~ "Error: Jet.OptionChangesDiffer"
+stderr: ~ "hook `tools.smaller` at tools.jet:3"
+stderr: ~ "hook `tools.fuller` at tools.jet:6"
+file: differ/.jet/build/run absent
+step pinned: jet build main.jet
+cwd: pinned
+exit: nonzero
+stderr: ~ "`optimize` is pinned to `O2`"
+stderr: ~ "hook `tools.slower`"
+file: pinned/.jet/build/app absent
+step flag: jet build -O2 run.jet
+cwd: flag
+exit: 0
+stderr: ~ "tools.slower" # the note names the hook whose value the flag replaced
+step moves: jet build --link tools.relink run.jet
+cwd: moves
+exit: 0
+file: moves/moved/run exists
+file: moves/.jet/build/run absent
+step nested: jet build run.jet
+cwd: nested
+exit: nonzero
+stderr: ~ "this declaration is part of another payload"
+step library: jet build --lib library.jet
+cwd: library
+exit: 0
+file: library/.jet/build/librenamed.a exists
+file: library/.jet/build/liblibrary.a absent

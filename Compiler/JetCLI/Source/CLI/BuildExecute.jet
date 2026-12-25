@@ -211,7 +211,7 @@ build_run_nodes: fn(nodes: [BuildNode], plan: jetpack_build_mod.HermeticBuildPla
     if build_record(root, receipt, made, settings, finished_steps, kept, times, options, color) == .Val(unrecorded) {
         failures.push(unrecorded)
     }
-    build_failures(failures)
+    build_failures(^^failures)
 }
 
 // A node's state in jet_cli_build_run_nodes.
@@ -455,7 +455,7 @@ build_record: fn(root: String, receipt: BuildGraph, made: [shared3.BuildSessionG
     receipt_path: cli_files.join(directory, "receipt.json")
     cli_files.write(receipt_path, build_reports.build_graph_json(graph, kept, made, settings, options.values)) !! return Val(shared5.build_failed("couldn't write the build receipt `{receipt_path}`: {err:Debug}", shared5.why3("E2105"), fix, color))
     options_path: cli_files.join(directory, "options.json")
-    cli_files.write(options_path, build_reports.build_options_json(options.profile, options.values)) !! return Val(shared5.build_failed("couldn't write the build options `{options_path}`: {err:Debug}", shared5.why3("E2105"), fix, color))
+    cli_files.write(options_path, build_reports.build_options_json(options)) !! return Val(shared5.build_failed("couldn't write the build options `{options_path}`: {err:Debug}", shared5.why3("E2105"), fix, color))
     times_path: cli_files.join(directory, "times.json")
     cli_files.write(times_path, build_reports.build_times_json(times)) !! return Val(shared5.build_failed("couldn't write the build times `{times_path}`: {err:Debug}", shared5.why3("E2105"), fix, color))
     None
@@ -542,10 +542,12 @@ build_step_node: fn(nodes: [BuildNode], action: Int) -> Int {
 // selects the host's own platform, the image and host copy are the same
 // file, built once. An executable whose image a step reads (`b.image`) gets a
 // copy of it at `.jet/build/image/<name>`; a host-only node builds no image.
-build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, generated: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool) -> verbs.VerbOutput Err! {
+build_target_node: fn(node: BuildNode, graph: graph_mod.BuildPlanExecution, needs: BuildNeeds, root: String, options: build_options.BuildOptions, threads: Int?, invocation: shared5.InvocationAuthority?, every: [shared4.GeneratedModule], trace_sink: shared5.TraceSink?, color: Bool) -> verbs.VerbOutput Err! {
     target: node.id
     row: graph.targets[target]
     if node.kind == .Target { return build_finish_target(row, root, threads, color) }
+    // A module generated `into` another output is none of this one's sources.
+    generated: shared4.generated_of(every.copy(), target)
     if node.kind == .Library {
         source_path: shared5.join(root, row.sources[0])
         source: cli_files.read(source_path) !! return shared5.build_failed("couldn't read the target source `{source_path}`: {err:Debug}", shared5.why3("E2105"), "correct the source path given to `b.add_library`", color)
@@ -627,14 +629,14 @@ build_finish_target: fn(row: shared3.BuildSessionTarget, root: String, threads: 
         failures.push(shared5.build_failed("the source `{source}` of the {row.kind} target `{row.name}` doesn't exist", shared5.why3("E2105"), "create the file, or remove it from the target's sources in `build: fn`", color))
     }
     command: build_target_command(row.kind)
-    if failures.len() > 0 || command == "" { return build_failures(failures) }
+    if failures.len() > 0 || command == "" { return build_failures(^^failures) }
     if row.sources.len() == 0 {
         if build_run_jet(row, [String]{cli_sys.executable(), "{command}"}, root, threads, color) == .Val(failure) { failures.push(failure) }
     }
     loop source in row.sources {
         if build_run_jet(row, [String]{cli_sys.executable(), "{command}", "{source}"}, root, threads, color) == .Val(failure) { failures.push(failure) }
     }
-    build_failures(failures)
+    build_failures(^^failures)
 }
 
 // Run `argv`, this jet and a command, for target `row` from the project root
@@ -686,19 +688,19 @@ build_step_image: fn(image: String, name: String, copies_dir: String) -> String?
 }
 
 // One output reporting every failure of a build, or success.
-build_failures: fn(failures: [verbs.VerbOutput]) -> verbs.VerbOutput {
-    if failures.len() == 1 { return failures[0].copy() }
+build_failures: fn(failures: ^^[verbs.VerbOutput]) -> verbs.VerbOutput {
+    ^rest: failures
+    if rest.len() == 1 { return rest.pop() ?? panic("a list of one has a last") }
+    failed_any: rest.len() > 0
     ^out: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     ^reports: [foundation.Diagnostic]{}
-    loop failure in failures {
+    loop failure in rest.move() {
         out.stdout = "{out.stdout}{failure.stdout}"
         out.stderr = "{out.stderr}{failure.stderr}"
         if failure.exit_code > out.exit_code { out.exit_code = failure.exit_code }
-        if failure.failure == .Val(failed) {
-            loop report in failed.reports { reports.push(report.copy()) }
-        }
+        if failure.failure.move() == .Val(failed) { reports.extend(failed.reports.move()) }
     }
-    if failures.len() > 0 { out.failure = Val(verbs.Failure{reports: reports, notice: ""}) }
+    if failed_any { out.failure = Val(verbs.Failure{reports: reports, notice: ""}) }
     out
 }
 
@@ -1281,11 +1283,11 @@ build_last: fn(root: String) -[FS, Env]> BuildLast {
     last
 }
 
-// The options output `row` builds with on any machine: the profile its
-// `options: b.profile(name)` chose, else the build's, and its own
-// `options: {settings: ...}` values.
+// The options output `row` builds with on any machine: its own when its
+// `options:` chose any, else the build's, and its own `options:
+// {settings: ...}` values.
 build_output_options: fn(row: shared3.BuildSessionTarget, options: build_options.BuildOptions) -> build_options.BuildOptions {
-    ^built: build_options.output_profile_options(options, row.profile)
+    ^built: build_options.options_of_output(options, row.name)
     built.output = row.name.copy()
     built.output_settings = row.settings.copy()
     built

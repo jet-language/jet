@@ -31,6 +31,7 @@ use {
     shared4_mod: jet_driver.shared4
     stable_id_mod: jet_foundation.stable_id
     threads_mod: jet_foundation.threads
+    tool_stages: jet_driver.tool_stages
     type_views: jet_foundation.type_views
     verbs: jet_driver.verbs
     x64_module: jet_ir.x64_module
@@ -513,16 +514,14 @@ shared5: module {
 // (moved in). A compile that reaches its object ends the process
 // (jet_cli_finish); a refusal before it returns.
 build_library: fn(file: String, source: String, color: Bool, options: ^^build_options.BuildOptions, threads: Int?, trace_sink: TraceSink?, invocation: InvocationAuthority?{None}, json: Bool{false}) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput Err! {
-    owned: options.move()
+    ^owned: options.move()
     // A Library's native projections are this machine's: a cross-target
     // request is refused before anything is compiled or written.
     if build_options.options_value(owned, "os") == "web" || owned.target_machine != "" {
         return report_output("", "E1341", "A Library requests a native target other than this machine", "`jet build --lib` builds the static archive and C header of this machine's native ABI, and no checked projection exists for another target", "drop `--target`, or build the program without `--lib`", color, verbs.EXIT_USER_ERROR2)
     }
-    opt: opt_options2(native_level(owned), owned)
-    debug_info: build_options.options_value(owned, "debug_info") != "false"
     explicit_name: build_options.options_value(owned, "output_name")
-    name: if explicit_name != "" { explicit_name } else { library_name(file, source) }
+    ^name: if explicit_name != "" { explicit_name } else { library_name(file, source) }
     if name == "" || name.contains("/") || name.contains("\\") {
         return report_output("", "E1341", "the Library name `{name}` can't name a file", why3("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, verbs.EXIT_USER_ERROR2)
     }
@@ -540,7 +539,6 @@ build_library: fn(file: String, source: String, color: Bool, options: ^^build_op
     if prepared.move() == {
         .Refused(refusal) -> { output = refusal }
         .Prepared(request, snapshot) -> {
-            directory: output_dir_path(snapshot, owned)
             ^selected: request
             selected.trace_sink = trace_boxed(trace_sink)
             if owned.profile != "" { selected.profile = owned.profile.copy() }
@@ -553,8 +551,13 @@ build_library: fn(file: String, source: String, color: Bool, options: ^^build_op
             // The request's threads, which the IR build and machine code
             // compile on too.
             compiler_threads: threads_mod.CompilerThreads{cap: selected.compiler_threads.cap.copy(), cores: selected.compiler_threads.cores, memory_available: selected.compiler_threads.memory_available.copy()}
+            { sender: change_log, receiver: changes }: channel<build_options.OutputChange>()
+            if tool_stages.output_hooked(snapshot) {
+                selected.output_hooks = Val(shared4_mod.output_hooks(name, owned, change_log))
+            }
             front: lowering_inputs2(selected, trace_sink)!
             ^result: front.compile.move()
+            result.output_changes = Val(changes)
             errors: verbs.present_diagnostics(verbs.check_failures(result.diagnostics), snapshot, result.generated_source_files)
             if errors.len() > 0 {
                 finish3(verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, errors, color, true), exit_code: verbs.EXIT_USER_ERROR2}, trace_sink)
@@ -566,6 +569,15 @@ build_library: fn(file: String, source: String, color: Bool, options: ^^build_op
                 finish3(ice2("the Jet compiler stopped before finishing `{file}`"), trace_sink)
             }
             checked: front.inputs.move() ?? finish3(ice2("the Jet compiler finished `{file}` without its checked functions"), trace_sink)
+            // What the compile's hooks changed holds from here on.
+            if output_changed(result, name, ^owned, color) == .Val(refused) {
+                finish3(refused, trace_sink)
+            }
+            opt: opt_options2(native_level(owned), owned)
+            debug_info: build_options.options_value(owned, "debug_info") != "false"
+            directory: output_dir_path(snapshot, owned)
+            renamed: build_options.options_value(owned, "output_name")
+            if renamed != "" { name = renamed }
             ^rows: library_export_rows(checked)
             if rows.len() == 0 {
                 finish3(report_output("", "E1341", "`{file}` exports no function, so its Library would be empty", why3("E1341"), "mark the functions a C host calls with `#Export(c)`", color, verbs.EXIT_USER_ERROR2), trace_sink)
@@ -611,7 +623,7 @@ build_library: fn(file: String, source: String, color: Bool, options: ^^build_op
                 finish3(refused, trace_sink)
             }
             library_publish(directory, name, surface, object.bytes, runtime, loadable) !! finish3(build_failed(err.message, why3("E2105"), "check the native C toolchain and output directory", color), trace_sink)
-            record_build_options(shared4_mod.entry_root_path(snapshot), owned.profile, owned.values)
+            record_build_options(shared4_mod.entry_root_path(snapshot), owned)
             if !owned.locked {
                 output = lock_effect_rows(file, result, snapshot, false, color, json)
                 if output.exit_code != verbs.EXIT_OK2 { finish3(output, trace_sink) }

@@ -84,6 +84,10 @@ BUILD_OPERATIONS: [BuildOperation]{
     {symbol: "Build.plugin", shape: build_method, operation: session_mod.build_session_plugin},
     {symbol: "Build.option", shape: build_method, operation: session_mod.build_session_option},
     {symbol: "Build.pin", shape: build_method, operation: session_mod.build_session_pin},
+    {symbol: "Build.options", shape: build_profile_value, operation: session_mod.build_session_options},
+    {symbol: "Build.profile", shape: build_profile_value, operation: session_mod.build_session_profile},
+    {symbol: "Build.set_options", shape: build_method, operation: session_mod.build_session_set_options},
+    {symbol: "Build.add_source", shape: build_method, operation: session_mod.build_session_add_target_source},
     {symbol: "Build.generate", shape: build_generate, operation: session_mod.build_session_generate},
     {symbol: "Build.contribute", shape: build_method, operation: session_mod.build_session_contribute},
     {symbol: "Build.pool", shape: build_method, operation: session_mod.build_session_pool},
@@ -239,6 +243,18 @@ build_method: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, _m
     build_answer(session, reply, fallible, span)
 }
 
+// `b.options()` and `b.profile(name)`: the session's option texts as a
+// `BuildOptions` value.
+build_profile_value: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, _member: String, operation: fn(^shared3.BuildSessionState, shared3.BuildSessionCall) -[]> shared3.BuildSessionReply, args: [foundation.TComptimeValue], fallible: Bool, impure: Bool, span: foundation.Span, file: String) -> eval.BuildReply {
+    if build_context_problem(session, args) == .Val(problem) {
+        return build_host_failure(session, span, problem)
+    }
+    values: build_session_args2(args, 1) ?? return build_host_failure(session, span, "build method received a non-data argument")
+    ^reply: build_send(^session, operation, values, None, impure, span, file)
+    if reply.kind != .Value { return build_answer(session, reply, fallible, span) }
+    eval.BuildReply.Value{value: build_services.build_options_value([loop text in reply.value.values.move() { text.text.move() }])}
+}
+
 // `b.action(step)` sends one `BuildAction`, which the session takes as the
 // five values of the step it describes.
 build_action: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, _member: String, operation: fn(^shared3.BuildSessionState, shared3.BuildSessionCall) -[]> shared3.BuildSessionReply, args: [foundation.TComptimeValue], fallible: Bool, impure: Bool, span: foundation.Span, file: String) -> eval.BuildReply {
@@ -254,7 +270,7 @@ build_action: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, _m
 // `b.generate` sends its name, then its formatted items, then one (marker,
 // value) pair per build local the template splices
 // (sema_build_generate_splices), or one `Code` value, whose place the
-// session keeps after the name.
+// session keeps after the name, then the output it goes `into`, if any.
 build_generate: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, _member: String, operation: fn(^shared3.BuildSessionState, shared3.BuildSessionCall) -[]> shared3.BuildSessionReply, args: [foundation.TComptimeValue], fallible: Bool, impure: Bool, span: foundation.Span, file: String) -> eval.BuildReply {
     if build_context_problem(session, args) == .Val(problem) {
         return build_host_failure(session, span, problem)
@@ -269,6 +285,10 @@ build_generate: fn(session: ^shared3.BuildSession, _host: shared4.BuildHostEnv, 
             skip
         }
         value: build_services.build_session_input(args[index]) ?? return build_host_failure(session, span, "build method received a non-data argument")
+        if index == 3 && value.kind == .Handle {
+            values.push(value)
+            skip
+        }
         if index == 2 {
             if value.kind == .Text { generated = Val(value.text.move()) } else {
                 return build_host_failure(session, span, "generated items lost their checked source")

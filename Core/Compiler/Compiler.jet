@@ -10,7 +10,7 @@ package: {
 }
 
 use {
-    core.build.[BuildAction]
+    core.build.[BuildAction, BuildOptions, BuildBacktrace, BuildDeadCode, BuildDiagnosticFormat, BuildInline, BuildLinkage, BuildOS, BuildOptimize, BuildOutputKind, BuildTypeInfo, BuildZones]
     query_rows.[fact_kind_refusal, program_fact, run_fact]
 }
 
@@ -327,11 +327,387 @@ QueryTime: struct {
     elapsed_ms: Int,
 }
 
+/// The output being compiled, as a hook's payload holds it: its name and the
+/// moment the hook runs at. Each call changes one build option of this output
+/// and nothing else, and goes over the profile and `build: fn`, under a
+/// command-line flag; an `add_` call adds to a list. An option may change until
+/// Jet uses it: how code is generated until the program is checked, what is
+/// linked until the link, where it is written until it is written. A later
+/// change, a pinned option and two hooks that disagree are errors. Only
+/// `jet build` makes an output: in a check or a run the calls do nothing. A
+/// declaration inside another payload has no output of its own.
+Output: struct {
+    name: String{""},
+    moment: String{""},
+
+    /// The options of this output as they stood when the moment began.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) {
+    ///     if d.output.options().optimize == .O0 { d.output.debug_info(true) }
+    /// }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    options: fn(self) -> BuildOptions { __output_options(self.name) }
+
+    /// How hard to optimize.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.optimize(.O1) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    optimize: fn(self, value: BuildOptimize, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.optimize = value
+        output_change(self, "optimize", set, false, at)
+    }
+
+    /// Whether the image carries debug information.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.debug_info(true) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    debug_info: fn(self, value: Bool, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.debug_info = value
+        output_change(self, "debug_info", set, false, at)
+    }
+
+    /// Whether to favor a smaller image.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.small(true) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    small: fn(self, value: Bool, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.small = value
+        output_change(self, "small", set, false, at)
+    }
+
+    /// Which calls the optimizer inlines.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.inline(.Off) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    inline: fn(self, value: BuildInline, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.inline = value
+        output_change(self, "inline", set, false, at)
+    }
+
+    /// What a fault report shows of the stack.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.backtrace(.Brief) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    backtrace: fn(self, value: BuildBacktrace, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.backtrace = value
+        output_change(self, "backtrace", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.dead_code(.Keep) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    dead_code: fn(self, value: BuildDeadCode, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.dead_code = value
+        output_change(self, "dead_code", set, false, at)
+    }
+
+    /// Whether to build with the checked memory allocator.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.checked_alloc(true) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    checked_alloc: fn(self, value: Bool, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.checked_alloc = value
+        output_change(self, "checked_alloc", set, false, at)
+    }
+
+    /// Whether the image keeps its profiler zone sites.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.zones(.Strip) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    zones: fn(self, value: BuildZones, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.zones = value
+        output_change(self, "zones", set, false, at)
+    }
+
+    /// The folder the output is written to. A `build.link` hook may still move it.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.output_dir("dist") }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    output_dir: fn(self, value: String, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.output_dir = value.copy()
+        output_change(self, "output_dir", set, false, at)
+    }
+
+    /// More C libraries for the link.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.add_libs([String]{"z"}) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    add_libs: fn(self, items: [String], *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.libs = items.copy()
+        output_change(self, "libs", set, true, at)
+    }
+
+    /// More inputs for the link: `-L<folder>`, `-l<name>` or the path of an archive.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.add_link_args([String]{"z"}) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    add_link_args: fn(self, items: [String], *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.link_args = items.copy()
+        output_change(self, "link_args", set, true, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.os(.Web) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    os: fn(self, value: BuildOS, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.os = value
+        output_change(self, "os", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.min_os("14.0") }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    min_os: fn(self, value: String, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.min_os = value.copy()
+        output_change(self, "min_os", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.link("tools.relink") }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    link: fn(self, value: String, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.link = value.copy()
+        output_change(self, "link", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.add_post_link([String]{"z"}) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    add_post_link: fn(self, items: [String], *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.post_link = items.copy()
+        output_change(self, "post_link", set, true, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.linkage(.Static) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    linkage: fn(self, value: BuildLinkage, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.linkage = value
+        output_change(self, "linkage", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.add_link_parts([String]{"z"}) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    add_link_parts: fn(self, items: [String], *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.link_parts = items.copy()
+        output_change(self, "link_parts", set, true, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.polymorph_depth(32) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    polymorph_depth: fn(self, value: Int, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.polymorph_depth = value
+        output_change(self, "polymorph_depth", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.comptime_array_limit(2000) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    comptime_array_limit: fn(self, value: Int, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.comptime_array_limit = value
+        output_change(self, "comptime_array_limit", set, false, at)
+    }
+
+    /// Each task's first scratch memory, in bytes.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.temp_storage(65536) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    temp_storage: fn(self, value: Int, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.temp_storage = value
+        output_change(self, "temp_storage", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.type_info(.Full) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    type_info: fn(self, value: BuildTypeInfo, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.type_info = value
+        output_change(self, "type_info", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.output_kind(.Object) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    output_kind: fn(self, value: BuildOutputKind, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.output_kind = value
+        output_change(self, "output_kind", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.output_name("game") }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    output_name: fn(self, value: String, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.output_name = value.copy()
+        output_change(self, "output_name", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.entry("start") }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    entry: fn(self, value: String, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.entry = value.copy()
+        output_change(self, "entry", set, false, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.add_cpu_features([String]{"z"}) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    add_cpu_features: fn(self, items: [String], *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.cpu_features = items.copy()
+        output_change(self, "cpu_features", set, true, at)
+    }
+
+    /// Fixed when compiling starts: a hook that calls this is refused.
+    ///
+    /// ```jet
+    /// tune: fn(d: Declaration) { d.output.diagnostic_format(.Json) }
+    /// _f: tune
+    /// true // => true
+    /// ```
+    diagnostic_format: fn(self, value: BuildDiagnosticFormat, *, at: SourceLocation{#caller}) {
+        ^set: self.options()
+        set.diagnostic_format = value
+        output_change(self, "diagnostic_format", set, false, at)
+    }
+}
+
+#Import(jet.compiler, symbol: "compiler.__output_options")
+priv __output_options: fn(name: String) -> BuildOptions
+
+// "" when the change was taken down, else why it can't be.
+#Import(jet.compiler, symbol: "compiler.__output_change")
+priv __output_change: fn(moment: String, option: String, options: BuildOptions, adds: Bool, hook: String, file: String, line: Int) -> String
+
+priv output_change: fn(output: Output, option: String, options: BuildOptions, adds: Bool, at: SourceLocation) {
+    problem: __output_change(output.moment, option, options, adds, if at.module == "" { at.function.copy() } else { "{at.module}.{at.function}" }, at.file, at.line)
+    if problem != "" { panic(problem) }
+}
+
 /// A file the compiler parsed (`compiler.parsed`): its path and the module
 /// it declares.
 File: struct {
     path: String,
     module: String,
+    output: Output{Output{}},
 }
 
 /// A module the load resolved (`compiler.imported`), once each: its dotted
@@ -339,6 +715,7 @@ File: struct {
 Module: struct {
     name: String,
     files: [String],
+    output: Output{Output{}},
 }
 
 /// One checked declaration (`compiler.declared`): its name, its module's
@@ -351,12 +728,14 @@ Declaration: struct {
     module: String,
     calls: [String],
     complete: Bool,
+    output: Output{Output{}},
 }
 
 /// The checked program (`compiler.checked`): every declaration, in module
 /// path then declaration order.
 CheckedProgram: struct {
     declarations: [Declaration],
+    output: Output{Output{}},
 }
 
 /// One settle round (`compiler.settled`): its number, from 1, the program as
@@ -376,6 +755,7 @@ Round: struct {
     functions: [FunctionInfo],
     types: [TypeInfo],
     entry_module: String{""},
+    output: Output{Output{}},
 }
 
 /// A file a build makes (`compiler.emitted`, `build.before_write`,
@@ -384,7 +764,7 @@ Round: struct {
 /// the step's `BuildAction` writes, the executable itself for the last step;
 /// it is "" at the other moments.
 Artifact: struct {
-    output: String,
+    output: Output,
     path: String,
     next: String,
 }
@@ -395,6 +775,7 @@ Outcome: struct {
     ok: Bool,
     errors: Int,
     warnings: Int,
+    output: Output{Output{}},
 }
 
 /// The plan a build settled (`build.planned`): the outputs it makes and the
@@ -412,16 +793,16 @@ Asset: struct {
 }
 
 /// What one output's link reads (`build.link`): the object files and
-/// libraries, the link arguments, the output's name and path, and `default`,
-/// the step Jet's own link is: a `BuildAction` with no command, reading the
+/// libraries, the link arguments, the output, the `path` it is written to, and
+/// `default`, the step Jet's own link is: a `BuildAction` with no command, reading the
 /// objects and libraries and making the output. A hook returns the step that
 /// links the output instead, or `default` itself to keep Jet's link.
 LinkInputs: struct {
     objects: [String],
     libraries: [String],
     args: [String],
-    output_name: String,
-    output: String,
+    output: Output,
+    path: String,
     default: BuildAction,
 }
 

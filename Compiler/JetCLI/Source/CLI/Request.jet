@@ -3953,10 +3953,22 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
             selected.comptime_input_log = Val(log)
             if options.profile != "" { selected.profile = options.profile.copy() }
             selected.artifact_build = options.command == "build"
+            // Hooks may change how this output's code is generated once it is
+            // checked, so its check prepares for any choice.
+            hooked: options.command == "build" && tool_stages.output_hooked(snapshot)
+            { sender: change_log, receiver: changes }: channel<build_options.OutputChange>()
+            if hooked {
+                named: build_options.options_value(options, "output_name")
+                selected.output_hooks = Val(if {
+                    named != "" -> shared4.output_hooks(named, options, change_log)
+                    options.output != "" -> shared4.output_hooks(options.output, options, change_log)
+                    else -> shared4.output_hooks(stem2(snapshot.entry_path), options, change_log)
+                })
+            }
             // A native `jet build` image with debug information places the
             // code a marker made in its file's expanded companion
             // (Companions.jet jet_cli_companions_place).
-            selected.expanded_companions = options.command == "build" && build_options.options_value(options, "debug_info") != "false" && build_options.options_value(options, "os") != "web"
+            selected.expanded_companions = options.command == "build" && (hooked || build_options.options_value(options, "debug_info") != "false") && build_options.options_value(options, "os") != "web"
             // An OS-less build (`os: web`) folds `#build.target.os` on its own OS,
             // which no host triple names.
             os_option: build_options.options_value(options, "os")
@@ -4043,7 +4055,7 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
             // `#Off(.Release)` code and no `--deep-checks` bodies, as that
             // image does. Its demand reads the seal when it first names a
             // deferred Core body (JetCLICoreSealRead).
-            build_stand_ins: options.command == "build" && build_options.options_value(options, "optimize") == "O0" && compiled_request.build_os == "" && options.target_machine == "" && !options.library && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" && build_options.options_list(options, "link_parts").len() == 0
+            build_stand_ins: options.command == "build" && !hooked && build_options.options_value(options, "optimize") == "O0" && compiled_request.build_os == "" && options.target_machine == "" && !options.library && build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "linkage") != "dynamic" && build_options.options_list(options, "link_parts").len() == 0
             stand_ins: (options.command == "run" || build_stand_ins) && compiled_request.mode == shared4.CompileMode.Program && options.profile != "release" && options.profile != "hardened" && !options.deep_checks.all && options.deep_checks.scopes.len() == 0
             if built_in {
                 if stand_ins {
@@ -4054,6 +4066,10 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
                 }
             }
             ^front: lowering_inputs2(compiled_request, trace_sink)!
+            if hooked {
+                front.compile.output_log = Val(change_log)
+                front.compile.output_changes = Val(changes)
+            }
             if front.compile.internal_problem == .Val(problem) {
                 return ExecutableCompiled.Refused{output: compile_fault(problem, front.compile, ^^snapshot)}
             }

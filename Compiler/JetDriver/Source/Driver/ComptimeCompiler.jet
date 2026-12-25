@@ -27,6 +27,8 @@ use {
     effect_vocabulary: jet_foundation.effect_vocabulary
     eval: jet_eval.shared
     eval_values: jet_eval.eval_values
+    build_options: jet_foundation.build_options
+    build_services
     foundation: jet_foundation.common
     names: jet_foundation.names
     run_receipt
@@ -58,6 +60,9 @@ Facts: struct {
     host_facts: shared4.HostFacts,
     compiler_threads: threads.CompilerThreads,
     purposes: [String]{[String]{}},
+    // The output this compile makes, and the files of the package it is of.
+    output_hooks: shared4.OutputHooks?{None},
+    output_files: [String]{[String]{}},
     default_web: Bool{false},
     module_targets: [String: String]{[String: String]{}},
     file_targets: [String: String]{[String: String]{}},
@@ -118,11 +123,59 @@ ComptimeCompiler: struct {
                     relative_path: if args[1] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
                     return Val(eval.BuildReply.Value{value: jet_driver_compiler_read_authorized_source(self.context.facts, caller_file, relative_path)})
                 }
+                "__output_options" -> return Val(eval.BuildReply.Value{value: output_options_value(self.context.facts)})
+                "__output_change" -> {
+                    problem: output_change_logged(self.context.facts, args) ?? return Val(compiler_query_lost(query, span))
+                    return Val(eval.BuildReply.Value{value: compiler_services.string(problem)})
+                }
                 else -> {}
             }
             None
         }
     }
+}
+
+// The options `d.output.options()` answers: the output's as the moment began,
+// or, in a compile that makes none, the stock ones of `jet build`.
+priv output_options_value: fn(facts: Facts) -> foundation.TComptimeValue {
+    ^hooked: facts.output_hooks.copy() ?? {
+        ^stock: build_options.options_stock("build")
+        return build_services.build_options_value(build_options.build_options_told("", stock.values.move()))
+    }
+    build_services.build_options_value(build_options.build_options_told(hooked.given.name.move(), hooked.given.values.move()))
+}
+
+// Takes down one call that changes an option (Core `output_change`): "" when
+// it is down, or nothing is built and it does nothing, else why it can't be.
+// Which changes hold is hook_changes_apply's to say. None for a malformed call.
+priv output_change_logged: fn(facts: Facts, args: [foundation.TComptimeValue]) -> String? {
+    if args.len() != 7 { return None }
+    moment: compiler_argument_text(args, 0) ?? return None
+    option: compiler_argument_text(args, 1) ?? return None
+    ^texts: build_services.build_options_texts(args[2]) ?? return None
+    adds: if args[3] == .Bool(flag) { flag } else { return None }
+    hook: compiler_argument_text(args, 4) ?? return None
+    file: compiler_argument_text(args, 5) ?? return None
+    line: if args[6] == .Int(number) { number } else { return None }
+    if moment == "" { return Val("this declaration is part of another payload: change the output through the hook's own `output`") }
+    hooked: facts.output_hooks ?? return Val("")
+    ^value: String?{None}
+    ^named: false
+    loop (at, text) in texts.move() {
+        wanted: named
+        named = at % 2 == 1 && text == option
+        if wanted { value = Val(text) }
+    }
+    hooked.log.send(build_options.OutputChange{
+        option: option,
+        value: value ?? return None,
+        adds: adds,
+        moment: moment,
+        hook: hook,
+        place: "{file}:{line}",
+        dependency: !hooked.told && !facts.output_files.contains(file),
+    }) !! ()
+    Val("")
 }
 
 // A compiler query's source input: its inline `package: { }` carrier masked
@@ -174,7 +227,7 @@ entry_root_sources: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [shared4.A
     held
 }
 
-priv jet_driver_comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView]) -> eval_values.CompilerQueryHost {
+priv jet_driver_comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView], output_files: ^^[String]) -> eval_values.CompilerQueryHost {
     ^directories: [String:Int]{}
     loop (ri, root) in request.authorized_sources.roots {
         loop (di, listing) in root.directories {
@@ -197,6 +250,8 @@ priv jet_driver_comptime_compiler_build: fn(request: shared4.CompileRequest, pur
             file_targets: file_targets,
             source_outputs: source_outputs,
             function_targets: function_targets,
+            output_hooks: request.output_hooks.copy(),
+            output_files: output_files,
         },
         eval_config: shared4.comptime_eval_config(request.eval_config, None, None),
     }
@@ -266,7 +321,12 @@ priv jet_driver_compiler_read_authorized_source: fn(facts: Facts, caller_file: S
 // The String argument of `lex(source)` / `parse(source)`.
 compiler_query_text: fn(args: [foundation.TComptimeValue]) -> String? {
     if args.len() != 1 { return None }
-    if args[0] == .String(text) { return Val(text.copy()) }
+    compiler_argument_text(args, 0)
+}
+
+// The String argument `at` of a query.
+priv compiler_argument_text: fn(args: [foundation.TComptimeValue], at: Int) -> String? {
+    if args[at] == .String(text) { return Val(text.copy()) }
     None
 }
 
@@ -384,13 +444,13 @@ compiler_receipt_denied: fn(root: String, error: shared5.AuthorityError, span: f
 }
 
 // `receipt`'s `MetadataError` with failure `variant(args)`, at the call.
-compiler_receipt_failed: fn(variant: String, args: [comptime_mod.TComptimeEnumArg], span: foundation.Span) -> foundation.TComptimeValue {
+compiler_receipt_failed: fn(variant: String, args: ^^[comptime_mod.TComptimeEnumArg], span: foundation.Span) -> foundation.TComptimeValue {
     foundation.TComptimeValue.Failed{
         report: comptime_mod.TComptimeReport.Told{
             value: foundation.TComptimeValue.Struct{
                 type_name: schema_facts.CORE_COMPILER_METADATA_ERROR,
                 fields: [comptime_mod.TComptimeField]{
-                    comptime_mod.TComptimeField{name: "kind", value: foundation.TComptimeValue.Enum{type_name: schema_facts.CORE_COMPILER_METADATA_FAILURE, variant: variant.copy(), args: args.copy()}},
+                    comptime_mod.TComptimeField{name: "kind", value: foundation.TComptimeValue.Enum{type_name: schema_facts.CORE_COMPILER_METADATA_FAILURE, variant: variant.copy(), args: args}},
                     comptime_mod.TComptimeField{name: "query", value: compiler_services.string("receipt")},
                     comptime_mod.TComptimeField{name: "source", value: compiler_services.option_span(Val(span), "")},
                 },
@@ -453,7 +513,7 @@ compiler_query_check: fn(context: Context2, args: [foundation.TComptimeValue], s
 shared4: module {
 // The compiler query host of `request`'s compile-time code.
 for: fn(request: CompileRequest) -> eval_values.CompilerQueryHost {
-    jet_driver_comptime_compiler_build(request, [String]{}, false, [String: String]{}, [String: String]{}, [String: String]{}, [package_views.OutputView]{})
+    jet_driver_comptime_compiler_build(request, [String]{}, false, [String: String]{}, [String: String]{}, [String: String]{}, [package_views.OutputView]{}, [String]{})
 }
 
 // The compiler query host of `request`'s comptime evaluation with checked
@@ -465,7 +525,11 @@ for_graph: fn(request: CompileRequest, graph: shared3.RegistrationGraph) -> eval
     ^file_targets: [String: String]{}
     ^function_targets: [String: String]{}
     ^source_outputs: [package_views.OutputView]{}
+    ^output_files: [String]{}
     loop row in 0..<graph.modules.len() {
+        if request.output_hooks != None && graph.modules[row].package_identity == graph.package_identity {
+            output_files.push(graph.modules[row].source_file.copy())
+        }
         // Package queries see every checked entry, not just the one selected
         // for this invocation, and never entries from a dependency.
         if graph.modules[row].package_identity == graph.package_identity {
@@ -479,13 +543,13 @@ for_graph: fn(request: CompileRequest, graph: shared3.RegistrationGraph) -> eval
         if graph.modules[row].program.web_target_ceiling == .Val(bucket) {
             mod_target = shared3.web_bucket_name(bucket)
         } else if (graph.modules[row].program.default_target ?? "") == "web" {
-            mod_target = web.copy()
+            mod_target = declarations_mod.target_os_name(declarations_mod.TTargetOS.Web)
         }
         if mod_target != "" {
-            module_targets[graph.modules[row].module_name.copy()] = mod_target.copy()
             if graph.modules[row].source_file != "" {
                 file_targets[graph.modules[row].source_file.copy()] = mod_target.copy()
             }
+            module_targets[graph.modules[row].module_name.copy()] = mod_target
         }
         loop index in 0..<graph.modules[row].program.items.len() {
             if graph.modules[row].program.items[index] == .Func(function) && function.web_marker == .Val(marker) {
@@ -498,6 +562,6 @@ for_graph: fn(request: CompileRequest, graph: shared3.RegistrationGraph) -> eval
             }
         }
     }
-    jet_driver_comptime_compiler_build(request, ^^purposes, graph.build_facts.os == web, ^^module_targets, ^^file_targets, ^^function_targets, ^^source_outputs)
+    jet_driver_comptime_compiler_build(request, ^^purposes, graph.build_facts.os == web, ^^module_targets, ^^file_targets, ^^function_targets, ^^source_outputs, ^^output_files)
 }
 }

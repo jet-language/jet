@@ -80,6 +80,13 @@ build_session_new: fn(session_id: Int, package: String, compiler_version: String
     }
 }
 
+// The options `b.options()` and `b.profile(name)` answer with: the command's
+// (name "") and each profile's, as the host resolved them. A host that
+// resolves none leaves the stock ones for every name.
+build_session_set_profiles: fn(session: ^shared3.BuildSession, profiles: [build_options.BuildProfileValues]) {
+    session.state.profiles = profiles.copy()
+}
+
 build_session_abort: fn(session: ^shared3.BuildSession) {
     session.state.active = false
 }
@@ -308,21 +315,71 @@ build_session_pin: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSess
     build_session_set_option(^state, call.args, true, call.start, call.end)
 }
 
+// `b.options()`: the command's options.
+build_session_options: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
+    if call.args.len() != 0 { return shared3.build_session_fail(state, "`b.options` takes no arguments") }
+    build_session_profile_reply(state, "")
+}
+
+// `b.profile(name)`: that profile's options.
+build_session_profile: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
+    name: shared3.build_session_text(call.args, 0) ?? return shared3.build_session_fail(state, "`b.profile` takes a profile's name")
+    build_session_profile_reply(state, name)
+}
+
+// The options of the profile `name` as a list of texts: the name, then each
+// row's name and value, which the adapter makes a `BuildOptions` of.
+priv build_session_profile_reply: fn(state: shared3.BuildSessionState, name: String) -> shared3.BuildSessionReply {
+    ^found: shared3.build_session_profile_values(state, name)
+    if found.code != "" {
+        return shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Failure, error: Val(shared3.BuildSessionDiagnostic{code: found.code.move(), what: found.what.move(), why: found.why.move(), fix: found.fix.move(), start: state.start, end: state.end})}
+    }
+    ^texts: build_options.build_options_told(found.name.move(), found.values.move())
+    values: [loop text in texts.move() { shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Text, text: text} }]
+    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.List, values: values}}
+}
+
+// `b.set_options(output, options)`: the output builds under `options` in
+// place of the options it was declared with.
+build_session_set_options: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
+    if call.args.len() != 2 { return shared3.build_session_fail(state, "`b.set_options` takes an output and its options") }
+    output: shared3.build_session_handle(state, call.args[0], "BuildTarget") ?? return shared3.build_session_fail(state, "the output does not belong to this build")
+    ^chosen: shared3.build_session_output_options(state, call.args[1])
+    if chosen.problem != "" { return shared3.build_session_fail(state, chosen.problem) }
+    state.targets[output].profile = chosen.profile.move()
+    state.targets[output].options = chosen.options.move()
+    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
+}
+
+// `b.add_source(output, path)`.
+build_session_add_target_source: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
+    if call.args.len() != 2 { return shared3.build_session_fail(state, "`b.add_source` takes an output and a source path") }
+    output: shared3.build_session_handle(state, call.args[0], "BuildTarget") ?? return shared3.build_session_fail(state, "the output does not belong to this build")
+    path: shared3.build_session_text(call.args, 1) ?? return shared3.build_session_fail(state, "a source path must be a string")
+    if shared3.build_session_path_error(path) == .Val(error) { return shared3.build_session_error_fail(state, error) }
+    shared3.build_session_append_unique(^state.targets[output].sources, path)
+    shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Value, value: shared3.BuildSessionValue{kind: shared3.BuildSessionValueKind.Unit}}
+}
+
 // `b.generate(name) { items }`: the name, then the place of the `Code`
-// value that carried the items, if one did; the items are the call's
-// generated source.
+// value that carried the items, if one did, then the output the module goes
+// `into`, if one is named, whose source it becomes; the items are the
+// call's generated source.
 build_session_generate: fn(state: ^shared3.BuildSessionState, call: shared3.BuildSessionCall) -> shared3.BuildSessionReply {
     args: call.args
-    if args.len() != 1 && args.len() != 2 {
+    if args.len() < 1 || args.len() > 3 {
         return shared3.build_session_fail(state, "`b.generate` requires a name and typed item block")
     }
     name: shared3.build_session_text(args, 0) ?? return shared3.build_session_fail(state, "generated module name must be a string")
     // A `Code` value's place follows the name (JetDriver BuildAdapter).
-    code_site: if args.len() == 2 { shared3.build_session_text(args, 1) ?? "" } else { "" }
+    code_site: if args.len() >= 2 { shared3.build_session_text(args, 1) ?? "" } else { "" }
     source: call.generated ?? return shared3.build_session_fail(state, "`b.generate` requires a typed item block, not a source string")
     path: ".jet/generated/{build_session_package_dir(state.package)}/{build_session_safe_name(name)}.jet"
     site: shared3.build_session_site(state, call.start)
-    build_session_add_generated(^state, shared3.BuildSessionGeneratedModule{name: name, path: path, source: source.copy(), source_digest: "", plugin: None, start: call.start, end: call.end, site: site, code_site: code_site})
+    into: if args.len() == 3 {
+        shared3.build_session_handle(state, args[2], "BuildTarget") ?? return shared3.build_session_fail(state, "`into:` of `b.generate` names an output of another build")
+    } else { -1 }
+    build_session_add_generated(^state, shared3.BuildSessionGeneratedModule{name: name, path: path, source: source.copy(), source_digest: "", plugin: None, start: call.start, end: call.end, site: site, code_site: code_site, into: into})
 }
 
 // The pools the executor has for every build, which no build renames or
@@ -644,27 +701,28 @@ build_session_safe_name: fn(name: String) -> String {
     String.from_bytes_lossy(bytes)
 }
 
-build_session_add_generated: fn(state: ^shared3.BuildSessionState, generated: shared3.BuildSessionGeneratedModule) -> shared3.BuildSessionReply {
-    if generated.name.trim() == "" || generated.path.trim() == "" || generated.source.trim() == "" {
-        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.EmptyGeneratedModuleField, first: generated.name.copy()})
+build_session_add_generated: fn(state: ^shared3.BuildSessionState, generated: ^^shared3.BuildSessionGeneratedModule) -> shared3.BuildSessionReply {
+    ^checked: generated
+    if checked.name.trim() == "" || checked.path.trim() == "" || checked.source.trim() == "" {
+        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.EmptyGeneratedModuleField, first: checked.name.move()})
     }
-    if !generated.path.starts_with(".jet/generated/") || !generated.path.ends_with(".jet") || !build_session_path(generated.path) {
-        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.InvalidGeneratedModulePath, first: generated.path.copy()})
+    if !checked.path.starts_with(".jet/generated/") || !checked.path.ends_with(".jet") || !build_session_path(checked.path) {
+        return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.InvalidGeneratedModulePath, first: checked.path.move()})
     }
     loop action in state.actions {
-        if shared3.build_session_contains_string(action.outputs, generated.path) {
-            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.GeneratedModuleCycle, first: generated.name.copy(), second: generated.path.copy()})
+        if shared3.build_session_contains_string(action.outputs, checked.path) {
+            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.GeneratedModuleCycle, first: checked.name.move(), second: checked.path.move()})
         }
     }
     loop old in state.generated {
-        if old.name == generated.name {
-            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModuleName, first: generated.name.copy()})
+        if old.name == checked.name {
+            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModuleName, first: checked.name.move()})
         }
-        if old.path == generated.path {
-            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModulePath, first: generated.path.copy()})
+        if old.path == checked.path {
+            return shared3.build_session_error_fail(state, shared3.BuildSessionError{kind: shared3.BuildSessionErrorKind.DuplicateGeneratedModulePath, first: checked.path.move()})
         }
     }
-    ^checked: generated
+    if checked.into >= 0 { shared3.build_session_append_unique(^state.targets[checked.into].sources, checked.path) }
     checked.source_digest = "sha256:{build_crypto.sha256(checked.source.bytes()).hex()}"
     owner: checked.package.copy() ?? state.identity.copy()
     checked.identity = "sha256:{build_crypto.sha256("jet-generated-v1\n{owner}\n{checked.path}".bytes()).hex()}"
@@ -1018,6 +1076,9 @@ BuildSessionGeneratedModule: struct {
     // are written, `file:line` (its `#code`); "" for items written in the
     // `b.generate` call itself.
     code_site: String{""},
+    // The one output whose compile loads the module (`into: output`); -1 for
+    // every output's.
+    into: Int{-1},
     // `meta.rewrite_body(f, code)`: the function whose body `source`
     // replaces. The driver makes the module that function with the new body
     // and withdraws the original (JetDriver BuildQueries.jet).
@@ -1205,9 +1266,10 @@ BuildSessionTarget: struct {
     // The values its `options: {settings: ...}` gives the package's declared
     // settings, as setting text (build_session_add_target).
     settings: [build_options.BuildSettingOverride]{[build_options.BuildSettingOverride]{}},
-    // The profile its `options: b.profile(name)` builds it under, "" for the
-    // one the command selects.
+    // The profile its `options:` came from (`b.profile(name)`), "" for the
+    // command's, and each option it changed (build_session_output_options).
     profile: String{""},
+    options: [BuildSessionOption]{[BuildSessionOption]{}},
 }
 
 // A build option `build: fn` set (`b.optimize(.O2)`) or pinned
@@ -1242,6 +1304,8 @@ BuildSessionState: struct {
     nodes: [BuildGraphNode],
     // One row per option `build: fn` set, the last call's value.
     options: [BuildSessionOption],
+    // The command's options and each profile's (build_session_set_profiles).
+    profiles: [build_options.BuildProfileValues]{[build_options.BuildProfileValues]{}},
     // The targets `b.default` selected, empty for every target.
     default_targets: [Int],
     // The words after `--` on `jet build`, which `b.args()` returns.
@@ -1335,6 +1399,60 @@ build_session_diag: fn(state: BuildSessionState, what: String) -> BuildSessionDi
 
 build_session_fail: fn(state: BuildSessionState, what: String) -> BuildSessionReply {
     return BuildSessionReply{kind: BuildSessionReplyKind.Failure, error: Val(build_session_diag(state, what))}
+}
+
+// The options of the profile `name` ("" the command's) with every option
+// `build: fn` has set so far over them, under the command's flags. An
+// unknown name is E1219; a build whose host resolved no profile has the stock
+// options for every name.
+build_session_profile_values: fn(state: BuildSessionState, name: String) -> build_options.BuildProfileValues {
+    ^found: if state.profiles.len() == 0 { build_options.BuildProfileValues{name: "", values: build_options.options_stock("build").values} } else {
+        loop row in state.profiles {
+            if row.name == name { break row.copy() }
+        } ?? {
+            row: foundation.diagnostic_registry_row("E1219") ?? panic("E1219 is not registered")
+            return build_options.BuildProfileValues{name: "", code: "E1219", what: row.what.replace("{{name}}", name), why: row.why.replace("{{name}}", name), fix: row.fix.replace("{{name}}", name)}
+        }
+    }
+    if state.profiles.len() == 0 { found.name = name.copy() }
+    loop set in state.options {
+        loop at in 0..<found.values.len() {
+            if found.values[at].name == set.name && found.values[at].layer != build_options.BuildOptionLayer.Flag { found.values[at].value = set.value.copy() }
+        }
+    }
+    found
+}
+
+// The options an output is given: the profile they came from and each one
+// that differs from that profile's, or why they are refused.
+BuildSessionChosen: struct {
+    profile: String{""},
+    options: [BuildSessionOption]{[BuildSessionOption]{}},
+    problem: String{""},
+}
+
+// The `BuildOptions` value `value` as the adapter sends it: a list of texts,
+// the profile's name, then each row's name and value. Absent options are `()`.
+build_session_output_options: fn(state: BuildSessionState, value: BuildSessionValue) -> BuildSessionChosen {
+    if value.kind == .Unit { return BuildSessionChosen{} }
+    if value.kind != .List || value.values.any(fn(text) { text.kind != .Text }) { return BuildSessionChosen{problem: "an output's options must be a `BuildOptions` value"} }
+    if value.values.len() % 2 != 1 { return BuildSessionChosen{problem: "an output's options lost a value"} }
+    ^base: build_session_profile_values(state, value.values[0].text)
+    if base.code != "" { return BuildSessionChosen{problem: base.what.move()} }
+    ^chosen: BuildSessionChosen{profile: base.name.move()}
+    loop at in 0..<(value.values.len() /% 2) {
+        name: value.values[1 + at * 2].text
+        ^row: shared4.build_option_row(name) ?? return BuildSessionChosen{problem: "`{name}` isn't a build option"}
+        text: build_session_text(value.values, 2 + at * 2) ?? ""
+        if !build_options.build_option_accepts(row, text) {
+            return BuildSessionChosen{problem: "`{text}` isn't a value of build option `{name}`"}
+        }
+        same: loop known in base.values {
+            if known.name == name { break build_options.build_option_unchanged(row, known.value, text) }
+        } ?? false
+        if !same { chosen.options.push(BuildSessionOption{name: row.name.move(), value: text, pinned: false, start: state.start, end: state.end, file: state.file.copy()}) }
+    }
+    chosen
 }
 
 build_session_text: fn(args: [BuildSessionValue], index: Int) -> String? {

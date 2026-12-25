@@ -1768,7 +1768,8 @@ reflection info records), split from
   each `reject(finding, at: part)` it returns is reported like a rule's,
   at `part`. In the hook, `at:` is required and `reject` makes the
   CompilerRejection value instead of ending the function. A hook reads the
-  program; it does not change it.
+  program; it does not change it. It may change the build options of the
+  output being built through the round's `output` (packages-and-builds.md).
   `expand` runs at each site its `sites` names, and `target` is the record a
   derive reads there: a struct's or enum's TypeInfo, a field's FieldInfo, an
   enum case's CaseInfo, a method's MethodInfo, a function's FunctionInfo, an impl's

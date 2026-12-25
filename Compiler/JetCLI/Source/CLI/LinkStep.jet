@@ -51,7 +51,7 @@ FIX: "fix the hook or the command its step runs, or write `link: default` to lin
 // One link or post-link step's report: its kind (`link step`), what its
 // step does to the executable (`link`), its hook, where the option names it,
 // the executable, relative to the project root, and the `BuildAction` field
-// that names the file its step makes (`inputs.output`).
+// that names the file its step makes (`inputs.path`).
 LinkStep: struct {
     kind: String,
     doing: String,
@@ -79,7 +79,7 @@ undeclared: fn(snapshot: shared4.AuthorizedSourceSnapshot, step: LinkStep, momen
 // sandbox, the link reads only paths inside the project.
 own2: fn(step: LinkStep, action: shared4.BuildAction, options: build_options.BuildOptions, result: shared4.CompileResult) -[FS, Env, FFI, State.Read]> shared5.Built {
     if action.outputs.len() != 1 || action.outputs[0] != step.output {
-        return failed3(step, "{step.setting} names the link step `{step.hook}`, whose Jet link makes {action.outputs.len()} files, not `{step.output}` alone", None, "keep `outputs: [inputs.output]` on a `BuildAction` with no command")
+        return failed3(step, "{step.setting} names the link step `{step.hook}`, whose Jet link makes {action.outputs.len()} files, not `{step.output}` alone", None, "keep `outputs: [inputs.path]` on a `BuildAction` with no command")
     }
     ^bytes: [[U8]]{}
     loop input in action.inputs {
@@ -183,7 +183,7 @@ link_hooked: fn(options: build_options.BuildOptions) -> Bool {
 // effects beside the package's and the workspace's policy.
 link_step: fn(file: String, options: build_options.BuildOptions, result: shared4.CompileResult, snapshot: shared4.AuthorizedSourceSnapshot, binary: String, names: [String], bytes: [[U8]], invocation: InvocationAuthority?, color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> Built {
     root: snapshot.roots[0].canonical_path
-    step: LinkStep{kind: "link step", doing: "link", hook: build_options.options_value(options, "link"), setting: build_options.build_option_place(options.values[build_options.build_option_index("link")]), output: cli_files.relative(binary, root), root: root.copy(), binary: binary.copy(), makes: "inputs.output", fix: FIX, color: color}
+    step: LinkStep{kind: "link step", doing: "link", hook: build_options.options_value(options, "link"), setting: build_options.build_option_place(options.values[build_options.build_option_index("link")]), output: cli_files.relative(binary, root), root: root.copy(), binary: binary.copy(), makes: "inputs.path", fix: FIX, color: color}
     if undeclared(snapshot, step, compiler_events.COMPILER_EVENT_BUILD_LINK) == .Val(failed) {
         return failed
     }
@@ -203,8 +203,8 @@ link_step: fn(file: String, options: build_options.BuildOptions, result: shared4
         if link_archive(bytes[index]) { libraries.push(path) } else { objects.push(path) }
         taken.push(written)
     }
-    program: tool_stages.link_stage_program(step.hook, tool_stages.LinkInputs{objects: objects, libraries: libraries, args: build_options.build_option_items(build_options.options_value(options, "link_args")), output_name: name, output: step.output.copy()})
-    ran: tool_stage_values(file, [source_documents.SourceDocument]{}, program)
+    program: tool_stages.link_stage_program(step.hook, tool_stages.LinkInputs{objects: objects, libraries: libraries, args: build_options.build_option_items(build_options.options_value(options, "link_args")), output: name, path: step.output.copy()})
+    ran: tool_stage_values(file, [source_documents.SourceDocument]{}, program, output_given(result, name, options))
     if ran.stop == .Val(stop) {
         return stopped3(step, "{step.setting} names the link step `{step.hook}`", stop)
     }
@@ -214,7 +214,7 @@ link_step: fn(file: String, options: build_options.BuildOptions, result: shared4
     if action.run.len() == 0 { return own2(step, action, options, result) }
     failed: run10(step, action, step.output, options, result, invocation)
     if failed.move() == .Val(report) { return report }
-    image: cli_files.read_bytes(step.binary) !! return failed3(step, "{step.setting} names the link step `{step.hook}`, which wrote no `{step.output}`", None, "write the executable at `inputs.output`, which the step lists in its outputs")
+    image: cli_files.read_bytes(step.binary) !! return failed3(step, "{step.setting} names the link step `{step.hook}`, which wrote no `{step.output}`", None, "write the executable at `inputs.path`, which the step lists in its outputs")
     Built.Image{executable: memory_link.x64_executable_whole(image), path: step.binary.copy()}
 }
 
@@ -242,7 +242,7 @@ post_link_steps: fn(file: String, options: build_options.BuildOptions, result: s
             return failed
         }
         next: if index + 1 == hooks.len() { output.copy() } else { "{folder}/{name}.{index + 1}" }
-        ran: tool_stage_values(file, [source_documents.SourceDocument]{}, tool_stages.post_link_stage_program(hook, name, path, next))
+        ran: tool_stage_values(file, [source_documents.SourceDocument]{}, tool_stages.post_link_stage_program(hook, name, path, next), output_given(result, name, options))
         if ran.stop == .Val(stop) {
             return stopped3(step, "{setting} names the post-link step `{hook}`", stop)
         }

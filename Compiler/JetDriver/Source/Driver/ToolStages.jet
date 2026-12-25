@@ -16,6 +16,7 @@ use {
     shared3: jet_sema.shared3
 }
 use {
+    build_options: jet_foundation.build_options
     casing: jet_foundation.casing
     compiler_events: jet_foundation.compiler_events
     compiler_service: jet_foundation.compiler_service
@@ -369,8 +370,8 @@ LinkInputs: struct {
     objects: [String],
     libraries: [String],
     args: [String],
-    output_name: String,
     output: String,
+    path: String,
 }
 
 // Whether `snapshot` declares the hook `hook` (`tools.relink`) of the
@@ -407,8 +408,8 @@ link_stage_program: fn(hook: String, inputs: LinkInputs) -> String {
     ^linked: [foundation.TComptimeValue]{}
     loop object in inputs.objects { linked.push(foundation.TComptimeValue.String{value: object.copy()}) }
     loop library in inputs.libraries { linked.push(foundation.TComptimeValue.String{value: library.copy()}) }
-    default: compiler_events.compiler_event_payload("BuildAction", [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: "link"}, moment_strings([String]{}), foundation.TComptimeValue.List{values: linked}, moment_strings([String]{inputs.output.copy()}), foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}}})
-    payload: compiler_events.compiler_event_payload("LinkInputs", [foundation.TComptimeValue]{moment_strings(inputs.objects), moment_strings(inputs.libraries), moment_strings(inputs.args), foundation.TComptimeValue.String{value: inputs.output_name.copy()}, foundation.TComptimeValue.String{value: inputs.output.copy()}, default.move()})
+    default: compiler_events.compiler_event_payload("BuildAction", [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: "link"}, moment_strings([String]{}), foundation.TComptimeValue.List{values: linked}, moment_strings([String]{inputs.path.copy()}), foundation.TComptimeValue.List{values: [foundation.TComptimeValue]{}}})
+    payload: compiler_events.compiler_event_payload("LinkInputs", [foundation.TComptimeValue]{moment_strings(inputs.objects), moment_strings(inputs.libraries), moment_strings(inputs.args), compiler_events.compiler_event_output(inputs.output, compiler_events.COMPILER_EVENT_BUILD_LINK), foundation.TComptimeValue.String{value: inputs.path.copy()}, default.move()})
     link_stage_call(hook, moment_payload_source(payload, "LinkInputs"))
 }
 
@@ -417,7 +418,7 @@ link_stage_program: fn(hook: String, inputs: LinkInputs) -> String {
 // core.compiler `Artifact`, whose `next` is the path the hook's step writes
 // the next file to. Each path is relative to the package root.
 post_link_stage_program: fn(hook: String, output_name: String, path: String, next: String) -> String {
-    payload: compiler_events.compiler_event_payload("Artifact", [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: output_name.copy()}, foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: next.copy()}})
+    payload: compiler_events.compiler_event_payload("Artifact", [foundation.TComptimeValue]{compiler_events.compiler_event_output(output_name, compiler_events.COMPILER_EVENT_BUILD_BEFORE_WRITE), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: next.copy()}})
     link_stage_call(hook, moment_payload_source(payload, "Artifact"))
 }
 
@@ -463,8 +464,9 @@ moment_type: fn(ty: String) -> String {
 // makes it in a hook program: a list as `[T]{…}`, an `Effect` as its
 // variant and a payload struct as its literal, each field by its row's
 // type. A payload holds nothing else; anything else is the empty text,
-// which the program's check refuses.
-moment_payload_source: fn(value: foundation.TComptimeValue, ty: String) -> String {
+// which the program's check refuses. `output`, unless empty, is written for
+// the payload's own `output` field.
+moment_payload_source: fn(value: foundation.TComptimeValue, ty: String, output: String{""}) -> String {
     if ty.starts_with("[") && ty.ends_with("]") {
         item: ty.removeprefix("[").removesuffix("]")
         ^items: [String]{}
@@ -484,7 +486,7 @@ moment_payload_source: fn(value: foundation.TComptimeValue, ty: String) -> Strin
                 if row.name != ty { skip }
                 loop (index, field) in row.fields {
                     if index < fields.len() {
-                        members.push("{field.name}: {moment_payload_source(fields[index].value, field.ty)}")
+                        members.push("{field.name}: {if field.ty == "Output" && output != "" { output } else { moment_payload_source(fields[index].value, field.ty) }}")
                     }
                 }
             }
@@ -521,7 +523,8 @@ MomentPlan: struct {
 // hook's file is found (jet_driver_link_stage_declared). Read from a parse
 // of each source that spells `#On`, with no check; the program that calls
 // the hooks checks them.
-moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [MomentHook] {
+// With `all`, every hook of a moment, one that answers too.
+moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot, all: Bool{false}) -> [MomentHook] {
     ^hooks: [MomentHook]{}
     if snapshot.roots.len() == 0 { return hooks }
     loop file in snapshot.roots[0].files {
@@ -534,7 +537,7 @@ moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [MomentHook] {
             if item == .Func(func) {
                 loop marker in func.markers {
                     hook: tool_stages.stage_hook(parsed.names, parsed.program.tables, parsed.program.tables, marker) ?? skip
-                    if hook.marker == "" && moment_told(hook.stage) {
+                    if hook.marker == "" && (all || moment_told(hook.stage)) {
                         hooks.push(MomentHook{moment: hook.stage.copy(), hook: "{home}.{names.ast_name_text(parsed.names, func.name)}"})
                     }
                 }
@@ -542,6 +545,23 @@ moment_hooks: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [MomentHook] {
         }
     }
     hooks
+}
+
+// Whether a hook of `snapshot`'s packages may change an output's options
+// through its payload's `output`. Read from the text alone: a package with an
+// `#On` and the word `output` anywhere passes.
+output_hooked: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Bool {
+    ^hooks: false
+    ^names: false
+    loop root in snapshot.roots {
+        loop file in root.files {
+            if !file.relative_path.ends_with(".jet") { skip }
+            if !names && file.source.contains("output") { names = true }
+            if !hooks && tool_stage_spells_on(file.source) { hooks = true }
+            if hooks && names { return true }
+        }
+    }
+    false
 }
 
 // Whether `moment` is a row of COMPILER_EVENTS whose hook answers nothing.
@@ -555,14 +575,15 @@ moment_told: fn(moment: String) -> Bool {
 // The program that calls each of `hooks` on each of `records` that its
 // moment names, in record then hook order, as a tool stage's program calls
 // its hooks; each hook module is imported once. No calls and no program when
-// no hook hooks a moment of `records`.
-moment_plan: fn(hooks: [MomentHook], records: [compiler_events.CompilerEventRecord]) -> MomentPlan {
+// no hook hooks a moment of `records`. Each payload names the output `output`.
+moment_plan: fn(hooks: [MomentHook], records: [compiler_events.CompilerEventRecord], output: shared4.OutputHooks?) -> MomentPlan {
     ^uses: moment_uses()
     ^modules: [String]{}
     ^calls: [Int]{}
     ^starts: [Int]{}
     ^body: ""
     loop record in records {
+        given: if output == .Val(built) { compiler_events.compiler_event_output(built.name, record.name) } else { compiler_events.compiler_event_output("", record.name) }
         loop (index, hook) in hooks {
             if hook.moment != record.name { skip }
             path: hook.hook.rpartition(".")
@@ -576,7 +597,7 @@ moment_plan: fn(hooks: [MomentHook], records: [compiler_events.CompilerEventReco
                 uses.push("jet_moment_hook_{slot}: {path.head}")
             }
             starts.push(body.count_bytes())
-            body = "{body}\n{MOMENT_STAGE_VALUE}_{calls.len()}: #run {{ jet_moment_hook_{slot}.{path.tail}({moment_payload_source(record.data, compiler_events.compiler_event_payload_name(record.name))}) }}\n"
+            body = "{body}\n{MOMENT_STAGE_VALUE}_{calls.len()}: #run {{ jet_moment_hook_{slot}.{path.tail}({moment_payload_source(record.data, compiler_events.compiler_event_payload_name(record.name), moment_payload_source(given, "Output"))}) }}\n"
             calls.push(index)
         }
     }
@@ -599,6 +620,12 @@ link_stage_action: fn(values: ^^[shared3.ComptimeItemValue]) -> shared4.BuildAct
 }
 
 shared4: module {
+// The output `name` as its hooks are given it, under `options` as they stand;
+// `log` takes the changes they make (OutputHooks).
+output_hooks: fn(name: String, options: build_options.BuildOptions, log: Sender<build_options.OutputChange>, told: Bool{false}) -> OutputHooks {
+    OutputHooks{name: name.copy(), given: build_options.options_given(options), log: log.copy(), told: told}
+}
+
 // A core.build `BuildAction` (`build.action(…)`) as a hook answered it or
 // `b.action` took it: its name, its command, the files it reads and makes,
 // and the names of the effects it may use. From a link hook, no command is

@@ -780,8 +780,81 @@ selects; `build: fn`'s own option calls and flags such as `-O0` still go over
 it, and an unknown name is E1219. `#build.profile` and the profile's settings
 follow the output. A native output is the file `.jet/build/<name>`, a web
 output the directory `.jet/build/<name>/`, and the build receipt of each names
-its profile and target. Example:
+its profile and target. Two outputs that would write over each other, a name
+outside the build folder and a name of Jet's own build records are E3502. Jet
+writes x86-64 Linux programs and web pages only: an output on a toolchain for
+another machine reads that machine's facts, and the build says that its file
+still runs on x86-64 Linux. Example:
 [`Examples/Metaprogramming/BuildTime/OutputProfiles`](../../../Examples/Metaprogramming/BuildTime/OutputProfiles/run.jet).
+
+`b.profile(name)` is a value, a `BuildOptions`, and so is `b.options()`, the
+options of the command itself. Each has one field for each build option, spelled
+as in the option table. Change a copy and give it to an output:
+
+```jet ignore
+build: fn(b: Build) Err! {
+    ^web: b.options()
+    web.os = .Web
+    web.optimize = .O1
+    game: b.add_executable("game", ["run.jet"])!
+    page: b.add_executable("page", ["run.jet"], options: web)!
+    b.generate("game_label", #code { label: fn() -> String { "game" } }, into: game)!
+    b.generate("page_label", #code { label: fn() -> String { "page" } }, into: page)!
+}
+```
+
+Copies are independent, so a change to one shows in no other output. A field
+left as it came follows the profile and `build: fn`'s own option calls; a field
+that was changed goes over both, and a flag goes over it with a note. A field
+that differs from what `b.pin` holds is E2113. `action_timeout` and
+`write_generated` belong to the whole build and are no fields. `debug_info` is
+a Bool, and `true` also stands for a profile's `split`.
+
+An output can be shaped until `build: fn` returns: `b.set_options(output,
+options)` replaces its options, `b.add_source(output, path)` adds a source, and
+`b.generate(name, code, into: output)` gives a generated module to that output
+alone, so two outputs may each have a module that declares the same name. A
+command that builds no output (`jet check`, `jet run`) loads the modules of the
+first output that has any. `#build.host.os` and `#build.host.arch` name the
+machine that builds. Case:
+[`Tests/Cases/Build/build_output_options_are_values.case`](../../../Tests/Cases/Build/build_output_options_are_values.case).
+
+A compiler hook may still change an option once it has seen the program. The
+payload of every compiler moment, `build.link`, `build.before_write` and
+`build.after_write` has an `output`: its `name`, its `options()` as they stood
+when the moment began, and one call for each option, `add_<option>` for a list:
+
+```jet
+use compiler: core.compiler
+
+#On(compiler.declared) link_vulkan: fn(d: compiler.Declaration) {
+    if d.calls.contains("vk_create_instance") { d.output.add_link_args([String]{"-lvulkan"}) }
+}
+```
+
+An option may change until the first stage that reads it. `optimize`,
+`debug_info`, `small`, `inline`, `backtrace`, `checked_alloc`, `zones` and
+`temp_storage` are fixed when code is generated, so a hook of any compiler
+moment up to `compiler.settled` may set them; `libs` and `link_args` when the
+output is linked; `output_dir` when it is written, so a link hook may still
+move it. Every other option is fixed when compiling starts, and only
+`build: fn`, `package.jet` or a flag sets it. A later change is E2129, and so
+is one a dependency's hook makes to anything but the first group and
+`add_libs`. A hook's value goes over the profile and `build: fn`; a flag goes
+over it with a note naming the hook; a pinned option is E2113; two hooks that
+give one option different values are E2130. What hooks add to a list joins it
+after every layer, each item once. The declarations listed inside a
+`CheckedProgram` or a `Round` have no output of their own: change it through
+the hook's payload. In a check or a run, which make no output, the calls do
+nothing.
+
+The build's receipt lists each change under `changed`: the option, its value
+before and after, the moment, the hook and its place. `jet inspect build
+--options` lists the options hooks may still change with those hooks, and
+`jet explain build.link_args` shows an option's layers, the stage that fixes
+it and who changed it. Examples:
+[`Examples/Metaprogramming/BuildTime/OutputHooks`](../../../Examples/Metaprogramming/BuildTime/OutputHooks/run.jet),
+[`Tests/Cases/Build/hooks_change_an_outputs_options.case`](../../../Tests/Cases/Build/hooks_change_an_outputs_options.case).
 
 A dependency's settings are its options, given a value in the package that
 uses it. Each package reads only its own settings:

@@ -709,6 +709,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     session_id: build_next_session_id(^scope) ?? return build_query_empty(request, errors, false, Val("build invocation identity space exhausted"))
     ^session_init: session_mod.build_session_new(session_id, build_session_package(package, path), request.host_facts.compiler_identity ?? "", scope.policy)
     session_mod.build_session_set_args(^session_init, request.build_args)
+    session_mod.build_session_set_profiles(^session_init, request.build_profiles)
     session_mod.build_session_set_jet_source(^session_init, request.host_facts.compiler_source ?? "")
     session_mod.build_session_set_dependencies(^session_init, sources.dependency_roots)
     session_mod.build_session_set_identity(^session_init, package)
@@ -787,7 +788,8 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     }
     if generated_only {
         ^only: build_query_empty(request, [foundation.Diagnostic]{}, true, None)
-        only.query.generated = generated.move()
+        first_program: shared4.generated_program(generated)
+        only.query.generated = shared4.generated_of(^^generated, first_program)
         only.query.tidy = tidy.move()
         return only
     }
@@ -807,9 +809,18 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     // namespace.
     entry: shared4.display_path(shared4.entry_root_path(request.authorized_sources), request.authorized_sources.entry_path)
     targets: graph_mod.build_plan_selection(plan)
+    // The bundle is one program: a module generated `into` another output is
+    // checked by that output's own compile.
+    checked_program: shared4.generated_program(generated)
+    ^elsewhere: [shared4.GeneratedModule]{}
+    ^joined: [shared4.GeneratedModule]{}
+    loop row in generated.move() {
+        if row.into < 0 || row.into == checked_program { joined.push(row) } else { elsewhere.push(row) }
+    }
     loop target in targets.executables {
         if target.sources.contains(entry) {
             loop listed in target.sources {
+                if elsewhere.any(fn(row) { row.relative_path == listed }) { skip }
                 shared3.build_session_append_unique(^request.target_sources, listed)
             }
         }
@@ -817,6 +828,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     loop target in targets.libraries {
         if target.sources.contains(entry) {
             loop listed in target.sources {
+                if elsewhere.any(fn(row) { row.relative_path == listed }) { skip }
                 shared3.build_session_append_unique(^request.target_sources, listed)
             }
         }
@@ -827,16 +839,16 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     // it left unloaded (jet_driver_build_bundle_checks), only the outputs'
     // compile and link nodes are new (jet_driver_build_output_nodes), and
     // its reports are the staging check's, which `errors` holds.
-    if !staged_failed && generated.len() == 0 && request.target_sources.len() == 0 && staged_checks.move() == .Val(checks) {
+    if !staged_failed && joined.len() == 0 && request.target_sources.len() == 0 && staged_checks.move() == .Val(checks) {
         if load_checks.move() == .Val(loaded_checks) {
             staged_nodes: build_output_nodes(request, build_bundle_checks(^^checks, ^^loaded_checks))
             if selected_outputs { request.build_output_names = [String]{} }
-            return build_query_planned(request, plan, generated, staged_nodes, errors, compiled.authority_policy.move(), tidy)
+            return build_query_planned(request, plan, joined, staged_nodes, errors, compiled.authority_policy.move(), tidy)
         }
     }
     // Generated rows join the request for the checked compile alone, and move
     // back out of it for the response.
-    loop generated_row in generated.move() { request.generated_modules.push(generated_row) }
+    loop generated_row in joined.move() { request.generated_modules.push(generated_row) }
     // As above: the plan reads the user modules' diagnostics and build nodes
     // alone, so Core bodies are checked on demand.
     demand_core: request.doc_core_on_demand
@@ -853,6 +865,7 @@ query_build_plan: fn(owned_request: ^^shared4.CompileRequest, scope: ^BuildQuery
     loop restored_generated.len() > 0 {
         if restored_generated.pop() == .Val(row) { kept_generated.push(row) }
     }
+    loop row in elsewhere.move() { kept_generated.push(row) }
     request.target_sources = [String]{}
     if selected_outputs { request.build_output_names = [String]{} }
     loop error in checked.diagnostics { errors.push(error) }
@@ -1092,7 +1105,7 @@ RewriteMissing: struct {
 
 build_generated_row: fn(ast_names: names_mod.NameTable, row: ^^shared3.BuildSessionGeneratedModule, package: String, modules: [shared4.SourceQueryModule]) -> shared4.GeneratedModule RewriteMissing! {
     owned: row.move()
-    function: owned.rewrites.move() ?? return Ok(shared4.GeneratedModule{package_identity: package.copy(), name: owned.name.move(), relative_path: owned.path.move(), source: owned.source.move(), authority: owned.authority.move() ?? "", consent: owned.consent.move() ?? ""})
+    function: owned.rewrites.move() ?? return Ok(shared4.GeneratedModule{package_identity: package.copy(), name: owned.name.move(), relative_path: owned.path.move(), source: owned.source.move(), into: owned.into, authority: owned.authority.move() ?? "", consent: owned.consent.move() ?? ""})
     owner: owned.package.move() ?? package.copy()
     loop module_row in modules {
         if module_row.package_identity != owner { skip }

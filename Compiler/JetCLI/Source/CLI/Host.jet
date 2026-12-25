@@ -1787,7 +1787,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     if build_cache_key != "" {
         if shared5.inc_build_try_load(inc_dir, build_cache_key, build_compiler_id, build_dir, target_binary) == .Val(cached_output) {
             shared5.build_receipt_record(file, target_binary, options, snapshot)
-            shared5.record_build_options(inc_root, options.profile, options.values)
+            shared5.record_build_options(inc_root, options)
             // Nothing was compiled, so what the program reads isn't known.
             input_trace.trace_tell([String]{"an earlier build made"})
             if trace_sink == .Val(sink) { sink.progress("counters.inc.build_hit", 1, -1) }
@@ -6274,14 +6274,35 @@ authority_report: fn(file: String, source: String, color: Bool, json: Bool, auth
 
 // Persist resolved build options under `<root>/.jet/build/options.json` so
 // `jet inspect build --options` shows the chosen values of the last build.
-record_build_options: fn(root: String, profile: String, values: [build_options.BuildOptionChoice]) -[FS, Env]> {
+// An output of `build: fn` has its own record, `options/<output>.json`: the
+// file beside it is the whole build's.
+record_build_options: fn(root: String, options: build_options.BuildOptions) -[FS, Env]> {
     directory: join(state_root(root), ".jet/build")
-    if cli_files.create_dir_all(directory) == .Err(_) { return }
-    path: cli_files.join(directory, "options.json")
-    cli_files.write(path, build_reports.build_options_json(profile, values)) !! return
+    path: cli_files.join(directory, if options.output == "" { "options.json" } else { "options/{options.output}.json" })
+    if cli_files.create_dir_all(cli_files.dirname(path)) == .Err(_) { return }
+    cli_files.write(path, build_reports.build_options_json(options)) !! return
 }
 
-build_result: fn(file: String, name: String, source: String, color: Bool, options: build_options.BuildOptions, invocation: InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput {
+// Moves the output written to `from`, and its `.debug` file, to `to`, where a
+// hook of its link put it. The report of why it can't, else None.
+output_moved: fn(from: String, to: String, color: Bool) -[FS]> verbs.VerbOutput? {
+    if build_dir2(cli_files.dirname(to), color) == .Val(refused) { return Val(refused) }
+    if cli_files.exists("{from}.debug") {
+        cli_files.rename("{from}.debug", "{to}.debug") !! return Val(build_failed("couldn't move `{from}.debug` to `{to}.debug`: {err:Debug}", why3("E2105"), "choose an `output_dir` on the same disk", color))
+    }
+    cli_files.rename(from, to) !! return Val(build_failed("couldn't move `{from}` to `{to}`: {err:Debug}", why3("E2105"), "choose an `output_dir` on the same disk", color))
+    None
+}
+
+// Removes the output at `path`: a refused build leaves none.
+output_removed: fn(path: String) -[FS]> {
+    cli_files.remove(path).drop("an executable that is already gone is what a stopped build leaves")
+    cli_files.remove("{path}.debug").drop("an output without a debug file has none to remove")
+}
+
+build_result: fn(file: String, name: String, source: String, color: Bool, asked: build_options.BuildOptions, invocation: InvocationAuthority?, json: Bool, sbom: Bool, quiet: Bool, verbose: Bool, dev: Bool, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State, Context.Read]> verbs.VerbOutput {
+    // The options asked for, with what hooks change as the build goes.
+    ^options: asked.copy()
     diag_format: build_options.options_value(options, "diagnostic_format")
     use_json: json || diag_format == "json"
     effective_name: if build_options.options_value(options, "output_name") != "" { build_options.options_value(options, "output_name") } else { name.copy() }
@@ -6343,9 +6364,10 @@ build_result: fn(file: String, name: String, source: String, color: Bool, option
     // before anything is written, and on the executable once it is; a hook
     // that stops leaves no executable.
     hooks: tool_stages.moment_hooks(snapshot)
-    if moment_hooks_run(file, hooks, result.events, color) == .Val(stopped) {
+    if moment_hooks_run(file, hooks, result.events, color, output_given(result, effective_name, options)) == .Val(stopped) {
         return stopped
     }
+    if output_changed(result, effective_name, ^options, color) == .Val(refused) { return refused }
     summary: if use_json || quiet { "" } else { "{effect_projection_line(effect_projection(authority))}\n{home_build_note(snapshot, options)}" }
     stripped_jobs: if use_json || quiet { "" } else { release_job_summary(inputs, options) }
     ^built: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
@@ -6373,18 +6395,28 @@ build_result: fn(file: String, name: String, source: String, color: Bool, option
             ^written_sha256: ""
             if build_binary(file, effective_name, "build", color, options, result, ^^inputs, snapshot, invocation, recorded, ^written_sha256) == {
                 .Failed(failure) -> return failure
-                .Image(executable, path) -> {
+                .Image(executable, written_path) -> {
+                    // A link or post-link hook may still move the file.
+                    if output_changed(result, effective_name, ^options, color) == .Val(refused) {
+                        output_removed(written_path)
+                        return refused
+                    }
+                    path: "{output_dir_path(snapshot, options)}/{effective_name}"
+                    if path != written_path && output_moved(written_path, path, color) == .Val(refused) { return refused }
                     if use_json {
-                        emitted = Val(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: effective_name.copy()}, foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}))
+                        emitted = Val(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}))
                     }
                     if hooks.len() > 0 {
                         written: [compiler_events.CompilerEventRecord]{
-                            compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: effective_name.copy()}, foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
-                            compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_BUILD_AFTER_WRITE, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: effective_name.copy()}, foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
+                            compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_EMITTED, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
+                            compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_BUILD_AFTER_WRITE, [foundation.TComptimeValue]{compiler_events.compiler_event_output(effective_name, ""), foundation.TComptimeValue.String{value: path.copy()}, foundation.TComptimeValue.String{value: ""}}),
                         }
-                        if moment_hooks_run(file, hooks, written, color) == .Val(stopped) {
-                            cli_files.remove(path).drop("an executable that is already gone is what a stopped hook leaves")
-                            return stopped
+                        stopped: moment_hooks_run(file, hooks, written, color, output_given(result, effective_name, options))
+                        // Every option is fixed by now, so a change is refused.
+                        refused: if stopped == None { output_changed(result, effective_name, ^options, color) } else { stopped }
+                        if refused == .Val(report) {
+                            output_removed(path)
+                            return report
                         }
                     }
                     if result.trace_sink == .Val(sink) { sink.begin("cli.receipt", "", -1, -1) }
@@ -6402,7 +6434,7 @@ build_result: fn(file: String, name: String, source: String, color: Bool, option
         }
     }
     if built.exit_code == verbs.EXIT_OK2 {
-        record_build_options(shared4.entry_root_path(snapshot), options.profile, options.values)
+        record_build_options(shared4.entry_root_path(snapshot), options)
         if result.trace_sink == .Val(sink) { sink.begin("cli.lock", "", -1, -1) }
         rows: if options.locked { verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2} } else { lock_effect_rows(file, result, snapshot, false, color, use_json) }
         if result.trace_sink == .Val(sink) { sink.begin("cli.lock.inputs", "", -1, -1) }

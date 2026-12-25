@@ -9,6 +9,7 @@
 
 use naming: core.text.naming
 use {
+    compiler_events: "CompilerEvents.jet"
     diagnostics
     name_facts
     names: "../Names/Names.jet"
@@ -156,6 +157,40 @@ BuildOptionChoice: struct {
     pinned: Bool,
 }
 
+// The first stage of a build that reads an option, after which no hook can
+// change it (hook_changes_apply): the check, code generation, the link, or the
+// write of the output.
+BuildOptionStage: enum {
+    Compile,
+    Emit,
+    Link,
+    Write,
+}
+
+// One setting call a hook made on its payload's `output`
+// (`d.output.add_link_args([...])`): the option, the value, whether it adds to
+// a list, the moment and the function that made it, and its place.
+// `dependency` marks a call from a dependency's code.
+OutputChange: struct {
+    option: String,
+    value: String,
+    adds: Bool{false},
+    moment: String,
+    hook: String,
+    place: String,
+    dependency: Bool{false},
+}
+
+// A change that took effect, as the build record keeps it.
+OutputChanged: struct {
+    option: String,
+    before: String,
+    after: String,
+    moment: String,
+    hook: String,
+    place: String,
+}
+
 // One `--set name=value` contribution to a declared package setting, the
 // value as written: the command-line writer of `#build.settings.<name>`.
 BuildSettingOverride: struct {
@@ -196,9 +231,9 @@ BuildSettingOverride: struct {
 // gives the package's declared settings, over the profile and beneath the
 // build's pins and `--set`. `output_triple` is the triple of the output's
 // own toolchain, whose machine its `#build.target.*` and `#build.cpu.*`
-// facts read; "" keeps the build machine's. `output_profiles` are the profiles
-// the build's outputs chose for themselves (`options: b.profile(name)`), each
-// resolved before the first output builds; output_profile_options selects one.
+// facts read; "" keeps the build machine's. `output_options` are the options
+// of each output that chose its own (`options: b.profile(name)`), resolved
+// before the first output builds; options_of_output selects them.
 BuildOptions: struct {
     command: String,
     profile: String,
@@ -222,7 +257,9 @@ BuildOptions: struct {
     output: String{""},
     output_settings: [BuildSettingOverride]{[BuildSettingOverride]{}},
     output_triple: String{""},
-    output_profiles: [BuildOutputProfile]{[BuildOutputProfile]{}},
+    output_options: [BuildOutputOptions]{[BuildOutputOptions]{}},
+    // The options hooks changed while this output compiled, for its records.
+    changed: [OutputChanged]{[OutputChanged]{}},
     // `jet run --output <name>`: the Output the run starts, named by its
     // `name:` ("" lets sema select one).
     run_output: String{""},
@@ -232,13 +269,25 @@ BuildOptions: struct {
     dev_state: Bool{false},
 }
 
-// A profile an output of `build: fn` builds under: its name as the output
-// wrote it, and that profile's resolution over the build's own options.
-BuildOutputProfile: struct {
-    name: String,
+// The options the output `output` of `build: fn` builds under: its profile,
+// the build's own options and its own fields, resolved (with_output).
+BuildOutputOptions: struct {
+    output: String,
     profile: String,
     written: [BuildOptionChoice],
     values: [BuildOptionChoice],
+}
+
+// What `b.profile(name)` answers: the resolved options of the profile `name`
+// ("" for `b.options()`, the command's), or, when `code` is not "", the
+// report of a profile that doesn't resolve.
+BuildProfileValues: struct {
+    name: String,
+    values: [BuildOptionChoice]{[BuildOptionChoice]{}},
+    code: String{""},
+    what: String{""},
+    why: String{""},
+    fix: String{""},
 }
 
 // The deep checks one compile keeps (`--deep-checks` of run, dev, test, build,
@@ -522,6 +571,7 @@ build_option_level_flags_text: fn(row: shared4.BuildOptionRow) -> String {
 // `64` for an Int row, `64KiB` for a Size row, `"dist"` for a Text row,
 // `["z", "bz2"]` for a List row, `tools.relink` (`.Default` for default) for a
 // Hook row and `[tools.sign]` for a Hooks row.
+// `none` is a value of its own in Jet, so no enum case can be named after it.
 build_option_argument: fn(row: shared4.BuildOptionRow, value: String) -> String {
     if row.kind == BuildOptionKind.Hook && value == BUILD_OPTION_HOOK_DEFAULT { return ".Default" }
     if row.kind == {
@@ -532,7 +582,7 @@ build_option_argument: fn(row: shared4.BuildOptionRow, value: String) -> String 
             "[{items.join(", ")}]"
         }
         .Hooks -> "[{build_option_items(value).join(", ")}]"
-        .Choice | .Level -> ".{naming.title(value)}"
+        .Choice | .Level -> ".{naming.title(if value == "none" { "off" } else { value })}"
     }
 }
 
@@ -776,11 +826,15 @@ options_identity: fn(options: BuildOptions) -> String {
 }
 
 // The stock options of `command`: no profile, no flag.
-options_stock: fn(command: String) -> BuildOptions {
-    if options_resolve(command, "", [BuildOptionChoice]{}) == {
+priv options_resolve_or_stop: fn(command: String, written: [BuildOptionChoice]) -> BuildOptions {
+    if options_resolve(command, "", written) == {
         .Resolved(options, _) -> options
         .Refused(_, what, _) -> panic("the stock build options refused: {what}")
     }
+}
+
+options_stock: fn(command: String) -> BuildOptions {
+    options_resolve_or_stop(command, [BuildOptionChoice]{})
 }
 
 // The resolved value of row `name`.
@@ -1082,47 +1136,287 @@ build_option_index: fn(name: String) -> Int {
     panic("build option `{name}` has no position in JET_BUILD_OPTIONS")
 }
 
-// `options` with `choices`, the fields of the profile an output chose, in place
-// of the profile the build selected: `build: fn`'s own option calls and the
-// command's flags stay over them. Resolved again.
-with_profile: fn(options: BuildOptions, profile: String, choices: [BuildOptionChoice]) -> Resolved {
-    ^written: choices
-    loop layer in [BuildOptionLayer]{BuildOptionLayer.Code, BuildOptionLayer.Flag} {
-        loop choice in options.written {
-            if choice.layer == layer { written.push(choice.copy()) }
+// Whether an output of `build: fn` can have its own value of row `name`: a
+// field of core.build's `BuildOptions`. The other rows are read once for the
+// whole build, before or after its outputs compile.
+build_option_of_output: fn(name: String) -> Bool {
+    name != "action_timeout" && name != "write_generated"
+}
+
+// The profile and values of `options`, as a hook is given them.
+options_given: fn(options: BuildOptions) -> BuildProfileValues {
+    BuildProfileValues{name: options.profile.copy(), values: options.values.copy()}
+}
+
+// The options `values` of the profile `profile` as a list of texts: the name,
+// then each row's name and value, which the driver makes a `BuildOptions` of.
+build_options_told: fn(profile: ^^String, values: ^^[BuildOptionChoice]) -> [String] {
+    ^texts: [String]{profile}
+    loop choice in values.move() {
+        texts.push(choice.name.move())
+        texts.push(choice.value.move())
+    }
+    texts
+}
+
+// Whether `sent`, a field of an output's `BuildOptions`, holds the value
+// `base` it was made with, however each is spelled. The field `debug_info` is
+// a Bool, so a `split` arrives as true.
+build_option_unchanged: fn(row: shared4.BuildOptionRow, base: String, sent: String) -> Bool {
+    if base == sent { return true }
+    if row.kind == {
+        .Bool -> base == "split" && sent == "true"
+        .Int -> build_option_int(base) == build_option_int(sent)
+        .Size -> build_option_size_bytes(base) == build_option_size_bytes(sent)
+        .Choice | .Level | .Text | .List | .Duration | .Hook | .Hooks -> false
+    }
+}
+
+// `options` for an output with the profile fields `choices` in place of the
+// build's profile and its own fields `own`: `build: fn`'s option calls stay
+// over the profile, `own` goes over both, and the command's flags over all.
+// `own` can't change what `b.pin` holds (E2113). Resolved again.
+with_output: fn(options: BuildOptions, profile: String, choices: ^^[BuildOptionChoice]?, own: ^^[BuildOptionChoice]) -> Resolved {
+    ^written: choices.move() ?? options_layer(options, BuildOptionLayer.Profile)
+    loop choice in options.written {
+        if choice.layer != BuildOptionLayer.Code { skip }
+        if choice.pinned {
+            loop field in own {
+                if field.name == choice.name && field.value != choice.value {
+                    return Resolved.Refused{code: "E2113", what: "`{choice.name}` is pinned to `{choice.value}` {choice.site}, so {build_option_place(field)} can't change it", fix: "remove `{field.written}`, or remove the pin {choice.site}"}
+                }
+            }
         }
     }
+    written.extend(options_layer(options, BuildOptionLayer.Code))
+    written.extend(^^own)
+    written.extend(options_layer(options, BuildOptionLayer.Flag))
     options_resolve(options.command, profile, written)
 }
 
-// The options an output that chose the profile `name` builds under; "" keeps
+// What `layer` wrote, in order.
+priv options_layer: fn(options: BuildOptions, layer: BuildOptionLayer) -> [BuildOptionChoice] {
+    ^written: [BuildOptionChoice]{}
+    loop choice in options.written {
+        if choice.layer == layer { written.push(choice.copy()) }
+    }
+    written
+}
+
+// The options the output `name` builds under: its own when it chose any, else
 // the build's.
-output_profile_options: fn(options: BuildOptions, name: String) -> BuildOptions {
-    ^chosen: options
-    if name == "" { return chosen }
-    loop row in options.output_profiles {
-        if row.name == name {
-            chosen.profile = row.profile.copy()
-            chosen.written = row.written.copy()
-            chosen.values = row.values.copy()
-            return chosen
+options_of_output: fn(options: BuildOptions, name: String) -> BuildOptions {
+    ^chosen: options.copy()
+    // One output's options hold no other output's.
+    ^outputs: replace(^chosen.output_options, [BuildOutputOptions]{})
+    loop row in outputs.move() {
+        if row.output == name {
+            chosen.profile = row.profile.move()
+            chosen.written = row.written.move()
+            chosen.values = row.values.move()
+            // As the command's own `output_kind: static_lib` does (JetCLI Front.jet).
+            chosen.library = chosen.command == "build" && options_value(chosen, "output_kind") == "static_lib"
         }
     }
-    panic("the output profile `{name}` was not resolved with the build")
+    chosen
 }
 
 // `options` with the `build: fn` layer `code` placed between its profile
 // values and its flags, resolved again.
-with_code: fn(options: BuildOptions, code: [BuildOptionChoice]) -> Resolved {
-    ^written: [BuildOptionChoice]{}
-    loop choice in options.written {
-        if choice.layer == BuildOptionLayer.Profile { written.push(choice.copy()) }
-    }
-    loop choice in code { written.push(choice.copy()) }
-    loop choice in options.written {
-        if choice.layer == BuildOptionLayer.Flag { written.push(choice.copy()) }
-    }
+with_code: fn(options: BuildOptions, code: ^^[BuildOptionChoice]) -> Resolved {
+    ^written: options_layer(options, BuildOptionLayer.Profile)
+    written.extend(^^code)
+    written.extend(options_layer(options, BuildOptionLayer.Flag))
     options_resolve(options.command, options.profile, written)
+}
+
+// Where a build stands when it reaches `moment`: the options fixed at that
+// stage or an earlier one are read-only to its hooks.
+build_option_moment_stage: fn(moment: String) -> BuildOptionStage {
+    if moment == {
+        compiler_events.COMPILER_EVENT_BUILD_LINK | compiler_events.COMPILER_EVENT_BUILD_BEFORE_WRITE -> BuildOptionStage.Link
+        compiler_events.COMPILER_EVENT_EMITTED | compiler_events.COMPILER_EVENT_BUILD_AFTER_WRITE | compiler_events.COMPILER_EVENT_FINISHED -> BuildOptionStage.Write
+        else -> BuildOptionStage.Compile
+    }
+}
+
+// The stage that fixes an option, as a report says it.
+build_option_fixed_text: fn(stage: BuildOptionStage) -> String {
+    if stage == {
+        .Compile -> "when compiling starts"
+        .Emit -> "when its code is generated"
+        .Link -> "when it is linked"
+        .Write -> "when it is written"
+    }
+}
+
+// Whether a hook of `moment` may still change `row`.
+build_option_open_at: fn(row: shared4.BuildOptionRow, moment: String) -> Bool {
+    build_option_stage_rank(build_option_moment_stage(moment)) < build_option_stage_rank(row.fixed)
+}
+
+priv build_option_stage_rank: fn(stage: BuildOptionStage) -> Int {
+    if stage == { .Compile -> 0, .Emit -> 1, .Link -> 2, .Write -> 3 }
+}
+
+// `change` as code: `output.optimize(.O2)`.
+priv output_change_written: fn(change: OutputChange) -> String {
+    row: shared4.build_option_row(change.option) ?? return "output.{change.option}"
+    if change.adds { return "output.add_{change.option}({build_option_argument(row, change.value)})" }
+    "output.{change.option}({build_option_argument(row, change.value)})"
+}
+
+priv output_change_site: fn(change: OutputChange) -> String { "by the `{change.moment}` hook `{change.hook}` at {change.place}" }
+
+// Why a hook's change to an output's options is refused.
+#Error
+OutputChangeRefusal: struct {
+    code: String,
+    what: String,
+    fix: String,
+}
+
+// Makes the changes hooks asked for on `options`, those of the output `name`,
+// and gives the notes to print. A change is the `build: fn` layer's: it goes
+// over the profile and `build: fn`'s own call, and a flag goes over it with the
+// usual note. `options` keeps the changes of the stages before, so two hooks
+// that give one option different values are refused (E2130) whenever each ran.
+// An option already read (E2129), a pin (E2113) and a value outside its row
+// refuse too. What a hook adds to a list joins it after every layer, once.
+hook_changes_apply: fn(options: ^BuildOptions, name: String, changes: ^^[OutputChange]) -> [String] OutputChangeRefusal! {
+    ^adds: [OutputChange]{}
+    ^sites: [String]{}
+    loop taken in changes.move() {
+        ^change: taken.move()
+        ^row: shared4.build_option_row(change.option) ?? skip
+        site: output_change_site(change)
+        call: output_change_written(change)
+        if !build_option_open_at(row, change.moment) {
+            place: if row.fixed == BuildOptionStage.Compile { "set it in `build: fn`" } else { "set it in a hook of an earlier moment, or in `build: fn`" }
+            return Err(OutputChangeRefusal{code: "E2129", what: "`{row.name}` of output `{name}` is fixed {build_option_fixed_text(row.fixed)}, so `{call}` {site} comes too late", fix: place})
+        }
+        if change.dependency && row.fixed != BuildOptionStage.Emit && !(change.adds && row.name == "libs") {
+            return Err(OutputChangeRefusal{code: "E2129", what: "`{call}` {site} is a dependency's, and a dependency's hook may change only how code is generated and add `libs`", fix: "make the change in a hook of the package you build"})
+        }
+        if !build_option_accepts(row, change.value) {
+            return Err(OutputChangeRefusal{code: "E2104", what: "`{call}` {site} isn't a value of `{row.name}`", fix: "write one of: {build_option_values_text(row)}"})
+        }
+        loop pin in options.written {
+            if pin.pinned && pin.name == row.name && (change.adds || pin.value != change.value) {
+                return Err(OutputChangeRefusal{code: "E2113", what: "`{row.name}` is pinned to `{pin.value}` {pin.site}, so `{call}` {site} can't change it", fix: "remove the call, or remove the pin {pin.site}"})
+            }
+        }
+        if change.adds {
+            adds.push(change)
+            skip
+        }
+        ^known: false
+        loop earlier in options.changed {
+            if earlier.option != row.name { skip }
+            if earlier.after != change.value {
+                return Err(OutputChangeRefusal{code: "E2130", what: "two hooks set `{row.name}` of output `{name}`: to `{earlier.after}` by the `{earlier.moment}` hook `{earlier.hook}` at {earlier.place}, and to `{change.value}` {site}", fix: "keep one of the two calls, or give both the same value"})
+            }
+            known = true
+        }
+        if known { skip }
+        // The flags stay last: options_resolve reads the list in layer order.
+        ^at: options.written.len()
+        loop at > 0 && options.written[at - 1].layer == BuildOptionLayer.Flag { at -= 1 }
+        before: options_value(options, row.name)
+        options.changed.push(OutputChanged{option: change.option.move(), before: before, after: change.value.copy(), moment: change.moment.move(), hook: change.hook.move(), place: change.place.move()})
+        sites.push("{site}")
+        options.written.insert(at, BuildOptionChoice{name: row.name.move(), value: change.value.move(), layer: BuildOptionLayer.Code, written: call, site: site, pinned: false})
+    }
+    ^notes: [String]{}
+    loop taken in options_reread(^options)! {
+        // The command printed the other layers' notes already.
+        if sites.any(fn(site) { taken.contains(site) }) { notes.push(taken) }
+    }
+    // A flag took the place of a change above, so the change did nothing.
+    ^kept: [OutputChanged]{}
+    ^earlier: replace(^options.changed, [OutputChanged]{})
+    loop taken in earlier.move() {
+        row: shared4.build_option_row(taken.option) ?? skip
+        if output_changed_adds(row) || options_value(options, taken.option) == taken.after { kept.push(taken) }
+    }
+    loop taken in adds.move() {
+        ^change: taken.move()
+        site: output_change_site(change)
+        call: output_change_written(change)
+        before: options_value(options, change.option)
+        ^items: build_option_items(before)
+        loop item in build_option_items(change.value) {
+            if !items.contains(item) { items.push(item) }
+        }
+        after: build_option_list_value(items)
+        if after == before { skip }
+        // The joined list is one more choice above all others, so its row's
+        // rules (options_resolve) judge it too.
+        ^joined: [BuildOptionChoice]{}
+        ^layers: replace(^options.written, [BuildOptionChoice]{})
+        loop choice in layers.move() {
+            if choice.name != change.option { joined.push(choice) }
+        }
+        joined.push(BuildOptionChoice{name: change.option.copy(), value: after.copy(), layer: BuildOptionLayer.Code, written: call, site: site, pinned: false})
+        options.written = joined
+        _: options_reread(^options)!
+        kept.push(OutputChanged{option: change.option.move(), before: before, after: after, moment: change.moment.move(), hook: change.hook.move(), place: change.place.move()})
+    }
+    options.changed = kept
+    Ok(notes)
+}
+
+// Resolves `options` again from what is written, and gives the notes of it.
+priv options_reread: fn(options: ^BuildOptions) -> [String] OutputChangeRefusal! {
+    if options_resolve(options.command, options.profile, options.written) == {
+        .Refused(code, what, fix) -> Err(OutputChangeRefusal{code: code, what: what, fix: fix})
+        .Resolved(resolved, notes) -> {
+            ^given: resolved
+            options.values = given.values.move()
+            Ok(notes)
+        }
+    }
+}
+
+// Whether hooks add to `row` rather than set it.
+priv output_changed_adds: fn(row: shared4.BuildOptionRow) -> Bool { row.kind == BuildOptionKind.List || row.kind == BuildOptionKind.Hooks }
+
+#Test("a hook's change goes over the profile, under a flag, joins a list once, and refuses a late, pinned or second value") {
+    libs: fn() -> BuildOptions {
+        ^options: options_stock("build")
+        options.written.push(BuildOptionChoice{name: "libs", value: "z", layer: BuildOptionLayer.Profile, written: "libs: [\"z\"]", site: "in profile `fast` of package.jet", pinned: false})
+        options_resolve_or_stop("build", options.written)
+    }
+    set: fn(option: ^^String, value: ^^String, adds: Bool, late: Bool, dependency: Bool) -> OutputChange {
+        OutputChange{option: option, value: value, adds: adds, moment: if late { compiler_events.COMPILER_EVENT_BUILD_LINK } else { compiler_events.COMPILER_EVENT_DECLARED }, hook: "tools.tune", place: "tools.jet:4", dependency: dependency}
+    }
+    refused: fn(options: ^BuildOptions, changes: ^^[OutputChange]) -> String {
+        _: hook_changes_apply(^options, "game", changes) !! return "{err.code} {err.what}"
+        ""
+    }
+    ^now: libs()
+    assert_eq(refused(^now, [set("optimize", "O1", false, false, false), set("optimize", "O1", false, false, false), set("libs", "z\nbz2", true, false, false)]), "")
+    assert_eq(options_value(now, "optimize"), "O1")
+    assert_eq(options_value(now, "libs"), "z\nbz2")
+    assert_eq(now.changed.len(), 2)
+    assert_eq(now.changed[1].before, "z")
+    assert(refused(^now, [set("optimize", "O0", false, false, false)]).starts_with("E2130"))
+    ^base: libs()
+    assert(refused(^base, [set("os", "web", false, false, false)]).starts_with("E2129 `os` of output `game` is fixed when compiling starts"))
+    assert(refused(^base, [set("libs", "m", true, true, false)]).starts_with("E2129"))
+    assert(refused(^base, [set("link_args", "-Wl", true, false, false)]).starts_with("E2104"))
+    assert(refused(^base, [set("output_dir", "dist", false, false, true)]).starts_with("E2129"))
+    ^placed: libs()
+    assert_eq(refused(^placed, [set("output_dir", "dist", false, true, false)]), "")
+    ^flagged: libs()
+    flagged.written.push(BuildOptionChoice{name: "optimize", value: "O0", layer: BuildOptionLayer.Flag, written: "-O0", site: "", pinned: false})
+    notes: hook_changes_apply(^flagged, "game", [set("optimize", "O1", false, false, false)]) !! panic(err.what)
+    assert_eq(options_value(flagged, "optimize"), "O0")
+    assert_eq(flagged.changed.len(), 0)
+    assert(notes.len() == 1 && notes[0].contains("tools.tune"))
+    ^pinned: libs()
+    pinned.written.push(BuildOptionChoice{name: "optimize", value: "O2", layer: BuildOptionLayer.Code, written: "b.pin(.optimize, .O2)", site: "at build.jet:2", pinned: true})
+    assert(refused(^pinned, [set("optimize", "O1", false, false, false)]).starts_with("E2113"))
 }
 
 #Test("every row's stock values are values of the row, and a written value outside its row is refused") {
@@ -1138,6 +1432,26 @@ with_code: fn(options: BuildOptions, code: [BuildOptionChoice]) -> Resolved {
             assert_eq(what, "`b.backtrace(.Loose)` at build.jet:3 isn't a value of `backtrace`")
         }
     }
+}
+
+#Test("an output's own field goes over the profile and the build's calls, under a flag, and never past a pin") {
+    choice: fn(value: ^^String, layer: BuildOptionLayer, pinned: Bool) -> BuildOptionChoice { BuildOptionChoice{name: "optimize", value: value, layer: layer, written: "optimize", site: "here", pinned: pinned} }
+    profile: fn() -> [BuildOptionChoice] { [choice("O0", BuildOptionLayer.Profile, false)] }
+    own: fn() -> [BuildOptionChoice] { [choice("O1", BuildOptionLayer.Code, false)] }
+    ^build: options_stock("build")
+    build.written = [BuildOptionChoice]{choice("O2", BuildOptionLayer.Code, false)}
+    level: fn(resolved: Resolved) -> String {
+        if resolved == {
+            .Resolved(options, _) -> options_value(options, "optimize")
+            .Refused(code, _, _) -> code
+        }
+    }
+    assert_eq(level(with_output(build, "", Val(profile()), [BuildOptionChoice]{})), "O2")
+    assert_eq(level(with_output(build, "", Val(profile()), own())), "O1")
+    build.written = [BuildOptionChoice]{choice("O2", BuildOptionLayer.Code, true)}
+    assert_eq(level(with_output(build, "", Val(profile()), own())), "E2113")
+    build.written = [BuildOptionChoice]{choice("O0", BuildOptionLayer.Flag, false)}
+    assert_eq(level(with_output(build, "", Val(profile()), own())), "O0")
 }
 
 #Test("a link row takes default or a hook path, and a command refuses a hook it doesn't run") {
@@ -1341,12 +1655,14 @@ BuildOptionRow: struct {
     // source for inspection.
     shapes_image: Bool,
     help: String,
+    // The first stage that reads the value.
+    fixed: BuildOptionStage{BuildOptionStage.Compile},
 }
 
 JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // The native backend's level (AGENTS.md I9). `jet build` is O2;
     // `jet run`, `jet dev` and `jet test` are O0.
-    {name: "optimize", kind: BuildOptionKind.Level, values: [String]{"O0", "O1", "O2"}, stock_build: "O2", stock_run: "O0", shapes_image: true, help: "How hard to optimize: O0, O1 or O2"},
+    {name: "optimize", kind: BuildOptionKind.Level, values: [String]{"O0", "O1", "O2"}, stock_build: "O2", stock_run: "O0", shapes_image: true, help: "How hard to optimize: O0, O1 or O2", fixed: BuildOptionStage.Emit},
     // false leaves the DWARF sections (.debug_*) out of the image; .eh_frame
     // stays, and a crash report then names addresses, not functions and lines.
     // split (the stock `release` profile's) has `jet build` write the DWARF,
@@ -1355,19 +1671,19 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // `.jet/symbols/.build-id/`, both found by the image's GNU build id; the
     // other commands keep it in the image as with true. `build: fn` writes
     // true or false only (build_option_method_values).
-    {name: "debug_info", kind: BuildOptionKind.Bool, values: [String]{"true", "false", "split"}, stock_build: "true", stock_run: "true", shapes_image: true, help: "Whether the image carries DWARF debug info: true, false or split"},
+    {name: "debug_info", kind: BuildOptionKind.Bool, values: [String]{"true", "false", "split"}, stock_build: "true", stock_run: "true", shapes_image: true, help: "Whether the image carries DWARF debug info: true, false or split", fixed: BuildOptionStage.Emit},
     // true keeps the optimizer's inlining to the O1 limits at any level, so
     // inlining grows the code no more than `optimize: O1` does.
-    {name: "small", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", shapes_image: true, help: "Favor a smaller binary by keeping inlining to the O1 limits"},
+    {name: "small", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", shapes_image: true, help: "Favor a smaller binary by keeping inlining to the O1 limits", fixed: BuildOptionStage.Emit},
     // Which unmarked callees the optimizer inlines (O1 and O2): auto picks
     // them by size, always_marked and off take none. Every `#Inline(Always)`
     // callee is inlined under each value and on every tier, O0 included.
-    {name: "inline", kind: BuildOptionKind.Choice, values: [String]{"auto", "always_marked", "off"}, stock_build: "auto", stock_run: "auto", shapes_image: true, help: "Which calls the optimizer inlines: auto, always_marked or off"},
+    {name: "inline", kind: BuildOptionKind.Choice, values: [String]{"auto", "always_marked", "off"}, stock_build: "auto", stock_run: "auto", shapes_image: true, help: "Which calls the optimizer inlines: auto, always_marked or off", fixed: BuildOptionStage.Emit},
     // What a native fault report prints after its first line (JetRuntime
     // Fault.jet): full the Jet frames (function and file:line), brief only the
     // faulting frame, off none. Naming a frame needs the image's debug info, so
     // `backtrace: full` written with `debug_info: false` is refused (E2104).
-    {name: "backtrace", kind: BuildOptionKind.Choice, values: [String]{"full", "brief", "off"}, stock_build: "full", stock_run: "full", shapes_image: true, help: "What a fault report shows of the stack: full, brief or off"},
+    {name: "backtrace", kind: BuildOptionKind.Choice, values: [String]{"full", "brief", "off"}, stock_build: "full", stock_run: "full", shapes_image: true, help: "What a fault report shows of the stack: full, brief or off", fixed: BuildOptionStage.Emit},
     // remove builds only the functions the entry reaches (the stock); keep
     // also builds every other non-generic function of the built package, so the
     // image carries each one (a debugger or a profiler can name it).
@@ -1378,7 +1694,7 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // stops the program with a report naming the call sites. false (the stock)
     // links none of it and the program reads nothing at start for it. A web
     // build has no checked heap, so true with `os: web` is refused (E2104).
-    {name: "checked_alloc", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", shapes_image: true, help: "Build with the checked memory allocator, which stops at a bad free or a write after free"},
+    {name: "checked_alloc", kind: BuildOptionKind.Bool, values: [String]{"false", "true"}, stock_build: "false", stock_run: "false", shapes_image: true, help: "Build with the checked memory allocator, which stops at a bad free or a write after free", fixed: BuildOptionStage.Emit},
     // on writes each source `build: fn` generates (`b.generate`) to its
     // `.jet/generated/<package>/<name>.jet` path under the package root for
     // inspection; off (the stock) writes none. The compile reads the
@@ -1388,22 +1704,22 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // call that the image's site table lists, so the site does nothing until
     // `jet perf run` or `jet perf attach` patches it on; strip leaves the
     // zone sites out of the image, so no profiler can turn them on.
-    {name: "zones", kind: BuildOptionKind.Choice, values: [String]{"keep", "strip"}, stock_build: "keep", stock_run: "keep", shapes_image: true, help: "Whether the image keeps its profiler zone sites, which stay off until jet perf run or jet perf attach turns them on: keep or strip"},
+    {name: "zones", kind: BuildOptionKind.Choice, values: [String]{"keep", "strip"}, stock_build: "keep", stock_run: "keep", shapes_image: true, help: "Whether the image keeps its profiler zone sites, which stay off until jet perf run or jet perf attach turns them on: keep or strip", fixed: BuildOptionStage.Emit},
     // Where `jet build` writes its executables: a directory under the package
     // root, or an absolute one; "" (the stock) is `.jet/build`. A run builds
     // its image in memory and writes none.
-    {name: "output_dir", kind: BuildOptionKind.Text, values: [String]{}, stock_build: "", stock_run: "", shapes_image: false, help: "The directory jet build writes its executables to (\"\" is .jet/build)"},
+    {name: "output_dir", kind: BuildOptionKind.Text, values: [String]{}, stock_build: "", stock_run: "", shapes_image: false, help: "The directory jet build writes its executables to (\"\" is .jet/build)", fixed: BuildOptionStage.Write},
     // More C libraries the native link resolves foreign symbols against, each
     // a static archive found as an undeclared `#Link` library is (pkg-config,
     // then the C compiler's search path; ForeignLink.jet).
-    {name: "libs", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", shapes_image: true, help: "More C libraries the native link resolves foreign symbols against"},
+    {name: "libs", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", shapes_image: true, help: "More C libraries the native link resolves foreign symbols against", fixed: BuildOptionStage.Link},
     // More native link inputs, each `-L<dir>` (a directory `libs` and `-l`
     // are found in first), `-l<name>` (a library, as in `libs`) or the path
     // of a static `.a` archive. The native linker takes no flags and reads
     // archives only, so any other word is refused (E2104). A non-empty value
     // is a `link_override` gate the owning policy can
     // refuse (E3415).
-    {name: "link_args", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", shapes_image: true, help: "More native link inputs: -L<dir>, -l<name> or a .a archive path"},
+    {name: "link_args", kind: BuildOptionKind.List, values: [String]{}, stock_build: "", stock_run: "", shapes_image: true, help: "More native link inputs: -L<dir>, -l<name> or a .a archive path", fixed: BuildOptionStage.Link},
     // The operating system the image runs on: the key of each TARGET_OS_ALL
     // OS, in that order. The native backend writes Linux x86-64 ELF images,
     // and `jet build` also writes web builds (`--target web`), so every other
@@ -1441,7 +1757,7 @@ JET_BUILD_OPTIONS: #run { [BuildOptionRow]{
     // Maximum element count of a compile-time array or list value.
     {name: "comptime_array_limit", kind: BuildOptionKind.Int, values: [String]{}, stock_build: "1000000", stock_run: "1000000", shapes_image: false, help: "Maximum element count of a compile-time array or list, such as 1000000"},
     // Initial byte capacity of each task's scratch allocator (`context.scratch`).
-    {name: "temp_storage", kind: BuildOptionKind.Size, values: [String]{}, stock_build: "4096", stock_run: "4096", shapes_image: true, help: "Initial byte size of each task's scratch allocator, such as 64KiB or 4096"},
+    {name: "temp_storage", kind: BuildOptionKind.Size, values: [String]{}, stock_build: "4096", stock_run: "4096", shapes_image: true, help: "Initial byte size of each task's scratch allocator, such as 64KiB or 4096", fixed: BuildOptionStage.Emit},
     // Which run-time type info the image retains: `reachable` (the stock) keeps
     // only types reachable from run-time `reflect.of` calls and explicit retain
     // roots, `full` retains every program-declared type, and `none` refuses

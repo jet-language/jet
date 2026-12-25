@@ -412,11 +412,36 @@ GeneratedModule: struct {
     // authorized file: the loader blanks that function there and appends this
     // one (replaced_file).
     replaces: ReplacedFunction?{None},
+    // The output of `build: fn` that alone loads the module (`into: output`),
+    // by its place in the plan's targets; -1 when every one does.
+    into: Int{-1},
     // A module a `Compiler` value made: the `Meta` effect it was made under
     // and, for a dependency's function, the package the root's consent named
     // ("" when none). Both are inputs of the module's check node.
     authority: String{""},
     consent: String{""},
+}
+
+// The output whose program a compile that builds no output (`jet check`,
+// `jet run`, a build's own final check) loads: the first one any of `modules`
+// was generated `into`, -1 when each goes to every output.
+generated_program: fn(modules: [GeneratedModule]) -> Int {
+    ^first: -1
+    loop row in modules {
+        if row.into >= 0 && (first < 0 || row.into < first) { first = row.into }
+    }
+    first
+}
+
+// The rows of `modules` the program of output `output` loads: those of every
+// output and its own. Two outputs may each have a module that declares the
+// same names.
+generated_of: fn(modules: ^^[GeneratedModule], output: Int) -> [GeneratedModule] {
+    ^kept: [GeneratedModule]{}
+    loop row in modules.move() {
+        if row.into < 0 || row.into == output { kept.push(row) }
+    }
+    kept
 }
 
 // The bytes `start..<end` of the authorized file at `path` (its physical
@@ -635,10 +660,17 @@ CompileRequest: struct {
     // The words after `--` on `jet build`: what the build entry's `b.args()`
     // returns (jet_driver_query_build_plan).
     build_args: [String]{[String]{}},
+    // The command's options and each profile's, which the build entry's
+    // `b.options()` and `b.profile(name)` return; none stands for the stock
+    // options.
+    build_profiles: [build_options.BuildProfileValues]{[build_options.BuildProfileValues]{}},
     // When set, where every Tier-1 comptime input this compile reads (path
     // and SHA-256) is sent, in read order, for the comptime input lock: the
     // host holds the receiver and reads the records once the compile ends.
     comptime_input_log: Sender<ComptimeInputRecord>?{None},
+    // The output of `jet build` this compile makes, when hooks may change its
+    // options (output_hooked): None in any other compile.
+    output_hooks: OutputHooks?{None},
     // The `[build.stamp]` of the entry root's `.jet/lock`, read by the host:
     // the provenance `#build.stamp.*` folds. None keeps the default stamp
     // (jet_driver_build_facts).
@@ -1327,6 +1359,10 @@ CompileResult: struct {
     // jet_cli_compile_executable): the `jet build` store key and `jet dev`'s
     // change test cover each, so editing one rebuilds.
     comptime_inputs: [ComptimeInputRecord]{[ComptimeInputRecord]{}},
+    // Where hooks send the changes they make to the output's options, and
+    // where the host reads them after each moment; None when no hook may.
+    output_log: Sender<build_options.OutputChange>?{None},
+    output_changes: Receiver<build_options.OutputChange>?{None},
     // The check's compile state under `hold_check_state`
     // (Pipeline.jet JetDriverHeldState); None otherwise. Nothing reads it.
     held: HeldState?{None},

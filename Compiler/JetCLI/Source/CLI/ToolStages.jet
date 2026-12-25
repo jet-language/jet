@@ -21,6 +21,7 @@ use {
     pipeline: jet_driver.pipeline
     shared3: jet_sema.shared3
     shared4: jet_driver.shared4
+    build_options: jet_foundation.build_options
     tool_stages: jet_driver.tool_stages
     tool_stages_mod: jet_foundation.tool_stages
     verbs: jet_driver.verbs
@@ -108,12 +109,15 @@ tool_stage_run: fn(document: String, overlays: ^^[source_documents.SourceDocumen
     ToolStageRun{answers: tool_stages.tool_stage_answers(stage, bodies, ran.values.move()), stop: None}
 }
 
-tool_stage_values: fn(document: String, overlays: ^^[source_documents.SourceDocument], program: ^^String) -> ToolStageValues {
+// `output` is the output being built, whose options the hooks may change.
+tool_stage_values: fn(document: String, overlays: ^^[source_documents.SourceDocument], program: ^^String, output: ^^shared4.OutputHooks?{None}) -> ToolStageValues {
     ^given: overlays.move()
     given.push(source_documents.SourceDocument{path: tool_stage_file(document), source: program.move()})
     if prepare_overlays(document, tool_stage_file(document), given, false, None, shared4.CompileMode.Comptime) == {
         .Refused(output) -> tool_stage_stopped(output.stderr.trim())
-        .Prepared(request, _) -> {
+        .Prepared(prepared, _) -> {
+            ^request: prepared
+            request.output_hooks = output.move()
             result: pipeline.compile2(request) !! return tool_stage_stopped("internal compiler error: {err:Debug}")
             loop diagnostic in result.diagnostics.move() {
                 if diagnostic.severity == diagnostic_mod.ERROR {
@@ -135,10 +139,10 @@ tool_stage_values: fn(document: String, overlays: ^^[source_documents.SourceDocu
 // may do (E3410 for a file read) or fails (E3010 for a panic) stops the build
 // with that report's own code, naming the moment and the hook. None when
 // every call ran, or no hook hooks a moment of `records`.
-moment_hooks_run: fn(file: String, hooks: [tool_stages.MomentHook], records: [compiler_events.CompilerEventRecord], color: Bool) -> verbs.VerbOutput? {
-    plan: tool_stages.moment_plan(hooks, records)
+moment_hooks_run: fn(file: String, hooks: [tool_stages.MomentHook], records: [compiler_events.CompilerEventRecord], color: Bool, output: ^^shared4.OutputHooks?{None}) -> verbs.VerbOutput? {
+    plan: tool_stages.moment_plan(hooks, records, output)
     if plan.calls.len() == 0 { return None }
-    ran: tool_stage_values(file, [source_documents.SourceDocument]{}, plan.program.move())
+    ran: tool_stage_values(file, [source_documents.SourceDocument]{}, plan.program.move(), ^^output)
     if ran.stop == .Val(stop) {
         ^named: "a moment hook of `{file}`"
         // A stop inside a hook's own code (a panic) has its span in the hook's
@@ -155,6 +159,26 @@ moment_hooks_run: fn(file: String, hooks: [tool_stages.MomentHook], records: [co
         }
         return Val(build_refusal(stop.code, "{named} did not run: {stop.what}", stop.why, None, stop.fix, color))
     }
+    None
+}
+
+// The output `name` as the package's own hooks get it at the next moment,
+// under `options` as they stand; None when no hook of the build may change it.
+output_given: fn(result: shared4.CompileResult, name: String, options: build_options.BuildOptions) -> shared4.OutputHooks? {
+    if result.output_log == .Val(log) { return Val(shared4.output_hooks(name, options, log, told: true)) }
+    None
+}
+
+// Applies to `options` the changes hooks made to the output `name` since the
+// last call (hook_changes_apply). The report that refuses one, else None.
+output_changed: fn(result: shared4.CompileResult, name: String, options: ^build_options.BuildOptions, color: Bool) -[IO]> verbs.VerbOutput? {
+    ^changes: [build_options.OutputChange]{}
+    if result.output_changes == .Val(log) {
+        loop { changes.push(log.try_receive() ?? break) }
+    }
+    if changes.len() == 0 { return None }
+    notes: build_options.hook_changes_apply(^options, name, changes.move()) !! return Val(build_refusal(err.code, err.what, why3(err.code), None, err.fix, color))
+    loop note in notes { write_notice("{note}\n") }
     None
 }
 

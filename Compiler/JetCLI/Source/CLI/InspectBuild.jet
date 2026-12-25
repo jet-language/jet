@@ -20,8 +20,10 @@ use {
     diagnostics_mod: jet_foundation.diagnostics
     digest_mod: jet_pkg_model.digest
     effect_budget: jet_pkg_model.effect_budget
+    entry.[Manifest]
     foundation: jet_foundation.common
     manifest_mod: jet_pkg_model.manifest
+    output_names: jet_foundation.build_output_names
     record_mod: jet_pkg_model.record
     render: jet_foundation.render
     shared3: jet_driver.shared3
@@ -118,14 +120,75 @@ workspace_package_entry: fn(file: String, color: Bool) -[FS, Env]> String {
 // files, by path and kind.
 build_plan_moments: fn(graph: graph_mod.BuildPlanExecution) -> [compiler_events.CompilerEventRecord] {
     ^outputs: [foundation.TComptimeValue]{}
-    loop target in graph.targets { outputs.push(foundation.TComptimeValue.String{value: target.name.copy()}) }
+    loop target in graph.targets { outputs.push(compiler_events.compiler_event_text(target.name)) }
     ^steps: [foundation.TComptimeValue]{}
-    loop action in graph.actions { steps.push(foundation.TComptimeValue.String{value: action.name.copy()}) }
+    loop action in graph.actions { steps.push(compiler_events.compiler_event_text(action.name)) }
     ^moments: [compiler_events.CompilerEventRecord]{compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_BUILD_PLANNED, [foundation.TComptimeValue]{foundation.TComptimeValue.List{values: outputs}, foundation.TComptimeValue.List{values: steps}})}
     loop asset in graph.files {
-        moments.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_BUILD_ASSET, [foundation.TComptimeValue]{foundation.TComptimeValue.String{value: asset.path.copy()}, foundation.TComptimeValue.String{value: asset.kind.copy()}}))
+        moments.push(compiler_events.compiler_event_record(compiler_events.COMPILER_EVENT_BUILD_ASSET, [foundation.TComptimeValue]{compiler_events.compiler_event_text(asset.path), compiler_events.compiler_event_text(asset.kind)}))
     }
     moments
+}
+
+// The options one output resolves to, with the notes they print, or their
+// refusal.
+OutputResolution: enum {
+    Refused{code: String, what: String, why: String, fix: String, exit_code: Int},
+    Given{options: build_options.BuildOptions, notes: [String]},
+}
+
+// `options`, the build's, for an output with the profile `name` ("" the
+// build's own) and its own fields `own`, held to the option policy of the
+// package `manifest`.
+output_options_resolve: fn(options: build_options.BuildOptions, name: String, own: ^^[build_options.BuildOptionChoice], manifest: Manifest?) -> OutputResolution {
+    if name == "" { return output_options_held(build_options.with_output(options, options.profile, None, ^^own), manifest) }
+    profiles: if manifest == .Val(found) { found.profiles.copy() } else { [shared5.BuildProfile]{} }
+    if shared5.profile_choices(name, profiles) == {
+        .Refused(code, what, why, fix, exit_code) -> OutputResolution.Refused{code: code, what: what, why: why, fix: fix, exit_code: exit_code}
+        .Given(fields, profile) -> output_options_held(build_options.with_output(options, profile, Val(fields), ^^own), manifest)
+    }
+}
+
+// `resolution`, an output's options, held to the option policy of `manifest`.
+priv output_options_held: fn(resolution: ^^build_options.Resolved, manifest: Manifest?) -> OutputResolution {
+    if resolution.move() == {
+        .Refused(code, what, fix) -> {
+            why: shared5.why3(code)
+            OutputResolution.Refused{code: code, what: what, why: why, fix: fix, exit_code: verbs.EXIT_USAGE2}
+        }
+        .Resolved(resolved, notes) -> {
+            ^enforced: resolved
+            if manifest == .Val(facts) {
+                if build_options.enforce_policy(^enforced, facts.option_policies) == .Val(refusal) {
+                    why: shared5.why3(refusal.code)
+                    return OutputResolution.Refused{code: refusal.code.move(), what: refusal.what.move(), why: why, fix: refusal.fix.move(), exit_code: verbs.EXIT_USAGE2}
+                }
+            }
+            OutputResolution.Given{options: enforced, notes: notes}
+        }
+    }
+}
+
+// What `b.options()` and `b.profile(name)` answer in a build of `file` under
+// `options`: the command's options, then those of each profile its package
+// declares and of each stock one.
+build_profile_values: fn(file: String, options: build_options.BuildOptions) -> [build_options.BuildProfileValues] {
+    manifest: shared5.file_manifest2(file, build_files.read(file) !! "")
+    ^names: [String]{""}
+    if manifest == .Val(found) {
+        loop profile in found.profiles { names.push(profile.name.copy()) }
+    }
+    loop name in build_options.JET_BUILD_STOCK_PROFILES {
+        if !names.contains(name) { names.push(name.copy()) }
+    }
+    ^rows: [build_options.BuildProfileValues]{}
+    loop name in names.move() {
+        rows.push(if output_options_resolve(options, name, [build_options.BuildOptionChoice]{}, manifest) == {
+            .Refused(code, what, why, fix, _) -> build_options.BuildProfileValues{name: name, code: code, what: what, why: why, fix: fix}
+            .Given(resolved, _) -> build_options.BuildProfileValues{name: name, values: resolved.values.move()}
+        })
+    }
+    rows
 }
 
 // `jet_cli_build_package` of one package; `member` names the workspace member
@@ -158,6 +221,7 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
             moment_hooks = tool_stages.moment_hooks(snapshot)
             ^query_request: request.move()
             query_request.build_args = build_args.copy()
+            query_request.build_profiles = build_profile_values(file, options)
             query_request.trace_sink = shared5.trace_boxed(trace_sink)
             // The run's `--gate` flags open their audited gates for
             // `build: fn`, as they do a compile's.
@@ -186,7 +250,13 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
                 query.plan == .Val(plan) -> {
                     if settings_package(snapshot) == .Val(package) {
                         recorded: record_build_contributions(plan, package, response.request, color)
-                        if recorded.move() == .Val(refusal) { refused = Val(refusal) }
+                        if recorded.move() == .Val(refusal) { refused = Val(refusal) } else if !locked {
+                            // The outputs build side by side and each receipt
+                            // names the lock, so its Core row stands before
+                            // the first of them starts.
+                            core: shared5.lock_core(file, false, color)
+                            if core.exit_code != verbs.EXIT_OK2 { refused = Val(core) }
+                        }
                     }
                     selection = Val(graph_mod.build_plan_selection(plan))
                     execution = Val(graph_mod.build_plan_execution(plan))
@@ -246,34 +316,28 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     // Resolving drops the options' other fields; the `--set` writers ride on
     // to every target compile (jet_cli_compile_executable).
     selected_options.settings = options.settings.copy()
-    // Every profile an output chose is resolved, and held to the package's
-    // option policy, before any step runs.
+    // The options of every output that chose its own are resolved, and held
+    // to the package's option policy, before any step runs.
     chosen_execution: execution.copy() ?? return shared5.ice2("the completed build query has no plan")
+    manifest: shared5.file_manifest2(file, build_files.read(file) !! "")
+    ^noted: [String]{}
     loop row in chosen_execution.targets {
-        if row.profile == "" || selected_options.output_profiles.any(fn(known) { known.name == row.profile }) { skip }
-        manifest: shared5.file_manifest2(file, build_files.read(file) !! "")
-        profiles: if manifest == .Val(found) { found.profiles.copy() } else { [shared5.BuildProfile]{} }
-        given: shared5.profile_choices(row.profile, profiles)
-        ^choices: [build_options.BuildOptionChoice]{}
-        ^identity: ""
-        if given == {
-            .Refused(code, what, why, fix, exit_code) -> return shared5.report_output("", code, what, why, fix, color, exit_code)
-            .Given(fields, profile) -> {
-                choices = fields
-                identity = profile
-            }
+        if row.profile == "" && row.options.len() == 0 { skip }
+        ^own: [build_options.BuildOptionChoice]{}
+        ^fields: shared5.build_code_options(file, row.options)
+        loop field in fields.move() {
+            written: "{field.name} = {field.written.partition("(").tail.removesuffix(")")}"
+            own.push(build_options.BuildOptionChoice{name: field.name.move(), value: field.value.move(), layer: field.layer, written: written, site: "of output `{row.name}` {field.site}", pinned: false})
         }
-        if build_options.with_profile(selected_options, identity, choices) == {
-            .Refused(code, what, fix) -> return shared5.report_output("", code, what, shared5.why3(code), fix, color, verbs.EXIT_USAGE2)
-            .Resolved(resolved, notes) -> {
-                ^enforced: resolved
-                if manifest == .Val(facts) {
-                    if build_options.enforce_policy(^enforced, facts.option_policies) == .Val(policy_refusal) {
-                        return shared5.report_output("", policy_refusal.code, policy_refusal.what, shared5.why3(policy_refusal.code), policy_refusal.fix, color, verbs.EXIT_USAGE2)
-                    }
+        if output_options_resolve(selected_options, row.profile, own.move(), manifest) == {
+            .Refused(code, what, why, fix, exit_code) -> return shared5.report_output("", code, what, why, fix, color, exit_code)
+            .Given(resolved, notes) -> {
+                loop note in notes.move() {
+                    if noted.contains(note) { skip }
+                    shared5.write_notice("{note}\n")
+                    noted.push(note)
                 }
-                loop note in notes { shared5.write_notice("{note}\n") }
-                selected_options.output_profiles.push(build_options.BuildOutputProfile{name: row.profile.copy(), profile: identity, written: enforced.written.copy(), values: enforced.values.copy()})
+                selected_options.output_options.push(build_options.BuildOutputOptions{output: row.name.copy(), profile: resolved.profile.move(), written: resolved.written.move(), values: resolved.values.move()})
             }
         }
     }
@@ -314,6 +378,21 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
     missing: build_missing_sources(root, selected, generated, produced)
     if missing.len() > 0 {
         return shared5.build_failed("{if missing.len() == 1 { "a build target source doesn't" } else { "{missing.len()} build target sources don't" }} exist: {missing.join(", ")}", shared5.why3("E2105"), "create the file, or remove it from the target's sources in `build: fn`", color)
+    }
+    // Two outputs that would write over each other, or over Jet's own build
+    // records, are refused before either is made.
+    loop target in selected.executables {
+        loop other in selected.executables {
+            problem: output_names.build_output_problem(target.name, other.name) ?? skip
+            return shared5.report_output("", "E3502", "build plan is invalid: {problem.what}", shared5.why3("E3502"), problem.fix, color, verbs.EXIT_USER_ERROR2)
+        }
+    }
+    loop row in graph.targets {
+        if row.kind != "executable" || !selected.executables.any(fn(chosen) { chosen.name == row.name }) { skip }
+        built: shared5.build_toolchain_options(graph, row, selected_options)
+        if build_foreign_machine(built) {
+            shared5.write_notice("note: output `{row.name}` reads the facts of `{built.output_triple}`, but Jet writes only x86-64 Linux programs yet, so its file runs on x86-64 Linux\n")
+        }
     }
     // The package's moment hooks run on the settled plan before any step
     // runs or anything is written (jet_cli_moment_hooks_run).
@@ -376,6 +455,14 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
         }
     }
     output
+}
+
+// Whether an output's own toolchain names a machine Jet writes no code for:
+// its facts are that machine's, its image is x86-64 Linux all the same. Not
+// the host, x86-64 Linux or any WebAssembly triple.
+build_foreign_machine: fn(options: build_options.BuildOptions) -> Bool {
+    if options.output_triple == "" || options.output_triple == "host" || options.output_triple.starts_with("wasm") { return false }
+    !options.output_triple.starts_with("x86_64") || build_options.options_value(options, "os") != "linux"
 }
 
 // The sources the selected targets declare that are neither a file under
@@ -918,8 +1005,10 @@ options2: fn(file: String, json: Bool, color: Bool) -[FS, Env]> Plan4 {
     malformed: report6("E2104", "`{path}` is not a build options record", why3("E2104"), rerun, color, json, verbs.EXIT_USER_ERROR2)
     record: status_read.status_value_parse(text) !! return malformed
     rows: status_read.status_list(status_read.status_get(record, "rows")) ?? return malformed
+    open: options_open(file, color)
     if json {
-        return done2("{status.render10("inspect.build", true, [status.field4("options", record)])}\n", "", verbs.EXIT_OK2)
+        hooks: [loop row in open { status.object3([status.field4("option", status.text10(row.option)), status.field4("fixed", status.text10(row.fixed)), status.field4("hooks", status.texts2(row.hooks))]) }]
+        return done2("{status.render10("inspect.build", true, [status.field4("options", record), status.field4("open", status.Value2.Array{values: hooks})])}\n", "", verbs.EXIT_OK2)
     }
     ^out: "Option\tValue\tLayer\tPinned\tSite\n"
     loop row in rows {
@@ -930,7 +1019,83 @@ options2: fn(file: String, json: Bool, color: Bool) -[FS, Env]> Plan4 {
         site: status_read.status_string(status_read.status_get(row, "site")) ?? ""
         out = "{out}{name}\t{value}\t{layer}\t{pinned}\t{site}\n"
     }
+    if open.len() > 0 { out = "{out}\nHooks May Change\tUntil\tHooks\n" }
+    loop row in open { out = "{out}{row.option}\t{row.fixed}\t{row.hooks.join(", ")}\n" }
     done2(out, "", verbs.EXIT_OK2)
+}
+
+// An option hooks of a package may still change once its compile started, the
+// stage that fixes it, and those hooks.
+OpenOption: struct {
+    option: String,
+    fixed: String,
+    hooks: [String],
+}
+
+// The options the hooks in the sources of the project `file` belongs to may
+// change; none when no hook reads its payload's `output`.
+options_open: fn(file: String, color: Bool) -[FS, Env]> [OpenOption] {
+    ^open: [OpenOption]{}
+    if prepare_snapshot(file, file, [source_documents.SourceDocument]{}, color, false, true, false, false) == {
+        .Refused(_) -> {}
+        .Held(snapshot) -> {
+            if !tool_stages.output_hooked(snapshot) { return open }
+            hooks: tool_stages.moment_hooks(snapshot, all: true)
+            loop row in shared4_mod.JET_BUILD_OPTIONS {
+                named: [loop hook in hooks, build_options.build_option_open_at(row, hook.moment) { hook.hook.copy() }]
+                if named.len() > 0 { open.push(OpenOption{option: row.name.copy(), fixed: build_options.build_option_fixed_text(row.fixed), hooks: named}) }
+            }
+        }
+    }
+    open
+}
+
+// `jet explain build.<option> [file]`: what the build option does, the stage
+// that fixes it, the hooks that may change it until then, and each layer the
+// last `jet build` found a value in, lowest first, for the build and for each
+// output of `build: fn`. None when `query` names no build option.
+explain_build_option: fn(query: String, args: [String], json: Bool, color: Bool) -[FS, Env]> Plan4? {
+    if !query.starts_with("build.") { return None }
+    row: shared4_mod.build_option_row(query.removeprefix("build.")) ?? return None
+    entry: if args.len() > 2 { args[2].copy() } else {
+        ^notices: [String]{}
+        if find_project_entry(build_files.cwd() !! ".", "explain", color, ^notices) == { .Entry(found) -> found.path.move(), .Absent | .Refused(_) -> "" }
+    }
+    ^layers: [status.Value2]{}
+    ^text: "build.{row.name}: {row.help}\nFixed {build_options.build_option_fixed_text(row.fixed)}"
+    ^hooks: [String]{}
+    if entry != "" {
+        ^opened: options_open(entry, color)
+        loop open in opened.move() {
+            if open.option == row.name { hooks = open.hooks.move() }
+        }
+    }
+    text = if hooks.len() > 0 { "{text}; until then these hooks may change it: {hooks.join(", ")}\n" } else { "{text}\n" }
+    directory: join(state_root(parent2(build_files.realpath(entry) !! entry) ?? "."), ".jet/build")
+    ^records: [String]{"options.json"}
+    listed: build_files.list_dir(join(directory, "options"), matching: "*.json") !! []
+    loop record in listed { records.push("options/{record.name}") }
+    loop record in records {
+        content: if entry == "" { "" } else { build_files.read(join(directory, record)) !! "" }
+        read: status_read.status_value_parse(content) !! skip
+        output: record.removeprefix("options/").removesuffix(".json")
+        text = "{text}{if record == "options.json" { "Last build" } else { "Output {output}" }}\n"
+        ^found: [status.Value2]{status.object3([status.field4("name", status.text10(row.name)), status.field4("layer", status.text10("stock")), status.field4("value", status.text10(row.stock_build)), status.field4("site", status.text10(""))])}
+        found.extend(status_read.status_list(status_read.status_get(read, "written")) ?? [status.Value2]{})
+        found.extend(status_read.status_list(status_read.status_get(read, "rows")) ?? [status.Value2]{})
+        loop (at, choice) in found {
+            field: fn(name: String) -> String { status_read.status_string(status_read.status_get(choice, name)) ?? "" }
+            if field("name") != row.name { skip }
+            // The last one listed is the value in force.
+            layer: if at + shared4_mod.JET_BUILD_OPTIONS.len() >= found.len() { "in force" } else { field("layer") }
+            text = "{text}  {layer}\t{field("value")}\t{field("site")}\n"
+            layers.push(status.object3([status.field4("output", status.text10(if record == "options.json" { "" } else { output })), status.field4("layer", status.text10(layer)), status.field4("value", status.text10(field("value"))), status.field4("site", status.text10(field("site")))]))
+        }
+    }
+    if json {
+        return Val(done2("{status.render10("explain", true, [status.field4("option", status.text10(row.name)), status.field4("fixed", status.text10(build_options.build_option_fixed_text(row.fixed))), status.field4("hooks", status.texts2(hooks)), status.field4("layers", status.Value2.Array{values: layers})])}\n", "", verbs.EXIT_OK2))
+    }
+    Val(done2(text, "", verbs.EXIT_OK2))
 }
 
 // `jet build` of a package whose `build: fn(b: Build)` configures the build: evaluate it,
@@ -1097,7 +1262,8 @@ contributed_request: fn(owned_request: ^^shared4.CompileRequest, load_generated:
     // and `jet dev` run the program `jet build` builds, whether or not the
     // package declares settings.
     if load_generated && contributed.generated_modules.len() == 0 {
-        contributed.generated_modules = query.generated.move()
+        program: shared4.generated_program(query.generated)
+        contributed.generated_modules = shared4.generated_of(query.generated.move(), program)
     }
     package: settings ?? return {request: contributed.move(), refusal: None}
     plan: query.plan ?? return {request: contributed.move(), refusal: None}
