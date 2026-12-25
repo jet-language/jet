@@ -57,6 +57,7 @@ use {
     chunks: jet_lexer.chunks
     core_modules: jet_foundation.core_modules
     diagnostic_mod: jet_foundation.diagnostic
+    expressions: jet_foundation.expressions
     foundation: jet_foundation.common
     jet_foundation.builtin_methods.[BUILTIN_METHOD_ROWS]
     marker_names: jet_foundation.marker_names
@@ -207,12 +208,20 @@ reach_name_text: fn(ast_names: names_mod.NameTable, view: shared4.ReachNameView,
     view.local_by_global.get(name.id) ?? ""
 }
 
+// Whether a constant's value may declare more names than its own: a typed
+// text literal (`Doc: Grammar{ … }` also makes `DocToken` and a type for each
+// rule). Those names exist only once the text is expanded, after the load,
+// so no spelling of one can reach the constant.
+reach_declares: fn(tables: foundation.ASTTables, value: foundation.ExprNode) -> Bool {
+    foundation.ast_expr_kind(tables, value) == .TypedLit && expressions.typed_lit_body_as_dsl(foundation.ast_expr_typed_lit(tables, value).body) != None
+}
+
 // The span of a top-level function or constant that a program may leave
 // unreached: one with no marker, metadata or compiler role, or an F32-width
 // source or precise family member (jet_driver_core_f32_member,
-// jet_driver_core_family_owner). A compiler route (jet_driver_core_route)
-// and a private part's owned member, reached through its owner's name, are
-// always reached.
+// jet_driver_core_family_owner). A compiler route (jet_driver_core_route),
+// a private part's owned member, reached through its owner's name, and a
+// constant whose value makes declarations (reach_declares) are always reached.
 reach_lazy_span: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, item: foundation.Item, part_members: [String], routes: shared4.CoreRoutes, view: shared4.ReachNameView) -> foundation.Span? {
     if item == {
         .Func(value) -> {
@@ -231,7 +240,7 @@ reach_lazy_span: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables
             if value.markers.len() > 0 || value.meta != None || value.is_persist || value.mutable || value.resolved_output != None {
                 return None
             }
-            if core_route(routes, const_name) || part_members.contains(const_name) {
+            if core_route(routes, const_name) || part_members.contains(const_name) || reach_declares(tables, value.value) {
                 return None
             }
             Val(value.span)
