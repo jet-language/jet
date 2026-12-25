@@ -68532,6 +68532,501 @@
       "completedAt": "2026-12-22T01:21:32.031Z",
       "questions": [],
       "retiredAt": "2026-12-25T01:48:01.011Z"
+    },
+    {
+      "id": "c0nt70j1",
+      "num": 7095,
+      "title": "Sema checked_unusable_bodies spends 10+ minutes in O(N^3) text scan on missing imports instead of reporting at once",
+      "body": "Bug observed during Wave-2 Jetpack build: when a multi-package graph has unresolved imports / E0119 nominal field types, `ModuleChecks.jet:442` `checked_unusable_bodies` enters a fixed-point `loop grown` scanning every non-Core function/test span text with `stmt_names_word` + `memcmp` across hundreds of modules, burning 10+ minutes of single-threaded CPU before reporting the missing-import/E0119 diagnostic. Replace the O(N^3) text scan with an O(N) identifier-set/dependency walk or cap/skip when imports fail so missing imports report immediately.",
+      "kind": "bug",
+      "track": "epoch",
+      "epoch": "G5",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P2",
+      "plan": null,
+      "checkSteps": null,
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "Read-only jet-verify (02245993) APPROVED 7095-sema-unusable-bodies-fix.patch (sha256 d3e6f0450b7571064a6c44486563daf1e3ea08d13e6943b03f890f016709dd09, 5 files, O(B+E) NameReaders worklist, verified exact equivalence with stmt_names_word, 24 copies in ModuleChecks.jet, 0 safety.md shifts, dry-run clean on wave3/src). Note: monitor 5s wall bound in UnusableBodies.jet:185-194 under load on Wave 4. Ready for Wave 4."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "Missing imports or E0119 nominal field errors in a multi-package graph report without quadratic/cubic scanning in `checked_unusable_bodies`, preserving collect-all suppression semantics. Proof: targeted regression case timing multi-package E0119 reporting.",
+          "status": "verified",
+          "metBy": "close-quick",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified on dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): multi-package E0119 timing proof (small-7098-7095-v2.log) n=120 0.254s rc=1 errors=2, n=300 0.109s rc=1 errors=2 (~212x faster than wave-3 23.17s, exact collect-all suppression) + UnusableBodies.jet 3/3 PASS (pkg-sema.log:1069-1071); 0 known-failing rows.",
+          "at": "2026-12-22T03:10:03.139Z"
+        }
+      ],
+      "refs": [],
+      "tags": [],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-12-21T14:15:35.541Z",
+      "updated": "2026-12-22T03:10:10.994Z",
+      "updatedBy": "Orchestrator",
+      "criteriaLastN": 1,
+      "completedAt": "2026-12-22T03:10:10.994Z",
+      "questions": [],
+      "retiredAt": "2026-12-25T03:13:22.597Z"
+    },
+    {
+      "id": "c01fxu94",
+      "num": 7098,
+      "title": "Fix --keep-going BodyComptime false ICE hiding upstream diagnostics",
+      "body": "Observed on standalone `jet check --keep-going Compiler/JetSema` on both landed wave2/src (ce9c2dc272b) and wave3/src (rc=101: comptime.bodies: body comptime rechecking made no staged-value progress). Root cause (5aae7298): in BodyComptime.jet:481 + Pipeline.jet:6784 + Request.jet:3855, when an upstream module has an error or !complete under --keep-going, comptime_run2 silently drops pending body-comptime items (refused_any=true) and returns complete=true with empty run_diagnostics. BodyComptime.jet:481 checks only has_errors2(run_diagnostics), raising a false ICE 101, and Request.jet:3855 then returns ice2(problem) while discarding result.diagnostics.",
+      "kind": "bug",
+      "track": "epoch",
+      "epoch": "G5",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P2",
+      "plan": null,
+      "checkSteps": null,
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "Read-only jet-verify (046f340a) APPROVED v2 patch (7098-bodycomptime-keepgoing-fix-v2.patch, sha256 95a01dcafc1242401484febcbc023a60d9435d8ca7351f5822f15ebaf6c02494, 8 files, 0 new .copy(), 0 safety.md shifts, dry-run clean on wave3/src and on top of 7096-settledhooks-no-graph-copy.patch). Fixed v1 Request.jet co_root_reports per-root snapshot swap, added CompileFault.jet workspace tests, and named waiting pending[0] item in BodyComptime.jet stall ICE. Ready for Wave 4."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "Lesson confirmed (2026-12-21): matching this false ICE across wave2 and wave3 hid a real new Wave-3 error in JetSema/Source/Sema/Calls/Checking.jet:2115 (read_arg used after replace took it), caught immediately by Step 00 PreludeRows. A matching --keep-going ICE proves nothing about real errors masked behind it."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "When an upstream module has errors or is incomplete under `--keep-going`, `BodyComptime.jet` stops without raising the `no staged-value progress` ICE and `Request.jet` reports the actual upstream diagnostics.",
+          "status": "verified",
+          "metBy": "close-quick",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified on dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): CompileFault.jet 2/2 PASS (units-7098-7095-prio16.log), BodyComptime.jet 1/1 PASS (src-driver.log), ProjectCheck/keep_going_upstream_error_stops_body_comptime_cleanly.case PASS 1/1 (small-7098-7095-v2.log); 0 known-failing rows.",
+          "at": "2026-12-22T03:10:00.242Z"
+        },
+        {
+          "n": 2,
+          "text": "Regression test covering `jet check --keep-going` with an upstream error in a body-comptime module proves exit 1 with real diagnostics (not exit 101 ICE).",
+          "status": "verified",
+          "metBy": "close-quick",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified on dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): ProjectCheck/keep_going_upstream_error_stops_body_comptime_cleanly.case PASS 1/1 (FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0, exit 1 real diagnostics, no exit 101 ICE).",
+          "at": "2026-12-22T03:10:01.475Z"
+        }
+      ],
+      "refs": [],
+      "tags": [],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-12-21T15:07:59.639Z",
+      "updated": "2026-12-22T03:10:08.600Z",
+      "updatedBy": "Orchestrator",
+      "criteriaLastN": 2,
+      "completedAt": "2026-12-22T03:10:08.600Z",
+      "questions": [],
+      "retiredAt": "2026-12-25T03:13:22.597Z"
+    },
+    {
+      "id": "c0nsk8bs",
+      "num": 7099,
+      "title": "Intermittent lost wakeup stall in compile_on_worker / task_join_wait",
+      "body": "Observed on landed wave2/dev compiler (ce9c2dc272b2, jet@a0.0.47#b4faddcb): intermittent stall where all 26 threads of `jet check` sleep indefinitely (<1ms CPU in 5s) with the main thread blocked in `task_join_wait` under `compile_on_worker` and all scheduler workers + monitor idle. Reproduced on `JetRuntime-unit-check-18g` (pid 3256184, 17s CPU then hung; live backtrace captured in `g4-fixes/wave2-jet-hang/backtrace-3256184.txt`) and likely `JetIR-w3-18g` (73s CPU in 600s). Intermittent: same binary passed #6011 step 01 and ran normally at 10:00 until 12G cap.",
+      "kind": "bug",
+      "track": "epoch",
+      "epoch": "G4",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P1",
+      "plan": null,
+      "checkSteps": null,
+      "probe": null,
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-21",
+          "by": "agent",
+          "text": "2026-12-21 17:12 ET — Fresh reviewer diagnosis of wave-3 search_index exit-70 deadlock: WaitCycle worked as designed and caught a separate real compiler bug inside jet_driver_comptime_prepare_chunk (task 534 waiting to edit Shared held by task 535; task 535 waiting to read Shared held by task 534 — either AB-BA lock-order inversion or re-entrant guard_read blocked behind a queued writer at Shared.jet:303). wait_cycle_leave does not prevent this flake; c1 remains NOT SURE pending causal trace linking wait_cycle_leave to the original compile_on_worker/task_join_wait hang."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "agent",
+          "text": "2026-12-21 17:10 ET — Pre-landing observation: wave 3 deadlocked in 1 of 2 runs of search_index_matches_every_word_under_policy (two jet_driver_comptime_prepare_chunk tasks each waited on a Shared value held by the other, exit 70). Passed to fresh reviewer evaluating #7099 c1 to check whether wave4-step / WaitCycle covers this or if it is a separate AB-BA deadlock."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "typed-runtime",
+          "text": "Possible lost wakeup, UNCONFIRMED. The wave-3 jet hung on a Linux test machine after about 8 seconds of CPU time, with every thread asleep. The wave4-step jet did not hang on the same work. Seen once by a B10 helper (G1b) during type checks. No stack traces were kept, so a slow or blocked input is not ruled out. Next step if it recurs: save every thread's stack and wait address before stopping the process."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "jet-verify:a563c281 reviewed wave4-task-join-lost-wakeup-fix.patch (535dc9f5): WaitCycle.jet concurrency logic, all 4 callers, WaitCycleTests.jet, and shared_read_then_edit_stress all PASS; only 1 gate blocker to fix on Wave-4 apply: update Docs/Spec/safety.md WaitCycle.jet #Raw line 361 -> 390 (+29 lines)."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "Root-caused (72e62b35, disassembly + source): wave2-combined/jet was built by master24 and linked master24's Shared.jet:230-235 hold->unlock->disarm race (reader holds + unlocks before disarming wait -> concurrent writer detects false W/R cycle with remaining=2, reader leaves without checking in, writer sleeps forever in wait_cycle_stop with remaining=1). Wave-2/Wave-3 source already fixes the Shared.jet ordering (so the Wave-3 compiler being built now links the fixed runtime!). Also patched the general wait_cycle_leave stranding hole (deadline/cancel during cycle detection, e.g. Condition.jet:130-147) in wave4-task-join-lost-wakeup-fix.patch (sha256 535dc9f5, dry-run clean on wave3/src, held for Wave-4); sending to jet-verify."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "Root cause of the lost wakeup in `task_join_wait` / `compile_on_worker` (`Scheduler.jet` / `Thread.jet` / `Fiber.jet`) is identified and fixed at the root.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): WaitCycle.jet wait_cycle_leave + Shared.jet shared_acquire_wait fix landed; RuntimeFragments/the_wait_cycle_fragment_runs_as_a_program.case PASS O0/O1/O2 (r26-solo-202252); wave-3 control (0b0a9e98, same tree) reproduced exact compile_on_worker -> task_join_wait -> host_sys_futex deadlock on check-02 (475-line LLDB trace saved).",
+          "at": "2026-12-22T03:09:55.961Z"
+        },
+        {
+          "n": 2,
+          "text": "Targeted regression / stress test proves repeated `compile_on_worker` + `task_join_wait` runs complete without stalling across >= 20 consecutive runs.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): close-7099-2103/s/runs.tsv 20/20 Concurrency/shared_read_then_edit_stress PASS (O0/O1/O2) AND 20/20 Compiler/JetFoundation --threads 24 PASS (0 stalls, oom_kill 0, peak 5.98 GB) vs wave-3 control stall on check-02; 0 known-failing rows.",
+          "at": "2026-12-22T03:09:58.902Z"
+        }
+      ],
+      "refs": [],
+      "tags": [],
+      "parentId": null,
+      "needsAcceptance": false,
+      "created": "2026-12-21T15:19:11.439Z",
+      "updated": "2026-12-22T03:10:06.168Z",
+      "updatedBy": "Orchestrator",
+      "criteriaLastN": 2,
+      "completedAt": "2026-12-22T03:10:06.168Z",
+      "questions": [],
+      "retiredAt": "2026-12-25T03:13:22.597Z"
+    },
+    {
+      "id": "c0c4k3fw",
+      "num": 3102,
+      "title": "Sandboxed plugins: denied imports, limits, failures and release are proven at the Component boundary, and native libraries stay explicitly trusted",
+      "body": "Destination: the existing Component plugin path is the boundary for untrusted extensions, and its trust and resource controls are proven case by case: denied imports fail before the operation, limits report real failures, a failed guest leaves the host running, blocking import work is bounded, release happens exactly once, and failures are typed (D-PLUGIN-FAILURE1=A). Native in-process libraries stay explicitly trusted and are never covered by a sandbox receipt.\n\nWhy: an environment, memory-safe source and a native library are not the same as a resource- and fault-isolated extension; the controls deserve exact proof, not another sandbox.\n\nSource: Docs/research/mine-for-jet-2026-09-12.md#finding-script-f04, with #3072, #3073, #3109-#3111, #3114, #3115, #3253 and #3670 absorbed. The plan's Rust homes (crates/jet-pkg-model, tests/authority.rs) are retired; the cases live in tests/cases/authority.",
+      "kind": "task",
+      "track": "epoch",
+      "epoch": "G4",
+      "milestoneId": null,
+      "phase": "done",
+      "priority": "P1",
+      "plan": "## Goal\nProve, and repair where needed, the existing Component plugin trust and resource boundary (finding: Docs/research/mine-for-jet-2026-09-12.md#finding-script-f04). The cases are: denied imports fail before the operation, limits report real failure, a failed guest leaves host work and the handle usable, and blocking import work is bounded. Native in-process libraries stay explicitly trusted.\n\n## Current state\n- `crates/jet-pkg-model/src/Prelude/Plugin.rs` sets fuel and epoch config (`:239-243`), sets fuel per call (`:1192`, `:1364`), enforces the 16 MiB wire budget (`:1279-1284`, `:1422-1452`), and checks denied imports before adapter work (`:893-899`, `:936-955`).\n- There is a real gap in the network import. `to_socket_addrs` (`:743`) is unbounded DNS resolution after the authority check. Only the connect is bounded (`connect_timeout`, `:748`, `PLUGIN_TIMEOUT_MS`). FS host imports have no I/O deadline.\n- Runtime tests in `tests/authority.rs` cover the argument-frame limit (`:136`, `:1145`), non-terminating component (`:581`), memory growth (`:609`), table growth (`:638`) and symlink escape (`:1208`). The harness is `assert_plugin_failure_on_all_hosted_tiers` (`:494`). No test yet covers denied-import-without-side-effect, result wire limit, or same-handle recovery.\n- Canonical workload: `Examples/features/packages/sandbox_mathkit/`.\n\n## Changes\n1. `Plugin.rs` network import: resolve DNS on a bounded worker under the same `PLUGIN_TIMEOUT_MS` deadline as connect. A timeout classifies as `BudgetExhausted`.\n2. FS imports: bound the read and write size, and the blocking time where the platform allows. Where a blocking FS call cannot be interrupted, return an explicit unsupported/`BudgetExhausted` reason (criterion 4) instead of an unbounded wait. Re-entry stays refused (`:1116`).\n3. `tests/authority.rs`, new tests reusing the all-tier harness:\n   - `plugin_denied_import_performs_no_side_effect`: a denied FS.Write import leaves no file.\n   - `plugin_result_wire_over_budget_fails_without_fake_success`.\n   - `plugin_failed_call_leaves_host_and_handle_usable`: a trapping export, then a good export on the same handle, then host work continues.\n   - A `Plugin.rs` unit test drives the deadline-bounded resolver with a blocking resolver closure and asserts `BudgetExhausted` within deadline plus slack.\n4. Record source and binary identity in the evidence. Claim nothing about native Library panic containment.\n\n## Proof\n- `Tools/agent/jet-env cargo test --test authority -- plugin_` passes all plugin tests, new and existing, on AOT, default run and `--interpret`.\n- `Tools/agent/jet-env cargo test -p jet-pkg-model --lib -- plugin_dns_resolution_is_deadline_bounded` passes.\n\n## Batch\n`batch-host-runtime`: Prelude plugin host and tier parity.\n\n## Dependencies\nNone.\n",
+      "checkSteps": "1. Denied host imports fail before the external operation.\n2. Fuel, memory, wire and call-time limits report actual consumer failure without fabricated success.\n3. A failed guest does not terminate unrelated host work in the selected component scenario.\n4. Blocking native/import work and re-entry are either safely bounded or declared unsupported with an exact reason.\n5. The result records source/binary identity and does not generalize a sandbox receipt to native Library panic containment.",
+      "probe": "Reproducible evidence and bounded future witness: docs/research/mine-for-jet-2026-09-12.md#finding-script-f04. Reuse the exact retained inputs and commands where recorded. Run no broad suite as a substitute for this contract. Historical receipts remain historical; no measurement or current-tree success is claimed here.",
+      "visualMedia": [],
+      "blockedBy": [],
+      "assignee": null,
+      "log": [
+        {
+          "at": "2026-12-21",
+          "by": "agent",
+          "text": "jet-verify (31632514) APPROVED both Wave-4 v2 fixes for step 06 (both pre-existing, not Wave-3 regressions, read-only reviewed, zero jet commands run): (1) wave4-plugin-isolated-child-image-cap-v2.patch (sha256 61a03fb26ec92a4514a7926f58fe6f892414825e91a479e0f7885c1082691091) fixes runtime_identity exit 70 by sizing isolated-child RLIMIT_AS to image_size + 1 GiB via jet_fs_stat_raw; (2) wave4-pluginerror-identity-layout-v2.patch (sha256 58bf6001482c4cf8c88ee52b236cf96d2906617ed64d0309f7e1c8ae48639) fixes deferred_close_exits SIGSEGV 0x1 by matching PluginError layout via qualified schema lookup in RuntimeLayouts.jet."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "Root-caused BOTH step 06 failures (1a00d049, zero jet commands; Atlas 3x confirmed runtime_identity fails 3/3 on embedded wave3 jet): (1) runtime_identity is NOT a Wave-3 source regression — pg_spawn_isolated (PluginHost.jet:1745,2634,2677) caps RLIMIT_AS at fixed 1 GiB, which kills ANY embedded jet > 1 GiB (wave3 jet = 1.188 GB, g1-60 jet = 1.184 GB; wave2 jet passed only because unembedded = 301 MB). Drafted wave4-plugin-isolated-child-image-cap.patch (e12760fc, cap = image size + 1 GiB). (2) deferred_close_exits SIGSEGV 0x1 is pre-existing since 2026-11-17 (0099c1cc873): RuntimeLayouts.jet:104 compares bare name only, missing <corelib>/core.plugin.PluginError at RuntimeHandles.jet:262, so Jet enum box was dropped by jet_rt_handle_drop_plugin_error (hash 3cb31af37b9021ac). Drafted wave4-pluginerror-identity-layout.patch (e4b6c882). Both sent to jet-verify."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "Wave-2 control (w2-plugin-abi-ctrl-20261221T114022, wave2-combined/jet on wave2/src): plugin_abi_contracts_deferred_close_exits REPRODUCED IDENTICALLY (SIGSEGV at 0x1 -> pre-existing on dev ce9c2dc272b2), while plugin_abi_contracts_runtime_identity PASSED on wave2 (Wave-3 regression!). Holding Wave-3 landing until 1a00d049 traces runtime_identity."
+        },
+        {
+          "at": "2026-12-21",
+          "by": "GeminiNeon",
+          "text": "Wave-3 proof step 06 hit 2 failures at -O0 --checked-alloc: (1) plugin_abi_contracts_deferred_close_exits SIGSEGV at 0x1 in plugin_frames_drop <- jet_rt_handle_drop_plugin_error <- run at main.jet:36; (2) plugin_abi_contracts_runtime_identity exit 70 reaching .Budget|.Defect arm instead of Guest/Denied. Running wave-2 control in 12G slot + Opus 5.5 read-only root-cause investigation (no new card)."
+        },
+        {
+          "at": "2026-11-15",
+          "by": "TowerKeeper-1",
+          "text": "Cleaned 2026-11-15 by TowerKeeper-1: debris stripped, every criterion names its case, and the body states the destination."
+        },
+        {
+          "at": "2026-11-06",
+          "by": "Main",
+          "text": "Owner deconfliction 2026-11-06: respelled for D-MOVE-SIGIL1=A and D-CALLSITE-MARK2=A."
+        },
+        {
+          "at": "2026-10-23",
+          "by": "agent",
+          "text": "Board burndown 2026-10-22: Implementation homes named in this card (Rust crates and host files, TIR/MIR/LIR, the JIT, generated Rust) are retired. The work lands in Compiler/ and Core/ on the JetIR path (#5073) with Rust removed (#4717); the rest of the card stands."
+        },
+        {
+          "at": "2026-10-17",
+          "by": "Main",
+          "text": "Absorbed duplicate #3115 (burn-down 2026-10-17): merged here in the 2026-10-04 burn-down (criteria carried as [#3115], #3102 C13); its open C5 (implement D-PLUGIN-FAILURE1=A) carried as [#3115] with the plugin decisions."
+        },
+        {
+          "at": "2026-10-04",
+          "by": "Pip",
+          "text": "Burn-down consolidation 2026-10-04: absorbed #3072, #3073, #3109, #3110, #3111, #3114, #3115, #3253, #3670; their criteria are carried here as [#n] rows."
+        },
+        {
+          "at": "2026-10-04",
+          "by": "Pip",
+          "text": "Burn-down consolidation 2026-10-04: absorbed #3072, #3073, #3109, #3110, #3111, #3114, #3115, #3253, #3670; their criteria are carried here verbatim as [#n] rows."
+        },
+        {
+          "at": "2026-10-01",
+          "by": "TowerCloser",
+          "text": "Absorbed defect bundle #3786 (4 defects, repros in #3786); fix its non-interpreter, non-JIT rows before re-proving this card."
+        },
+        {
+          "at": "2026-09-29",
+          "by": "Pip",
+          "text": "Evidence-closer 2026-09-29: FAIL. Only the interpreter can host a Component on snapshot14. Files: Docs/research/evidence-2026-09-29/3102-component-boundary-probe.md"
+        },
+        {
+          "at": "2026-09-29",
+          "by": "Pip",
+          "text": "Defects recorded while proving this card are filed as #3786; re-prove after they land."
+        },
+        {
+          "at": "2026-09-29",
+          "by": "Pip",
+          "text": "Phase 0b plan build-out (2026-09-29, Opus 5.5): plan rewritten for the self-hosted direction with a runnable proof and batch key batch-host-runtime."
+        },
+        {
+          "at": "2026-09-29",
+          "by": "Pip",
+          "text": "Phase 0 triage 2026-09-28 (misc2a, Opus 5.5): E_BUILD. Host import preflight, fuel, memory, table and wire budgets exist. There is a real gap in the network host import: DNS resolution (to_socket_addrs) is unbounded before connect_timeout. Also missing: an FS I/O deadline, and runtime receipts for denied-import-without-side-effect, wire-size and same-handle recovery. Evidence: crates/jet-pkg-model/src/Prelude/Plugin.rs:732-744 (authority check then unbounded to_socket_addrs), :748-751 (connect_timeout only), :1192 and :1364 (fuel), :1279-1284 and :1422-1452 (16 MiB wire budget), :241-242 (fuel and epoch config)"
+        },
+        {
+          "at": "2026-09-22",
+          "by": "Main",
+          "text": "Read-only ScriptBoundaryScout review confirms no closure: static denied-import preflight and runtime recheck exist in crates/jet-pkg-model/src/Prelude/Plugin.rs:879-923,925-970,1024-1072,1149-1168, but no current runtime denied-import/no-side-effect receipt. Existing tests cover fuel/memory/table growth only; wire-size, host-import timeout, same-handle recovery, and source/artifact/executable identity remain unproved. Source also shows DNS resolution before connect_timeout and no FS I/O deadline, so the all-blocking-operations criterion is an implementation gap, not merely a missing test. No edit or Cargo proof was run; leave all criteria open."
+        },
+        {
+          "at": "2026-09-21",
+          "by": "Main",
+          "text": "Integration follow-up commit 84b936443 restored the bounded plugin constants accidentally omitted by the host-boundary patch; this fixes jet-jit's production include compile. A focused root error_conversions build then compiled all affected crates, but runtime fixture proof remains outside the current dirty parser/Core conversion and criteria stay open."
+        },
+        {
+          "at": "2026-09-21",
+          "by": "Main",
+          "text": "Integrated commit 647d519dd from ImplementPluginHostBoundary. Worker CHECK OK from scripts/agent/lane-check.sh -p jet-pkg-model and git diff --check. Hardened plugin host boundary and documented the architecture contract. Tests and end-to-end host/guest runtime proof remain pending; criteria stay open."
+        }
+      ],
+      "criteria": [
+        {
+          "n": 1,
+          "text": "A denied host import in a sandboxed component fails before the external operation starts.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "dev@1f7ed2c6f1a fresh-context WF-R12 verified Authority/plugin_denied_import_fails_first_on_all_hosted_tiers PASS 1/1 on jet run and --release",
+          "at": "2026-12-12T14:56:00.531Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_denied_import_fails_first"
+          }
+        },
+        {
+          "n": 2,
+          "text": "Fuel, memory, wire and call-time limits report the real failure to the consumer, never a fabricated success. Proof: `jet test Compiler --profile cases --filter Authority/plugin_limit_`, one case per limit.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context jet-reviewer verified on dev@109c83dcd23 (b12b-bin jet@a0.0.47#d97691aaaf42693b). Authority/plugin_limit_* 4/4 PASS (fuel/memory/wire/time on default & --release) with real PluginError.Budget.",
+          "at": "2026-12-12T17:18:48.147Z"
+        },
+        {
+          "n": 3,
+          "text": "A failed guest call leaves unrelated host work running and the plugin handle usable.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context jet-reviewer verified on dev@109c83dcd23 (b12b-bin jet@a0.0.47#d97691aaaf42693b). Authority/plugin_failed_guest_host_continues PASS (1/1) on default & --release; host task completes & guest keeps serving.",
+          "at": "2026-12-12T17:18:49.470Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_failed_guest_host_continues"
+          }
+        },
+        {
+          "n": 4,
+          "text": "Blocking import work (DNS resolution, file I/O) and re-entry are bounded by the call deadline or refused as unsupported with an exact reason; on 2026-09-12 DNS resolution ran unbounded after the authority check and file imports had no deadline.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context jet-reviewer verified on dev@109c83dcd23 (b12b-bin jet@a0.0.47#d97691aaaf42693b). Authority/plugin_blocking_import_bounded & plugin_reentry_is_refused PASS (1/1 each); O_NONBLOCK/RESOLVE_BENEATH_NO_SYMLINKS + active-call re-entry + E1102 cross-thread refusal verified.",
+          "at": "2026-12-12T17:18:50.793Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_blocking_import_bounded"
+          }
+        },
+        {
+          "n": 5,
+          "text": "Each plugin receipt records the source and binary identity and never extends a sandbox receipt to native in-process library panic containment; native libraries stay explicitly trusted.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/plugin_receipt_identity.case PASS (part-04.log, PASS:8 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) verifying source/binary/component digests, native_libraries trusted-in-process, panic_containment component-only, and tamper refusal.",
+          "at": "2026-12-22T01:57:31.256Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_receipt_identity"
+          }
+        },
+        {
+          "n": 7,
+          "text": "Public `close(plugin)` (close takes `&&`) releases exactly once: use after close is refused by the ownership check, and a stale host handle fails before any store access. Proof: `jet test Compiler --profile golden --filter Packages/SandboxMathkit` (load, call, close, reload, close after failure).",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/plugin_abi_contracts_close_consumes.case PASS (part-00.log, PASS:11 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) + SandboxMathKit/run.jet O0/O1/O2 PASS (r26-golden-202010).",
+          "at": "2026-12-22T01:48:41.788Z"
+        },
+        {
+          "n": 8,
+          "text": "The sandbox_mathkit and library_loadable examples use only registered named exports (D-EMBED2=C, target: sandbox), with no `.call*` or target: plugin teaching left. Proof: `jet test Compiler --profile golden --filter Packages/SandboxMathkit` and `--filter packages/library_loadable`, and git grep finds no `.call` export use in either.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (1ca272a6) verified: dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): SandboxMathKit/run.jet and LibraryLoadable/run.jet O0/O1/O2 PASS (r26-golden-202010) + rerun26 text check 0 .call export uses.",
+          "at": "2026-12-22T01:43:23.400Z"
+        },
+        {
+          "n": 9,
+          "text": "No borrowed host view outlives its call, recursive host-to-guest-to-host calls work or are refused with a type, and a managed callback's stop, unsubscribe and cancel are proven, with native and Component evidence kept separate.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (1ca272a6) verified: dev 33cd9c4085f/aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): FFICallbacksTasks/managed_async_callback_lifecycle.case PASS O0/O1/O2 --checked-alloc (landed-fast12g-214122/lane.log rc=0 --opt-in per /dev/shm ruling, OPT-IN:0 SKIP-HOST:0 FAIL:0) + plugin_borrowed_view_and_callback_lifecycle, plugin_host_view_and_reentry_post_return, plugin_reentry_is_refused_on_all_hosted_tiers, plugin_reentry_is_refused_outside_the_lent_scope PASS (part-01/02/04, native vs Component evidence separate).",
+          "at": "2026-12-22T03:11:33.249Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_host_view_and_reentry_"
+          }
+        },
+        {
+          "n": 10,
+          "text": "Retention is measured at 1k and 100k iterations for prepare, call, failure and release, separating allocator, managed and external roots. Proof: a committed measurement receipt, and `jet test Compiler --profile cases --filter Authority/plugin_retention_flat` holds the 100k run flat.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/plugin_retention_flat_across_100k_rounds.case PASS across O0/O1/O2 (part-04.log, PASS:8 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) + committed Docs/Audits/2026-12-04-plugin-retention-receipt.md.",
+          "at": "2026-12-22T01:57:32.481Z"
+        },
+        {
+          "n": 11,
+          "text": "Plugin artifacts name runtime, toolchain, target, ABI and system assets, a wrong ABI, version or digest is refused, and C-safe ownership is observable on both sides.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): landed-3102-c9-c11-212538/{all,c11}.log jet test Compiler/JetFoundation/Tests --filter plugin_artifact_identity --serial -> 1 passed, 0 failed, 0 skipped (rc=0; Record/JetLib.jet:375-428 verifies runtime/toolchain/target/ABI/system-assets/C-safe AccessConventions + wrong ABI/version/target/digest refusal), paired with plugin_receipt_identity.case & library_type_identity_and_dispatch_across_boundary.case; 0 known-failing rows.",
+          "at": "2026-12-22T03:17:15.270Z",
+          "proof": {
+            "profile": "packages",
+            "filter": "plugin_artifact_identity"
+          }
+        },
+        {
+          "n": 12,
+          "text": "The native and Component adapters show the same exports, values, errors and denials through no-execution preparation, first and repeated calls, and release (D-EMBED1=E, D-EMBED2=C).",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (1ca272a6) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): 3/3 Authority/plugin_adapters_agree_on_{one_export_surface,loadable_preparation,named_calls}.case PASS (--opt-in per Jarvis ruling for /dev/shm; OPT-IN:0 SKIP-HOST:0 FAIL:0 rc=0). Strictly proves the two adapters agree (surface.wasm rebuilt byte-identically from surface.wat via wasm-tools 1.256.0 ac1ca619; negative load-fuel control catches >1 fuel). Verbatim rerun without --opt-in after Build 1.",
+          "at": "2026-12-22T01:43:25.558Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_adapters_agree"
+          }
+        },
+        {
+          "n": 14,
+          "text": "The typed plugin ABI covers version, ownership, error and unload contracts, proven with real host and guest fixtures; any ABI addition goes to a ballot first.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): all 8/8 Authority/plugin_abi_contracts_*.case PASS (part-00.log, PASS:11 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) covering version, ownership, error, unload, and zero-leak contracts at O0/O1/O2.",
+          "at": "2026-12-22T01:48:44.803Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_abi_contracts"
+          }
+        },
+        {
+          "n": 15,
+          "text": "Plugin and build-plugin budgets, failure kinds, file-system scoping, authority mapping, connect scope and load admission are Jet source, and the plugin authority cases pass on O0, O1 and O2.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): exact 42/42 Authority/plugin_*.case PASS across part-00..04 (FAIL:0 SKIP-HOST:0 OPT-IN:0 KNOWN-FAILING:0 rc=0, O0/O1/O2 verified) + Tests/Guards/plugin_authority_jet_source.jet 1/1 PASS + BuildEntry/build_declares_every_target_kind.case PASS (landed-33cd-guards-205041/run.log); BuildPluginHost.jet/BuildPluginPackage.jet verified Jet source.",
+          "at": "2026-12-22T02:15:47.688Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Authority/plugin_"
+          }
+        },
+        {
+          "n": 16,
+          "text": "D-PLUGIN-FAILURE1=A is built in one cutover: a failed sandbox plugin call returns a typed PluginError with one case per cause, across the compiler, Core, tools, every in-repo caller, examples with goldens, errors with UI snapshots and the docs. Proof: `jet test Compiler --profile cases --filter Authority/plugin_error_cause_` and `jet test Compiler --profile ui --filter plugin_error_`.",
+          "status": "verified",
+          "metBy": "main",
+          "verifiedBy": "jet-reviewer",
+          "evidence": "Fresh-context jet-reviewer verified on dev@95240f35590 (b13-bin jet@a0.0.47#3dc7418794b8904f). Authority/plugin_error_cause_* (4/4) + Plugin/limits_* (1/1) + plugin_error_* UI (2/2) + PluginFailure golden (1/1) PASS; all 6 host mmap/mprotect failures map to PLUGIN_ERROR_DEFECT.",
+          "at": "2026-12-12T18:04:07.779Z"
+        },
+        {
+          "n": 17,
+          "text": "Type identity and dispatch across a loaded library: a value whose type a loaded .jetlib declares keeps one TypeId in the host and the library, so type tables, trait-value dispatch and reflection give the same answer on each side, and a type the host never saw reaches else, not a wrong arm (D-LIB-DYNTRUST1; raised by the D-PRIM-ANY1 ballot's plugin job, claim L13). Proof: a cases row that loads a .jetlib with its own type, passes a value of that type to the host and back, and prints the same identity and dispatch result on each side.",
+          "status": "verified",
+          "metBy": "Orchestrator",
+          "verifiedBy": "jet-verify",
+          "evidence": "Fresh jet-verify (1ca272a6) verified: dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/library_type_identity_and_dispatch_across_boundary.case PASS across O0/O1/O2 (r26-solo-202252); FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0.",
+          "at": "2026-12-22T01:43:28.169Z"
+        }
+      ],
+      "refs": [
+        "docs/research/mine-for-jet-2026-09-12.md#finding-script-f04",
+        "crates/jet-pkg-model/src/Prelude/Plugin.rs:44-89,866-1068",
+        "docs/spec/architecture.md:418-449",
+        "https://www.lua.org/manual/5.4/manual.html#pdf-load",
+        "https://docs.python.org/release/3.13.7/library/sys.html#sys.addaudithook",
+        "D-PLUGIN1",
+        "D-DEP-WASM1",
+        "D-ADOPT-GUEST1"
+      ],
+      "tags": [
+        "mining-20260912",
+        "scripting",
+        "mine-playlist-20260911",
+        "cluster-sandbox-component",
+        "batch-host-runtime",
+        "wayfinder:task"
+      ],
+      "parentId": "c0969ekj",
+      "needsAcceptance": false,
+      "created": "2026-09-12T12:54:04.168Z",
+      "updated": "2026-12-22T03:17:18.754Z",
+      "updatedBy": "Orchestrator",
+      "workOrder": 103,
+      "criteriaLastN": 17,
+      "completedAt": "2026-12-22T03:17:18.754Z",
+      "questions": [],
+      "retiredAt": "2026-12-25T03:33:59.533Z"
     }
   ]
 }

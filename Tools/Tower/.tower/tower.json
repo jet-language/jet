@@ -3,7 +3,7 @@
     "version": 4,
     "project": "Jet",
     "nextNum": 7102,
-    "rev": 119775,
+    "rev": 119800,
     "ui": {
       "toggled": [
         "dec-group:syntax",
@@ -8056,315 +8056,6 @@
       "created": "2026-09-10T22:58:55.987Z",
       "updated": "2026-11-22T02:10:23.708Z",
       "updatedBy": "owner"
-    },
-    {
-      "id": "c0c4k3fw",
-      "num": 3102,
-      "title": "Sandboxed plugins: denied imports, limits, failures and release are proven at the Component boundary, and native libraries stay explicitly trusted",
-      "body": "Destination: the existing Component plugin path is the boundary for untrusted extensions, and its trust and resource controls are proven case by case: denied imports fail before the operation, limits report real failures, a failed guest leaves the host running, blocking import work is bounded, release happens exactly once, and failures are typed (D-PLUGIN-FAILURE1=A). Native in-process libraries stay explicitly trusted and are never covered by a sandbox receipt.\n\nWhy: an environment, memory-safe source and a native library are not the same as a resource- and fault-isolated extension; the controls deserve exact proof, not another sandbox.\n\nSource: Docs/research/mine-for-jet-2026-09-12.md#finding-script-f04, with #3072, #3073, #3109-#3111, #3114, #3115, #3253 and #3670 absorbed. The plan's Rust homes (crates/jet-pkg-model, tests/authority.rs) are retired; the cases live in tests/cases/authority.",
-      "kind": "task",
-      "track": "epoch",
-      "epoch": "G4",
-      "milestoneId": null,
-      "phase": "done",
-      "priority": "P1",
-      "plan": "## Goal\nProve, and repair where needed, the existing Component plugin trust and resource boundary (finding: Docs/research/mine-for-jet-2026-09-12.md#finding-script-f04). The cases are: denied imports fail before the operation, limits report real failure, a failed guest leaves host work and the handle usable, and blocking import work is bounded. Native in-process libraries stay explicitly trusted.\n\n## Current state\n- `crates/jet-pkg-model/src/Prelude/Plugin.rs` sets fuel and epoch config (`:239-243`), sets fuel per call (`:1192`, `:1364`), enforces the 16 MiB wire budget (`:1279-1284`, `:1422-1452`), and checks denied imports before adapter work (`:893-899`, `:936-955`).\n- There is a real gap in the network import. `to_socket_addrs` (`:743`) is unbounded DNS resolution after the authority check. Only the connect is bounded (`connect_timeout`, `:748`, `PLUGIN_TIMEOUT_MS`). FS host imports have no I/O deadline.\n- Runtime tests in `tests/authority.rs` cover the argument-frame limit (`:136`, `:1145`), non-terminating component (`:581`), memory growth (`:609`), table growth (`:638`) and symlink escape (`:1208`). The harness is `assert_plugin_failure_on_all_hosted_tiers` (`:494`). No test yet covers denied-import-without-side-effect, result wire limit, or same-handle recovery.\n- Canonical workload: `Examples/features/packages/sandbox_mathkit/`.\n\n## Changes\n1. `Plugin.rs` network import: resolve DNS on a bounded worker under the same `PLUGIN_TIMEOUT_MS` deadline as connect. A timeout classifies as `BudgetExhausted`.\n2. FS imports: bound the read and write size, and the blocking time where the platform allows. Where a blocking FS call cannot be interrupted, return an explicit unsupported/`BudgetExhausted` reason (criterion 4) instead of an unbounded wait. Re-entry stays refused (`:1116`).\n3. `tests/authority.rs`, new tests reusing the all-tier harness:\n   - `plugin_denied_import_performs_no_side_effect`: a denied FS.Write import leaves no file.\n   - `plugin_result_wire_over_budget_fails_without_fake_success`.\n   - `plugin_failed_call_leaves_host_and_handle_usable`: a trapping export, then a good export on the same handle, then host work continues.\n   - A `Plugin.rs` unit test drives the deadline-bounded resolver with a blocking resolver closure and asserts `BudgetExhausted` within deadline plus slack.\n4. Record source and binary identity in the evidence. Claim nothing about native Library panic containment.\n\n## Proof\n- `Tools/agent/jet-env cargo test --test authority -- plugin_` passes all plugin tests, new and existing, on AOT, default run and `--interpret`.\n- `Tools/agent/jet-env cargo test -p jet-pkg-model --lib -- plugin_dns_resolution_is_deadline_bounded` passes.\n\n## Batch\n`batch-host-runtime`: Prelude plugin host and tier parity.\n\n## Dependencies\nNone.\n",
-      "checkSteps": "1. Denied host imports fail before the external operation.\n2. Fuel, memory, wire and call-time limits report actual consumer failure without fabricated success.\n3. A failed guest does not terminate unrelated host work in the selected component scenario.\n4. Blocking native/import work and re-entry are either safely bounded or declared unsupported with an exact reason.\n5. The result records source/binary identity and does not generalize a sandbox receipt to native Library panic containment.",
-      "probe": "Reproducible evidence and bounded future witness: docs/research/mine-for-jet-2026-09-12.md#finding-script-f04. Reuse the exact retained inputs and commands where recorded. Run no broad suite as a substitute for this contract. Historical receipts remain historical; no measurement or current-tree success is claimed here.",
-      "visualMedia": [],
-      "blockedBy": [],
-      "assignee": null,
-      "log": [
-        {
-          "at": "2026-12-21",
-          "by": "agent",
-          "text": "jet-verify (31632514) APPROVED both Wave-4 v2 fixes for step 06 (both pre-existing, not Wave-3 regressions, read-only reviewed, zero jet commands run): (1) wave4-plugin-isolated-child-image-cap-v2.patch (sha256 61a03fb26ec92a4514a7926f58fe6f892414825e91a479e0f7885c1082691091) fixes runtime_identity exit 70 by sizing isolated-child RLIMIT_AS to image_size + 1 GiB via jet_fs_stat_raw; (2) wave4-pluginerror-identity-layout-v2.patch (sha256 58bf6001482c4cf8c88ee52b236cf96d2906617ed64d0309f7e1c8ae48639) fixes deferred_close_exits SIGSEGV 0x1 by matching PluginError layout via qualified schema lookup in RuntimeLayouts.jet."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "Root-caused BOTH step 06 failures (1a00d049, zero jet commands; Atlas 3x confirmed runtime_identity fails 3/3 on embedded wave3 jet): (1) runtime_identity is NOT a Wave-3 source regression — pg_spawn_isolated (PluginHost.jet:1745,2634,2677) caps RLIMIT_AS at fixed 1 GiB, which kills ANY embedded jet > 1 GiB (wave3 jet = 1.188 GB, g1-60 jet = 1.184 GB; wave2 jet passed only because unembedded = 301 MB). Drafted wave4-plugin-isolated-child-image-cap.patch (e12760fc, cap = image size + 1 GiB). (2) deferred_close_exits SIGSEGV 0x1 is pre-existing since 2026-11-17 (0099c1cc873): RuntimeLayouts.jet:104 compares bare name only, missing <corelib>/core.plugin.PluginError at RuntimeHandles.jet:262, so Jet enum box was dropped by jet_rt_handle_drop_plugin_error (hash 3cb31af37b9021ac). Drafted wave4-pluginerror-identity-layout.patch (e4b6c882). Both sent to jet-verify."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "Wave-2 control (w2-plugin-abi-ctrl-20261221T114022, wave2-combined/jet on wave2/src): plugin_abi_contracts_deferred_close_exits REPRODUCED IDENTICALLY (SIGSEGV at 0x1 -> pre-existing on dev ce9c2dc272b2), while plugin_abi_contracts_runtime_identity PASSED on wave2 (Wave-3 regression!). Holding Wave-3 landing until 1a00d049 traces runtime_identity."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "Wave-3 proof step 06 hit 2 failures at -O0 --checked-alloc: (1) plugin_abi_contracts_deferred_close_exits SIGSEGV at 0x1 in plugin_frames_drop <- jet_rt_handle_drop_plugin_error <- run at main.jet:36; (2) plugin_abi_contracts_runtime_identity exit 70 reaching .Budget|.Defect arm instead of Guest/Denied. Running wave-2 control in 12G slot + Opus 5.5 read-only root-cause investigation (no new card)."
-        },
-        {
-          "at": "2026-11-15",
-          "by": "TowerKeeper-1",
-          "text": "Cleaned 2026-11-15 by TowerKeeper-1: debris stripped, every criterion names its case, and the body states the destination."
-        },
-        {
-          "at": "2026-11-06",
-          "by": "Main",
-          "text": "Owner deconfliction 2026-11-06: respelled for D-MOVE-SIGIL1=A and D-CALLSITE-MARK2=A."
-        },
-        {
-          "at": "2026-10-23",
-          "by": "agent",
-          "text": "Board burndown 2026-10-22: Implementation homes named in this card (Rust crates and host files, TIR/MIR/LIR, the JIT, generated Rust) are retired. The work lands in Compiler/ and Core/ on the JetIR path (#5073) with Rust removed (#4717); the rest of the card stands."
-        },
-        {
-          "at": "2026-10-17",
-          "by": "Main",
-          "text": "Absorbed duplicate #3115 (burn-down 2026-10-17): merged here in the 2026-10-04 burn-down (criteria carried as [#3115], #3102 C13); its open C5 (implement D-PLUGIN-FAILURE1=A) carried as [#3115] with the plugin decisions."
-        },
-        {
-          "at": "2026-10-04",
-          "by": "Pip",
-          "text": "Burn-down consolidation 2026-10-04: absorbed #3072, #3073, #3109, #3110, #3111, #3114, #3115, #3253, #3670; their criteria are carried here as [#n] rows."
-        },
-        {
-          "at": "2026-10-04",
-          "by": "Pip",
-          "text": "Burn-down consolidation 2026-10-04: absorbed #3072, #3073, #3109, #3110, #3111, #3114, #3115, #3253, #3670; their criteria are carried here verbatim as [#n] rows."
-        },
-        {
-          "at": "2026-10-01",
-          "by": "TowerCloser",
-          "text": "Absorbed defect bundle #3786 (4 defects, repros in #3786); fix its non-interpreter, non-JIT rows before re-proving this card."
-        },
-        {
-          "at": "2026-09-29",
-          "by": "Pip",
-          "text": "Evidence-closer 2026-09-29: FAIL. Only the interpreter can host a Component on snapshot14. Files: Docs/research/evidence-2026-09-29/3102-component-boundary-probe.md"
-        },
-        {
-          "at": "2026-09-29",
-          "by": "Pip",
-          "text": "Defects recorded while proving this card are filed as #3786; re-prove after they land."
-        },
-        {
-          "at": "2026-09-29",
-          "by": "Pip",
-          "text": "Phase 0b plan build-out (2026-09-29, Opus 5.5): plan rewritten for the self-hosted direction with a runnable proof and batch key batch-host-runtime."
-        },
-        {
-          "at": "2026-09-29",
-          "by": "Pip",
-          "text": "Phase 0 triage 2026-09-28 (misc2a, Opus 5.5): E_BUILD. Host import preflight, fuel, memory, table and wire budgets exist. There is a real gap in the network host import: DNS resolution (to_socket_addrs) is unbounded before connect_timeout. Also missing: an FS I/O deadline, and runtime receipts for denied-import-without-side-effect, wire-size and same-handle recovery. Evidence: crates/jet-pkg-model/src/Prelude/Plugin.rs:732-744 (authority check then unbounded to_socket_addrs), :748-751 (connect_timeout only), :1192 and :1364 (fuel), :1279-1284 and :1422-1452 (16 MiB wire budget), :241-242 (fuel and epoch config)"
-        },
-        {
-          "at": "2026-09-22",
-          "by": "Main",
-          "text": "Read-only ScriptBoundaryScout review confirms no closure: static denied-import preflight and runtime recheck exist in crates/jet-pkg-model/src/Prelude/Plugin.rs:879-923,925-970,1024-1072,1149-1168, but no current runtime denied-import/no-side-effect receipt. Existing tests cover fuel/memory/table growth only; wire-size, host-import timeout, same-handle recovery, and source/artifact/executable identity remain unproved. Source also shows DNS resolution before connect_timeout and no FS I/O deadline, so the all-blocking-operations criterion is an implementation gap, not merely a missing test. No edit or Cargo proof was run; leave all criteria open."
-        },
-        {
-          "at": "2026-09-21",
-          "by": "Main",
-          "text": "Integration follow-up commit 84b936443 restored the bounded plugin constants accidentally omitted by the host-boundary patch; this fixes jet-jit's production include compile. A focused root error_conversions build then compiled all affected crates, but runtime fixture proof remains outside the current dirty parser/Core conversion and criteria stay open."
-        },
-        {
-          "at": "2026-09-21",
-          "by": "Main",
-          "text": "Integrated commit 647d519dd from ImplementPluginHostBoundary. Worker CHECK OK from scripts/agent/lane-check.sh -p jet-pkg-model and git diff --check. Hardened plugin host boundary and documented the architecture contract. Tests and end-to-end host/guest runtime proof remain pending; criteria stay open."
-        }
-      ],
-      "criteria": [
-        {
-          "n": 1,
-          "text": "A denied host import in a sandboxed component fails before the external operation starts.",
-          "status": "verified",
-          "metBy": "main",
-          "verifiedBy": "jet-reviewer",
-          "evidence": "dev@1f7ed2c6f1a fresh-context WF-R12 verified Authority/plugin_denied_import_fails_first_on_all_hosted_tiers PASS 1/1 on jet run and --release",
-          "at": "2026-12-12T14:56:00.531Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_denied_import_fails_first"
-          }
-        },
-        {
-          "n": 2,
-          "text": "Fuel, memory, wire and call-time limits report the real failure to the consumer, never a fabricated success. Proof: `jet test Compiler --profile cases --filter Authority/plugin_limit_`, one case per limit.",
-          "status": "verified",
-          "metBy": "main",
-          "verifiedBy": "jet-reviewer",
-          "evidence": "Fresh-context jet-reviewer verified on dev@109c83dcd23 (b12b-bin jet@a0.0.47#d97691aaaf42693b). Authority/plugin_limit_* 4/4 PASS (fuel/memory/wire/time on default & --release) with real PluginError.Budget.",
-          "at": "2026-12-12T17:18:48.147Z"
-        },
-        {
-          "n": 3,
-          "text": "A failed guest call leaves unrelated host work running and the plugin handle usable.",
-          "status": "verified",
-          "metBy": "main",
-          "verifiedBy": "jet-reviewer",
-          "evidence": "Fresh-context jet-reviewer verified on dev@109c83dcd23 (b12b-bin jet@a0.0.47#d97691aaaf42693b). Authority/plugin_failed_guest_host_continues PASS (1/1) on default & --release; host task completes & guest keeps serving.",
-          "at": "2026-12-12T17:18:49.470Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_failed_guest_host_continues"
-          }
-        },
-        {
-          "n": 4,
-          "text": "Blocking import work (DNS resolution, file I/O) and re-entry are bounded by the call deadline or refused as unsupported with an exact reason; on 2026-09-12 DNS resolution ran unbounded after the authority check and file imports had no deadline.",
-          "status": "verified",
-          "metBy": "main",
-          "verifiedBy": "jet-reviewer",
-          "evidence": "Fresh-context jet-reviewer verified on dev@109c83dcd23 (b12b-bin jet@a0.0.47#d97691aaaf42693b). Authority/plugin_blocking_import_bounded & plugin_reentry_is_refused PASS (1/1 each); O_NONBLOCK/RESOLVE_BENEATH_NO_SYMLINKS + active-call re-entry + E1102 cross-thread refusal verified.",
-          "at": "2026-12-12T17:18:50.793Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_blocking_import_bounded"
-          }
-        },
-        {
-          "n": 5,
-          "text": "Each plugin receipt records the source and binary identity and never extends a sandbox receipt to native in-process library panic containment; native libraries stay explicitly trusted.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/plugin_receipt_identity.case PASS (part-04.log, PASS:8 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) verifying source/binary/component digests, native_libraries trusted-in-process, panic_containment component-only, and tamper refusal.",
-          "at": "2026-12-22T01:57:31.256Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_receipt_identity"
-          }
-        },
-        {
-          "n": 7,
-          "text": "Public `close(plugin)` (close takes `&&`) releases exactly once: use after close is refused by the ownership check, and a stale host handle fails before any store access. Proof: `jet test Compiler --profile golden --filter Packages/SandboxMathkit` (load, call, close, reload, close after failure).",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/plugin_abi_contracts_close_consumes.case PASS (part-00.log, PASS:11 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) + SandboxMathKit/run.jet O0/O1/O2 PASS (r26-golden-202010).",
-          "at": "2026-12-22T01:48:41.788Z"
-        },
-        {
-          "n": 8,
-          "text": "The sandbox_mathkit and library_loadable examples use only registered named exports (D-EMBED2=C, target: sandbox), with no `.call*` or target: plugin teaching left. Proof: `jet test Compiler --profile golden --filter Packages/SandboxMathkit` and `--filter packages/library_loadable`, and git grep finds no `.call` export use in either.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (1ca272a6) verified: dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): SandboxMathKit/run.jet and LibraryLoadable/run.jet O0/O1/O2 PASS (r26-golden-202010) + rerun26 text check 0 .call export uses.",
-          "at": "2026-12-22T01:43:23.400Z"
-        },
-        {
-          "n": 9,
-          "text": "No borrowed host view outlives its call, recursive host-to-guest-to-host calls work or are refused with a type, and a managed callback's stop, unsubscribe and cancel are proven, with native and Component evidence kept separate.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (1ca272a6) verified: dev 33cd9c4085f/aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): FFICallbacksTasks/managed_async_callback_lifecycle.case PASS O0/O1/O2 --checked-alloc (landed-fast12g-214122/lane.log rc=0 --opt-in per /dev/shm ruling, OPT-IN:0 SKIP-HOST:0 FAIL:0) + plugin_borrowed_view_and_callback_lifecycle, plugin_host_view_and_reentry_post_return, plugin_reentry_is_refused_on_all_hosted_tiers, plugin_reentry_is_refused_outside_the_lent_scope PASS (part-01/02/04, native vs Component evidence separate).",
-          "at": "2026-12-22T03:11:33.249Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_host_view_and_reentry_"
-          }
-        },
-        {
-          "n": 10,
-          "text": "Retention is measured at 1k and 100k iterations for prepare, call, failure and release, separating allocator, managed and external roots. Proof: a committed measurement receipt, and `jet test Compiler --profile cases --filter Authority/plugin_retention_flat` holds the 100k run flat.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/plugin_retention_flat_across_100k_rounds.case PASS across O0/O1/O2 (part-04.log, PASS:8 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) + committed Docs/Audits/2026-12-04-plugin-retention-receipt.md.",
-          "at": "2026-12-22T01:57:32.481Z"
-        },
-        {
-          "n": 11,
-          "text": "Plugin artifacts name runtime, toolchain, target, ABI and system assets, a wrong ABI, version or digest is refused, and C-safe ownership is observable on both sides.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): landed-3102-c9-c11-212538/{all,c11}.log jet test Compiler/JetFoundation/Tests --filter plugin_artifact_identity --serial -> 1 passed, 0 failed, 0 skipped (rc=0; Record/JetLib.jet:375-428 verifies runtime/toolchain/target/ABI/system-assets/C-safe AccessConventions + wrong ABI/version/target/digest refusal), paired with plugin_receipt_identity.case & library_type_identity_and_dispatch_across_boundary.case; 0 known-failing rows.",
-          "at": "2026-12-22T03:17:15.270Z",
-          "proof": {
-            "profile": "packages",
-            "filter": "plugin_artifact_identity"
-          }
-        },
-        {
-          "n": 12,
-          "text": "The native and Component adapters show the same exports, values, errors and denials through no-execution preparation, first and repeated calls, and release (D-EMBED1=E, D-EMBED2=C).",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (1ca272a6) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): 3/3 Authority/plugin_adapters_agree_on_{one_export_surface,loadable_preparation,named_calls}.case PASS (--opt-in per Jarvis ruling for /dev/shm; OPT-IN:0 SKIP-HOST:0 FAIL:0 rc=0). Strictly proves the two adapters agree (surface.wasm rebuilt byte-identically from surface.wat via wasm-tools 1.256.0 ac1ca619; negative load-fuel control catches >1 fuel). Verbatim rerun without --opt-in after Build 1.",
-          "at": "2026-12-22T01:43:25.558Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_adapters_agree"
-          }
-        },
-        {
-          "n": 14,
-          "text": "The typed plugin ABI covers version, ownership, error and unload contracts, proven with real host and guest fixtures; any ABI addition goes to a ballot first.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): all 8/8 Authority/plugin_abi_contracts_*.case PASS (part-00.log, PASS:11 FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0) covering version, ownership, error, unload, and zero-leak contracts at O0/O1/O2.",
-          "at": "2026-12-22T01:48:44.803Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_abi_contracts"
-          }
-        },
-        {
-          "n": 15,
-          "text": "Plugin and build-plugin budgets, failure kinds, file-system scoping, authority mapping, connect scope and load admission are Jet source, and the plugin authority cases pass on O0, O1 and O2.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev 33cd9c4085f (jet 9cc47e999f44, jetpack 9141bbe99155): exact 42/42 Authority/plugin_*.case PASS across part-00..04 (FAIL:0 SKIP-HOST:0 OPT-IN:0 KNOWN-FAILING:0 rc=0, O0/O1/O2 verified) + Tests/Guards/plugin_authority_jet_source.jet 1/1 PASS + BuildEntry/build_declares_every_target_kind.case PASS (landed-33cd-guards-205041/run.log); BuildPluginHost.jet/BuildPluginPackage.jet verified Jet source.",
-          "at": "2026-12-22T02:15:47.688Z",
-          "proof": {
-            "profile": "cases",
-            "filter": "Authority/plugin_"
-          }
-        },
-        {
-          "n": 16,
-          "text": "D-PLUGIN-FAILURE1=A is built in one cutover: a failed sandbox plugin call returns a typed PluginError with one case per cause, across the compiler, Core, tools, every in-repo caller, examples with goldens, errors with UI snapshots and the docs. Proof: `jet test Compiler --profile cases --filter Authority/plugin_error_cause_` and `jet test Compiler --profile ui --filter plugin_error_`.",
-          "status": "verified",
-          "metBy": "main",
-          "verifiedBy": "jet-reviewer",
-          "evidence": "Fresh-context jet-reviewer verified on dev@95240f35590 (b13-bin jet@a0.0.47#3dc7418794b8904f). Authority/plugin_error_cause_* (4/4) + Plugin/limits_* (1/1) + plugin_error_* UI (2/2) + PluginFailure golden (1/1) PASS; all 6 host mmap/mprotect failures map to PLUGIN_ERROR_DEFECT.",
-          "at": "2026-12-12T18:04:07.779Z"
-        },
-        {
-          "n": 17,
-          "text": "Type identity and dispatch across a loaded library: a value whose type a loaded .jetlib declares keeps one TypeId in the host and the library, so type tables, trait-value dispatch and reflection give the same answer on each side, and a type the host never saw reaches else, not a wrong arm (D-LIB-DYNTRUST1; raised by the D-PRIM-ANY1 ballot's plugin job, claim L13). Proof: a cases row that loads a .jetlib with its own type, passes a value of that type to the host and back, and prints the same identity and dispatch result on each side.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (1ca272a6) verified: dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): Authority/library_type_identity_and_dispatch_across_boundary.case PASS across O0/O1/O2 (r26-solo-202252); FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0.",
-          "at": "2026-12-22T01:43:28.169Z"
-        }
-      ],
-      "refs": [
-        "docs/research/mine-for-jet-2026-09-12.md#finding-script-f04",
-        "crates/jet-pkg-model/src/Prelude/Plugin.rs:44-89,866-1068",
-        "docs/spec/architecture.md:418-449",
-        "https://www.lua.org/manual/5.4/manual.html#pdf-load",
-        "https://docs.python.org/release/3.13.7/library/sys.html#sys.addaudithook",
-        "D-PLUGIN1",
-        "D-DEP-WASM1",
-        "D-ADOPT-GUEST1"
-      ],
-      "tags": [
-        "mining-20260912",
-        "scripting",
-        "mine-playlist-20260911",
-        "cluster-sandbox-component",
-        "batch-host-runtime",
-        "wayfinder:task"
-      ],
-      "parentId": "c0969ekj",
-      "needsAcceptance": false,
-      "created": "2026-09-12T12:54:04.168Z",
-      "updated": "2026-12-22T03:17:18.754Z",
-      "updatedBy": "Orchestrator",
-      "workOrder": 103,
-      "criteriaLastN": 17,
-      "completedAt": "2026-12-22T03:17:18.754Z"
     },
     {
       "id": "c0vow6jh",
@@ -18022,6 +17713,11 @@
       "assignee": null,
       "log": [
         {
+          "at": "2026-12-25",
+          "by": "jet-lead",
+          "text": "When this card gives Jet a way to make an Arrow batch, make core.data.arrow.query public again: #6899 makes it private on 24 December 2026, because no program can have a batch yet and every call could only answer \"no Arrow host adapter reads this batch\" (main Jarvis, 22:04)."
+        },
+        {
           "at": "2026-12-22",
           "by": "jet-lead",
           "text": "Build 2: calling core.data.arrow.import or core.data.arrow.query crashes the compiler (exit 101, DataArrowBatch is not lowered), and nothing in Jet can make an Arrow batch. #6899 c2 waits on this card for a runnable example of both. Programs: $JET_SCRATCH_ROOT/mine/turbine-carryover-tests/docs-1222 (folders arrow-import and arrow-query)"
@@ -18204,7 +17900,7 @@
       "parentId": "c0u5tm84",
       "needsAcceptance": false,
       "created": "2026-10-28T11:04:17.509Z",
-      "updated": "2026-12-22T17:10:00.892Z",
+      "updated": "2026-12-25T02:56:28.681Z",
       "updatedBy": "jet-lead",
       "criteriaLastN": 14
     },
@@ -21468,6 +21164,24 @@
           "verifiedBy": null,
           "evidence": "",
           "at": "2026-12-14T01:50:41.817Z"
+        },
+        {
+          "n": 23,
+          "text": "`DoubleBuffer` over `Columns<T>`: once c12 is built, a step rule can read and write column views, or a dated decision says why not (gap G5 of Docs/Audits/2026-12-14-layout-double-review.md).",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:07:02.619Z"
+        },
+        {
+          "n": 24,
+          "text": "Double buffering for a handle store: once a store with generation-checked handles exists, a step keeps identical handle identity and generation in both copies, or a dated decision says why not (gap G4 of Docs/Audits/2026-12-14-layout-double-review.md).",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:08:32.153Z"
         }
       ],
       "refs": [],
@@ -21475,9 +21189,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-10-30T13:32:22.189Z",
-      "updated": "2026-12-24T21:24:11.903Z",
-      "updatedBy": "review-sonnet-5-6",
-      "criteriaLastN": 22
+      "updated": "2026-12-25T03:08:32.153Z",
+      "updatedBy": "jet-lead",
+      "criteriaLastN": 24
     },
     {
       "id": "c0g5cadm",
@@ -24541,6 +24255,15 @@
           "verifiedBy": null,
           "evidence": "",
           "at": "2026-12-14T01:50:41.817Z"
+        },
+        {
+          "n": 9,
+          "text": "`#Layout` refusals: E1105 no longer covers both a reserved packed form and an unknown variant; an unknown variant such as `#Layout(double)` has its own registered diagnostic with a UI snapshot (gap G2 of Docs/Audits/2026-12-14-layout-double-review.md).",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:07:01.170Z"
         }
       ],
       "refs": [],
@@ -24552,9 +24275,9 @@
       "parentId": "c085f598",
       "needsAcceptance": false,
       "created": "2026-11-01T01:14:55.459Z",
-      "updated": "2026-12-14T01:50:41.817Z",
-      "updatedBy": "LindenAudit",
-      "criteriaLastN": 8
+      "updated": "2026-12-25T03:07:01.170Z",
+      "updatedBy": "jet-lead",
+      "criteriaLastN": 9
     },
     {
       "id": "c08o25e8",
@@ -25837,6 +25560,19 @@
             "profile": "cases",
             "filter": "Leaks/"
           }
+        },
+        {
+          "n": 14,
+          "text": "Whatever drops an element also closes it: `List.clear()`, truncate, retain, an overwrite by index, and the same operations of Map, Set, Deque and the ring and bounded stores run `Close` once on every element they remove, on O0, O1, O2 and release. Found 2026-12-24: `xs.clear()` on a list of values with `impl Close` closes nothing.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T02:53:36.520Z",
+          "proof": {
+            "profile": "cases",
+            "filter": "Leaks/dropped_elements_are_closed"
+          }
         }
       ],
       "refs": [],
@@ -25844,9 +25580,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-05T13:14:14.496Z",
-      "updated": "2026-12-24T21:23:46.563Z",
-      "updatedBy": "review-sonnet-5-6",
-      "criteriaLastN": 13,
+      "updated": "2026-12-25T02:53:36.520Z",
+      "updatedBy": "jet-lead",
+      "criteriaLastN": 14,
       "claimedAt": "2026-12-16T15:20:55.663Z"
     },
     {
@@ -33909,6 +33645,24 @@
           "verifiedBy": null,
           "evidence": "",
           "at": "2026-11-16T12:41:15.102Z"
+        },
+        {
+          "n": 12,
+          "text": "`value.parse_patch(path, text)` as ratified by D-REFLECT-EDIT1=A is built: an editor sets a field from text, and a wrong path or text is a typed `PatchError`, on O0, O1, O2 and web. The ratifying card #3520 is closed without it (gap G11 of Docs/Audits/2026-12-14-typed-key-paths-review.md).",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:13:33.545Z"
+        },
+        {
+          "n": 13,
+          "text": "A `Predicate` is compiled once: no rule re-reads its source text at run time, proven by a case that counts the reads (gap G18 of Docs/Audits/2026-12-14-typed-key-paths-review.md; the card that owned predicates, #7006, is closed).",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:13:35.179Z"
         }
       ],
       "refs": [],
@@ -33920,9 +33674,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-15T02:52:16.627Z",
-      "updated": "2026-11-22T02:10:23.721Z",
-      "updatedBy": "owner",
-      "criteriaLastN": 11
+      "updated": "2026-12-25T03:13:35.179Z",
+      "updatedBy": "jet-lead",
+      "criteriaLastN": 13
     },
     {
       "id": "c0m0czk2",
@@ -46288,7 +46042,7 @@
     {
       "id": "c0trylxd",
       "num": 7008,
-      "title": "Typed key paths: Path<T, V>, written .field.sub where one is expected, for sorting, forms, errors, patches, queries and migrations",
+      "title": "Typed key paths: KeyPath<T, V>, written .field.sub where one is expected, for sorting, forms, errors, patches and queries",
       "body": "Owner approved greenfield proposal item P8 ('Typed key paths') on 2026-11-25 in chat. A key path is the address of a field as a checked value: .title on a Book is a Path<Book, String>. A misspelt or renamed field is a compile error. The leading dot already names enum cases by expected type, so this is the same rule. Source: Docs/Proposals/2026-11-24-greenfield-language.md, Part 2, item P8; evidence and first review: Docs/Audits/2026-11-24-greenfield-language-review.md (both in the master checkout, not yet on dev).",
       "kind": "feature",
       "track": "epoch",
@@ -46302,7 +46056,13 @@
       "visualMedia": [],
       "blockedBy": [],
       "assignee": null,
-      "log": [],
+      "log": [
+        {
+          "at": "2026-12-25",
+          "by": "jet-lead",
+          "text": "Reworded to D-KEYPATH-CONTRACT1=A and D-FIELDPATH-COERCE1=A: title, c2, c4, c5. OLD title: \"Typed key paths: Path<T, V>, written .field.sub where one is expected, for sorting, forms, errors, patches, queries and migrations\". Migrations fell away because the ballot keeps their own checked DSL; E0190 for a path of another root was added. Audit gaps outside this card: G11 (parse_patch) and G18 (predicate text re-read) are rows on #6865. The old texts of c2, c4 and c5 stand in the edit history."
+        }
+      ],
       "criteria": [
         {
           "n": 1,
@@ -46315,12 +46075,12 @@
         },
         {
           "n": 2,
-          "text": "Core adds `Path<T, V>`; a leading-dot path such as `.address.city` where a Path is expected type-checks against the field chain, and a wrong field is a registered diagnostic.",
+          "text": "Core keeps `KeyPath<T, V>` as a pure static descriptor (no `Shared`; reads and writes are `-[]>`; selector descriptors are hoisted, proven by a codegen fixture) and adds address-only `FieldPath<T>`. A leading-dot path such as `.address.city` type-checks against the field chain where either is expected; index steps such as `.steps[i].title` type-check where a `FieldPath` is expected. A wrong field or index is a registered diagnostic, and the spellings are registered syntax rows.",
           "status": "open",
           "metBy": null,
           "verifiedBy": null,
           "evidence": "",
-          "at": "2026-11-25T17:38:39.163Z"
+          "at": "2026-12-25T03:13:22.491Z"
         },
         {
           "n": 3,
@@ -46333,21 +46093,21 @@
         },
         {
           "n": 4,
-          "text": "`sort_by`, value patches (D-REFLECT-EDIT1, today a dotted string), form fields (D-FORM-FIELD1), validation error locations (D-VALIDATE1, today a path string) and migrations take `Path` values instead of strings, in one cutover.",
+          "text": "In one cutover: a `KeyPath<T, V>` is accepted where `fn(T) -> V` is expected (`List.sort_by`, `sort_by_desc`, `map`, `Query.sort_by`, user callbacks); `T.Patch.set(.field, value)` sets a patch field with types checked (editor text stays on `parse_patch`, which is a row of its own on #6865); form fields and validation error locations are typed by their root (`ValidationError<T>`, `WebFormActionError<Model>`, `FieldError.is_at`); a key path of another root is E0190 (D-FIELDPATH-COERCE1=A); `app.field_error` and E2813 are deleted; migrations keep the checked `Migration` DSL.",
           "status": "open",
           "metBy": null,
           "verifiedBy": null,
           "evidence": "",
-          "at": "2026-11-25T17:38:39.163Z"
+          "at": "2026-12-25T03:13:26.091Z"
         },
         {
           "n": 5,
-          "text": "`db` queries turn a path comparison such as `.price < 20` into a typed column filter.",
+          "text": "`db` queries turn a comparison such as `.price < 20` into a typed column filter through `Predicate<T>` and `Table.where`.",
           "status": "open",
           "metBy": null,
           "verifiedBy": null,
           "evidence": "",
-          "at": "2026-11-25T17:38:39.163Z"
+          "at": "2026-12-25T03:13:28.530Z"
         },
         {
           "n": 6,
@@ -46386,8 +46146,8 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:38:39.163Z",
-      "updated": "2026-12-14T17:47:10.680Z",
-      "updatedBy": "antigravity",
+      "updated": "2026-12-25T03:13:36.719Z",
+      "updatedBy": "jet-lead",
       "criteriaLastN": 7
     },
     {
@@ -46504,12 +46264,12 @@
         },
         {
           "n": 3,
-          "text": "One registered diagnostic names the uncovered effect and the call path that reaches it, for every context.",
+          "text": "One registered diagnostic names the uncovered effect and the call path that reaches it, for every context, also through a called function: a file written by a closure that is handed to a function which calls it inside #Transact is refused.",
           "status": "open",
           "metBy": null,
           "verifiedBy": null,
           "evidence": "",
-          "at": "2026-11-25T17:38:53.187Z"
+          "at": "2026-12-25T02:20:33.449Z"
         },
         {
           "n": 4,
@@ -46562,7 +46322,7 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:38:53.187Z",
-      "updated": "2026-12-25T02:20:17.779Z",
+      "updated": "2026-12-25T02:20:33.449Z",
       "updatedBy": "jet-lead",
       "criteriaLastN": 10
     },
@@ -46897,6 +46657,15 @@
           "verifiedBy": null,
           "evidence": "",
           "at": "2026-12-14T17:44:08.542Z"
+        },
+        {
+          "n": 9,
+          "text": "Audit gap G1: a dot folder ships when it is named itself, so `#Dir(\"Public/.well-known\")` holds a website's `.well-known` files; hidden files inside another folder stay out, and the spec says so. Shown by a case on O0, O2 and web.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:33:59.439Z"
         }
       ],
       "refs": [],
@@ -46904,9 +46673,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:39:20.054Z",
-      "updated": "2026-12-23T20:32:09.751Z",
-      "updatedBy": "closing-lane",
-      "criteriaLastN": 8
+      "updated": "2026-12-25T03:33:59.439Z",
+      "updatedBy": "jet-lead",
+      "criteriaLastN": 9
     },
     {
       "id": "c0ybu1ut",
@@ -47080,6 +46849,16 @@
       "assignee": null,
       "log": [
         {
+          "at": "2026-12-25",
+          "by": "jet-lead",
+          "text": "Correction to the log above: R-A now has its own row, c9. G4 is a row on #6314. R-E's proof is in c4. G3 (the proposal text still lists soa as a layout argument) needs no row: D-SOA-SITE1 already retired that form, and the proposal is not in the tree. The audit's len is not a method of its own: the ratified ballot names new, now, edit and step only, and the length is read as now().len()."
+        },
+        {
+          "at": "2026-12-25",
+          "by": "jet-lead",
+          "text": "Every gap of the 2026-12-14 audit now has its row. R-A is c2 and c4; R-B is c5; R-C is c6; R-D1 and R-D2 are c7; R-E is c4; R-F is on #6957 c19; R-G is c8. Outside this card: G1 is #6567 c14, G2 is on #6520, G5 is on #6314. G3 was an owner note on the proposal text, settled by D-DOUBLE-BUFFER1. G4 (a handle store) waits for that store and has no card yet."
+        },
+        {
           "at": "2026-12-24",
           "by": "jet-lead",
           "text": "Reworded to D-DOUBLE-BUFFER1=A (ratified 2026-12-14); c1 and c4 unchanged. OLD title: \"#Layout(double) on a store gives a read copy and a write copy that swap at a step boundary\". OLD c2: \"`#Layout(double)` on a store keeps a read copy and a write copy; reads in a step see the previous step's state, writes go to the next, and the step boundary swaps them with no copy.\" OLD c3: \"Sema refuses a read of the write copy or a write to the read copy inside a step; the swap cost claim is on #6957.\" NEW text stands in title, c2 and c3."
@@ -47106,21 +46885,66 @@
         },
         {
           "n": 3,
-          "text": "Sema refuses each misuse with the existing errors the ballot names (E0111, E0204, E0212); the swap cost claim is on #6957.",
+          "text": "Sema refuses each misuse with the existing errors the ballot names: replacing `old` is E0111, touching the buffer inside its own step is E0204, holding `now()` across a step is E0212; and an index write into `old` is refused with E0205, the existing error for a write through read-only access. The swap cost claim is on #6957.",
           "status": "open",
           "metBy": null,
           "verifiedBy": null,
           "evidence": "",
-          "at": "2026-12-24T20:42:20.378Z"
+          "at": "2026-12-25T03:06:52.827Z"
         },
         {
           "n": 4,
-          "text": "An executable example with golden output proves the feature on every applicable tier, and the spec, reference pages and editor grammars describe it.",
+          "text": "An executable example with golden output proves the feature on every applicable tier, and the spec, reference pages and editor grammars describe it. Proof for the grammars: after `jet self devtools grammars`, `git status --short Tools/Editors` is empty.",
           "status": "open",
           "metBy": null,
           "verifiedBy": null,
           "evidence": "",
-          "at": "2026-11-25T17:39:31.253Z"
+          "at": "2026-12-25T03:08:20.006Z"
+        },
+        {
+          "n": 5,
+          "text": "Audit gap R-B: across steps, and across a shrink and a growth between steps, every element is closed exactly once on O0, O1, O2 and web, shown by a case.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:06:54.487Z"
+        },
+        {
+          "n": 6,
+          "text": "Audit gap R-C: a panic inside a rule leaves the current state intact, each element is dropped once, and a following step overwrites every index, shown by a case.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:06:55.991Z"
+        },
+        {
+          "n": 7,
+          "text": "Audit gaps R-D1 and R-D2: the E0205 fix inside a lambda whose parameter access the callee fixes names the callee and never suggests `^`; E0204 and E0212 name the caller's binding, not a private field; and a refused writing call leaves no following E0514 that tells the user to drop the `^`. UI snapshots.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:08:23.500Z"
+        },
+        {
+          "n": 8,
+          "text": "Audit gap R-G: a rule's effects pass through to the `step` call: a printing rule runs in index order on O0, O1 and O2 under a caller that allows it, and is refused under a `-[]>` caller; panics and allocation stay ambient, so a rule may do both under any caller. Shown by a case.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:08:26.448Z"
+        },
+        {
+          "n": 9,
+          "text": "Audit gap R-A: `DoubleBuffer<E>` offers `new`, `now`, `edit` and `step` as D-DOUBLE-BUFFER1 names them; every index of the next state is written once per step, in index order; the swap is a header exchange; the example gives the same result on O0, O1, O2, web and at compile time; and the length is read without a copy, with one documented spelling.",
+          "status": "open",
+          "metBy": null,
+          "verifiedBy": null,
+          "evidence": "",
+          "at": "2026-12-25T03:08:29.979Z"
         }
       ],
       "refs": [],
@@ -47128,8 +46952,9 @@
       "parentId": null,
       "needsAcceptance": false,
       "created": "2026-11-25T17:39:31.253Z",
-      "updated": "2026-12-24T20:42:24.830Z",
-      "updatedBy": "jet-lead"
+      "updated": "2026-12-25T03:08:34.937Z",
+      "updatedBy": "jet-lead",
+      "criteriaLastN": 9
     },
     {
       "id": "c0pej44b",
@@ -49721,51 +49546,6 @@
       "criteriaLastN": 4
     },
     {
-      "id": "c0nt70j1",
-      "num": 7095,
-      "title": "Sema checked_unusable_bodies spends 10+ minutes in O(N^3) text scan on missing imports instead of reporting at once",
-      "body": "Bug observed during Wave-2 Jetpack build: when a multi-package graph has unresolved imports / E0119 nominal field types, `ModuleChecks.jet:442` `checked_unusable_bodies` enters a fixed-point `loop grown` scanning every non-Core function/test span text with `stmt_names_word` + `memcmp` across hundreds of modules, burning 10+ minutes of single-threaded CPU before reporting the missing-import/E0119 diagnostic. Replace the O(N^3) text scan with an O(N) identifier-set/dependency walk or cap/skip when imports fail so missing imports report immediately.",
-      "kind": "bug",
-      "track": "epoch",
-      "epoch": "G5",
-      "milestoneId": null,
-      "phase": "done",
-      "priority": "P2",
-      "plan": null,
-      "checkSteps": null,
-      "probe": null,
-      "visualMedia": [],
-      "blockedBy": [],
-      "assignee": null,
-      "log": [
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "Read-only jet-verify (02245993) APPROVED 7095-sema-unusable-bodies-fix.patch (sha256 d3e6f0450b7571064a6c44486563daf1e3ea08d13e6943b03f890f016709dd09, 5 files, O(B+E) NameReaders worklist, verified exact equivalence with stmt_names_word, 24 copies in ModuleChecks.jet, 0 safety.md shifts, dry-run clean on wave3/src). Note: monitor 5s wall bound in UnusableBodies.jet:185-194 under load on Wave 4. Ready for Wave 4."
-        }
-      ],
-      "criteria": [
-        {
-          "n": 1,
-          "text": "Missing imports or E0119 nominal field errors in a multi-package graph report without quadratic/cubic scanning in `checked_unusable_bodies`, preserving collect-all suppression semantics. Proof: targeted regression case timing multi-package E0119 reporting.",
-          "status": "verified",
-          "metBy": "close-quick",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified on dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): multi-package E0119 timing proof (small-7098-7095-v2.log) n=120 0.254s rc=1 errors=2, n=300 0.109s rc=1 errors=2 (~212x faster than wave-3 23.17s, exact collect-all suppression) + UnusableBodies.jet 3/3 PASS (pkg-sema.log:1069-1071); 0 known-failing rows.",
-          "at": "2026-12-22T03:10:03.139Z"
-        }
-      ],
-      "refs": [],
-      "tags": [],
-      "parentId": null,
-      "needsAcceptance": false,
-      "created": "2026-12-21T14:15:35.541Z",
-      "updated": "2026-12-22T03:10:10.994Z",
-      "updatedBy": "Orchestrator",
-      "criteriaLastN": 1,
-      "completedAt": "2026-12-22T03:10:10.994Z"
-    },
-    {
       "id": "c01iz33i",
       "num": 7096,
       "title": "The Jet compiler builds itself within 2 GB of memory",
@@ -50030,139 +49810,6 @@
       "updated": "2026-12-21T18:41:54.101Z",
       "updatedBy": "Jarvis-Ballots",
       "criteriaLastN": 9
-    },
-    {
-      "id": "c01fxu94",
-      "num": 7098,
-      "title": "Fix --keep-going BodyComptime false ICE hiding upstream diagnostics",
-      "body": "Observed on standalone `jet check --keep-going Compiler/JetSema` on both landed wave2/src (ce9c2dc272b) and wave3/src (rc=101: comptime.bodies: body comptime rechecking made no staged-value progress). Root cause (5aae7298): in BodyComptime.jet:481 + Pipeline.jet:6784 + Request.jet:3855, when an upstream module has an error or !complete under --keep-going, comptime_run2 silently drops pending body-comptime items (refused_any=true) and returns complete=true with empty run_diagnostics. BodyComptime.jet:481 checks only has_errors2(run_diagnostics), raising a false ICE 101, and Request.jet:3855 then returns ice2(problem) while discarding result.diagnostics.",
-      "kind": "bug",
-      "track": "epoch",
-      "epoch": "G5",
-      "milestoneId": null,
-      "phase": "done",
-      "priority": "P2",
-      "plan": null,
-      "checkSteps": null,
-      "probe": null,
-      "visualMedia": [],
-      "blockedBy": [],
-      "assignee": null,
-      "log": [
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "Read-only jet-verify (046f340a) APPROVED v2 patch (7098-bodycomptime-keepgoing-fix-v2.patch, sha256 95a01dcafc1242401484febcbc023a60d9435d8ca7351f5822f15ebaf6c02494, 8 files, 0 new .copy(), 0 safety.md shifts, dry-run clean on wave3/src and on top of 7096-settledhooks-no-graph-copy.patch). Fixed v1 Request.jet co_root_reports per-root snapshot swap, added CompileFault.jet workspace tests, and named waiting pending[0] item in BodyComptime.jet stall ICE. Ready for Wave 4."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "Lesson confirmed (2026-12-21): matching this false ICE across wave2 and wave3 hid a real new Wave-3 error in JetSema/Source/Sema/Calls/Checking.jet:2115 (read_arg used after replace took it), caught immediately by Step 00 PreludeRows. A matching --keep-going ICE proves nothing about real errors masked behind it."
-        }
-      ],
-      "criteria": [
-        {
-          "n": 1,
-          "text": "When an upstream module has errors or is incomplete under `--keep-going`, `BodyComptime.jet` stops without raising the `no staged-value progress` ICE and `Request.jet` reports the actual upstream diagnostics.",
-          "status": "verified",
-          "metBy": "close-quick",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified on dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): CompileFault.jet 2/2 PASS (units-7098-7095-prio16.log), BodyComptime.jet 1/1 PASS (src-driver.log), ProjectCheck/keep_going_upstream_error_stops_body_comptime_cleanly.case PASS 1/1 (small-7098-7095-v2.log); 0 known-failing rows.",
-          "at": "2026-12-22T03:10:00.242Z"
-        },
-        {
-          "n": 2,
-          "text": "Regression test covering `jet check --keep-going` with an upstream error in a body-comptime module proves exit 1 with real diagnostics (not exit 101 ICE).",
-          "status": "verified",
-          "metBy": "close-quick",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified on dev aca5ff4aea2 (jet 9cc47e999f44, jetpack 9141bbe99155): ProjectCheck/keep_going_upstream_error_stops_body_comptime_cleanly.case PASS 1/1 (FAIL:0 SKIP-HOST:0 OPT-IN:0 rc=0, exit 1 real diagnostics, no exit 101 ICE).",
-          "at": "2026-12-22T03:10:01.475Z"
-        }
-      ],
-      "refs": [],
-      "tags": [],
-      "parentId": null,
-      "needsAcceptance": false,
-      "created": "2026-12-21T15:07:59.639Z",
-      "updated": "2026-12-22T03:10:08.600Z",
-      "updatedBy": "Orchestrator",
-      "criteriaLastN": 2,
-      "completedAt": "2026-12-22T03:10:08.600Z"
-    },
-    {
-      "id": "c0nsk8bs",
-      "num": 7099,
-      "title": "Intermittent lost wakeup stall in compile_on_worker / task_join_wait",
-      "body": "Observed on landed wave2/dev compiler (ce9c2dc272b2, jet@a0.0.47#b4faddcb): intermittent stall where all 26 threads of `jet check` sleep indefinitely (<1ms CPU in 5s) with the main thread blocked in `task_join_wait` under `compile_on_worker` and all scheduler workers + monitor idle. Reproduced on `JetRuntime-unit-check-18g` (pid 3256184, 17s CPU then hung; live backtrace captured in `g4-fixes/wave2-jet-hang/backtrace-3256184.txt`) and likely `JetIR-w3-18g` (73s CPU in 600s). Intermittent: same binary passed #6011 step 01 and ran normally at 10:00 until 12G cap.",
-      "kind": "bug",
-      "track": "epoch",
-      "epoch": "G4",
-      "milestoneId": null,
-      "phase": "done",
-      "priority": "P1",
-      "plan": null,
-      "checkSteps": null,
-      "probe": null,
-      "visualMedia": [],
-      "blockedBy": [],
-      "assignee": null,
-      "log": [
-        {
-          "at": "2026-12-21",
-          "by": "agent",
-          "text": "2026-12-21 17:12 ET — Fresh reviewer diagnosis of wave-3 search_index exit-70 deadlock: WaitCycle worked as designed and caught a separate real compiler bug inside jet_driver_comptime_prepare_chunk (task 534 waiting to edit Shared held by task 535; task 535 waiting to read Shared held by task 534 — either AB-BA lock-order inversion or re-entrant guard_read blocked behind a queued writer at Shared.jet:303). wait_cycle_leave does not prevent this flake; c1 remains NOT SURE pending causal trace linking wait_cycle_leave to the original compile_on_worker/task_join_wait hang."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "agent",
-          "text": "2026-12-21 17:10 ET — Pre-landing observation: wave 3 deadlocked in 1 of 2 runs of search_index_matches_every_word_under_policy (two jet_driver_comptime_prepare_chunk tasks each waited on a Shared value held by the other, exit 70). Passed to fresh reviewer evaluating #7099 c1 to check whether wave4-step / WaitCycle covers this or if it is a separate AB-BA deadlock."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "typed-runtime",
-          "text": "Possible lost wakeup, UNCONFIRMED. The wave-3 jet hung on a Linux test machine after about 8 seconds of CPU time, with every thread asleep. The wave4-step jet did not hang on the same work. Seen once by a B10 helper (G1b) during type checks. No stack traces were kept, so a slow or blocked input is not ruled out. Next step if it recurs: save every thread's stack and wait address before stopping the process."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "jet-verify:a563c281 reviewed wave4-task-join-lost-wakeup-fix.patch (535dc9f5): WaitCycle.jet concurrency logic, all 4 callers, WaitCycleTests.jet, and shared_read_then_edit_stress all PASS; only 1 gate blocker to fix on Wave-4 apply: update Docs/Spec/safety.md WaitCycle.jet #Raw line 361 -> 390 (+29 lines)."
-        },
-        {
-          "at": "2026-12-21",
-          "by": "GeminiNeon",
-          "text": "Root-caused (72e62b35, disassembly + source): wave2-combined/jet was built by master24 and linked master24's Shared.jet:230-235 hold->unlock->disarm race (reader holds + unlocks before disarming wait -> concurrent writer detects false W/R cycle with remaining=2, reader leaves without checking in, writer sleeps forever in wait_cycle_stop with remaining=1). Wave-2/Wave-3 source already fixes the Shared.jet ordering (so the Wave-3 compiler being built now links the fixed runtime!). Also patched the general wait_cycle_leave stranding hole (deadline/cancel during cycle detection, e.g. Condition.jet:130-147) in wave4-task-join-lost-wakeup-fix.patch (sha256 535dc9f5, dry-run clean on wave3/src, held for Wave-4); sending to jet-verify."
-        }
-      ],
-      "criteria": [
-        {
-          "n": 1,
-          "text": "Root cause of the lost wakeup in `task_join_wait` / `compile_on_worker` (`Scheduler.jet` / `Thread.jet` / `Fiber.jet`) is identified and fixed at the root.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): WaitCycle.jet wait_cycle_leave + Shared.jet shared_acquire_wait fix landed; RuntimeFragments/the_wait_cycle_fragment_runs_as_a_program.case PASS O0/O1/O2 (r26-solo-202252); wave-3 control (0b0a9e98, same tree) reproduced exact compile_on_worker -> task_join_wait -> host_sys_futex deadlock on check-02 (475-line LLDB trace saved).",
-          "at": "2026-12-22T03:09:55.961Z"
-        },
-        {
-          "n": 2,
-          "text": "Targeted regression / stress test proves repeated `compile_on_worker` + `task_join_wait` runs complete without stalling across >= 20 consecutive runs.",
-          "status": "verified",
-          "metBy": "Orchestrator",
-          "verifiedBy": "jet-verify",
-          "evidence": "Fresh jet-verify (005b404b) verified: dev aca5ff4aea2 (official landed jet 9cc47e999f44, jetpack 9141bbe99155): close-7099-2103/s/runs.tsv 20/20 Concurrency/shared_read_then_edit_stress PASS (O0/O1/O2) AND 20/20 Compiler/JetFoundation --threads 24 PASS (0 stalls, oom_kill 0, peak 5.98 GB) vs wave-3 control stall on check-02; 0 known-failing rows.",
-          "at": "2026-12-22T03:09:58.902Z"
-        }
-      ],
-      "refs": [],
-      "tags": [],
-      "parentId": null,
-      "needsAcceptance": false,
-      "created": "2026-12-21T15:19:11.439Z",
-      "updated": "2026-12-22T03:10:06.168Z",
-      "updatedBy": "Orchestrator",
-      "criteriaLastN": 2,
-      "completedAt": "2026-12-22T03:10:06.168Z"
     },
     {
       "id": "c0oiqiuu",
@@ -100547,6 +100194,251 @@
     }
   ],
   "events": [
+    {
+      "at": "2026-12-25T03:33:59.439Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0m16kro",
+      "note": "7 criteria, soft limit 6: audit gap row from #7025 c1"
+    },
+    {
+      "at": "2026-12-25T03:33:59.439Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0m16kro",
+      "note": "#9 Audit gap G1: a dot folder ships when it is named itself, so"
+    },
+    {
+      "at": "2026-12-25T03:13:36.719Z",
+      "by": "jet-lead",
+      "action": "card.update",
+      "ref": "c0trylxd",
+      "note": "logEntry"
+    },
+    {
+      "at": "2026-12-25T03:13:35.179Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0sf9ixl",
+      "note": "13 criteria, soft limit 6: audit gap row from #7008 c1"
+    },
+    {
+      "at": "2026-12-25T03:13:35.179Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0sf9ixl",
+      "note": "#13 A `Predicate` is compiled once: no rule re-reads its source "
+    },
+    {
+      "at": "2026-12-25T03:13:33.545Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0sf9ixl",
+      "note": "12 criteria, soft limit 6: audit gap row from #7008 c1"
+    },
+    {
+      "at": "2026-12-25T03:13:33.545Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0sf9ixl",
+      "note": "#12 `value.parse_patch(path, text)` as ratified by D-REFLECT-EDI"
+    },
+    {
+      "at": "2026-12-25T03:13:31.927Z",
+      "by": "jet-lead",
+      "action": "card.update",
+      "ref": "c0trylxd",
+      "note": "title"
+    },
+    {
+      "at": "2026-12-25T03:13:28.530Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c0trylxd",
+      "note": "#5: D-KEYPATH-CONTRACT1=A (ratified later than the old text) asks for this rewording by name; E0190 per D-FIELDPATH-COERCE1=A; was: `db` queries turn a path comparison such as `.price < 20` into a typed column filter."
+    },
+    {
+      "at": "2026-12-25T03:13:26.091Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c0trylxd",
+      "note": "#4: D-KEYPATH-CONTRACT1=A (ratified later than the old text) asks for this rewording by name; E0190 per D-FIELDPATH-COERCE1=A; was: `sort_by`, value patches (D-REFLECT-EDIT1, today a dotted string), form fields (D-FORM-FIELD1), validation error locations (D-VALIDATE1, today a path string) and migrations take `Path` values instead "
+    },
+    {
+      "at": "2026-12-25T03:13:22.491Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c0trylxd",
+      "note": "#2: D-KEYPATH-CONTRACT1=A (ratified later than the old text) asks for this rewording by name; E0190 per D-FIELDPATH-COERCE1=A; was: Core adds `Path<T, V>`; a leading-dot path such as `.address.city` where a Path is expected type-checks against the field chain, and a wrong field is a registered diagnostic."
+    },
+    {
+      "at": "2026-12-25T03:08:34.937Z",
+      "by": "jet-lead",
+      "action": "card.update",
+      "ref": "c0r8fk73",
+      "note": "logEntry"
+    },
+    {
+      "at": "2026-12-25T03:08:32.153Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0ct4a0i",
+      "note": "21 criteria, soft limit 6: audit gap row from #7029"
+    },
+    {
+      "at": "2026-12-25T03:08:32.153Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0ct4a0i",
+      "note": "#24 Double buffering for a handle store: once a store with gener"
+    },
+    {
+      "at": "2026-12-25T03:08:29.979Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0r8fk73",
+      "note": "9 criteria, soft limit 6: audit gap row, asked for by c1's own text"
+    },
+    {
+      "at": "2026-12-25T03:08:29.979Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0r8fk73",
+      "note": "#9 Audit gap R-A: `DoubleBuffer<E>` offers `new`, `now`, `edit`"
+    },
+    {
+      "at": "2026-12-25T03:08:26.448Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c0r8fk73",
+      "note": "#8: Stricter: ambient panics and allocation as in the audit; was: Audit gap R-G: a rule's effects pass through to the `step` call: a printing rule runs in index order on O0, O1 and O2 under a caller that allows it, and is refused under a `-[]>` caller, shown by a ca"
+    },
+    {
+      "at": "2026-12-25T03:08:23.500Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c0r8fk73",
+      "note": "#7: Stricter: the audit asks that the fix names the callee; was: Audit gaps R-D1 and R-D2: the E0205 fix inside a lambda whose parameter access the callee fixes never suggests `^`; E0204 and E0212 name the caller's binding, not a private field; and a refused writin"
+    },
+    {
+      "at": "2026-12-25T03:08:20.006Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c0r8fk73",
+      "note": "#4: Stricter: audit row R-E's proof added; was: An executable example with golden output proves the feature on every applicable tier, and the spec, reference pages and editor grammars describe it."
+    },
+    {
+      "at": "2026-12-25T03:07:04.281Z",
+      "by": "jet-lead",
+      "action": "card.update",
+      "ref": "c0r8fk73",
+      "note": "logEntry"
+    },
+    {
+      "at": "2026-12-25T03:07:02.619Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0ct4a0i",
+      "note": "20 criteria, soft limit 6: audit gap rows, asked for by c1's own text"
+    },
+    {
+      "at": "2026-12-25T03:07:02.619Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0ct4a0i",
+      "note": "#23 `DoubleBuffer` over `Columns<T>`: once c12 is built, a step "
+    },
+    {
+      "at": "2026-12-25T03:07:01.170Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0wv2wmp",
+      "note": "7 criteria, soft limit 6: audit gap rows, asked for by c1's own text"
+    },
+    {
+      "at": "2026-12-25T03:07:01.170Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0wv2wmp",
+      "note": "#9 `#Layout` refusals: E1105 no longer covers both a reserved p"
+    },
+    {
+      "at": "2026-12-25T03:06:59.653Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0r8fk73",
+      "note": "8 criteria, soft limit 6: audit gap rows, asked for by c1's own text"
+    },
+    {
+      "at": "2026-12-25T03:06:59.653Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0r8fk73",
+      "note": "#8 Audit gap R-G: a rule's effects pass through to the `step` c"
+    },
+    {
+      "at": "2026-12-25T03:06:58.103Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0r8fk73",
+      "note": "7 criteria, soft limit 6: audit gap rows, asked for by c1's own text"
+    },
+    {
+      "at": "2026-12-25T03:06:58.103Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0r8fk73",
+      "note": "#7 Audit gaps R-D1 and R-D2: the E0205 fix inside a lambda whos"
+    },
+    {
+      "at": "2026-12-25T03:06:55.992Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0r8fk73",
+      "note": "#6 Audit gap R-C: a panic inside a rule leaves the current stat"
+    },
+    {
+      "at": "2026-12-25T03:06:54.487Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0r8fk73",
+      "note": "#5 Audit gap R-B: across steps, and across a shrink and a growt"
+    },
+    {
+      "at": "2026-12-25T03:06:52.827Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c0r8fk73",
+      "note": "#3: Stricter: E0205 added. The ballot lets a test confirm which error fires; an index write fires E0205, replacing old fires E0111.; was: Sema refuses each misuse with the existing errors the ballot names (E0111, E0204, E0212); the swap cost claim is on #6957."
+    },
+    {
+      "at": "2026-12-25T02:56:28.681Z",
+      "by": "jet-lead",
+      "action": "card.update",
+      "ref": "c0kdgbf8",
+      "note": "logEntry"
+    },
+    {
+      "at": "2026-12-25T02:53:36.520Z",
+      "by": "jet-lead",
+      "action": "card.over-limit",
+      "ref": "c0q4s6en",
+      "note": "14 criteria, soft limit 6: One hole found while closing the card; main Jarvis decided on 24 December that it belongs here and that no new card is made."
+    },
+    {
+      "at": "2026-12-25T02:53:36.520Z",
+      "by": "jet-lead",
+      "action": "card.criteria-add",
+      "ref": "c0q4s6en",
+      "note": "#14 Whatever drops an element also closes it: `List.clear()`, tr"
+    },
+    {
+      "at": "2026-12-25T02:20:33.449Z",
+      "by": "jet-lead",
+      "action": "card.criteria-edit",
+      "ref": "c09pfvak",
+      "note": "#3: Stricter, by word of main Jarvis (24 December, 21:18): a closure that writes a file runs inside #Transact without a refusal when a called function runs it (run on c7).; was: One registered diagnostic names the uncovered effect and the call path that reaches it, for every context."
+    },
     {
       "at": "2026-12-25T02:20:27.779Z",
       "by": "jet-lead",
