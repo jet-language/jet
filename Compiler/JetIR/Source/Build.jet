@@ -6648,18 +6648,20 @@ drop_binding: fn(m: Module, b: ^Builder, binding: Binding) {
 own3: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) -> Int {
     if slot < 0 || b.fresh[slot] || !has_drop2(m, b, slot) { return slot }
     row: b.f.slot_type[slot]
+    // Sema reads a variable holding a value with no clone (a List of handles;
+    // a struct, tuple or enum holding one) as a move, its last use (E0121 on
+    // any later one), so the variable gives it up as `x.move()` does and its
+    // closing parts no longer end it. That is the value's type, not its
+    // layout: an enum too large to lie in place lies in a box, whose clone
+    // would share the payload with a second owner that closes it, too.
+    if owned_binding(b, slot) && row_lacks_clone(^m, p, row) {
+        close_disarm(^b, slot)
+        disown(^b, slot)
+        b.fresh[slot] = true
+        return slot
+    }
     if m.types[row].kind == .Aggregate && name2(m, m.types[row].drop) == drop_key2(m, row) {
         if movable_binding(b, slot) {
-            disown(^b, slot)
-            b.fresh[slot] = true
-            return slot
-        }
-        // Sema reads a variable holding an aggregate with no clone (a List
-        // of handles, a struct or tuple holding one) as a move, its last use
-        // (E0121 on any later one), so the variable gives it up as `x.move()` does
-        // and its closing parts no longer end it.
-        if owned_binding(b, slot) && row_lacks_clone(^m, p, row) {
-            close_disarm(^b, slot)
             disown(^b, slot)
             b.fresh[slot] = true
             return slot
@@ -6694,7 +6696,8 @@ own3: fn(m: ^Module, p: Program, b: ^Builder, slot: Int) -> Int {
         b.fresh[slot] = true
         return slot
     }
-    clone2(p, ^m, ^b, slot, row)
+    // The new holder closes the copy, as it does an aggregate's above.
+    copy_value(^m, p, ^b, slot, foundation.Span{start: 0, end: 0})
 }
 
 // `x.f.move()` (or `x.f.g.move()`) of a variable that owns its value on every path here:
