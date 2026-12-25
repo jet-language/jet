@@ -362,3 +362,23 @@ Covers P35 as written, the prior review's design ("prior"), and §4 ("this").
 | R8 (`inspect shapes` shows both copies) | **Dropped** (A20). |
 | R10 (`Double<Pool<T>>`) | **Kept** as G4. |
 | A12 (web "holds") | **Unproven** there, and still unproven here. Owned by the R-A web case. |
+
+---
+
+## 9. Where each gap lives (2026-12-24)
+
+`DoubleBuffer<E>` was built as B1-A and B2-A ratified it. The gaps of §7 are rows on these cards:
+
+| Gap | Where |
+|---|---|
+| R-A | `#7029` c9. The ratified ballot names no `len`, so the length is `now().len()`. |
+| R-B | `#7029` c5 |
+| R-C | `#7029` c6 |
+| R-D1, R-D2 | `#7029` c7 |
+| R-E | `#7029` c4 |
+| R-F | `#6957` c19 |
+| R-G | `#7029` c8 |
+| G1 | `#6567` c14 |
+| G2 | `#6520` c9 |
+| G3 | Settled by D-SOA-SITE1. |
+| G4, G5 | `#6314` |

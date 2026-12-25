@@ -1382,6 +1382,10 @@ ownership_view_open_deferred: fn(state: shared3.OwnershipState, span: foundation
 // Open a mutable place window in one ownership transaction.  This is distinct
 // from check_write: a write borrow keeps a live loan until its lexical scope
 ownership_open_write_reference: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^shared3.OwnershipState, expr: foundation.ExprNode, span: foundation.Span, scopes: shared3.ScopeTable, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    // A refused write still counts: its `^` is what the write needs, so the
+    // refusal is the only report (E0514 stays quiet).
+    written: shared3.ownership_binding_for_expr(ast_names, tables, own, ^state, expr, scopes)
+    if written == .Val(marked) { shared3.ownership_note_binding_write(^state, marked) }
     if shared3.ownership_deep_check_change(ast_names, tables, own, expr, "be lent for writing", scopes, ^diagnostics) {
         return false
     }
@@ -1418,9 +1422,7 @@ ownership_open_write_reference: fn(type_table: foundation.Interner, type_delta: 
         diagnostics.push(ownership_diag_read_view_write(ast_names, tables, own, state, expr, places[0].root, span, scopes))
         return false
     }
-    binding: shared3.ownership_binding_for_expr(ast_names, tables, own, ^state, expr, scopes) ?? return false
-    info: binding
-    shared3.ownership_note_binding_write(^state, info)
+    info: written ?? return false
     if ownership_writes_read_shared_guard(type_table, type_delta, ast_names, tables, own, expr, scopes) {
         diagnostics.push(ownership_diag_read_shared_guard_write(span))
         return false
@@ -1933,6 +1935,10 @@ ownership_loan_contested: fn(state: shared3.OwnershipState, loan: shared3.Owners
 // changeability error quotes its signature line; `callee` is empty for any
 // other write.
 ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^shared3.OwnershipState, expr: foundation.ExprNode, action: String, callee: String, receiver: foundation.AccessConvention?, params: [shared3.CallParam], capability: Bool, scopes: shared3.ScopeTable, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    // A refused write still counts: its `^` is what the write needs, so the
+    // refusal is the only report (E0514 stays quiet).
+    written: if capability { shared3.ownership_binding_for_expr(ast_names, tables, own, ^state, expr, scopes) } else { shared3.ScopeBinding?{None} }
+    if written == .Val(marked) { shared3.ownership_note_binding_write(^state, marked) }
     // A `^` argument toward a parameter that does not edit changes nothing.
     if (capability || action != "be passed with write access") && shared3.ownership_deep_check_change(ast_names, tables, own, expr, if action == "" { "be edited" } else { action }, scopes, ^diagnostics) {
         return false
@@ -1983,9 +1989,7 @@ ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[fo
         diagnostics.push(ownership_diag_read_view_write(ast_names, tables, own, state, expr, places[0].root, overlay.ast_over_expr_span(tables, own, expr), scopes))
         return false
     }
-    binding: shared3.ownership_binding_for_expr(ast_names, tables, own, ^state, expr, scopes) ?? return false
-    info: binding
-    shared3.ownership_note_binding_write(^state, info)
+    info: written ?? return false
     guard_refused: ownership_writes_read_shared_guard(type_table, type_delta, ast_names, tables, own, expr, scopes)
     if guard_refused {
         if ownership_binding_is_read_shared_guard(type_table, type_delta, info) {
@@ -2546,6 +2550,7 @@ ownership_check_call_arguments_with_accesses: fn(type_delta: ^[foundation.Intern
         if arg.convention == foundation.AccessConvention.Write && write_place_ok {
             if foundation.ast_over_expr_kind(tables, own, arg.expr) == {
                 .Slice -> {
+                    shared3.ownership_note_possible_write(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes)
                     window_guard: state.fixed_length_write_params.guard_read()
                     if !shared3.window_contains(window_guard.value, callee, param.name) {
                         accepted = false
@@ -3116,6 +3121,10 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
         }
         return true
     }
+    // A refused write still counts: its `^` is what the write needs, so the
+    // refusal is the only report (E0514 stays quiet).
+    written: if capability { shared3.ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, check.scopes) } else { shared3.ScopeBinding?{None} }
+    if written == .Val(marked) { shared3.ownership_note_binding_write(^check.state, marked) }
     action: if method != "" { "be changed by `.{method}()`" } else { "" }
     if shared3.ownership_deep_check_change(program.registration_graph.interner.names, tables, check.tables_own, receiver, if action == "" { "be edited" } else { action }, check.scopes, ^check.diagnostics) {
         return false
@@ -3166,9 +3175,7 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
             }
             return false
         }
-        binding: shared3.ownership_binding_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, check.scopes) ?? return false
-        info: binding
-        shared3.ownership_note_binding_write(^check.state, info)
+        info: written ?? return false
         if ownership_writes_read_shared_guard(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes) {
             check.diagnostics.push(ownership_diag_read_shared_guard_write(overlay.ast_over_expr_span(tables, check.tables_own, receiver)))
             return false
@@ -9242,7 +9249,9 @@ ownership_place_is_static: fn(place: OwnershipPlace, scopes: ScopeTable) -> Bool
 // for `^entries`) gets the dead-key why and fix instead.
 ownership_read_parameter_error: fn(code: String, span: foundation.Span, what: String, why: String, root: String, shown: String, binding: ScopeBinding) -> foundation.Diagnostic {
     if binding_flag(binding, BINDING_FLAG_LENT_PARAMETER) {
-        return error2(code, span, what, "the function type this lambda fills lends `{root}` for reading only", "return the new value instead, or change a copy of `{root}`")
+        lender: binding_lender(binding)
+        if lender == "" { return error2(code, span, what, "the function type this lambda fills lends `{root}` for reading only", "return the new value instead, or change a copy of `{root}`") }
+        return error2(code, span, what, "{lender} lends `{root}` to this lambda for reading only", "return the new value to {lender} instead, or change a copy of `{root}`")
     }
     if spellings.dead_key_circumflex_base(root) == .Val(base) {
         return error2(code, span, what, spellings.dead_key_circumflex_why(root, "^{base}"), spellings.dead_key_circumflex_fix("{base}: ^{shown}"))

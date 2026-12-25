@@ -834,6 +834,7 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
     ^updated_args: args
     // E0964: length-changing methods are forbidden on a fixed-size `[T#N]`.
     if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .FixedList(_, _) && (method == "push" || method == "pop" || method == "insert" || method == "remove" || method == "clear" || method == "retain" || method == "drain" || method == "extract_if" || method == "splice") {
+        ownership_note_possible_write(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, check.scopes)
         check.diagnostics.push(error2("E0964", span, "`{method}` changes a list's length, but this is a fixed-size {type_show(program.registration_graph.interner, type_delta, receiver_value.ty)}", "the length of `[T#N]` is fixed at compile time and cannot change", "bind a growable list to a `^` name (e.g. `^r: [...]`) if you need to change its length"))
         loop argument in updated_args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
         return MethodSpecialCheck{handled: true, value: None}
@@ -849,6 +850,11 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
         check.diagnostics.push(error2("E1108", span, "`.{method}()` isn't supported on a columnar list `{type_show(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty))}` yet", "`#Layout(columnar)` lists support the core surface in v1: indexing, field access, `len`, `is_empty`, `push`, and iteration", "drop `#Layout(columnar)` from `{element}` to use `.{method}()`, or rewrite the loop with indexing"))
         loop argument in updated_args { ^_: check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check) }
         return MethodSpecialCheck{handled: true, value: None}
+    }
+    // The call writes its receiver, also when an argument or the receiver is
+    // refused below, so L0544 never strips the `^` it needs.
+    if contract.receiver_access == foundation.AccessConvention.Write {
+        ownership_note_possible_write(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, check.scopes)
     }
     if contract.receiver_access == foundation.AccessConvention.Write && expr_place_root_ident(program.registration_graph.interner.names, tables, check.tables_own, receiver) == .Val(root) && check.context.iter_borrowed.contains(root) {
         check.diagnostics.push(collection_changed_in_loop(root, "`{root}.{method}()`", overlay.ast_over_expr_span(tables, check.tables_own, receiver)))

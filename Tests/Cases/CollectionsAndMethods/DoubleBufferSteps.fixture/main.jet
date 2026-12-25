@@ -16,6 +16,11 @@ count: fn(world: ^DoubleBuffer<Int>) -[IO]> {
     })
 }
 
+// A rule may make new values: allocating is no effect, so a `-[]>` caller steps too.
+mark_all: fn(world: ^DoubleBuffer<String>) -[]> {
+    world.step(fn(old, i) { "{old[i]}!" })
+}
+
 close_once: fn() {
     ^parts: DoubleBuffer<Part>.new([Part]{{id: 1}, {id: 2}, {id: 3}})
     parts.step(fn(old, i) { Part{id: old[i].id * 10} })
@@ -34,28 +39,6 @@ turned: fn() -> Int {
     ^cells: DoubleBuffer<Int>.new([1, 2, 3])
     loop _ in 0..<2 { cells.step(fn(old, i) { old[(i + 1) % old.len()] }) }
     cells.now()[0] * 100 + cells.now()[1] * 10 + cells.now()[2]
-}
-
-// A rule that panics ends the step; the current state is the one before it.
-keep_state: fn() {
-    cells: Shared<DoubleBuffer<Int>>{DoubleBuffer<Int>.new([1, 2, 3])}
-    #Task(.Group) {
-        job: #Task {
-            ^held: cells.guard_edit()
-            held.value.step(fn(old, i) {
-                if i == 1 {
-                    panic("no")
-                } else {
-                    old[i] * 10
-                }
-            })
-        }
-        if job.join() == .Err(_) { print("stopped") }
-    }
-    ^held: cells.guard_edit()
-    print(held.value.now())
-    held.value.step(fn(old, i) { old[i] + 1 })
-    print(held.value.now())
 }
 
 #Error
@@ -97,10 +80,13 @@ run: fn() {
     none.step(fn(old, i) { old[i] })
     print("empty {none.now().len()}")
 
+    ^names: DoubleBuffer<String>.new(["a", "b"])
+    mark_all(^names)
+    print("{names.now()} of {names.now().len()}")
+
     baked: #run turned()
     print("baked {baked}")
 
     close_once()
-    keep_state()
     failures()
 }

@@ -1141,6 +1141,9 @@ ScopeBindingCold: struct {
     // A read-only pattern payload binding keeps the root name of the matched
     // subject (`opt`, `ev`), so mutating it suggests `.in_place()`.
     pattern_subject: String?{None},
+    // A lambda parameter its call lends for reading keeps that call's name in
+    // backticks (BINDING_FLAG_LENT_PARAMETER), so a refused write names it.
+    lender: String{""},
     // A name bound to a number literal, or to arithmetic on such literals and
     // names, keeps that literal (Expressions/NumberNames.jet).
     number_literal: foundation.ExprNode?{None},
@@ -1192,6 +1195,10 @@ binding_changeable_mark_at: fn(binding: ScopeBinding) -> foundation.Span? {
 
 binding_integer_bounds: fn(binding: ScopeBinding) -> foundation.TIntegerBounds? {
     if binding.cold == .Val(cold) { cold.integer_bounds.copy() } else { None }
+}
+
+binding_lender: fn(binding: ScopeBinding) -> String {
+    if binding.cold == .Val(cold) { "{cold.lender}" } else { "" }
 }
 
 binding_prepared: fn(binding: ScopeBinding) -> foundation.TComptimeValue? {
@@ -2420,6 +2427,9 @@ scope_within_key: fn(table: ScopeTable, outer: String) -> Bool {
 BodyCheck: struct {
     // Only a carrier at the root of a read argument can lend its fields.
     read_argument: foundation.ExprNode?{None},
+    // The call whose argument is the lambda checked next, in backticks; the
+    // lambda takes it, so one nested in its body never sees it.
+    lambda_lender: String{""},
     state: OwnershipState,
     tail_store: StatementTailStore,
     context: CheckContext,
@@ -4568,11 +4578,16 @@ scope_mark_loop_item: fn(table: ^ScopeTable, name: String) {
 }
 
 // Marks the lambda parameter `name` just declared as one its expected function
-// type lends for reading (BINDING_FLAG_LENT_PARAMETER).
-scope_mark_lent_parameter: fn(table: ^ScopeTable, name: String) {
+// type lends for reading (BINDING_FLAG_LENT_PARAMETER); `lender` names the call
+// the lambda is written in, "" when it isn't an argument.
+scope_mark_lent_parameter: fn(table: ^ScopeTable, name: String, lender: String) {
     index: scope_resolve_index(table, name) ?? return
     scope_note_binding_edit(^table, index)
     binding_set_flag(^table.bindings[index], BINDING_FLAG_LENT_PARAMETER)
+    if lender == "" { return }
+    ^cold: replace(^table.bindings[index].cold, None) ?? ScopeBindingCold{}
+    cold.lender = "{lender}"
+    table.bindings[index].cold = Val(cold)
 }
 
 // Keeps the element places a loop name over a parameter-owned collection
