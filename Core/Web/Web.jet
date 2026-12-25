@@ -2173,13 +2173,18 @@ priv app_crawler: fn(agent: String) -> Bool {
 priv app_screen_stream: fn(web_app: App, account: auth.AccountID?, screen: calls.AppScreen, fields: [String:String], after_ns: Int, head: String) -[Net, FS.Read, State]> HTTPResponse? {
     sent: web_http.body_sent(-1)
     sender: sent.sender.copy()
-    gone: Shared{false}
+    sending: web_http.HTTPSending{gone: Shared{false}, whole: Shared{false}}
+    whole: sending.whole.copy()
     reload: if app_served_dev(web_app) { C_APP_DEV_RELOAD_SCRIPT } else { "" }
     to: calls.AppPageTo{
         open: app_document_open(head, ""),
         close: "{reload}{C_DOCUMENT_END}",
         send: fn(text: String) { web_http.body_send(sender, text.bytes()) },
-        gone: gone.copy(),
+        gone: sending.gone.copy(),
+        done: fn() {
+            ^held: whole.guard_edit()
+            held.value = true
+        },
     }
     started: calls.page_stream.start(fn() {
         if account == .Val(signed) { calls.callers.begin_account(signed) }
@@ -2195,7 +2200,7 @@ priv app_screen_stream: fn(web_app: App, account: auth.AccountID?, screen: calls
             // hold the shell back; nginx asks this field.
             unheld: web_http.headers_set(typed, "x-accel-buffering", "no")
             ^answered: http_server.response_body(200, sent.body.copy(), unheld)
-            answered.__sending = Val(gone)
+            answered.__sending = Val(sending)
             Val(answered)
         }
     }

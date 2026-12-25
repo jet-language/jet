@@ -1352,8 +1352,17 @@ priv REMOTE_RESEND_MS: 200
 
 // One remote call: POST the JSON array of `args` to `{address}/{method}`
 // under a fresh request key (`remote_send`).
+//
+// The view of a streamed page is run again as its reads end (`page_stream`);
+// a call it makes itself is sent once for the page, whose later runs get the
+// same reply.
 priv remote_post: fn(address: String, local: Bool, method: String, args: [String]) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
-    remote_send(address, local, method, "[{args.join(",")}]", remote_key(address, method))!
+    body: "[{args.join(",")}]"
+    asked: "{address}/{method}{body}"
+    if reactive.live_page.reply(asked) == .Val(kept) { return Ok(kept) }
+    reply: remote_send(address, local, method, body, remote_key(address, method))!
+    reactive.live_page.replied(asked, reply)
+    Ok(reply)
 }
 
 // A fresh request key for a call of `{address}/{method}`.
@@ -2093,12 +2102,14 @@ priv resume_reads: fn(ids: [Int]) -> String {
 
 // Where a served page goes when it is streamed (`App.stream`): the document's
 // text before and after the page's body, what sends the next of its text
-// (false once nobody takes more), and whether nobody reads it any more.
+// (false once nobody takes more), whether nobody reads it any more, and what
+// says that all of it was sent: a page that ends without that is cut off.
 priv AppPageTo: struct {
     open: String,
     close: String,
     send: fn(String) -[Time.Wait]> Bool,
     gone: Shared<Bool>,
+    done: fn() -[State]>,
 }
 
 // What `page_stream.start` did: the address makes no state of the screen;
@@ -2160,8 +2171,10 @@ priv(package) page_stream: module {
             _: over.send(C_PAGE_NO_READ) !! return
         }])
         ^missing: false
-        loop reactive.live_page.waits(reads) {
-            if !app_page_take(reads, ended, ended.receive() !! C_PAGE_NO_READ) || reactive.live_page.failed(reads) { break }
+        ^in_time: true
+        loop in_time && reactive.live_page.waits(reads) {
+            in_time = app_page_take(reads, ended, ended.receive() !! C_PAGE_NO_READ)
+            if reactive.live_page.failed(reads) { break }
             if !reactive.live_page.reveal(reads, false) { skip }
             if app_page_draw(reads, held_view) == .Val(now) { shown = now } else {
                 missing = true
@@ -2206,7 +2219,7 @@ priv stream_test_view: fn() -> UINode {
     to: AppPageTo{open: "(", close: ")", send: fn(text: String) {
         sent.guard_edit().value.push(text.copy())
         true
-    }, gone: Shared{false}}
+    }, gone: Shared{false}, done: fn() { sent.guard_edit().value.push("all sent") }}
     started: page_stream.start(fn() {
         callers.begin_account(ann)
         #Defer { callers.end() }
@@ -2214,36 +2227,40 @@ priv stream_test_view: fn() -> UINode {
     }, 1000000, to)
     assert(started == .Sent)
     #Deadline(10s) {
-        loop sent.guard_read().value.len() < 3 { time.sleep(1ms) }
+        loop sent.guard_read().value.len() < 4 { time.sleep(1ms) }
     }
     pieces: sent.guard_read().value.copy()
     assert(pieces[0].starts_with("(<p>loading</p>"))
     assert(pieces[1].starts_with("<template data-jet-at=\"\"><p>for ann</p></template><script>__jetPart("))
     assert_eq(pieces[2], ")")
+    assert_eq(pieces[3], "all sent")
     // Its read ended meanwhile, so the next page for ann is whole.
     whole: page_stream.start(fn() {
         callers.begin_account(ann)
         #Defer { callers.end() }
         Val(stream_test_draw(view.guard_read().value.run))
-    }, 1000000, AppPageTo{open: "", close: "", send: fn(_text: String) { false }, gone: Shared{false}})
+    }, 1000000, AppPageTo{open: "", close: "", send: fn(_text: String) { false }, gone: Shared{false}, done: fn() {}})
     assert(if whole == { .Whole(body) -> body.starts_with("<p>for ann</p>")
         .Sent | .Missing -> false })
 }
 
 // Sends a streamed page, drawn by `view`: its shell, then its next part each
-// time a read ends, as `ended` says, whose place no earlier read holds up, until the page shows them all or
-// nobody reads it any more; then the document's end. The place of a read
-// that panicked stays Loading. The reads still under way end with it.
+// time a read ends, as `ended` says, whose place no earlier read holds up,
+// until the page shows them all or nobody reads it any more. A page that
+// shows them all gets the document's end & counts as sent. The place of a
+// read that panicked stays Loading, so its page is cut off once the others
+// show, as is one whose view panics here. The reads still under way end with
+// this task, however it ends.
 priv app_page_rest: fn(reads: Shared<reactive.LivePage>, view: Shared<AppPageView>, shell: UINode, to: AppPageTo, ends: Sender<AppPageRead>, ended: Receiver<AppPageRead>, started: ^^[Task<Unit>]) {
     ^under_way: started
     ^shown: shell.copy()
     ^open: (to.send)("{to.open}{shown.__html()}{resume_script(reactive.live_page.carry(reads))}{PAGE_PARTS}")
     loop open && reactive.live_page.waits(reads) && !to.gone.guard_read().value {
         end: (#Deadline(Duration{ns: C_PAGE_LOOK_NS}) { ended.receive() !! C_PAGE_NO_READ }) !! C_PAGE_NO_READ
-        if !app_page_take(reads, ended, end) { skip }
+        _: app_page_take(reads, ended, end)
         ^parts: [String]{}
         loop reactive.live_page.reveal(reads, true) {
-            now: app_page_draw(reads, view) ?? break
+            now: app_page_draw(reads, view) ?? panic("the page's address no longer makes its screen's state")
             loop change in shown.__html_changes(now) {
                 parts.push("<template data-jet-at=\"{change.at}\">{change.html}</template>")
             }
@@ -2254,7 +2271,7 @@ priv app_page_rest: fn(reads: Shared<reactive.LivePage>, view: Shared<AppPageVie
         if parts.len() == 0 && carried.len() == 0 { skip }
         open = (to.send)("{parts.join("")}<script>__jetPart({resume_reads(carried)})</script>")
     }
-    if open { _: (to.send)(to.close) }
+    if open && !reactive.live_page.waits(reads) && !reactive.live_page.failed(reads) && (to.send)(to.close) { (to.done)() }
     app_page_reads_stop(under_way)
 }
 
@@ -2298,14 +2315,14 @@ priv app_page_source: fn(reads: Shared<reactive.LivePage>, index: Int, ends: Sen
 }
 
 // Takes the end of a read, `first`, and every other that has come: false
-// when `first` is none.
+// when one of them is none, so the page's time is over.
 priv app_page_take: fn(reads: Shared<reactive.LivePage>, ended: Receiver<AppPageRead>, first: AppPageRead) -> Bool {
     ^read: first.copy()
-    loop read.index >= 0 {
-        reactive.live_page.finish(reads, read.index, read.value)
-        read = ended.try_receive() ?? return true
+    ^in_time: true
+    loop {
+        if read.index >= 0 { reactive.live_page.finish(reads, read.index, read.value) } else { in_time = false }
+        read = ended.try_receive() ?? return in_time
     }
-    first.index >= 0
 }
 
 // Whom a task acts for. `as_caller` runs a function for an account and
@@ -3179,12 +3196,30 @@ App: struct {
     /// Streams a served page whose reads take longer than `after`: then the
     /// page's shell goes out, each `state` still under way drawn in its
     /// Loading branch, and the part of the page that shows a read follows on
-    /// the same answer once the read ends, from top to bottom. A read that
-    /// fails by then draws its Failed branch; the page's status stays 200. A
-    /// page whose reads end in time is sent whole, and so is every page to a
-    /// search crawler. At most 8 reads of a page run at once, and a page
-    /// takes parts for as long as one connection of the server may last (its
-    /// `deadline:`). Without `.stream` a page waits for all its reads.
+    /// the same answer once the read ends, in the order the screen asks for
+    /// its reads. A page whose reads end in time is sent whole, and so is
+    /// every page to a search crawler and one any cache may keep. Without
+    /// `.stream` a page waits for all its reads. `jet inspect choices` lists
+    /// each such part with its read.
+    ///
+    /// - A read that fails after the shell draws its Failed branch; the
+    ///   page's status is 200 by then and stays it.
+    /// - A page that can't be finished never looks finished: when a read or
+    ///   the screen panics after the shell, or the page takes longer than one
+    ///   connection of the server may last (its `deadline:`), the answer
+    ///   breaks off without the document's end or its last chunk, and what
+    ///   had no result yet stays Loading.
+    /// - The screen's function runs again for the parts that are due. A call
+    ///   it makes to the graph's API itself is sent once for the page; other
+    ///   code in it runs each time.
+    /// - At most 8 reads of a page run at once, and all of them stop once
+    ///   the browser leaves.
+    /// - A short script in the page puts the parts in their place, so with
+    ///   scripts off, or a `Content-Security-Policy` that forbids inline
+    ///   ones, the Loading branches stay. A part takes the place of what
+    ///   stood there, with any text typed into it.
+    /// - The browser runs none of the page's reads again. A web client that
+    ///   launches on the page draws its screen from their results.
     ///
     /// ```jet
     /// graph: new("Crew").stream(after: 50ms)

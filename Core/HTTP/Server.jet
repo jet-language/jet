@@ -2666,8 +2666,8 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                     answered = true
                     if failed { http.upgrade_end(cell, 1011, false) }
                     mux_upgraded(mux)
-                } else if !drain_ended(server) && reply.__sending == .Val(gone) && http.body_feed(reply.body) == .Val(feed) {
-                    answered = send_as_it_comes(stream, request, reply, gone, feed, budget, server)
+                } else if !drain_ended(server) && reply.__sending == .Val(sending) && http.body_feed(reply.body) == .Val(feed) {
+                    answered = send_as_it_comes(stream, request, reply, sending, feed, budget, server)
                 } else if !drain_ended(server) {
                     bytes: response_wire(request.method, reply) !! {
                         mux_record_error(mux, HTTPErrorRecord{
@@ -2719,11 +2719,12 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
 // piece as it comes, a chunk of its own (to an HTTP/1.0 client the bare
 // bytes, which the connection's end ends). The maker is told to stop once
 // the client ends its side or a write to it fails, `budget_ns` after the
-// head, or when the server's drain runs out. A body its maker ends with a
-// failure ends the connection without the last chunk, so the client knows it
-// is cut short.
-priv send_as_it_comes: fn(stream: HTTPConn, request: HTTPRequest, reply: HTTPResponse, gone: Shared<Bool>, feed: Shared<client.BodyFeed>, budget_ns: Int, server: Shared<HTTPServerState>?) -[Net, Time, State]> Bool {
+// head, or when the server's drain runs out. Only a body its maker called
+// whole gets the last chunk; any other ends with the connection, so the client
+// knows it is cut short.
+priv send_as_it_comes: fn(stream: HTTPConn, request: HTTPRequest, reply: HTTPResponse, sending: http.HTTPSending, feed: Shared<client.BodyFeed>, budget_ns: Int, server: Shared<HTTPServerState>?) -[Net, Time, State]> Bool {
     http11: !request.__http10
+    gone: sending.gone.copy()
     ^framed: reply.copy()
     framed.body = http.body_empty()
     head: response_head(request.method, framed, if http11 { HTTPFraming.Chunked } else { HTTPFraming.UntilClose }) !! {
@@ -2746,7 +2747,7 @@ priv send_as_it_comes: fn(stream: HTTPConn, request: HTTPRequest, reply: HTTPRes
         ^piece: [U8]{}
         count: client.feed_take(feed, C_READ_BYTES, ^piece) !! { break }
         if count == 0 {
-            whole = true
+            whole = sending.whole.guard_read().value
             break
         }
         ^out: [U8]{}

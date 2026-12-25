@@ -1900,6 +1900,9 @@ priv LivePageSource: struct {
 priv LivePage: struct {
     reads: [LivePageRead],
     asked: [String],
+    // The replies of the calls the view made itself, by what each asked, so
+    // a page drawn again asks none twice (`live_page.reply`).
+    replies: [String:String],
 }
 
 priv LivePageDrawn: struct {
@@ -1975,13 +1978,27 @@ priv LIVE_PAGE_READS: 8
 // the page waits for on tasks of their own, and draws it again as their
 // results may show.
 priv(package) live_page: module {
-    open: fn() -> Shared<LivePage> { Shared{LivePage{reads: [LivePageRead]{}, asked: [String]{}}} }
+    open: fn() -> Shared<LivePage> { Shared{LivePage{reads: [LivePageRead]{}, asked: [String]{}, replies: [String:String]{}}} }
 
     // This task draws `page` until `drawn`.
     draw: fn(page: Shared<LivePage>) {
         page.guard_edit().value.asked.clear()
         ^held: LIVE_PAGES.guard_edit()
         held.value.push(LivePageDrawn{task: tasks.current_task(), page: page.copy()})
+    }
+
+    // The reply the page this task draws has to the call `asked`; None when
+    // it has none, and when the task draws no page.
+    reply: fn(asked: String) -> String? {
+        page: live_page_drawn_now() ?? return None
+        page.guard_read().value.replies.get(asked).copy()
+    }
+
+    // Keeps `reply` as the answer to the call `asked` for as long as the page
+    // this task draws, if it draws one, is under way.
+    replied: fn(asked: String, reply: String) {
+        page: live_page_drawn_now() ?? return
+        page.guard_edit().value.replies[asked.copy()] = reply.copy()
     }
 
     drawn: fn() {

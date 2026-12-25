@@ -1,0 +1,170 @@
+// Pages of an app graph that streams after 50 ms, on a server that gives a
+// connection 4 s, read as raw bytes. A page that can't be finished is cut
+// off: neither the document's end nor the last chunk is sent.
+use {
+    app
+    net: core.net
+    reactive: core.reactive
+    core.reactive.loadable.[Loadable]
+    time: core.time
+    ui: core.ui
+    web: core.web
+}
+
+// What the service's endpoints did, in order.
+priv DID: Shared{[String]{}}
+
+note: fn(what: String) { DID.guard_edit().value.push(what.copy()) }
+
+times: fn(what: String) -> Int {
+    ^seen: 0
+    loop did in DID.guard_read().value { if did == what { seen += 1 } }
+    seen
+}
+
+#Error
+CrewError: enum {
+    Unreachable(String),
+
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> CrewError { CrewError.Unreachable("{error}") }
+    }
+}
+
+Crew: struct {
+    name: String,
+
+    // Any caller waits `ms` for that number.
+    #App.Public(limit: 1000, per: 1min) after: fn(self, page: String, ms: Int) -> Int CrewError! {
+        note("start {page} {ms}")
+        time.sleep(Duration{ns: ms * 1000000})
+        note("end {page} {ms}")
+        Ok(ms)
+    }
+
+    // Any caller reads a store that breaks.
+    #App.Public(limit: 1000, per: 1min) broken: fn(self, page: String) -> Int CrewError! {
+        time.sleep(150ms)
+        if page != "" { panic("the store broke") }
+        Ok(1)
+    }
+
+    // Any caller reads a title.
+    #App.Public(limit: 1000, per: 1min) title: fn(self, page: String) -> String CrewError! {
+        note("title {page}")
+        Ok("Page {page}")
+    }
+}
+
+after_of: fn(crew: app.Remote<Crew>, page: String, ms: Int) -> reactive.Live<Int, CrewError> {
+    reactive.live(fn() { crew.after(page, ms) })
+}
+
+broken_of: fn(crew: app.Remote<Crew>, page: String) -> reactive.Live<Int, CrewError> {
+    reactive.live(fn() { crew.broken(page) })
+}
+
+count: fn(state: Loadable<Int, CrewError>) -> ui.UINode {
+    if state == {
+        .Idle | .Loading -> ui.text("loading")
+        .Failed(_) -> ui.text("failed")
+        .Loaded(number) -> ui.text("{number}")
+    }
+}
+
+RaceView: struct { page: String }
+
+// Drawing takes 40 ms, so the 50 ms end while the page is drawn again.
+race: fn(crew: app.Remote<Crew>, view: RaceView) -> ui.UINode {
+    time.sleep(40ms)
+    ui.box([loop ms in [10, 25, 2500] { count(reactive.state(after_of(crew, view.page, ms))) }])
+}
+
+TornView: struct { page: String }
+
+// The screen breaks once its read is there.
+torn: fn(crew: app.Remote<Crew>, view: TornView) -> ui.UINode {
+    state: reactive.state(after_of(crew, view.page, 150))
+    if state == .Loaded(_) { panic("the screen broke") }
+    count(state)
+}
+
+LongView: struct { page: String }
+
+long: fn(crew: app.Remote<Crew>, view: LongView) -> ui.UINode {
+    ui.box([count(reactive.state(after_of(crew, view.page, 100))), count(reactive.state(after_of(crew, view.page, 20000)))])
+}
+
+LeftView: struct { page: String }
+
+left: fn(crew: app.Remote<Crew>, view: LeftView) -> ui.UINode { count(reactive.state(after_of(crew, view.page, 3000))) }
+
+BrokenView: struct { page: String }
+
+broken: fn(crew: app.Remote<Crew>, view: BrokenView) -> ui.UINode {
+    ui.box([count(reactive.state(broken_of(crew, view.page))), count(reactive.state(after_of(crew, view.page, 300)))])
+}
+
+TitleView: struct { page: String }
+
+// The title is a plain call, not a read: it is part of the shell.
+titled: fn(crew: app.Remote<Crew>, view: TitleView) -> ui.UINode {
+    title: crew.title(view.page) !! "no title"
+    ui.box([ui.text(title), count(reactive.state(after_of(crew, view.page, 100))), count(reactive.state(after_of(crew, view.page, 200)))])
+}
+
+ask: fn(addr: String, path: String) -> TCPStream (IOError | NetError)! {
+    ^stream: net.tcp_connect(addr)!
+    stream.write_bytes("GET {path} HTTP/1.1\r\nHost: test\r\n\r\n".bytes())!
+    Ok(stream)
+}
+
+// What the connection brings until `mark`, or until it ends.
+until: fn(stream: ^TCPStream, mark: String) -> String {
+    ^got: ""
+    loop !got.contains(mark) {
+        part: stream.read(65536) !! return got
+        if part == "" { return got }
+        got = "{got}{part}"
+    }
+    got
+}
+
+C_LAST: "\r\n0\r\n\r\n"
+
+// Whether the page looks finished to a browser, in either of two ways.
+ended: fn(page: String) -> String { "document {page.contains("</html>")}, last chunk {page.ends_with(C_LAST)}" }
+
+run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
+    _: app.new("Crew").api<Crew>("/api/crew").mount(Crew{name: "main"}).stream(after: 50ms)
+        .screen("/race/:page", race).screen("/torn/:page", torn).screen("/long/:page", long)
+        .screen("/broken/:page", broken).screen("/titled/:page", titled).screen("/left/:page", left)
+    listening: web.app().bind("127.0.0.1:0", deadline: 4s)!
+    addr: listening.local_addr()!
+    serving: #Task { listening.serve() !! panic("serve") }
+
+    // This browser leaves after the shell.
+    ^gone: ask(addr, "/left/l")!
+    _: until(^gone, "</script>\r\n")
+    gone.close()
+    started: time.start()
+    ^long_page: ask(addr, "/long/l")!
+    ^race_page: ask(addr, "/race/r")!
+    ^torn_page: ask(addr, "/torn/t")!
+    ^broken_page: ask(addr, "/broken/b")!
+    ^titled_page: ask(addr, "/titled/x")!
+
+    shell: until(^race_page, "</script>\r\n")
+    print("the shell goes before the slow read ends: {started.elapsed_millis() < 2300}, its region is loading: {shell.contains("<p>loading</p></div>")}")
+    print("a screen that breaks after the shell: {ended(until(^torn_page, C_LAST))}")
+    rest: until(^broken_page, C_LAST)
+    print("a read that breaks after the shell: {ended(rest)}, the other part came: {rest.contains("<p>300</p>")}")
+    print("a page with a plain call: {ended(until(^titled_page, C_LAST))}, called {times("title x")} time")
+    print("the first page: {ended(until(^race_page, C_LAST))}")
+    late: until(^long_page, C_LAST)
+    print("a page past the server's time: {ended(late)}, cut in time: {started.elapsed_millis() < 7000}")
+    if started.elapsed_millis() < 5000 { time.sleep(1s) }
+    print("a read of a page nobody waits for: started {times("start l 3000")}, ended {times("end l 3000")}")
+    _: listening.shutdown(100ms)!
+    serving.join()!
+}
