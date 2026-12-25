@@ -368,53 +368,45 @@ opt_local_reader_takes: fn(m: shared3.Module, f: ^shared3.Function) -> Int {
             sel: takes[idx].sel
             word_row: takes[idx].word_row
             is_int: m.types[f.slot_type[count_slot]].kind == .Int
-            ok: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.Const, ok, 0, -1, -1, line)
+            // Two Blocks: a count that is big, negative or past the end leaves
+            // the inner one to the runtime's call, which reports it; the
+            // rest leaves both.
+            shared3.opt_code_put(^code, shared3.Op2.Block, -1, -1, -1, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Block, -1, -1, -1, -1, line)
             ^count_w: count_slot
             if is_int {
                 big: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
                 shared3.opt_code_put(^code, shared3.Op2.IntBig, big, count_slot, shared3.INT_INLINE_BITS, -1, line)
-                small: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
-                shared3.opt_code_put(^code, shared3.Op2.Not, small, big, -1, -1, line)
-                shared3.opt_code_put(^code, shared3.Op2.If, -1, small, -1, -1, line)
+                shared3.opt_code_put(^code, shared3.Op2.BrIf, -1, big, 0, -1, line)
                 count_w = shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
                 shared3.opt_code_put(^code, shared3.Op2.Copy, count_w, count_slot, -1, -1, line)
             }
             zero_w: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
             shared3.opt_code_put(^code, shared3.Op2.Const, zero_w, 0, -1, -1, line)
-            nonneg: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.Ge, nonneg, count_w, zero_w, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.If, -1, nonneg, -1, -1, line)
+            negative: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Lt, negative, count_w, zero_w, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.BrIf, -1, negative, 0, -1, line)
             length: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
             shared3.opt_code_put(^code, shared3.Op2.Load, length, handle, 8, -1, line)
             pos: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
             shared3.opt_code_put(^code, shared3.Op2.Load, pos, handle, 24, -1, line)
             left: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
             shared3.opt_code_put(^code, shared3.Op2.Sub, left, length, pos, shared3.OVERFLOW_WRAP, line)
-            shared3.opt_code_put(^code, shared3.Op2.Le, ok, count_w, left, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
-            if is_int {
-                shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
-            }
-            shared3.opt_code_put(^code, shared3.Op2.If, -1, ok, -1, -1, line)
-            slice_len: if is_int {
-                copied: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
-                shared3.opt_code_put(^code, shared3.Op2.Copy, copied, count_slot, -1, -1, line)
-                copied
-            } else { count_slot }
+            past: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Gt, past, count_w, left, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.BrIf, -1, past, 0, -1, line)
             data: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
             shared3.opt_code_put(^code, shared3.Op2.Load, data, handle, 0, -1, line)
-            cur_pos: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.Load, cur_pos, handle, 24, -1, line)
             slice: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.Add, slice, data, cur_pos, shared3.OVERFLOW_WRAP, line)
+            shared3.opt_code_put(^code, shared3.Op2.Add, slice, data, pos, shared3.OVERFLOW_WRAP, line)
             shared3.opt_code_put(^code, shared3.Op2.Store, -1, out, 0, slice, line)
-            shared3.opt_code_put(^code, shared3.Op2.Store, -1, out, 8, slice_len, line)
+            shared3.opt_code_put(^code, shared3.Op2.Store, -1, out, 8, count_w, line)
             next_pos: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.Add, next_pos, cur_pos, slice_len, shared3.OVERFLOW_WRAP, line)
+            shared3.opt_code_put(^code, shared3.Op2.Add, next_pos, pos, count_w, shared3.OVERFLOW_WRAP, line)
             shared3.opt_code_put(^code, shared3.Op2.Store, -1, handle, 24, next_pos, line)
             shared3.opt_code_put(^code, shared3.Op2.Const, sel, 1, -1, -1, line)
-            shared3.opt_code_put(^code, shared3.Op2.Else, -1, -1, -1, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.Br, -1, 1, -1, -1, line)
+            shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
             shared3.opt_code_put(^code, f.op[at], f.dst[at], f.a[at], f.b[at], f.c[at], line)
             shared3.opt_code_put(^code, shared3.Op2.End, -1, -1, -1, -1, line)
             skip
