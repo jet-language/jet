@@ -73,3 +73,19 @@ The fact is "a file this program ships". Binding cutover list:
 | G2 | A page reads a file in one blocking request. Large files freeze the page while they load | A limit of system calls that answer at once; `.read()` keeps its meaning when the host gets another way. Row on #4695 |
 | G3 | A build step that runs in the sandbox with a program that has assets finds them only if it may read the source folder | Row on #7092 |
 | G4 | The canvas editor shows and edits the argument of `assets.image(…)` as text; it offers no list of the folder's files | Row on #6910 (improvement, nothing is wrong) |
+
+## Verdict
+
+**Passes**, read again on 2026-12-25 against the source. Each row of the cutover
+list was looked up: the retired names (`UIAsset`, `ui.asset`,
+`app_missing_assets`, E2822) are gone from Compiler, Core, Jetpack, Examples and
+Tests, and no call passes a path string to `assets.image` or `assets.sound`. Of
+the fifteen attacks, that reading found two that did not hold, and both are
+mended with a case that failed before: attack 10 (`jet dev` lost an edit made
+while the program was starting) and attack 13 (a program's own folder `@lib` and
+a dependency in `lib` shared one place, so one of them read the other's file).
+G1 is closed here; G2, G3 and G4 are rows on the cards the table names.
+
+One limit to know: `embed_file` and `embed_bytes` take a file as
+`#run embed_file(#Dir("Assets").hero)`. A local `assets` has no value while the
+program builds, so `#run embed_file(assets.hero)` is refused with that reason.
