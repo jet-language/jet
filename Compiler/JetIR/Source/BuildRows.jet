@@ -165,11 +165,12 @@ rows_is_core_def: fn(p: Program, row: Int) -> Bool {
 
 // Column members (`[F_0], [F_1], ...`, 24 bytes each) for `Rows<elem_ty>`
 // during struct layout (`ir_struct_members_in`). None when `Rows<elem_ty>`
-// keeps its default single-list layout.
+// keeps its default single-list layout, as it does when `elem_ty` has a Close
+// method of its own: that one needs the whole row, which columns take apart.
 rows_struct_members_in: fn(m: ^Module, p: Program, elem_ty: foundation.TypeID, laying: [String], resolve: Bool) -> [Member]? {
     elem_def: rows_element_def(m, p, elem_ty) ?? return None
     elem_row: value_type_in(^m, p, elem_ty, laying) ?? return None
-    if m.types[elem_row].kind != .Aggregate { return None }
+    if m.types[elem_row].kind != .Aggregate || close_method(m, p, elem_row) >= 0 { return None }
     elem_args: type_args2(m, p, untag2(m, p, elem_ty))
     definition: p.types[elem_def]
     if definition.kind == .Struct(fields, _) {
@@ -199,7 +200,7 @@ rows_columnar: fn(m: ^Module, p: Program, ty: foundation.TypeID) -> RowsColumns?
         elem_ty: args[0]
         elem_def: rows_element_def(m, p, elem_ty) ?? return None
         elem_row: value_type2(^m, p, elem_ty) ?? return None
-        if m.types[elem_row].kind != .Aggregate { return None }
+        if m.types[elem_row].kind != .Aggregate || close_method(m, p, elem_row) >= 0 { return None }
         elem_members: struct_members(^m, p, elem_def, type_args2(m, p, untag2(m, p, elem_ty))) ?? return None
         if elem_members.len() == 0 { return None }
         loop member in elem_members {
@@ -290,20 +291,24 @@ rows_builtin: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, operation: 
     if operation == .Push && args.len() == 1 {
         val: value_as(^m, p, ^b, args[0], info.elem_row, span)
         if failed2(b) || val < 0 { return Val(-1) }
+        // Every column has its room before the row gives up a field, so a stop
+        // in a growth ends the row once and leaves the table as it was.
+        guard: guard_operand(^m, p, ^b, val, span)
         table_slot: write_base(^m, p, ^b, table, span)
-        if failed2(b) || table_slot < 0 { return Val(-1) }
-        moving: b.fresh[val]
-        loop i in 0..<info.col_members.len() {
-            col_addr: member_read(^m, ^b, table_slot, info.col_members[i])
-            make_unique(^m, p, ^b, col_addr)
-            field_val: member_read(^m, ^b, val, info.elem_members[i])
-            if moving && field_val >= 0 && has_drop2(m, b, field_val) { b.fresh[field_val] = true }
-            list_push(^m, p, ^b, col_addr, info.elem_members[i].ty, field_val)
+        if guard >= 0 { b.statement_guards[guard].while_fresh = true }
+        if !failed2(b) && table_slot >= 0 {
+            ^addresses: [Int]{}
+            ^ends: [{column: Int, length: Int}]{}
+            loop (i, column) in info.col_members {
+                col_addr: member_read(^m, ^b, table_slot, column)
+                make_unique(^m, p, ^b, col_addr)
+                room: list_slot(^m, p, ^b, col_addr, info.elem_members[i].ty, -1)
+                addresses.push(room.address)
+                ends.push({column: col_addr, length: room.length})
+            }
+            if !failed2(b) { rows_scatter(^m, p, ^b, val, info, addresses, span, ends) }
         }
-        if moving {
-            close_disarm(^b, val)
-            b.fresh[val] = false
-        } else { release3(m, ^b, val) }
+        unguard_lent_handle_base(^b, guard)
         return Val(-1)
     }
     None
@@ -446,8 +451,10 @@ rows_row_assign: fn(m: ^Module, p: Program, b: ^Builder, base: Int, index: Int, 
 // borrowed row is copied), and each field moves, inside the row, into the
 // allocator that owns its column. The row stays whole and guarded, and a stop
 // ends it once. Then the fields leave for their columns with no poll in
-// between (`assign_at`'s `settled`), and the husk is retired.
-rows_scatter: fn(m: ^Module, p: Program, b: ^Builder, held: Int, info: RowsColumns, addresses: [Int], span: foundation.Span) {
+// between (`assign_at`'s `settled`), and the husk is retired. With `ends`, the
+// addresses are the free room behind each column's last element: a field is
+// stored there, replacing nothing, and its column counts one more.
+rows_scatter: fn(m: ^Module, p: Program, b: ^Builder, held: Int, info: RowsColumns, addresses: [Int], span: foundation.Span, ends: [{column: Int, length: Int}]{[]}) {
     named: held >= 0 && !b.fresh[held]
     ^val: own3(^m, p, ^b, held)
     if failed2(b) || val < 0 { return }
@@ -487,7 +494,13 @@ rows_scatter: fn(m: ^Module, p: Program, b: ^Builder, held: Int, info: RowsColum
         // Nothing from here to the end can stop.
         loop (i, member) in info.elem_members {
             field: if moving { rows_take_field(^m, ^b, val, member, ^taken) } else { staged[i].slot }
-            if field >= 0 { assign_at(^m, p, ^b, addresses[i], member.ty, None, field, info.elem_ty, false, span, true) }
+            if field < 0 { skip }
+            if ends.len() == 0 {
+                assign_at(^m, p, ^b, addresses[i], member.ty, None, field, info.elem_ty, false, span, true)
+            } else {
+                store_from(^m, p, ^b, addresses[i], 0, field, field)
+                list_counted(p, ^m, ^b, ends[i].column, ends[i].length)
+            }
         }
         if moving && b.fresh[val] {
             build_expr.drop_untaken(^m, p, ^b, val, taken)
