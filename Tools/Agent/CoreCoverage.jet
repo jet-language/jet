@@ -1669,7 +1669,8 @@ HelperSpan: struct {
 }
 
 // The byte ranges of `code` that nothing proves ran: every top-level
-// declaration but `run`, `build` and a plain module binding. Outside every
+// declaration but `run`, `build`, a hook on a moment of the check or the build
+// (`#On(compiler.checked) seen: fn(…)`) and a plain module binding. Outside every
 // bracket a declaration starts at the first token of a line, after a closed
 // body, or at a named function or type anywhere, whatever the indentation. It
 // lasts until the next one. A form this doesn't know earns no credit.
@@ -1681,6 +1682,7 @@ helper_spans: fn(code: String) -> [HelperSpan] {
     ^parens: 0
     ^helper: -1
     ^signature: 0
+    ^hooks: false
     loop at in 0..<tokens.len() {
         value: tokens[at].value
         offset: tokens[at].offset
@@ -1691,7 +1693,8 @@ helper_spans: fn(code: String) -> [HelperSpan] {
             if helper >= 0 { spans.push(HelperSpan{first: helper, last: offset - 1}) }
             // Generic parameters look like bindings; they belong to the function.
             if named && kind == "fn" { signature = after_generics(tokens, at + 3) }
-            runs: value == "run" || value == "build"
+            runs: value == "run" || value == "build" || (named && hooks)
+            hooks = value == "#" && token(tokens, at + 1) == "On" && (token(tokens, at + 3) == "compiler" || token(tokens, at + 3) == "build")
             binding: is_identifier(value) && !DECLARATION_KINDS.contains(kind)
             helper = if token(tokens, at + 1) == ":" && (runs || binding) { -1 } else { offset }
         }
@@ -2100,6 +2103,9 @@ census: fn(root: String) -[FS]> Report CoverageError! {
     ^inventory: table_of(functions)
     inventory.lowered = lowered_builders(excluded)
     loop index in 0..<paths.len() { struct_fields(path_units[index], sources[index], ^inventory.fields) }
+    // A struct of fields alone, such as a hook's payload, is a type too: a call
+    // through its field (`d.output.optimize(…)`) is its field's type's.
+    loop (field_id, _) in inventory.fields { inventory.types[field_id.rpartition(".").head.copy()] = true }
     ^unique: 0
     loop _ in inventory.by_id { unique += 1 }
     if functions.len() == 0 || unique != functions.len() {
@@ -2629,6 +2635,19 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
     assert(!in_spans(spans, find_at(raw, 0, raw.len(), "used()")))
     assert(in_spans(spans, find_at(raw, 0, raw.len(), "unused()")))
     assert(in_spans(spans, find_at(raw, 0, raw.len(), "other()")))
+}
+
+#Test("a call through a compiler hook's payload counts, for the hook is what the build runs") {
+    root: fixture_tree()
+    hook: "    /// ```jet build\n    /// use demo: core.demo\n    /// #On(compiler.checked) seen: fn(load: demo.Load) {{ assert(load.out.tuned()) }}\n    /// run: fn() {{}}\n    /// ```\n"
+    helper: "    /// ```jet build\n    /// use demo: core.demo\n    /// #Pure seen: fn(load: demo.Load) {{ assert(load.out.idle()) }}\n    /// run: fn() {{}}\n    /// ```\n"
+    put(root, "Core/Demo/Demo.jet", "Load: struct {{ out: Out }}\nOut: struct {{\n{hook}    tuned: fn(self) -> Bool {{ true }}\n{helper}    idle: fn(self) -> Bool {{ true }}\n}}\n")
+    owed: without_doc_example(census(root) !! panic(err.message))
+    assert(!owed.contains("core.demo.Out.tuned"))
+    assert(owed.contains("core.demo.Out.idle"))
+    files.remove_all(root) !! ()
+    assert(checks_a_result("#On(compiler.checked) seen: fn(p: compiler.CheckedProgram) {{ assert(p.ok) }}\nrun: fn() {{}}"))
+    assert(!checks_a_result("#On(.Deep) seen: fn(p: Int) {{ assert(p == 2) }}\nrun: fn() {{}}"))
 }
 
 #Test("a method call counts only on a value whose type is known") {
