@@ -1584,6 +1584,15 @@ select_wait: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, res
     export: "jet_rt_native_select_wait"
     start: shared3.args2(^b.f, [Int]{recvs, timers, mode, arm, value})
     shared3.emit2(^b.f, shared3.Op2.CallRuntime, -1, shared3.intern_name(^m, export), start, 5, b.line)
+    // The runtime answers its generic Option box; an inline Option takes the
+    // payload out and ends the box (ir_option_unbox).
+    if shared3.option_inline(m, members[1].ty) {
+        pointer_row: shared3.pointer_row2(^m)
+        boxed: shared3.load_at2(m, ^b, storage, members[1].offset, pointer_row)
+        received: shared3.option_unbox(^m, p, ^b, boxed, members[1].ty)
+        shared3.emit2(^b.f, shared3.Op2.Store, -1, storage, members[1].offset, received, b.line)
+        b.fresh[received] = false
+    }
     kept: shared3.has_drop2(m, b, storage)
     if kept { shared3.hold_statement_guard(^b, storage, -1, true) }
     if shared3.route_can_stop(m, export) { shared3.stop_check(^m, ^b) }
@@ -3726,7 +3735,7 @@ option_unwrap: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, i
     row: shared3.value_type2(^m, p, payload_ty) ?? return shared3.type_fail(m, p, ^b, span, payload_ty)
     option: shared3.expr2(^m, p, ^b, inner)
     if shared3.failed2(b) || option < 0 { return -1 }
-    payload: shared3.load_at2(m, ^b, option, 0, row)
+    payload: shared3.option_payload(m, ^b, option, row)
     if !b.fresh[option] { return payload }
     if payload >= 0 && shared3.kind_of(m, b, payload) == .Aggregate {
         return shared3.fail_slot(^b, span, "Option probe of an owned {shared3.type_name2(m, p, option_ty)}")
