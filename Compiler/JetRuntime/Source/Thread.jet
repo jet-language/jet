@@ -43,7 +43,8 @@
 // running call is on (PluginHost.jet PG_TCB_CALL), read only through an
 // attached thread's base. @864..959 Sentry TCB cache (Sentry.jet
 // SENTRY_TCB_CACHE, 4 * 24 B); @960 Sentry cache next index
-// (SENTRY_TCB_CACHE_NEXT); @968 a spawned child's mark (LeafLedger.jet); @976..1023 stay unused. Stack segment words start
+// (SENTRY_TCB_CACHE_NEXT); @968 a spawned child's mark (LeafLedger.jet);
+// @976 a spawned thread's own handle (THREAD_TCB_HANDLE); @984..1023 stay unused. Stack segment words start
 // where the allocator state page, an unattached thread's GS target, reads zero:
 // @1024 stack limit, @1032 running segment, @1040 spare segment, @1048
 // segment room, @1056 probe size (StackSegment.jet STACK_TCB_LIMIT).
@@ -109,6 +110,11 @@ THREAD_NO_INDEX: I64{-1}
 // The TCB word holding the thread index `context.thread` reads. A fiber's
 // TCB takes its carrier thread's each time it runs (Fiber.jet fiber_run).
 THREAD_TCB_INDEX: I64{192}
+
+// The TCB word holding a thread_spawn thread's own handle while it runs. A
+// detached thread that lives until the process ends (a dispatcher, a writer)
+// is then its handle's owner, so the leak check finds it.
+THREAD_TCB_HANDLE: I64{976}
 
 THREAD_SYNCCALL_RECORD: I64{128}
 THREAD_HARNESS_ONCE: I64{136}
@@ -560,6 +566,7 @@ rt_thread_entry_address: fn() -> I64 {
     handle: sync_load(wrapping(start + I64{16}))
     stack_bytes: sync_load(wrapping(start + I64{32}))
     perf_row: sync_load(wrapping(start + I64{40}))
+    sync_store(wrapping(thread_base() + THREAD_TCB_HANDLE), handle)
     thread_spawn_settled(start)
     // Kept past the exit's clear of tid@16, for a join that waits the
     // thread out of the process (thread_join_gone).
