@@ -352,13 +352,18 @@ alloc_test_trim: fn() {
     jet_rt_free(medium, I64{65536}, I64{16})
     alloc_cache_flush()
     stack: wrapping(alloc_root + I64{760})
-    alloc_test_require(alloc_test_page_used(sync_load(stack)))
+    // 3,072 slabs came free: the shared stack kept the pages of its bound (a
+    // batch more at most), and the slabs past it gave theirs back.
+    held: sync_load(wrapping(alloc_root + ALLOC_SHARED_HELD))
+    alloc_test_require(held >= ALLOC_SHARED_SLABS && held <= wrapping(ALLOC_SHARED_SLABS + ALLOC_ARENA_FREE_SLAB_BATCH))
+    alloc_test_require(alloc_test_pages_used(stack) == held)
     alloc_test_require(sync_load(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES)) != I64{0})
     alloc_trim()
+    alloc_test_require(alloc_test_pages_used(stack) == I64{0})
+    alloc_test_require(sync_load(wrapping(alloc_root + ALLOC_SHARED_HELD)) == I64{0})
     ^slab: sync_load(stack)
     ^slabs: I64{0}
     loop slab != (I64{0}) {
-        alloc_test_require(!alloc_test_page_used(slab))
         slabs = wrapping(slabs + I64{1})
         slab = sync_load(slab)
     }
@@ -376,6 +381,17 @@ alloc_test_trim: fn() {
     // Nothing left to give back: the second call only relinks the stack.
     alloc_trim()
     alloc_test_require(sync_load(stack) != I64{0})
+}
+
+// How many slabs of the stack at `stack` have a used second page.
+alloc_test_pages_used: fn(stack: I64) -> I64 {
+    ^slab: sync_load(stack)
+    ^used: I64{0}
+    loop slab != (I64{0}) {
+        if alloc_test_page_used(slab) { used = wrapping(used + I64{1}) }
+        slab = sync_load(slab)
+    }
+    used
 }
 
 // Whether any word of `slab`'s second page is set.

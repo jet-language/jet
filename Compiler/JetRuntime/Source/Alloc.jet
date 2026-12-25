@@ -1048,15 +1048,20 @@ priv alloc_link: fn(slab: I64, head: I64) {
 // its arena than ALLOC_RETAINED_EMPTY_SLABS) goes on its arena's free-slab stack and serves
 // that arena's next new slab of any class; past ALLOC_ARENA_FREE_SLAB_CAP the
 // arena moves ALLOC_ARENA_FREE_SLAB_BATCH of them to the shared stack, which
-// serves every arena. Its pages are kept, so they fault again only after a
-// wait for a child gave them back (alloc_trim).
+// serves every arena. The shared stack keeps the pages of
+// ALLOC_SHARED_SLABS slabs; a slab past that gives them back (all but page 0,
+// which holds its link) and stays stacked, so what one phase of a program
+// freed does not sit under the next phase's peak. A slab taken again after it
+// gave its pages back shows that bound too small, and raises it by one slab.
+// alloc_trim gives back all of them, which raises nothing.
 // An arena takes a slab from its own stack, else from its own batch of
 // ALLOC_ARENA_REGION_BATCH slabs carved off the region at once, both under
 // its own lock alone: the shared slab-region lock is taken once per batch,
 // and a region is mapped outside it.
 // State page words: lock 736, region cursor 744, region end 752, shared
 // free-slab stack 760 (a stacked slab's first word links the next), next
-// region size 768 (zero before the first region). Arena words (alloc_arena_root):
+// region size 768 (zero before the first region), stacked slabs that hold
+// their pages 776, slabs the bound was raised by 944. Arena words (alloc_arena_root):
 // free-slab stack 216, its count 224, batch cursor 232, batch end 240.
 ALLOC_SLAB_BYTES: I64{65536}
 
@@ -1069,6 +1074,41 @@ ALLOC_ARENA_FREE_SLAB_CAP: I64{4}
 ALLOC_ARENA_FREE_SLAB_BATCH: I64{4}
 
 ALLOC_ARENA_REGION_BATCH: I64{8}
+
+ALLOC_SHARED_SLABS: I64{1024}
+
+ALLOC_SHARED_HELD: I64{776}
+
+ALLOC_SHARED_RAISED: I64{944}
+
+// Word 8 of a stacked slab that gave its pages back: ALLOC_SLAB_PAST past the
+// shared stack's bound, ALLOC_SLAB_TRIMMED in alloc_trim. A slab that leaves
+// its class list has a slab address or 0 there, and alloc_new_slab clears it.
+ALLOC_SLAB_TRIMMED: I64{1}
+
+ALLOC_SLAB_PAST: I64{2}
+
+// Whether stacked slab `slab` holds its pages.
+priv alloc_slab_held: fn(slab: I64) -> Bool {
+    mark: sync_load(wrapping(slab + I64{8}))
+    mark != ALLOC_SLAB_TRIMMED && mark != ALLOC_SLAB_PAST
+}
+
+// Gives back the pages of stacked slab `slab` past page 0. The caller alone
+// holds it.
+priv alloc_slab_give: fn(slab: I64, mark: I64) {
+    ^_: host_sys_madvise(HostSysPages{address: wrapping(slab + I64{4096}), size: wrapping(ALLOC_SLAB_BYTES - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
+    sync_store(wrapping(slab + I64{8}), mark)
+}
+
+// Accounts for `slab` leaving the shared stack; the caller holds its lock.
+priv alloc_shared_taken: fn(slab: I64) {
+    mark: sync_load(wrapping(slab + I64{8}))
+    if (mark == ALLOC_SLAB_TRIMMED) { return }
+    word: wrapping(alloc_root + (if (mark == ALLOC_SLAB_PAST) { ALLOC_SHARED_RAISED } else { ALLOC_SHARED_HELD }))
+    step: if (mark == ALLOC_SLAB_PAST) { I64{1} } else { I64{-1} }
+    sync_store(word, wrapping(sync_load(word) + step))
+}
 
 // A new slab region of `desired` bytes, else of half the size and so on down
 // to one slab; its base, its size stored in `size_cell`, or zero.
@@ -1164,10 +1204,12 @@ alloc_slab_map: fn(root: I64) -> I64 {
     alloc_lock(lock)
     top: sync_load(stack)
     if (top != I64{0}) {
+        alloc_shared_taken(top)
         ^moved: I64{0}
         ^rest: sync_load(top)
         loop rest != (I64{0}) && moved < wrapping(ALLOC_ARENA_FREE_SLAB_BATCH - I64{1}) {
             following: sync_load(rest)
+            alloc_shared_taken(rest)
             sync_store(rest, sync_load(own_stack))
             sync_store(own_stack, rest)
             moved = wrapping(moved + I64{1})
@@ -1201,6 +1243,7 @@ alloc_slab_map: fn(root: I64) -> I64 {
         // Another arena may have stacked a slab or mapped a region meanwhile.
         again: sync_load(stack)
         if (again != I64{0}) {
+            alloc_shared_taken(again)
             sync_store(stack, sync_load(again))
             alloc_unlock(lock)
             return again
@@ -1247,9 +1290,19 @@ priv alloc_slab_retire: fn(root: I64, slab: I64) {
         sync_store(own_count, count)
         return
     }
+    held_word: wrapping(alloc_root + ALLOC_SHARED_HELD)
+    bound: wrapping(ALLOC_SHARED_SLABS + sync_load(wrapping(alloc_root + ALLOC_SHARED_RAISED)))
+    // Read without the stack's lock: a race only moves the bound by a batch
+    // per arena, and no other arena waits for the pages to go.
+    full: sync_load(held_word) >= bound
+    ^held: I64{0}
     ^tail: slab
     ^moved: I64{1}
-    loop moved < ALLOC_ARENA_FREE_SLAB_BATCH {
+    loop {
+        if alloc_slab_held(tail) {
+            if full { alloc_slab_give(tail, ALLOC_SLAB_PAST) } else { held = wrapping(held + I64{1}) }
+        }
+        if (moved == ALLOC_ARENA_FREE_SLAB_BATCH) { break }
         tail = sync_load(tail)
         moved = wrapping(moved + I64{1})
     }
@@ -1258,6 +1311,7 @@ priv alloc_slab_retire: fn(root: I64, slab: I64) {
     lock: wrapping(alloc_root + I64{736})
     stack: wrapping(alloc_root + I64{760})
     alloc_lock(lock)
+    sync_store(held_word, wrapping(sync_load(held_word) + held))
     sync_store(tail, sync_load(stack))
     sync_store(stack, slab)
     alloc_unlock(lock)
@@ -2199,11 +2253,6 @@ alloc_large_free: fn(mapping: I64, bytes: I64) {
 // Free bytes the heap may keep while a program waits for a child process.
 ALLOC_TRIM_KEEP: I64{67108864}
 
-// Word 8 of a stacked slab whose pages past page 0 were given back. A slab
-// that leaves its class list has a slab address or 0 there, and
-// alloc_new_slab clears it.
-ALLOC_SLAB_TRIMMED: I64{1}
-
 // Gives the heap's free pages back to the system, live blocks untouched: the
 // slabs of the shared stack and the shelved large mappings, when they hold
 // more than ALLOC_TRIM_KEEP. A program that waits for a child
@@ -2219,37 +2268,29 @@ alloc_trim: fn() {
     alloc_carrier_rest()
     lock: wrapping(alloc_root + I64{736})
     stack: wrapping(alloc_root + I64{760})
+    held_word: wrapping(alloc_root + ALLOC_SHARED_HELD)
+    held: wrapping(sync_load(held_word) * ALLOC_SLAB_BYTES)
+    if (wrapping(held + sync_load(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES))) <= ALLOC_TRIM_KEEP) {
+        return
+    }
     // Off the stack, the chain is this thread's alone; an arena that needs a
     // slab meanwhile carves one.
     alloc_lock(lock)
     chain: sync_load(stack)
     sync_store(stack, I64{0})
+    sync_store(held_word, I64{0})
+    sync_store(wrapping(alloc_root + ALLOC_SHARED_RAISED), I64{0})
     alloc_unlock(lock)
-    ^free: sync_load(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES))
     ^tail: I64{0}
     ^slab: chain
     loop slab != (I64{0}) {
-        if (sync_load(wrapping(slab + I64{8})) != ALLOC_SLAB_TRIMMED) { free = wrapping(free + ALLOC_SLAB_BYTES) }
+        if alloc_slab_held(slab) {
+            alloc_slab_give(slab, ALLOC_SLAB_TRIMMED)
+        } else {
+            sync_store(wrapping(slab + I64{8}), ALLOC_SLAB_TRIMMED)
+        }
         tail = slab
         slab = sync_load(slab)
-    }
-    if (free > ALLOC_TRIM_KEEP) {
-        slab = chain
-        loop slab != (I64{0}) {
-            if (sync_load(wrapping(slab + I64{8})) != ALLOC_SLAB_TRIMMED) {
-                ^_: host_sys_madvise(HostSysPages{address: wrapping(slab + I64{4096}), size: wrapping(ALLOC_SLAB_BYTES - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
-                sync_store(wrapping(slab + I64{8}), ALLOC_SLAB_TRIMMED)
-            }
-            slab = sync_load(slab)
-        }
-        ^index: I64{0}
-        loop index < (I64{32}) {
-            alloc_large_trim(index)
-            index = wrapping(index + I64{1})
-        }
-        // The next burst earns its own cache space (alloc_large_note_reuse,
-        // alloc_large_shard_mark).
-        sync_store(wrapping(alloc_root + ALLOC_LARGE_REUSE_BYTES), I64{0})
     }
     if (chain != I64{0}) {
         alloc_lock(lock)
@@ -2257,6 +2298,14 @@ alloc_trim: fn() {
         sync_store(stack, chain)
         alloc_unlock(lock)
     }
+    ^index: I64{0}
+    loop index < (I64{32}) {
+        alloc_large_trim(index)
+        index = wrapping(index + I64{1})
+    }
+    // The next burst earns its own cache space (alloc_large_note_reuse,
+    // alloc_large_shard_mark).
+    sync_store(wrapping(alloc_root + ALLOC_LARGE_REUSE_BYTES), I64{0})
 }
 
 // Gives back the pages of the mappings shelved in shard `index`, as
