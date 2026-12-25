@@ -1314,8 +1314,8 @@ priv sema_stmt_pure_row: fn(tree: foundation.Tree, index: Int) -> Bool {
     kind: body_mod.kind_at(tree, index - tree.node_base)
     if kind == .Local(_) || kind == .IntLit(_, _) || kind == .BoolLit(_) || kind == .ConstRef(_) { return true }
     if kind == .Field(receiver, _) { return sema_stmt_pure_row(tree, receiver) }
-    if kind == .Index(base, key, _, _, checked_call, _) {
-        return checked_call == None && sema_stmt_pure_row(tree, base) && sema_stmt_pure_row(tree, key)
+    if kind == .Index(base, key, target, _, checked_call, _) {
+        return checked_call == None && target != .Map && sema_stmt_pure_row(tree, base) && sema_stmt_pure_row(tree, key)
     }
     if kind == .Binary(_, _, _, lhs, rhs) { return sema_stmt_pure_row(tree, lhs) && sema_stmt_pure_row(tree, rhs) }
     if kind == .Unary(_, operand) { return sema_stmt_pure_row(tree, operand) }
@@ -2229,12 +2229,13 @@ stmt_precise_compound: fn(type_delta: [foundation.InternerDelta], type_table: fo
 
 // Whether reading the place `place` again yields what the first read did:
 // locals, constants and literals, and fields and plain indexes of them.
+// A map entry isn't one: a read stops where a write starts the entry.
 stmt_pure_place: fn(place: TExpr, context: CheckContext) -> Bool {
     if place.kind == {
         .Local(_) | .IntLit(_, _) -> return true
         .Flat(index) -> return sema_stmt_pure_row(context.arena.tree, index)
         .Field(receiver, _) -> return stmt_pure_place(receiver, context)
-        .Index(base, index, _, _, checked_call, _) -> return checked_call == None && stmt_pure_place(base, context) && stmt_pure_place(index, context)
+        .Index(base, index, target, _, checked_call, _) -> return checked_call == None && target != .Map && stmt_pure_place(base, context) && stmt_pure_place(index, context)
         .Binary(_, _, _, lhs, rhs) -> return stmt_pure_place(lhs, context) && stmt_pure_place(rhs, context)
         .Unary(_, operand) -> return stmt_pure_place(operand, context)
         .StrLit(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> return false

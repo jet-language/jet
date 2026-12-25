@@ -331,19 +331,30 @@ map_empty_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, 
         none: list_empty(^m, p, ^b, list_row)
         return Val(call_row_typed_values(^m, p, ^b, role, [foundation.TypeID]{element}, [Int]{none}, span))
     }
-    if nominal_name(m, p, plain) == .Val(name) {
-        if name == "Decimal" || name == "core.math.Decimal" || name == "{names.MODULE_CORE_PREFIX}core.math.Decimal" {
-            // As a written constant: core.math's record, or the runtime's
-            // handle in a program without it.
-            fields: [
-                comptime_mod.TComptimeField{name: "negative", value: foundation.TComptimeValue.Bool{value: false}},
-                comptime_mod.TComptimeField{name: "magnitude", value: foundation.TComptimeValue.Int{value: 0}},
-                comptime_mod.TComptimeField{name: "scale", value: foundation.TComptimeValue.Int{value: 0}},
-            ]
-            return Val(comptime(^m, p, ^b, ty, foundation.TComptimeValue.Struct{type_name: "Decimal", fields: fields}, span))
-        }
+    // As a written constant: core.math's record, or the runtime's handle in a
+    // program without it.
+    name: nominal_name(m, p, plain) ?? return None
+    short: short_name(name)
+    key: nominal_key(p, name)
+    if key != short && !key.ends_with("core.math.{short}") { return None }
+    nothing: foundation.TComptimeValue.Int{value: 0}
+    fields: if short == {
+        "Decimal" -> [
+            comptime_mod.TComptimeField{name: "negative", value: foundation.TComptimeValue.Bool{value: false}},
+            comptime_mod.TComptimeField{name: "magnitude", value: nothing},
+            comptime_mod.TComptimeField{name: "scale", value: nothing},
+        ]
+        "Fraction" -> [
+            comptime_mod.TComptimeField{name: "num_value", value: nothing},
+            comptime_mod.TComptimeField{name: "den_value", value: foundation.TComptimeValue.Int{value: 1}},
+        ]
+        "Complex" -> [
+            comptime_mod.TComptimeField{name: "real", value: foundation.TComptimeValue.Float{value: 0.0, bits: 64}},
+            comptime_mod.TComptimeField{name: "imaginary", value: foundation.TComptimeValue.Float{value: 0.0, bits: 64}},
+        ]
+        else -> return None
     }
-    None
+    Val(comptime(^m, p, ^b, ty, foundation.TComptimeValue.Struct{type_name: short, fields: fields}, span))
 }
 
 // The address of the value under `key` in the map at `map`, for a write in
