@@ -55,15 +55,15 @@ shared5: module {
             words.insert(2, "always")
         }
         argv.extend(words)
-        place: cli_files.cwd() !! return None
-        entry: cli_files.canonicalize(file) !! return None
+        place: cli_files.cwd() !! return test_unkept(file, "the working directory: {err}")
+        entry: cli_files.canonicalize(file) !! return test_unkept(file, "{file}: {err}")
         root: if options.project_root == .Val(project) {
-            cli_files.canonicalize(project) !! return None
+            cli_files.canonicalize(project) !! return test_unkept(file, "{project}: {err}")
         } else {
-            cli_files.canonicalize(parent2(entry) ?? "/") !! return None
+            cli_files.canonicalize(parent2(entry) ?? "/") !! return test_unkept(file, "its folder: {err}")
         }
-        state: kit.state_dir(root) !! return None
-        scratch: cli_files.temp_dir("jet-reuse") !! return None
+        state: kit.state_dir(root) !! return test_unkept(file, "the folder for kept results: {err}")
+        scratch: cli_files.temp_dir("jet-reuse") !! return test_unkept(file, "a temporary folder: {err}")
         ^store: reuse.store_open(state, "test-{input_state.input_digest_of(entry.bytes()).slice(0, 16)}")
         settled: "{argv.join("\n")}\n{place}\n{entry}"
         id: input_state.input_digest_of(settled.bytes())
@@ -94,6 +94,13 @@ shared5: module {
         ^code: receipt.code
         if !receipt.success && code <= 0 { code = verbs.EXIT_USER_ERROR2 }
         Val(verbs.VerbOutput{stdout: receipt.output.move(), stderr: receipt.errors.move(), exit_code: code})
+    }
+
+    // A run that can keep nothing says why, also under `--quiet`, and runs its
+    // tests as if reuse were off.
+    test_unkept: fn(file: String, why: String) -> verbs.VerbOutput? {
+        write_notice("jet test: `{file}`: no result is reused or kept: {why}\n")
+        None
     }
 
     // The tree `root` belongs to: the outermost folder above it with a Jet file
