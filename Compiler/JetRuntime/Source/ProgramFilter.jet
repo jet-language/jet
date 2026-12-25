@@ -6,8 +6,16 @@
 // kernel then refuses every other call: it raises SIGSYS, whose handler here
 // names the call and the line (R0817) and ends the process.
 //
-// The filter compares only the call's number, so the kernel answers each
-// allowed call from its cache and never runs the program for it.
+// The filter compares the call's number, so the kernel answers an allowed call
+// from its cache and never runs the program for it, but for the few calls whose
+// arguments count. In a program that may not write files `open` and `openat`
+// are refused when their flags write, create or empty a file, `ioctl` when it
+// is for anything but a terminal or a socket, and `openat2`, whose flags lie
+// behind an address that no filter can read, always answers that the kernel
+// has no such call (HostHeldDirectory.jet then walks with `openat`). In a
+// program that may not act on other processes `kill`, `tgkill` and `prlimit64`
+// reach only the program itself, and `fcntl` and `ioctl` can't name who gets a
+// file's signals.
 
 // One list: the calls 0..<448, four to a letter from `a`, lowest first.
 PROGRAM_FILTER_CALLS: I64{448}
@@ -19,18 +27,24 @@ PROGRAM_FILTER_ALLOW: I64{2147418112}
 
 PROGRAM_FILTER_TRAP: I64{196608}
 
-// `text` holds two lists, the second for a run that is profiled or writes
-// production receipts, then a line `number name` for each call the first
+// SECCOMP_RET_ERRNO with ENOSYS.
+PROGRAM_FILTER_MISSING: I64{327718}
+
+// O_WRONLY, O_RDWR, O_CREAT, O_TRUNC and O_TMPFILE without its O_DIRECTORY bit.
+PROGRAM_FILTER_WRITES: I64{4194883}
+
+// `text` holds two lists, the second for a run that is profiled, recorded or
+// writes production receipts, then a line `number name` for each call the first
 // refuses. A host that has no seccomp, or refuses it, stops the program here
 // with R0818: it never runs unlocked unless the environment says so.
 #Export(c) jet_rt_program_filter: fn(text: I64, length: I64) {
     if program_filter_turned_off() { return }
     sync_store(wrapping(alloc_root + STARTUP_FILTER_NAMES), wrapping(text + I64{2} * PROGRAM_FILTER_LETTERS))
     sync_store(wrapping(alloc_root + STARTUP_FILTER_NAMES_LENGTH), length - I64{2} * PROGRAM_FILTER_LETTERS)
-    watched: sync_load(wrapping(alloc_root + STARTUP_OBSERVED)) != I64{0} || production_receipt_env(rt_static_text("receipt.dir")) != I64{0}
+    watched: sync_load(wrapping(alloc_root + STARTUP_OBSERVED)) != I64{0} || production_receipt_env(rt_static_text("receipt.dir")) != I64{0} || replay_mode == REPLAY_RECORD
     list: if watched { wrapping(text + PROGRAM_FILTER_LETTERS) } else { text }
     // The sock_fprog in the first 16 bytes, then its instructions, at most
-    // two for each call and a few more, then the edges they search.
+    // two for each call and some fifty more, then the edges they search.
     page: alloc_map_try(I64{12288})
     if (page == I64{0}) {
         program_filter_missing()
@@ -101,7 +115,86 @@ program_filter_build: fn(list: I64, into: I64, edges: I64) -> I64 {
     program_filter_put(into, I64{1}, I64{21}, I64{1}, I64{3221225534})
     program_filter_put(into, I64{2}, I64{6}, I64{0}, PROGRAM_FILTER_TRAP)
     program_filter_put(into, I64{3}, I64{32}, I64{0}, I64{0})
-    program_filter_search(into, I64{4}, edges, I64{0}, count)
+    ^first: I64{4}
+    // A list with `tkill` may signal every process in every other way too, and
+    // one with `creat` open a file for writing.
+    if !program_filter_allows(list, I64{OS_SYS_TKILL}) {
+        program_filter_own_process(wrapping(into + first * I64{8}))
+        first += I64{23}
+    }
+    if !program_filter_allows(list, I64{OS_SYS_CREAT}) {
+        program_filter_reads_only(wrapping(into + first * I64{8}))
+        first += I64{20}
+    }
+    program_filter_search(into, first, edges, I64{0}, count)
+}
+
+// Writes at `into`, where the call's number is loaded, what a program that may
+// not act on other processes may still ask of `kill`, `tgkill`, `prlimit64`,
+// `fcntl` and `ioctl`: 23 instructions, which end with the number loaded
+// again. Each number of a jump is its distance: classic BPF jumps only
+// forward. The kernel reads 32 bits of each of these arguments, as the filter.
+program_filter_own_process: fn(into: I64) {
+    program_filter_put(into, I64{0}, I64{21}, I64{5}, I64{OS_SYS_KILL})
+    program_filter_put(into, I64{1}, I64{21}, I64{6}, I64{OS_SYS_TGKILL})
+    program_filter_put(into, I64{2}, I64{21}, I64{8}, I64{OS_SYS_PRLIMIT64})
+    program_filter_put(into, I64{3}, I64{21}, I64{10}, I64{OS_SYS_FCNTL})
+    program_filter_put(into, I64{4}, I64{21}, I64{9}, I64{OS_SYS_IOCTL})
+    program_filter_put(into, I64{5}, I64{5}, I64{0}, I64{17})
+    // kill: signal 0 only asks whether a process is there.
+    program_filter_put(into, I64{6}, I64{32}, I64{0}, I64{24})
+    program_filter_put(into, I64{7}, I64{21}, I64{14}, I64{0})
+    // kill and tgkill: the program's own number, never 0 or below, which are groups.
+    program_filter_put(into, I64{8}, I64{32}, I64{0}, I64{16})
+    program_filter_put(into, I64{9}, I64{21}, I64{12}, host_sys_getpid(HOST_SYS_RUNTIME))
+    program_filter_put(into, I64{10}, I64{6}, I64{0}, PROGRAM_FILTER_TRAP)
+    // prlimit64: 0 is the program itself.
+    program_filter_put(into, I64{11}, I64{32}, I64{0}, I64{16})
+    program_filter_put(into, I64{12}, I64{21}, I64{9}, I64{0})
+    program_filter_put(into, I64{13}, I64{6}, I64{0}, PROGRAM_FILTER_TRAP)
+    // fcntl's F_SETOWN, F_SETSIG and F_SETOWN_EX and ioctl's FIOSETOWN and
+    // SIOCSPGRP have the kernel signal whom they name, and TIOCSIG a
+    // terminal's programs. None of the six means anything to the other call.
+    program_filter_put(into, I64{14}, I64{32}, I64{0}, I64{24})
+    program_filter_put(into, I64{15}, I64{21}, I64{5}, I64{8})
+    program_filter_put(into, I64{16}, I64{21}, I64{4}, I64{10})
+    program_filter_put(into, I64{17}, I64{21}, I64{3}, I64{15})
+    program_filter_put(into, I64{18}, I64{21}, I64{2}, I64{35073})
+    program_filter_put(into, I64{19}, I64{21}, I64{1}, I64{35074})
+    // The only test that skips one instruction when it fails: 1 in the word's
+    // highest byte of its first half.
+    program_filter_put(into, I64{20}, I64{21} | (I64{1} << I64{24}), I64{0}, I64{1074025526})
+    program_filter_put(into, I64{21}, I64{6}, I64{0}, PROGRAM_FILTER_TRAP)
+    program_filter_put(into, I64{22}, I64{32}, I64{0}, I64{0})
+}
+
+// Writes at `into`, where the call's number is loaded, what a program that may
+// not write files may still ask of `open`, `openat`, `openat2` and `ioctl`:
+// 20 instructions, past which the search for every other call goes.
+program_filter_reads_only: fn(into: I64) {
+    program_filter_put(into, I64{0}, I64{21}, I64{13}, I64{OS_SYS_OPEN})
+    program_filter_put(into, I64{1}, I64{21}, I64{14}, I64{OS_SYS_OPENAT})
+    program_filter_put(into, I64{2}, I64{21}, I64{10}, I64{OS_SYS_OPENAT2})
+    program_filter_put(into, I64{3}, I64{21}, I64{1}, I64{OS_SYS_IOCTL})
+    program_filter_put(into, I64{4}, I64{5}, I64{0}, I64{15})
+    // ioctl: a terminal's requests are 0x54.., a socket's 0x89... TIOCSTI and
+    // TIOCLINUX type into the terminal's shell. A file system's change files.
+    program_filter_put(into, I64{5}, I64{32}, I64{0}, I64{24})
+    program_filter_put(into, I64{6}, I64{21}, I64{4}, I64{21522})
+    program_filter_put(into, I64{7}, I64{21}, I64{3}, I64{21532})
+    program_filter_put(into, I64{8}, I64{84}, I64{0}, I64{65280})
+    program_filter_put(into, I64{9}, I64{21}, I64{2}, I64{21504})
+    program_filter_put(into, I64{10}, I64{21}, I64{1}, I64{35072})
+    program_filter_put(into, I64{11}, I64{6}, I64{0}, PROGRAM_FILTER_TRAP)
+    program_filter_put(into, I64{12}, I64{6}, I64{0}, PROGRAM_FILTER_ALLOW)
+    program_filter_put(into, I64{13}, I64{6}, I64{0}, PROGRAM_FILTER_MISSING)
+    // open's flags are its second argument, openat's its third.
+    program_filter_put(into, I64{14}, I64{32}, I64{0}, I64{24})
+    program_filter_put(into, I64{15}, I64{5}, I64{0}, I64{1})
+    program_filter_put(into, I64{16}, I64{32}, I64{0}, I64{32})
+    program_filter_put(into, I64{17}, I64{69}, I64{1}, PROGRAM_FILTER_WRITES)
+    program_filter_put(into, I64{18}, I64{6}, I64{0}, PROGRAM_FILTER_ALLOW)
+    program_filter_put(into, I64{19}, I64{6}, I64{0}, PROGRAM_FILTER_TRAP)
 }
 
 // Writes at instruction `at` a search for the call's number among `edges`

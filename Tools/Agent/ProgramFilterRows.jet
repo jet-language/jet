@@ -18,10 +18,16 @@
 // Every other exported function that the compiler's own code names is
 // followed too, and may reach only what every program may call, unless ROOTS
 // gives its effects. Profiling's functions are followed from their own roots,
-// against the list `Observe`. The device store's member may reach what the
-// list `Device` adds, the memory sentry's functions what `Sentry` adds, and the
-// members that make a run's own temporary folder what `Temp` adds: only a build
-// that keeps one of them gets its list (JetCLI Host.jet native_program).
+// against the list `Observe`. The members that own_files names may reach what
+// their own list adds: only a program that reaches one of them gets it
+// (OWN_FILES in JetFoundation Policy/EffectScope.jet, whose functions are the
+// only ones in Core that call them).
+//
+// An open for writing counts as `creat`, which is one: its flags are read from
+// the call. OPENS_TO_WRITE names the effects and lists that may. A program with
+// none of them may make no call of CHANGES_FILES, and what it has left is
+// LEFT_WITHOUT_A_RIGHT, so that a call new to the runtime is looked at. In the
+// same way only the list `Process` may name a call of ACTS_ON_PROCESSES.
 //
 // The other way round, each call that an effect or list allows must be
 // reached under it, and each of the runtime's own must have a caller: a grant
@@ -43,19 +49,30 @@ USAGE: "usage: jet Tools/Agent/ProgramFilterRows.jet --check"
 
 LEAVES: "Compiler/JetBackend/Source/OS/LinuxX64Leaves.jet"
 
+PARTS: "Compiler/JetFoundation/Source/Policy/EffectScope.jet"
+
+LISTS: "Compiler/JetBackend/Source/Image/ProgramFilter.jet"
+
+NUMBERS: "Compiler/JetBackend/Source/OS/LinuxX64Syscalls.jet"
+
 KERNEL: "Compiler/JetBackend/Source/OS/Linux.jet"
 
 // Functions that only a profiled, observed or receipt-writing run enters.
-OBSERVED: [String]{"perf_flight_", "perf_samples_", "perf_live_", "perf_precise_", "observe_publish", "receipt_section"}
+OBSERVED: [String]{"perf_flight_", "perf_samples_", "perf_live_", "perf_precise_", "observe_publish", "receipt_section", "production_receipt_publish", "replay_write"}
 
 // What only a build that keeps `symbol`'s part of the runtime may call: the
-// device store's files, the memory sentry's ledger and a run's own temporary
-// folder, which needs no right.
+// device store's files, a run's own temporary folder, a log's file, the file of
+// a Unix listener, a new terminal, a checked allocator's record, and the calls
+// on other processes.
 own_files: fn(symbol: String) -> [String] {
     if {
         symbol.starts_with("jet_rt_device_") -> [String]{"Device"}
-        symbol.starts_with("jet_rt_sentry_") -> [String]{"Sentry"}
         symbol.starts_with("jet_testing_temp_") -> [String]{"Temp"}
+        symbol.starts_with("jet_log_") || symbol == "jet_ring_log_flush" -> [String]{"LogFile"}
+        ["jet_sys_kill_raw", "jet_sys_setpriority_raw", "jet_sys_sched_set_raw"].contains(symbol) -> [String]{"Process"}
+        symbol == "jet_net_unix_listen" -> [String]{"Socket"}
+        symbol == "jet_sys_fd_pseudoterminal_raw" -> [String]{"Terminal"}
+        symbol.starts_with("jet_rt_alloc_check_") -> [String]{"Checked"}
         else -> [String]{}
     }
 }
@@ -70,8 +87,85 @@ Unreached: struct {
 
 UNREACHED: [Unreached]{
     Unreached{member: "watcher.poll", function: "watch_poll_port", reason: "it polls a port watch, which only watcher.port (Net) makes"},
+    Unreached{member: "testing.suite_setting", function: "jet_files_append_bytes_os", reason: "it notes a setting for the test runner, which runs no program with a filter"},
     Unreached{member: "files.map_from_bytes", function: "jet_fd_lock_raw", reason: "a map made from bytes holds no file to unlock"},
 }
+
+// Every call of the kernel's table (OS/LinuxX64Syscalls.jet) that makes,
+// changes, renames or removes a file or what the system says about it, besides
+// an open. A program that may not write gets none of them. `ftruncate` and `write` change only a file that is
+// open for writing.
+CHANGES_FILES: [String]{
+    "creat", "truncate", "rename", "renameat", "renameat2", "mkdir", "mkdirat", "rmdir", "link", "linkat", "unlink", "unlinkat",
+    "symlink", "symlinkat", "mknod", "mknodat", "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
+    "utime", "utimes", "futimesat", "utimensat", "setxattr", "lsetxattr", "fsetxattr", "setxattrat", "removexattr", "lremovexattr",
+    "fremovexattr", "removexattrat", "file_setattr", "fallocate", "open_by_handle_at", "io_uring_setup", "io_uring_enter",
+    "io_uring_register", "io_setup", "io_submit", "mount", "umount2", "pivot_root", "chroot", "move_mount", "open_tree",
+    "open_tree_attr", "mount_setattr", "fsopen", "fsconfig", "fsmount", "fspick", "swapon", "swapoff", "acct", "quotactl",
+    "quotactl_fd", "mq_open", "mq_unlink", "execve", "execveat", "uselib", "ptrace", "process_vm_writev", "pidfd_getfd", "bpf",
+    "init_module", "finit_module", "delete_module", "kexec_load", "kexec_file_load",
+}
+
+// Every call of the kernel's table that acts on a process its caller names, or
+// has the kernel do so, besides `kill`, `tgkill`, `prlimit64`, `fcntl` and
+// `ioctl`, which the filter looks at by their arguments. A program that reaches
+// none of the functions behind `Process` gets none of them. `setpgid` reaches
+// only the program and its children, and the calls that only ask are not here.
+ACTS_ON_PROCESSES: [String]{
+    "tkill", "rt_sigqueueinfo", "rt_tgsigqueueinfo", "pidfd_open", "pidfd_send_signal", "pidfd_getfd", "setpriority",
+    "sched_setparam", "sched_setscheduler", "sched_setaffinity", "sched_setattr", "ioprio_set", "ptrace", "process_vm_readv",
+    "process_vm_writev", "process_madvise", "process_mrelease", "migrate_pages", "move_pages", "perf_event_open", "kcmp",
+    "setns", "reboot", "vhangup",
+}
+
+// The system calls of a program that may not write files, under every effect
+// that is no right to: none of them changes or removes one, and only `bind`
+// makes one, a Unix socket's under `Net`. `ftruncate`, `copy_file_range` and
+// `write` need a file already open for writing. `ioctl`,
+// `open` and `openat`, and `kill`, `tgkill`, `prlimit64` and `fcntl` for what
+// they do to other processes, are looked at by their arguments, and `openat2` is
+// answered as missing (JetRuntime ProgramFilter.jet).
+LEFT_WITHOUT_A_RIGHT: [String]{
+    "accept4", "access", "arch_prctl", "bind", "brk", "clock_gettime", "clock_settime", "clone", "close", "connect",
+    "copy_file_range", "epoll_create1", "epoll_ctl", "epoll_wait", "exit", "exit_group", "faccessat", "faccessat2", "fadvise64",
+    "fcntl", "fdatasync", "flock", "fstat", "fstatfs", "fsync", "ftruncate", "futex", "getcpu", "getcwd", "getdents64", "getegid",
+    "geteuid", "getgid", "getgroups", "getpeername", "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getrandom",
+    "getresgid", "getresuid", "getrlimit", "getrusage", "getsid", "getsockname", "getsockopt", "gettid", "getuid", "ioctl", "kill",
+    "landlock_add_rule", "landlock_create_ruleset", "landlock_restrict_self", "lgetxattr", "listen", "llistxattr", "lseek", "lstat",
+    "madvise", "membarrier", "memfd_create", "mlock", "mlockall", "mmap", "mprotect", "mremap", "munmap", "nanosleep",
+    "open", "openat", "openat2", "pause", "pipe", "pipe2", "poll", "ppoll", "prctl", "pread64", "prlimit64", "read", "readlink",
+    "readlinkat", "recvfrom", "recvmsg", "restart_syscall", "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "sched_getaffinity",
+    "sched_getparam", "sched_getscheduler", "sched_rr_get_interval", "sched_yield", "seccomp", "sendfile",
+    "sendmsg", "sendto", "setgid", "setgroups", "setpgid", "setresgid", "setresuid", "setsockopt", "setuid",
+    "shutdown", "sigaltstack", "socket", "socketpair", "stat", "statfs", "statx", "sync", "sysinfo", "tgkill", "timer_create",
+    "timer_delete", "timer_settime", "times", "umask", "wait4", "write", "writev",
+}
+
+// Functions that only a test build enters, which has no filter, or that every
+// program enters before its filter is set.
+UNFILTERED: [String]{"jet_rt_test_", "jet_rt_coverage_function", "rt_prove_journal_write", "sentry_ledger_open", "jet_rt_sentry_ledger_hold"}
+
+// Members whose walk reaches an open that may write, and that only read: the
+// flags each hands to it are written where it calls it.
+READS: [String]{
+    "files.jetc_open_directory",
+    "files.jetc_open_source",
+    "files.list_directory",
+    "files.map_raw",
+    "files.map_shared_raw",
+    "files.open_directory",
+    "files.open_reader",
+    "files.open_reader_raw",
+    "net.sendfile",
+}
+
+// How Core calls the runtime's members behind OWN_FILES.
+OWN_CALLS: [String]{"rt.temp_create(", "rt.sink_store(", "rt.unix_listen(", "rt.fd_pseudoterminal(", "rt_web.device_replace(", "sys_rt.kill(", "sys_rt.setpriority(", "sys_rt.sched_set("}
+
+// Members that declare less than the one Core function that calls each:
+// Core/Files/Sealed.jet uses the first two only on the way to `jetc_link`, and
+// core.sys' `mkfifo` and `mknod` have `FS`.
+UNDER_ADD: [String]{"files.jetc_create_named", "files.jetc_tmpfile", "sys.mkfifo", "sys.mknod"}
 
 // Calls of the runtime that no source of it names: a thread's end and a
 // signal handler's return are machine code the compiler writes, and the
@@ -98,6 +192,29 @@ ROOTS: [Root]{
 Code: struct {
     calls: [String],
     system: [String],
+}
+
+// The flags of an open that writes, creates or empties a file: O_WRONLY,
+// O_RDWR, O_CREAT, O_TRUNC and O_TMPFILE without its O_DIRECTORY bit.
+WRITE_FLAGS: 4194304 | 512 | 64 | 3
+
+// Whether `body` opens a file for writing: an open whose flags hold one of
+// WRITE_FLAGS, or aren't spelled as one number or named constant.
+opens_to_write: fn(body: String, constants: [String:Int]) -> Bool {
+    loop call in ["host_sys_call_open(", "host_sys_call_openat("] {
+        loop (at, part) in body.split(call).to_list() {
+            if at == 0 { skip }
+            // The flags follow the path's closing brace.
+            flags: part.partition("HostSysPath{{").tail.partition("}}, ").tail.trim().partition(", ").head
+            loop flag in flags.split(" | ") {
+                number: if flag.starts_with("I64{{") && flag.ends_with("}}") {
+                    Int.parse(flag.remove_prefix("I64{{").removesuffix("}}")) !! -1
+                } else { constants.get(flag) ?? -1 }
+                if number < 0 || (number & WRITE_FLAGS) != 0 { return true }
+            }
+        }
+    }
+    false
 }
 
 // The words of `body` outside its comments and quoted texts.
@@ -329,14 +446,31 @@ run: fn() {
     }
     root: sys.executable().removesuffix(TOOL)
     ^numbers: [String:Bool]{}
-    allowed: allowed_calls(read_text(root, LEAVES), ^numbers)
+    ^allowed: allowed_calls(read_text(root, LEAVES), ^numbers)
+    ^may_write: [String]{}
+    loop line in read_text(root, LISTS).split("\n") {
+        if line.starts_with("OPENS_TO_WRITE: ") { may_write = field_list(line, "OPENS_TO_WRITE") }
+    }
+    loop effect_name in may_write {
+        if !allowed.has_key(effect_name) { allowed[effect_name] = [String]{} }
+        allowed[effect_name].push("creat")
+    }
     ^bodies: [String:String]{}
     ^listed: [String]{KERNEL.copy()}
     loop line in read_text(root, "Compiler/JetRuntime/sources.list").split("\n") {
         path: line.trim().partition(" ").head
         if path != "" && !path.starts_with("#") && !listed.contains(path) { listed.push(path.copy()) }
     }
-    loop path in listed { split_functions(read_text(root, path), ^bodies) }
+    ^constants: [String:Int]{}
+    loop path in listed {
+        text: read_text(root, path)
+        split_functions(text, ^bodies)
+        loop line in text.split("\n") {
+            named: line.partition(": I64{{")
+            if named.sep == "" || line.starts_with(" ") { skip }
+            constants[named.head.remove_prefix("priv ").copy()] = Int.parse(named.tail.partition("}}").head) !! skip
+        }
+    }
     // A marker names the exported function whose address it stands for.
     ^addresses: [String:String]{}
     loop line in read_text(root, "Compiler/JetFoundation/Source/Policy/PreludeMarkers.jet").split("\n") {
@@ -356,6 +490,10 @@ run: fn() {
             // A call forwarded by number names its OS_SYS_ constant.
             if word.starts_with("OS_SYS_") && body.contains("forwarded_i64(") { system.push(word.remove_prefix("OS_SYS_").to_lower()) }
         }
+        // An open for writing counts as `creat`, which is one.
+        // fs_held_walk refuses O_CREAT, without which nothing writes below a held
+        // directory (fs_open_at).
+        if name != "fs_held_walk" && opens_to_write(body, constants) { system.push("creat") }
         code[name] = Code{calls: calls, system: system}
     }
     ^differences: [String]{}
@@ -383,6 +521,9 @@ run: fn() {
             skip
         }
         ^cut: OBSERVED.copy()
+        cut.extend(UNFILTERED.copy())
+        ^held: effects.copy()
+        if UNDER_ADD.contains(member) { held.push("FS.Add") }
         loop entry in UNREACHED {
             if entry.member == member {
                 cut.push(entry.function.copy())
@@ -394,7 +535,8 @@ run: fn() {
         starts.push(symbol.copy())
         loop start in starts {
             loop (call, way) in reached(code, start, cut) {
-                if !allows(allowed, effects, call, ^needed) && !allows(allowed, own_files(symbol), call, ^needed) {
+                if call == "creat" && READS.contains(member) { skip }
+                if !allows(allowed, held, call, ^needed) && !allows(allowed, own_files(symbol), call, ^needed) {
                     differences.push("{member} -[{effects.join(", ")}]> reaches {call}, which these effects don't allow: {way}")
                 }
             }
@@ -410,8 +552,10 @@ run: fn() {
         ^effects: own_files(name)
         loop entry in ROOTS { if entry.symbol == name { effects.extend(entry.effects.copy()) } }
         own += 1
-        if unfiltered_row(effects) { skip }
-        loop (call, way) in reached(code, name, OBSERVED) {
+        if unfiltered_row(effects) || starts_with_any(name, UNFILTERED) { skip }
+        ^cut: OBSERVED.copy()
+        cut.extend(UNFILTERED.copy())
+        loop (call, way) in reached(code, name, cut) {
             if !allows(allowed, effects, call, ^needed) {
                 differences.push("compiled code calls {name}, which reaches {call}, which not every program may call: {way}")
             }
@@ -444,6 +588,42 @@ run: fn() {
             differences.push("{under} may call {call}, but nothing in the runtime reaches it so")
         }
     }
+    // A list goes to the programs that reach OWN_FILES' functions, so no other
+    // function of Core may call the runtime's members behind them.
+    ^parts: [String:Bool]{}
+    loop line in read_text(root, PARTS).split("\n") { if line.contains("OwnFiles{{function: \"") { parts[field(line, "function")] = false } }
+    loop entry in files.walk_files("{root}/Core") {
+        path: (entry !! skip).path
+        text: files.read(path) !! ""
+        if !path.ends_with(".jet") || !OWN_CALLS.any(fn(call) { text.contains(call) }) { skip }
+        package: path.remove_prefix("{root}/Core/").partition("/").head.to_lower()
+        ^around: ""
+        loop line in text.split("\n") {
+            next: declared(line)
+            if next != "" { around = "core.{package}.{next}" }
+            if line.trim().starts_with("/") || !OWN_CALLS.any(fn(call) { line.contains(call) }) { skip }
+            if !parts.has_key(around) { differences.push("{around} calls the runtime behind OWN_FILES, which doesn't name it") }
+            parts[around] = true
+        }
+    }
+    loop (function, called) in parts { if !called { differences.push("OWN_FILES names {function}, which makes none of OWN_CALLS") } }
+    // What a program without a right to write has left, in the kernel's words.
+    kernel: read_text(root, NUMBERS)
+    loop call in CHANGES_FILES { if !kernel.contains("\nOS_SYS_{call.to_upper()}: ") { differences.push("CHANGES_FILES names {call}, which the kernel's table doesn't") } }
+    loop call in ACTS_ON_PROCESSES { if !kernel.contains("\nOS_SYS_{call.to_upper()}: ") { differences.push("ACTS_ON_PROCESSES names {call}, which the kernel's table doesn't") } }
+    loop (effect_name, calls) in allowed {
+        if unfiltered_row([String]{"{effect_name}"}) || ["Observe", "Process"].contains(effect_name) { skip }
+        loop call in calls { if ACTS_ON_PROCESSES.contains(call) { differences.push("`{effect_name}` may call {call}, which acts on another process") } }
+    }
+    ^left: [String:Bool]{}
+    loop (effect_name, calls) in allowed {
+        if unfiltered_row([String]{"{effect_name}"}) || may_write.contains(effect_name) || ["Process", "Socket", "Temp"].contains(effect_name) { skip }
+        loop call in calls { left[call] = true }
+    }
+    loop call in left.keys().to_list() {
+        if CHANGES_FILES.contains(call) { differences.push("{call} changes files, and a program without a right to write may make it") } else if !LEFT_WITHOUT_A_RIGHT.contains(call) { differences.push("{call} is left to a program without a right to write: does it change files? CHANGES_FILES or LEFT_WITHOUT_A_RIGHT") }
+    }
+    loop call in LEFT_WITHOUT_A_RIGHT { if !left.has_key(call) { differences.push("LEFT_WITHOUT_A_RIGHT names {call}, which no such program may make") } }
     if differences.len() > 0 {
         differences.sort()
         loop difference in differences { print(difference) }

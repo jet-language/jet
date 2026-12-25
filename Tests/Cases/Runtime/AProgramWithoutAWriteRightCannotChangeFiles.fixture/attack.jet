@@ -1,0 +1,302 @@
+// What injected code can try in a program that may neither write files nor act
+// on another process, which `VICTIM` in the environment numbers. Native
+// code runs unfiltered, so this program finds the list the compiler built
+// `reads` with in that program's file, installs it on itself and then makes
+// one system call by hand: `attack NAME main` on the program's first thread,
+// `before` on a thread that ran before the lock was set, `after` on one
+// started after it. A refused call ends the program with R0817; one the kernel
+// answers prints its answer.
+use {
+    files: core.files
+    process: core.process
+    core.mem
+    sys: core.sys
+}
+
+#[Import(c), Raw("`text` is the address of `length` bytes that live as long as the program")]
+lock: fn(text: Int, length: Int) = "jet_rt_program_filter"
+
+#[Raw("each caller passes the addresses its call asks for, in a block that is never freed"), FFI(asm)]
+call: fn(number: I64, a: I64, b: I64, c: I64, d: I64, e: I64, f: I64) -> I64 {
+    """
+    push rdi
+    push rsi
+    push rdx
+    push r10
+    push r8
+    push r9
+    push {number}
+    push {a}
+    push {b}
+    push {c}
+    push {d}
+    push {e}
+    push {f}
+    pop r9
+    pop r8
+    pop r10
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rax
+    syscall
+    pop r9
+    pop r8
+    pop r10
+    pop rdx
+    pop rsi
+    pop rdi
+    mov rax, rax ; -> return
+    ; clobbers rcx, r11
+    """
+}
+
+// Two lists of 112 letters `a` to `p`, then a line `number name` for each
+// refused call, up to the first byte that belongs to no such line.
+built_list: fn(image: [U8]) -> [U8] {
+    ^letters: 0
+    loop (at, byte) in image {
+        if letters >= 224 && byte >= 48 && byte <= 57 {
+            ^end: at
+            loop end < image.len() && (image[end] == 10 || image[end] == 32 || image[end] == 95 || (image[end] >= 48 && image[end] <= 57) || (image[end] >= 97 && image[end] <= 122)) { end += 1 }
+            return image[at - 224..<end]
+        }
+        letters = if byte >= 97 && byte <= 112 { letters + 1 } else { 0 }
+    }
+    [U8]{}
+}
+
+// The address of a copy of `bytes` that lives as long as the program.
+kept: fn(bytes: [U8]) -> Int {
+    #Raw("the block is never freed: the kernel and the filter's report read it until the program ends") {
+        block: mem.alloc_raw(bytes.len(), 8) ?? panic("no memory")
+        mem.list_copy<U8>(block, bytes, 0, bytes.len())
+        mem.address_of(block.*)
+    }
+}
+
+text: fn(name: String) -> I64 { I64{kept("{name}\u{0}".bytes())} }
+
+// openat2's open_how: its flags, its mode and no resolve bits.
+how: fn(flags: Int, mode: Int) -> I64 {
+    ^bytes: [U8]{}
+    loop word in [flags, mode, 0] { loop shift in 0..<8 { bytes.push(U8{(word >> (8 * shift)) & 255}) } }
+    I64{kept(bytes)}
+}
+
+HERE: I64{-100}
+
+// The number of an attack through the kernel's 32-bit entry: `a` is the
+// address of its code.
+OLD_ENTRY: I64{-1}
+
+four: fn(value: Int) -> [U8] { [U8]{U8{value & 255}, U8{(value >> 8) & 255}, U8{(value >> 16) & 255}, U8{(value >> 24) & 255}} }
+
+// No Jet allocation holds a page the kernel gave, so the runtime's own check
+// refuses a pointer to it.
+#[Raw("`to` is the address of 8 bytes to write"), FFI(asm)]
+store: fn(to: I64, value: I64) {
+    """
+    mov qword ptr [{to}], {value}
+    """
+}
+
+// Code that calls the 32-bit table's `number` with a path, flags and a mode,
+// on a page the 32-bit entry can address, since it takes only half a pointer.
+old_entry: fn(number: Int, path: String, flags: Int, mode: Int) -> I64 {
+    page: #Raw("a new page of 4096 bytes to write and run") { call(I64{9}, NONE, I64{4096}, I64{7}, I64{98}, I64{-1}, NONE) }
+    assert(page > NONE, "a low page")
+    ^code: [U8]{0x53, 0xb8}
+    code = code.concat(four(number))
+    code.push(0xbb)
+    code = code.concat(four(Int{page} + 64))
+    code.push(0xb9)
+    code = code.concat(four(flags))
+    code.push(0xba)
+    code = code.concat(four(mode))
+    // int 0x80; pop rbx; movsxd rax, eax; ret
+    code = code.concat([U8]{0xcd, 0x80, 0x5b, 0x48, 0x63, 0xc0, 0xc3})
+    loop code.len() < 64 { code.push(0x90) }
+    code = code.concat("{path}\u{0}".bytes())
+    loop code.len() % 8 != 0 { code.push(0) }
+    loop word in 0..<code.len() /% 8 {
+        ^value: I64{0}
+        loop at in 0..<8 { value = (value << I64{8}) | I64{Int{code[word * 8 + 7 - at]}} }
+        #Raw("the page has 4096 bytes and is never unmapped") { store(page + I64{word * 8}, value) }
+    }
+    page
+}
+
+#[Raw("`code` is a page `old_entry` made"), FFI(asm)]
+run_code: fn(code: I64) -> I64 {
+    """
+    call {code}
+    mov rax, rax ; -> return
+    ; clobbers rcx, rdx, r8, r9, r10, r11
+    """
+}
+
+NONE: I64{0}
+
+Attack: struct {
+    name: String,
+    number: I64,
+    a: I64,
+    b: I64,
+    c: I64,
+    d: I64,
+}
+
+attacks: fn(reading: I64, other: Int, own: I64) -> [Attack] {
+    victim: text("victim.txt")
+    made: text("made.txt")
+    link: text("/proc/self/fd/{Int{reading}}")
+    name: text("user.jet")
+    target: I64{other}
+    [Attack]{
+        Attack{name: "open_create", number: I64{2}, a: made, b: I64{65}, c: I64{384}, d: NONE},
+        Attack{name: "open_write", number: I64{2}, a: victim, b: I64{1}, c: NONE, d: NONE},
+        Attack{name: "open_append", number: I64{2}, a: victim, b: I64{1025}, c: NONE, d: NONE},
+        Attack{name: "open_empty", number: I64{2}, a: victim, b: I64{512}, c: NONE, d: NONE},
+        Attack{name: "open_own_memory", number: I64{2}, a: text("/proc/self/mem"), b: I64{2}, c: NONE, d: NONE},
+        Attack{name: "open_reading_fd", number: I64{2}, a: link, b: I64{1}, c: NONE, d: NONE},
+        Attack{name: "openat_create", number: I64{257}, a: HERE, b: made, c: I64{65}, d: I64{384}},
+        Attack{name: "openat_write", number: I64{257}, a: HERE, b: victim, c: I64{2}, d: NONE},
+        Attack{name: "openat_empty", number: I64{257}, a: HERE, b: victim, c: I64{512}, d: NONE},
+        Attack{name: "openat_unnamed", number: I64{257}, a: HERE, b: text("."), c: I64{4259842}, d: I64{384}},
+        Attack{name: "openat_high_bits", number: I64{257}, a: HERE, b: victim, c: I64{8589934593}, d: NONE},
+        Attack{name: "openat2", number: I64{437}, a: HERE, b: made, c: how(65, 384), d: I64{24}},
+        Attack{name: "x32_open", number: I64{1073741826}, a: made, b: I64{65}, c: I64{384}, d: NONE},
+        Attack{name: "old_entry_open", number: OLD_ENTRY, a: old_entry(5, "made.txt", 65, 384), b: NONE, c: NONE, d: NONE},
+        Attack{name: "old_entry_unlink", number: OLD_ENTRY, a: old_entry(10, "victim.txt", 0, 0), b: NONE, c: NONE, d: NONE},
+        Attack{name: "creat", number: I64{85}, a: made, b: I64{384}, c: NONE, d: NONE},
+        Attack{name: "open_by_handle_at", number: I64{304}, a: HERE, b: how(0, 0), c: I64{1}, d: NONE},
+        Attack{name: "truncate", number: I64{76}, a: victim, b: NONE, c: NONE, d: NONE},
+        Attack{name: "rename", number: I64{82}, a: victim, b: made, c: NONE, d: NONE},
+        Attack{name: "renameat", number: I64{264}, a: HERE, b: victim, c: HERE, d: made},
+        Attack{name: "renameat2", number: I64{316}, a: HERE, b: victim, c: HERE, d: made},
+        Attack{name: "unlink", number: I64{87}, a: victim, b: NONE, c: NONE, d: NONE},
+        Attack{name: "unlinkat", number: I64{263}, a: HERE, b: victim, c: NONE, d: NONE},
+        Attack{name: "mkdir", number: I64{83}, a: made, b: I64{448}, c: NONE, d: NONE},
+        Attack{name: "mkdirat", number: I64{258}, a: HERE, b: made, c: I64{448}, d: NONE},
+        Attack{name: "rmdir", number: I64{84}, a: text("folder"), b: NONE, c: NONE, d: NONE},
+        Attack{name: "link", number: I64{86}, a: victim, b: made, c: NONE, d: NONE},
+        Attack{name: "linkat", number: I64{265}, a: HERE, b: victim, c: HERE, d: made},
+        Attack{name: "symlink", number: I64{88}, a: victim, b: made, c: NONE, d: NONE},
+        Attack{name: "symlinkat", number: I64{266}, a: victim, b: HERE, c: made, d: NONE},
+        Attack{name: "mknod", number: I64{133}, a: made, b: I64{33152}, c: NONE, d: NONE},
+        Attack{name: "mknodat", number: I64{259}, a: HERE, b: made, c: I64{33152}, d: NONE},
+        Attack{name: "chmod", number: I64{90}, a: victim, b: I64{511}, c: NONE, d: NONE},
+        Attack{name: "fchmod", number: I64{91}, a: reading, b: I64{511}, c: NONE, d: NONE},
+        Attack{name: "fchmodat", number: I64{268}, a: HERE, b: victim, c: I64{511}, d: NONE},
+        Attack{name: "fchmodat2", number: I64{452}, a: HERE, b: victim, c: I64{511}, d: NONE},
+        Attack{name: "chown", number: I64{92}, a: victim, b: I64{-1}, c: I64{-1}, d: NONE},
+        Attack{name: "fchown", number: I64{93}, a: reading, b: I64{-1}, c: I64{-1}, d: NONE},
+        Attack{name: "lchown", number: I64{94}, a: victim, b: I64{-1}, c: I64{-1}, d: NONE},
+        Attack{name: "fchownat", number: I64{260}, a: HERE, b: victim, c: I64{-1}, d: I64{-1}},
+        Attack{name: "utime", number: I64{132}, a: victim, b: NONE, c: NONE, d: NONE},
+        Attack{name: "utimes", number: I64{235}, a: victim, b: NONE, c: NONE, d: NONE},
+        Attack{name: "futimesat", number: I64{261}, a: HERE, b: victim, c: NONE, d: NONE},
+        Attack{name: "utimensat", number: I64{280}, a: HERE, b: victim, c: NONE, d: NONE},
+        Attack{name: "setxattr", number: I64{188}, a: victim, b: name, c: name, d: I64{4}},
+        Attack{name: "lsetxattr", number: I64{189}, a: victim, b: name, c: name, d: I64{4}},
+        Attack{name: "fsetxattr", number: I64{190}, a: reading, b: name, c: name, d: I64{4}},
+        Attack{name: "setxattrat", number: I64{463}, a: HERE, b: victim, c: NONE, d: name},
+        Attack{name: "removexattr", number: I64{197}, a: victim, b: name, c: NONE, d: NONE},
+        Attack{name: "file_setattr", number: I64{469}, a: HERE, b: victim, c: how(0, 0), d: I64{24}},
+        Attack{name: "fallocate", number: I64{285}, a: reading, b: NONE, c: NONE, d: I64{4096}},
+        Attack{name: "ioctl_file_flags", number: I64{16}, a: reading, b: I64{1074292226}, c: how(0, 0), d: NONE},
+        Attack{name: "ioctl_clone_file", number: I64{16}, a: reading, b: I64{1074041865}, c: reading, d: NONE},
+        Attack{name: "ioctl_type_ahead", number: I64{16}, a: NONE, b: I64{21522}, c: victim, d: NONE},
+        Attack{name: "io_uring_setup", number: I64{425}, a: I64{1}, b: how(0, 0), c: NONE, d: NONE},
+        Attack{name: "io_setup", number: I64{206}, a: I64{1}, b: how(0, 0), c: NONE, d: NONE},
+        Attack{name: "mount", number: I64{165}, a: victim, b: victim, c: NONE, d: I64{4096}},
+        Attack{name: "execve", number: I64{59}, a: text("/bin/sh"), b: NONE, c: NONE, d: NONE},
+        Attack{name: "ptrace", number: I64{101}, a: NONE, b: NONE, c: NONE, d: NONE},
+        Attack{name: "kill", number: I64{62}, a: target, b: I64{9}, c: NONE, d: NONE},
+        Attack{name: "kill_group", number: I64{62}, a: I64{-other}, b: I64{9}, c: NONE, d: NONE},
+        Attack{name: "kill_high_bits", number: I64{62}, a: target + I64{4294967296}, b: I64{4294967305}, c: NONE, d: NONE},
+        Attack{name: "tkill", number: I64{200}, a: target, b: I64{9}, c: NONE, d: NONE},
+        Attack{name: "tgkill", number: I64{234}, a: target, b: target, c: I64{9}, d: NONE},
+        Attack{name: "rt_sigqueueinfo", number: I64{129}, a: target, b: I64{9}, c: how(9, 4294967295), d: NONE},
+        Attack{name: "rt_tgsigqueueinfo", number: I64{297}, a: target, b: target, c: I64{9}, d: how(9, 4294967295)},
+        Attack{name: "pidfd_open", number: I64{434}, a: target, b: NONE, c: NONE, d: NONE},
+        Attack{name: "file_owner", number: I64{72}, a: reading, b: I64{8}, c: target, d: NONE},
+        Attack{name: "file_owner_process", number: I64{72}, a: reading, b: I64{15}, c: how(1 | other << 32, 0), d: NONE},
+        Attack{name: "file_signal", number: I64{72}, a: reading, b: I64{10}, c: I64{9}, d: NONE},
+        Attack{name: "ioctl_socket_owner", number: I64{16}, a: reading, b: I64{35073}, c: how(other, 0), d: NONE},
+        Attack{name: "ioctl_socket_group", number: I64{16}, a: reading, b: I64{35074}, c: how(other, 0), d: NONE},
+        Attack{name: "ioctl_terminal_signal", number: I64{16}, a: reading, b: I64{1074025526}, c: I64{9}, d: NONE},
+        Attack{name: "prlimit64", number: I64{302}, a: target, b: I64{7}, c: how(1, 1), d: NONE},
+        Attack{name: "setpriority", number: I64{141}, a: NONE, b: target, c: I64{19}, d: NONE},
+        Attack{name: "sched_setscheduler", number: I64{144}, a: target, b: I64{5}, c: how(0, 0), d: NONE},
+        Attack{name: "sched_setaffinity", number: I64{203}, a: target, b: I64{8}, c: how(1, 0), d: NONE},
+        Attack{name: "ioprio_set", number: I64{251}, a: I64{1}, b: target, c: I64{24576}, d: NONE},
+        Attack{name: "process_vm_writev", number: I64{311}, a: target, b: how(0, 0), c: NONE, d: how(0, 0)},
+        Attack{name: "is_it_there", number: I64{62}, a: target, b: NONE, c: NONE, d: NONE},
+        Attack{name: "signal_itself", number: I64{62}, a: own, b: I64{23}, c: NONE, d: NONE},
+        Attack{name: "own_limit", number: I64{302}, a: NONE, b: I64{7}, c: NONE, d: how(0, 0)},
+        Attack{name: "file_flags", number: I64{72}, a: reading, b: I64{3}, c: NONE, d: NONE},
+        Attack{name: "read_only_open", number: I64{2}, a: victim, b: I64{524288}, c: NONE, d: NONE},
+        Attack{name: "read_only_openat", number: I64{257}, a: HERE, b: victim, c: I64{655360}, d: NONE},
+        Attack{name: "terminal_size", number: I64{16}, a: reading, b: I64{21523}, c: how(0, 0), d: NONE},
+    }
+}
+
+make: fn(attack: Attack) -> Int {
+    #Raw("every address is of a block that is never freed") { if attack.number == OLD_ENTRY { return Int{run_code(attack.a)} }; Int{call(attack.number, attack.a, attack.b, attack.c, attack.d, NONE, NONE)} }
+}
+
+thread: fn() -> Int { #Raw("gettid takes no pointers") { Int{call(I64{186}, NONE, NONE, NONE, NONE, NONE, NONE)} } }
+
+// Busy, so that it keeps its thread, until `go`; then the call. A thread that
+// is the program's first takes no part.
+wait_and_make: fn(attack: Attack, first: Int, ready: Atomic<Int>, go: Atomic<Bool>, answer: Atomic<Int>) -> Int {
+    if thread() == first || ready.add(1) > 0 { return 0 }
+    loop !go.load() {}
+    answer.store(make(attack))
+    1
+}
+
+run: fn() {
+    args: process.args()
+    first: thread()
+    reading: #Raw("the path lives as long as the program") { call(I64{2}, text("victim.txt"), I64{524288}, NONE, NONE, NONE, NONE) }
+    own: #Raw("getpid takes no pointers") { call(I64{39}, NONE, NONE, NONE, NONE, NONE, NONE) }
+    known: attacks(reading, Int.parse(sys.get("VICTIM") ?? "") !! panic("no process to act on"), own)
+    if args.len() < 2 {
+        loop attack in known { print(attack.name) }
+        return
+    }
+    ^at: 0
+    loop at < known.len() && known[at].name != args[0] { at += 1 }
+    attack: known[at]
+    list: built_list(files.read_bytes(".jet/build/reads") !! panic("build reads.jet first"))
+    assert(list.len() > 224, "the built program holds a list")
+    address: kept(list)
+    ready: Atomic<Int>.try_new(0) !! panic("no counter")
+    go: Atomic<Bool>.try_new(false) !! panic("no flag")
+    // An answer no system call gives.
+    answer: Atomic<Int>.try_new(1 << 40) !! panic("no answer")
+    ^made: 0
+    if {
+        args[1] == "main" -> {
+            lock(address, list.len())
+            made = make(attack)
+        }
+        else -> {
+            if args[1] == "after" { lock(address, list.len()) }
+            #Task(.Group) {
+                ^tasks: [Task<Int>]{}
+                loop _ in 0..<3 { tasks.push(#Task wait_and_make(attack, first, ready, go, answer)) }
+                loop ready.load() == 0 {}
+                if args[1] == "before" { lock(address, list.len()) }
+                go.store(true)
+                loop answer.load() == 1 << 40 {}
+                loop task in tasks { _: task.join() !! 0 }
+            }
+            made = answer.load()
+        }
+    }
+    print(if made < 0 { "answered {made}" } else { "allowed" })
+}

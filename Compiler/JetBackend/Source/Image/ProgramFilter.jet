@@ -6,19 +6,28 @@
 use {
     effect_scope: jet_foundation.effect_scope
     linux_x64_leaves
+    linux_x64_syscalls
 }
 
 // One list: the calls 0..<448, four to a letter from `a`, lowest first
 // (JetRuntime ProgramFilter.jet reads the same width).
 LETTERS: 112
 
+// The effects and lists whose programs may open a file for writing. In the
+// filter's lists that right is the bit of `creat`, which is such an open: a
+// program without it may open files only to read them (JetRuntime
+// ProgramFilter.jet), and may make no other call that changes one
+// (Tools/Agent/ProgramFilterRows.jet).
+OPENS_TO_WRITE: [String]{"Checked", "DB", "Device", "FS.Add", "FS.Replace", "LogFile", "Observe", "Secret", "Terminal"}
+
 // The filter's text for a program whose entry requires `effects`: the list
 // of allowed calls, that list with what a profiled run adds, then a line
 // `number name` for each other call the table knows. Empty when an effect
 // starts programs or calls foreign code: such a program has no filter.
-// `own` names the runtime's own files this build keeps, which no effect
-// covers: `Device`, the device store, `Sentry`, the memory sentry's ledger,
-// and `Temp`, a run's own temporary folder.
+// `own` names what this build reaches that no effect covers: `Process`, the
+// calls on other processes, and of the runtime's own files `Device`, the device store, `Temp`, a run's own temporary folder,
+// `Checked`, a checked allocator's record, `LogFile`, the log's file,
+// `Socket`, the file of a Unix listener, and `Terminal`, a new terminal.
 x64_program_filter: fn(effects: [String], own: ^^[String]{[String]{}}) -> String {
     if x64_program_unlocked_by(effects) != None { return "" }
     ^bases: own
@@ -27,14 +36,24 @@ x64_program_filter: fn(effects: [String], own: ^^[String]{[String]{}}) -> String
         if !bases.contains(base) { bases.push(base) }
     }
     ^lists: ([loop _ in 0..<2 * LETTERS { 0 }])
-    ^names: ""
+    // What the filter refuses by a call's arguments has its line too.
+    ^names: "16 ioctl on a file or for a signal\n"
+    // The bit of `tkill`, which no program uses, is the right to act on other
+    // processes, as `creat`'s is the right to open for writing.
+    tkill: linux_x64_syscalls.OS_SYS_TKILL
+    if bases.contains("Process") { lists[tkill /% 4] = lists[tkill /% 4] | 1 << (tkill & 3) } else {
+        names = "{names}62 kill of another process\n72 fcntl for a signal\n234 tgkill of another process\n302 prlimit64 of another process\n"
+    }
+    lists[LETTERS + tkill /% 4] = lists[LETTERS + tkill /% 4] | 1 << (tkill & 3)
+    creat: linux_x64_syscalls.OS_SYS_CREAT
+    if OPENS_TO_WRITE.any(fn(leaf) { covers(bases, leaf) }) { lists[creat /% 4] = lists[creat /% 4] | 1 << (creat & 3) } else {
+        names = "{names}2 open for writing\n85 creat\n257 openat for writing\n"
+    }
+    lists[LETTERS + creat /% 4] = lists[LETTERS + creat /% 4] | 1 << (creat & 3)
     loop row in linux_x64_leaves.LINUX_X64_LEAVES {
         letter: row.number /% 4
         bit: 1 << (row.number & 3)
-        ^allowed: row.runtime_need
-        loop leaf in row.leaves {
-            loop base in bases { if leaf == base || leaf.starts_with("{base}.") { allowed = true } }
-        }
+        allowed: row.runtime_need || row.leaves.any(fn(leaf) { covers(bases, leaf) })
         if allowed { lists[letter] = lists[letter] | bit } else { names = "{names}{row.number} {row.name}\n" }
         if allowed || row.leaves.contains("Observe") {
             lists[LETTERS + letter] = lists[LETTERS + letter] | bit
@@ -43,6 +62,11 @@ x64_program_filter: fn(effects: [String], own: ^^[String]{[String]{}}) -> String
     ^text: [U8]{}
     loop list in lists { text.push(U8{97 + list}) }
     "{String.from_bytes_lossy(text)}{names}"
+}
+
+// Whether one of `bases` is `leaf` or a parent of it.
+covers: fn(bases: [String], leaf: String) -> Bool {
+    bases.any(fn(base) { leaf == base || leaf.starts_with("{base}.") })
 }
 
 // Which of `effects` first leaves a program without a filter, for the report
@@ -67,8 +91,8 @@ x64_program_unfiltered: fn(base: String) -> Bool {
 // system call `name`.
 x64_program_filter_allows: fn(text: String, list: Int, name: String) -> Bool {
     at: linux_x64_leaves.linux_x64_leaf_index(name)
-    if at < 0 { return false }
-    number: linux_x64_leaves.LINUX_X64_LEAVES[at].number
+    if at < 0 && name != "creat" { return false }
+    number: if at < 0 { linux_x64_syscalls.OS_SYS_CREAT } else { linux_x64_leaves.LINUX_X64_LEAVES[at].number }
     letter: Int{text.bytes()[list * LETTERS + number /% 4]} - 97
     (letter >> (number & 3)) & 1 != 0
 }
@@ -94,11 +118,37 @@ x64_program_filter_allows: fn(text: String, list: Int, name: String) -> Bool {
         assert(!x64_program_filter_allows(x64_program_filter([String]{"IO"}), 0, name))
     }
     assert(x64_program_filter_allows(x64_program_filter([String]{"IO"}, [String]{"Device"}), 0, "rename"))
-    sentry: x64_program_filter([String]{"IO"}, [String]{"Sentry"})
-    assert(x64_program_filter_allows(sentry, 0, "chmod") && !x64_program_filter_allows(sentry, 0, "rename"))
     temporary: x64_program_filter([String]{"IO"}, [String]{"Temp"})
     loop name in ["mkdir", "unlink", "unlinkat"] { assert(x64_program_filter_allows(temporary, 0, name)) }
     assert(!x64_program_filter_allows(temporary, 0, "rename") && !x64_program_filter_allows(temporary, 0, "socket"))
+}
+
+#Test("only a program that needs it may open a file for writing, and one that may not makes no call that changes files") {
+    loop name in ["FS", "FS.Add", "FS.Replace(\"out\")", "DB", "Secret"] {
+        text: x64_program_filter([String]{"IO", "{name}"})
+        assert(x64_program_filter_allows(text, 0, "creat"), name)
+        assert(!text.contains(" open for writing\n"), name)
+    }
+    // Everything a program may hold without a right to write, at once.
+    text: x64_program_filter([String]{"FS.Read", "IO", "Net", "Env", "Time", "Random", "Log", "Exec.Args", "Exec.Exit", "Panic"})
+    assert(!x64_program_filter_allows(text, 0, "creat") && x64_program_filter_allows(text, 1, "creat"))
+    assert(text.contains("\n257 openat for writing\n") && text.contains("\n2 open for writing\n"))
+    loop name in ["unlink", "rename", "mkdir", "chmod", "truncate", "io_uring_setup", "mount", "execve"] { assert(!x64_program_filter_allows(text, 0, name), name) }
+    loop own in ["Checked", "Device", "LogFile", "Terminal"] { assert(x64_program_filter_allows(x64_program_filter([String]{"IO"}, [String]{"{own}"}), 0, "creat"), own) }
+    loop own in ["Socket", "Temp"] { assert(!x64_program_filter_allows(x64_program_filter([String]{"IO"}, [String]{"{own}"}), 0, "creat"), own) }
+    assert(x64_program_filter_allows(x64_program_filter([String]{"Net"}, [String]{"Socket"}), 0, "unlink"))
+}
+
+#Test("only a program that reaches a call on other processes may make one") {
+    text: x64_program_filter([String]{"FS", "IO", "Net", "Env", "Time", "Random", "Log", "DB", "Secret", "Exec.Args", "Exec.Exit", "Panic"})
+    loop name in ["tkill", "setpriority", "sched_setscheduler", "sched_setaffinity", "pidfd_open", "ptrace", "process_vm_writev"] {
+        // The table has no row for a call no Jet program makes: always refused.
+        assert(!x64_program_filter_allows(text, 0, name), name)
+    }
+    assert(text.contains("\n62 kill of another process\n"))
+    signals: x64_program_filter([String]{"Env"}, [String]{"Process"})
+    loop name in ["kill", "tkill", "setpriority"] { assert(x64_program_filter_allows(signals, 0, name), name) }
+    assert(!signals.contains(" of another process\n") && x64_program_filter_allows(text, 1, "tkill"))
 }
 
 #Test("a program that may start programs or call foreign code has no filter") {

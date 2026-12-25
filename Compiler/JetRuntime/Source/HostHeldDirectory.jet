@@ -216,9 +216,10 @@ FS_HELD_ERRNO_ELOOP: I64{OS_ERRNO_ELOOP}
 // O_CLOEXEC is always set; `mode` reaches the kernel only with O_CREAT,
 // which openat2 requires. `path` is a borrowed NUL path and `how` 24
 // writable bytes (flags@0, mode@8, resolve@16). EINTR and EAGAIN (a racing
-// rename below `dirfd`) are retried up to 8 times. There is no fallback walk:
-// a kernel without openat2, or a syscall filter that refuses it, reports
-// -ENOSYS. Returns the new descriptor, or -errno.
+// rename below `dirfd`) are retried up to 8 times. Where there is no openat2, as
+// under the system-call filter of a program that may not write files
+// (ProgramFilter.jet), fs_held_walk takes the same steps one by one.
+// Returns the new descriptor, or -errno.
 fs_held_open_beneath: fn(dirfd: I64, path: I64, flags: I64, mode: I64, inside_root: Bool, how: I64) -> I64 {
     no_symlinks: if inside_root { I64{0} } else { FS_HELD_RESOLVE_NO_SYMLINKS }
     fs_held_open_resolved(dirfd, path, flags, mode, FS_HELD_RESOLVE_BENEATH | no_symlinks, how)
@@ -242,7 +243,125 @@ fs_held_open_resolved: fn(dirfd: I64, path: I64, flags: I64, mode: I64, resolve:
         opened = host_sys_call_openat2(HostSysFd{number: dirfd}, HostSysPath{address: path}, HostSysBytes{address: how, length: I64{24}})
         tries += I64{1}
     }
+    // Without O_CREAT: a program that creates files has openat2.
+    if (opened == -FS_HELD_ERRNO_ENOSYS && (resolve & FS_HELD_RESOLVE_BENEATH) != I64{0} && (flags & I64{64}) == I64{0}) {
+        return fs_held_walk(dirfd, path, flags, (resolve & FS_HELD_RESOLVE_NO_SYMLINKS) == I64{0})
+    }
     opened
+}
+
+// `path` below `dirfd` as openat2 walks it with RESOLVE_BENEATH, one part at a
+// time with openat, which never follows a link here (O_NOFOLLOW): the walk
+// reads each link itself and goes on with its target's parts, if `links`, and
+// answers -ELOOP otherwise. An absolute path or target and a `..` above
+// `dirfd` are -EXDEV. A `..` takes back the part before it and starts again at
+// `dirfd`, so a folder moved elsewhere during the walk can't lead out of it.
+fs_held_walk: fn(dirfd: I64, path: I64, flags: I64, links: Bool) -> I64 {
+    // The parts still to walk: `at` is where the next one starts.
+    ^rest: rt_text_copy(path, host_startup_byte_length(path))
+    ^at: I64{0}
+    ^directory: dirfd
+    ^followed: I64{0}
+    ^result: I64{0}
+    // PATH_MAX: a longer link target is an error of its own.
+    target: jet_rt_alloc(I64{4096}, I64{1})
+    if fs_held_byte(path, I64{0}) == I64{47} { result = -FS_HELD_ERRNO_EXDEV } else if fs_held_byte(path, I64{0}) == I64{0} { result = I64{0} - I64{OS_ERRNO_ENOENT} }
+    loop result == I64{0} {
+        data_value: rt_text_data(rest)
+        length: rt_text_len(rest)
+        loop at < length && fs_held_byte(data_value, at) == I64{47} { at += I64{1} }
+        ^end: at
+        loop end < length && fs_held_byte(data_value, end) != I64{47} { end += I64{1} }
+        ^next: end
+        loop next < length && fs_held_byte(data_value, next) == I64{47} { next += I64{1} }
+        dots: end - at <= I64{2} && (end == at || fs_held_byte(data_value, at) == I64{46}) && (end - at < I64{2} || fs_held_byte(data_value, at + I64{1}) == I64{46})
+        if (dots && end - at == I64{2}) {
+            // `..`: without the part before it, from the start.
+            if (at == I64{0}) {
+                result = -FS_HELD_ERRNO_EXDEV
+                break
+            }
+            ^before: at - I64{1}
+            loop before > I64{0} && fs_held_byte(data_value, before) == I64{47} { before -= I64{1} }
+            loop before > I64{0} && fs_held_byte(data_value, before - I64{1}) != I64{47} { before -= I64{1} }
+            shorter: fs_held_spliced(data_value, before, rt_static_text(""), wrapping(data_value + next), length - next)
+            jet_rt_string_drop(rest)
+            rest = shorter
+            at = I64{0}
+            if (directory != dirfd) { fs_held_release(directory) }
+            directory = dirfd
+            skip
+        }
+        if (dots && next < length) {
+            // `.` before another part: left out, so that a `..` never takes it
+            // for the part before.
+            shorter: fs_held_spliced(data_value, at, rt_static_text(""), wrapping(data_value + next), length - next)
+            jet_rt_string_drop(rest)
+            rest = shorter
+            skip
+        }
+        part: rt_text_copy(wrapping(data_value + at), end - at)
+        name: if dots { fd_c_path(rt_static_text(".")) } else { fd_c_path(part) }
+        got: if dots { I64{0} - I64{OS_ERRNO_EINVAL} } else { host_sys_readlinkat(HostSysFd{number: directory}, HostSysPath{address: name}, HostSysBuffer{address: target, length: I64{4096}}) }
+        last: next >= length
+        if {
+            got >= I64{0} -> {
+                followed += I64{1}
+                if {
+                    !links || followed > I64{40} -> result = -FS_HELD_ERRNO_ELOOP
+                    got == I64{4096} -> result = I64{0} - I64{OS_ERRNO_ENAMETOOLONG}
+                    got == I64{0} -> result = I64{0} - I64{OS_ERRNO_ENOENT}
+                    fs_held_byte(target, I64{0}) == I64{47} -> result = -FS_HELD_ERRNO_EXDEV
+                    else -> {
+                        linked: rt_text_copy(target, got)
+                        longer: fs_held_spliced(data_value, at, linked, wrapping(data_value + end), length - end)
+                        jet_rt_string_drop(linked)
+                        jet_rt_string_drop(rest)
+                        rest = longer
+                    }
+                }
+            }
+            got != I64{0} - I64{OS_ERRNO_EINVAL} -> result = got
+            else -> {
+                // A part before the last is a folder, held only to walk on
+                // (O_PATH | O_DIRECTORY); so is a last one that ends in `/`.
+                folder: if (last && next > end) { I64{65536} } else { I64{0} }
+                wanted: if last { flags | folder } else { I64{2162688} }
+                opened: host_sys_call_openat(HostSysFd{number: directory}, HostSysPath{address: name}, wanted | I64{655360}, I64{0}, HOST_SYS_PROGRAM)
+                if {
+                    opened == -FS_HELD_ERRNO_EINTR -> {}
+                    opened < I64{0} || last -> result = opened
+                    else -> {
+                        if (directory != dirfd) { fs_held_release(directory) }
+                        directory = opened
+                        at = next
+                    }
+                }
+            }
+        }
+        if dots { fd_c_path_drop(name, rt_static_text(".")) } else { fd_c_path_drop(name, part) }
+        jet_rt_string_drop(part)
+    }
+    if (directory != dirfd) { fs_held_release(directory) }
+    jet_rt_free(target, I64{4096}, I64{1})
+    jet_rt_string_drop(rest)
+    result
+}
+
+// The first `before` bytes at `head`, `middle` and the `after` bytes at `tail`.
+fs_held_spliced: fn(head: I64, before: I64, middle: I64, tail: I64, after: I64) -> I64 {
+    text: jet_rt_string_builder_new()
+    rt_text_append(text, head, before)
+    rt_text_append(text, rt_text_data(middle), rt_text_len(middle))
+    rt_text_append(text, tail, after)
+    text
+}
+
+fs_held_byte: fn(text: I64, at: I64) -> I64 { rt_text_byte(wrapping(text + at)) }
+
+// The 144-byte struct stat of the open descriptor `fd` into `into`.
+fs_held_fstat: fn(fd: I64, into: I64) -> I64 {
+    host_sys_call_fstat(HostSysFd{number: fd}, HostSysOutput{address: into}, HOST_SYS_PROGRAM)
 }
 
 // Both FileScope and plugin reads classify the same held-walk failures.
@@ -263,7 +382,7 @@ fs_held_beneath_error: fn(opened: I64, operation: I64, shown: I64, inside_root: 
         cause: if inside_root { rt_static_text("the path follows a link loop or more than 40 links") } else { rt_static_text("a part of the name is a symbolic link, and a held directory never follows links; name a real directory") }
         ^_: compiler_fs_error(kind, operation, shown, code, cause, error)
     } else if (kind == HOST_IO_KIND_UNSUPPORTED) {
-        ^_: compiler_fs_error(kind, operation, shown, code, rt_static_text("openat2 is refused by this system or its syscall filter, and a held directory has no fallback walk"), error)
+        ^_: compiler_fs_error(kind, operation, shown, code, rt_static_text("openat2 is refused by this system or its syscall filter, and a file can't be created below a held directory without it"), error)
     } else { ^_: compiler_fs_errno(operation, shown, code, error) }
     I64{-1}
 }
@@ -672,7 +791,7 @@ fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64
 // writes the IOError. The caller closes `opened`.
 fs_stat_opened: fn(opened: I64, shown: I64, facts: I64, birth: I64, errno: I64, error: I64) -> Bool {
     cell: stat_cell()
-    result: stat_facts(cell, host_sys_call_fstat(HostSysFd{number: opened}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM), facts)
+    result: stat_facts(cell, fs_held_fstat(opened, cell), facts)
     if (result < I64{0}) {
         ^_: compiler_fs_errno(HOST_IO_OP_READ, shown, -result, error)
         return false
@@ -775,7 +894,7 @@ fs_stat_opened: fn(opened: I64, shown: I64, facts: I64, birth: I64, errno: I64, 
                 if !follow {
                     // The owned O_PATH descriptor and the 144-byte struct stat
                     // live through fstat.
-                    code = host_sys_call_fstat(HostSysFd{number: opened}, HostSysOutput{address: wrapping(scratch + I64{40})}, HOST_SYS_PROGRAM)
+                    code = fs_held_fstat(opened, wrapping(scratch + I64{40}))
                 }
                 if (code == I64{0} && !follow && (rt_text_word(wrapping(scratch + I64{64})) & I64{61440}) == I64{40960}) {
                     ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target or pass links: .Follow"), error)
