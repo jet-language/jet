@@ -400,6 +400,10 @@ task_spawn_refused: fn(state: I64, permit: I64, env: I64, release: I64) {
     task_drop(child)
 }
 
+// The first word of a result slot no body has written yet: no address, and no
+// length or tag a result that owns something starts with.
+TASK_SLOT_UNWRITTEN: I64{-6510615555426900571}
+
 // The run that starts the task (task_start) runs it; a run that finds it
 // started is its run queue entry's, after a join ran the task (task_steal),
 // and drops only that entry's ref.
@@ -457,14 +461,23 @@ task_run: fn(child: I64) {
     if aborted { scheduler_deliver_cancel() }
     frame: scheduler_task_completion_begin()
     body: scheduler_body_enter()
+    ^marked: false
     if (!aborted && jet_scheduler_native_propagate() == I64{0}) {
         if (release == I64{0}) {
             ^_: coll_call1(sync_load(wrapping(child + I64{72})), sync_load(wrapping(child + I64{64})))
         } else {
-            ^_: coll_call2(sync_load(wrapping(child + I64{72})), sync_load(wrapping(child + I64{64})), sync_load(wrapping(child + I64{48})))
+            slot: sync_load(wrapping(child + I64{48}))
+            // A cancel may arrive between the body's store of its result and
+            // the check below. The slot itself says whether the body got
+            // there: a body that stopped leaves the mark. Only a value of a
+            // word or more can own anything.
+            marked = coll_payload(sync_load(wrapping(child + I64{40}))) >= I64{8}
+            if marked { sync_store(slot, TASK_SLOT_UNWRITTEN) }
+            ^_: coll_call2(sync_load(wrapping(child + I64{72})), sync_load(wrapping(child + I64{64})), slot)
         }
-        if (jet_scheduler_native_propagate() == I64{0}) {
-            sync_store(wrapping(child + I64{56}), I64{1})
+        if (jet_scheduler_native_propagate() == I64{0}) { sync_store(wrapping(child + I64{56}), I64{1}) } else if marked {
+            slot: sync_load(wrapping(child + I64{48}))
+            if (sync_load(slot) == TASK_SLOT_UNWRITTEN) { sync_store(slot, I64{0}) } else { sync_store(wrapping(child + I64{56}), I64{1}) }
         }
     }
     finished: jet_scheduler_native_status()
