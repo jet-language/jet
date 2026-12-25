@@ -1,0 +1,25 @@
+# A call's result whose List member is only asked whether it is empty stays the
+# owner of that List: `is_empty()` and `len() == 0` inside `assert`, and
+# `len()` compared with 0 by `assert_eq`, compile and pass at every level.
+# The List that is empty but keeps its buffer, and a List in a record in a
+# record, are told apart from a missing part the same way.
+env: NO_COLOR=1
+env: JET_TOOLCHAIN_ROOT={root}
+
+write: main.jet = "Inner: struct { items: [String] }\n\nOuter: struct { inner: Inner, name: String }\n\nempty: fn(a: String) -> Inner {\n    ^items: [a.copy()]\n    items.clear()\n    Inner{items: items}\n}\n\nnested: fn(a: String) -> Outer { Outer{inner: empty(a), name: a.copy()} }\n\nrun: fn() {\n    loop i in 0..<3 {\n        assert(empty(\"a{i}\").items.is_empty())\n        assert(empty(\"b{i}\").items.len() == 0)\n        assert_eq(empty(\"c{i}\").items.len(), 0)\n        assert(nested(\"d{i}\").inner.items.is_empty())\n        assert_eq(nested(\"e{i}\").inner.items.len(), 0)\n    }\n    print(\"done\")\n}\n\n#Test(\"empty\") {\n    assert(empty(\"a\").items.is_empty())\n    assert_eq(nested(\"e\").inner.items.len(), 0)\n}\n"
+
+step: jet run -O0 main.jet
+exit: 0
+stdout: = "done\n"
+
+step: jet run -O1 main.jet
+exit: 0
+stdout: = "done\n"
+
+step: jet run -O2 main.jet
+exit: 0
+stdout: = "done\n"
+
+step: jet test main.jet
+exit: 0
+stdout: ~ "1 passed, 0 failed"
