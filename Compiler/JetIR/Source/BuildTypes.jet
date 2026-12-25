@@ -7185,8 +7185,30 @@ text_pattern_test: fn(m: ^Module, p: Program, b: ^Builder, subject: Int, parts: 
     hit: runtime3(^m, ^b, "jet_rt_text_pattern_match", [Int]{data, length, stride, rows, count}, word)
     zero: word_const(^m, ^b, 0)
     test: bool_op(p, ^m, ^b, Op2.Ne, hit, zero)
+    pattern_captures_hold(m, ^b, ^pending)
     loop row in pending { b.pending.push(row) }
     test
+}
+
+// The values a text or binary pattern's match wrote into its capture cells
+// become hidden variables of the open scope, as a held carrier does (hold):
+// the names borrow them, and every exit drops them. A miss wrote nothing, so
+// its cells hold the zero value, whose drop frees nothing.
+pattern_captures_hold: fn(m: Module, b: ^Builder, pending: ^[Pending]) {
+    loop index in 0..<pending.len() {
+        row: b.f.slot_type[pending[index].slot]
+        if m.types[row].drop.id == U32{0} { skip }
+        if m.types[row].kind != .Aggregate {
+            word: ir_take_word_at(m, ^b, pending[index].subject, 0, row)
+            b.bindings.push(Binding{name: "", slot: word, owned: true})
+            skip
+        }
+        held: temp2(m, ^b, row)
+        emit2(^b.f, Op2.StackAddress, held, m.types[row].size, 8, -1, b.line)
+        ir_transfer_bytes(^b, held, pending[index].subject, m.types[row].size)
+        pending[index].subject = held
+        b.bindings.push(Binding{name: "", slot: held, owned: true})
+    }
 }
 
 // The declared type of member `name` of the struct or tuple type `ty` (in

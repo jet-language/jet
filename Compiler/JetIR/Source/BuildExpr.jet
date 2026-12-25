@@ -7078,11 +7078,10 @@ binary_pattern_cells: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
             .Rest(name, ty, _) -> {
                 if name != "" && name != "_" {
                     row: shared3.value_type2(^m, p, ty) ?? return shared3.type_fail(m, p, ^b, span, ty)
-                    cell = shared3.out_slot(p, ^m, ^b, 1)
+                    // The runtime writes the List's header into the cell.
+                    cell = shared3.out_slot(p, ^m, ^b, 3)
                     slot: shared3.new_slot(^b, row, shared3.SlotKind.Local, shared3.intern_name(^m, name))
-                    // The runtime writes a List header box; the binding is
-                    // the List it holds.
-                    pending.push(shared3.Pending{name: name.copy(), slot: slot, subject: cell, offset: 0, boxed: true})
+                    pending.push(shared3.Pending{name: name.copy(), slot: slot, subject: cell, offset: 0})
                 }
             }
         }
@@ -7280,6 +7279,7 @@ binary_pattern_test: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Buil
     hit: shared3.runtime3(^m, ^b, "jet_rt_binary_pattern_match", [Int]{data, length, stride, rows, count}, word)
     zero: shared3.word_const(^m, ^b, 0)
     test: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, hit, zero)
+    shared3.pattern_captures_hold(m, ^b, ^pending)
     loop row in pending { b.pending.push(row) }
     test
 }
@@ -7425,8 +7425,13 @@ match: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, subject: 
         shared3.stmts2(^m, p, ^b, arm.body)
         tests.push(test)
         arm_states.push(shared3.own_states(b, before.bindings.len()))
-        arm_leaves.push(shared3.stmts_leave(^m, p, b, arm.body))
+        leaves: shared3.stmts_leave(^m, p, b, arm.body)
+        arm_leaves.push(leaves)
+        // What the test itself holds (pattern_captures_hold) ends with it, on
+        // the arm's path and on the miss.
+        if !leaves { shared3.drop_bindings(^m, ^b, mark) }
         shared3.else2(^b.f, b.line)
+        shared3.drop_bindings(^m, ^b, mark)
         shared3.truncate_bindings(^b, mark)
         shared3.set_own_states(^b, before)
         if shared3.failed2(b) {

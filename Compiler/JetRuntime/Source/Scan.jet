@@ -10,7 +10,7 @@
 // integer destination byte width (1/2/4/8), or Rest element stride (1/8).
 // Storage: 0 raw integer low bytes, 1 owned exact Int, 2 f64 IEEE word,
 // 3 Bool byte, 4 owned E4 String pointer, 5 discard (no destination or allocation),
-// 6 owned native [U8] header pointer [length,capacity,data] (24B align8).
+// 6 owned native [U8] header [length,capacity,data] (24B align8).
 // Char and Float32 holes are not sema-admitted (Sema/Patterns.jet:332-337).
 // Fixed-width IntN values use raw low bits, the reference's i64-as-target cast.
 // Rows, destination slots and receiver position must be disjoint; input stays
@@ -256,9 +256,9 @@ scan_text_copy_into: fn(out: I64, data_value: I64, len: I64, stride: I64) {
     jet_rt_string_builder_finish_into(out, scan_text_copy(data_value, len, stride))
 }
 
-scan_bytes_copy: fn(data_value: I64, len: I64, stride: I64, target_stride: I64) -> I64 {
-    header: coll_list_new()
-    if (len == I64{0}) { return header }
+scan_bytes_copy: fn(data_value: I64, len: I64, stride: I64, target_stride: I64, header: I64) {
+    thread_zero(header, I64{24})
+    if (len == I64{0}) { return }
     target: jet_rt_alloc(len * target_stride, I64{8})
     ^at: I64{0}
     loop at < len {
@@ -270,7 +270,6 @@ scan_bytes_copy: fn(data_value: I64, len: I64, stride: I64, target_stride: I64) 
     rt_text_store(header, len)
     rt_text_store(wrapping(header + I64{8}), len)
     rt_text_store(wrapping(header + I64{16}), target)
-    header
 }
 
 scan_materialize: fn(data_value: I64, stride: I64, parts: I64, count: I64) {
@@ -296,7 +295,9 @@ scan_materialize: fn(data_value: I64, stride: I64, parts: I64, count: I64) {
                 }
                 value = scan_text_copy(raw, length, stride)
             } else if (row_tag == I64{18}) {
-                value = scan_bytes_copy(wrapping(data_value + value * stride), rt_text_word(wrapping(row + I64{56})), stride, rt_text_word(wrapping(row + I64{24})))
+                scan_bytes_copy(wrapping(data_value + value * stride), rt_text_word(wrapping(row + I64{56})), stride, rt_text_word(wrapping(row + I64{24})), destination)
+                index += I64{1}
+                skip
             } else if (row_tag == I64{3}) {
                 value = scan_float_bits(wrapping(data_value + value * stride), rt_text_word(wrapping(row + I64{56})), stride)
             } else if (storage == I64{1}) { value = jet_int_owned_from_i64(value) }
