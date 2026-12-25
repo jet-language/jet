@@ -21,6 +21,7 @@
 use {
     inc_x64_files: core.files
     inc_x64_sys: core.sys
+    inc_x64_time: core.time
     emission: jet_backend.emission
     threads_mod: jet_foundation.threads
 }
@@ -753,8 +754,8 @@ x64_inc_encode: fn(m: shared3.Module, fast: shared3.IRX64FastModule, compiled: s
 // Decodes a cached x64 function blob and remaps every function, data, and
 // type reference into `m` at function `row`. Fail-closed: returns None on any
 // format, bounds, or missing-symbol mismatch.
-x64_inc_decode: fn(m: shared3.Module, row: Int, bytes: [U8], key: IRX64IncKey, from: Int{0}, until: Int{bytes.len()}) -> shared3.IRX64FunctionResult? {
-    ^cur: IRX64Cursor{at: from, end: until, failed: false}
+x64_inc_decode: fn(m: shared3.Module, row: Int, bytes: [U8], key: IRX64IncKey) -> shared3.IRX64FunctionResult? {
+    ^cur: IRX64Cursor{at: 0, end: bytes.len(), failed: false}
     if x64_get_str(bytes, ^cur) != X64_INC_MAGIC { return None }
     if x64_get_int(bytes, ^cur) != X64_INC_VERSION { return None }
     code: x64_get_bytes(bytes, ^cur)
@@ -924,7 +925,10 @@ x64_inc_decode: fn(m: shared3.Module, row: Int, bytes: [U8], key: IRX64IncKey, f
 
 // --- Pack files: the functions one thread compiled in one build ---
 
-X64_INC_PACK_MAGIC: "JTX64P1"
+X64_INC_PACK_MAGIC: "JTX64P2"
+
+// No pack's magic, count and head length take more bytes than this.
+X64_INC_PACK_FRONT: 64
 
 // More packs or bytes than this, and a build writes what it used into packs of
 // its own and removes the ones it read.
@@ -961,45 +965,59 @@ priv x64_inc_open: fn(cache_dir: String) -[FS.Read]> IRX64IncStore {
     loop entry in inc_x64_files.list_dir_or(store.dir, [inc_x64_files.DirEntry]{}, "*.pack") {
         mapped: inc_x64_files.map("{store.dir}/{entry.name}") !! skip
         total += mapped.len()
-        x64_inc_index(^store, mapped.bytes)
+        x64_inc_index(^store, mapped)
         store.maps.push(^^mapped)
     }
     store.renew = store.maps.len() > X64_INC_PACK_MOST || total > X64_INC_PACK_MOST_BYTES
     store
 }
 
-// Lists the functions of the pack that is mapped next. A pack that isn't
-// whole lists none.
-priv x64_inc_index: fn(store: ^IRX64IncStore, bytes: [U8]) {
-    ^cur: IRX64Cursor{at: 0, end: bytes.len(), failed: false}
-    if x64_get_str(bytes, ^cur) != X64_INC_PACK_MAGIC { return }
-    count: x64_get_count(bytes, ^cur, 2)
+// Lists the functions of `mapped`, the pack that joins the maps next. A pack
+// that isn't whole lists none. Only slices leave a map: its bytes passed on
+// whole are copied.
+priv x64_inc_index: fn(store: ^IRX64IncStore, mapped: inc_x64_files.MappedFile) {
+    size: mapped.len()
+    front: mapped.bytes[0..<(if size < X64_INC_PACK_FRONT { size } else { X64_INC_PACK_FRONT })]
+    ^cur: IRX64Cursor{at: 0, end: front.len(), failed: false}
+    if x64_get_str(front, ^cur) != X64_INC_PACK_MAGIC { return }
+    count: x64_get_uvarint(front, ^cur)
+    head_len: x64_get_uvarint(front, ^cur)
+    if cur.failed || head_len > size - cur.at { return }
+    first: cur.at + head_len
+    head: mapped.bytes[cur.at..<first]
+    cur = IRX64Cursor{at: 0, end: head.len(), failed: false}
     ^keys: [String]{}
-    ^lens: [Int]{}
-    ^total: 0
+    ^ends: [Int]{}
+    ^at: first
     loop _ in 0..<count {
-        keys.push(x64_get_str(bytes, ^cur))
-        len: x64_get_uvarint(bytes, ^cur)
-        lens.push(len)
-        total += len
+        keys.push(x64_get_str(head, ^cur))
+        len: x64_get_uvarint(head, ^cur)
+        if cur.failed || len > size - at { return }
+        at += len
+        ends.push(at)
     }
-    if cur.failed || total != bytes.len() - cur.at { return }
-    ^at: cur.at
+    if at != size || cur.at != cur.end { return }
+    at = first
     loop index in 0..<count {
         store.row_of[keys[index]] = store.map.len()
         store.map.push(store.maps.len())
         store.start.push(at)
-        at += lens[index]
+        at = ends[index]
         store.end.push(at)
     }
 }
 
-priv x64_inc_pack_add: fn(pack: ^IRX64IncPack, hash: String, bytes: [U8], start: Int, end: Int) {
+// The bytes of the function listed at `at`.
+priv x64_inc_kept: fn(store: IRX64IncStore, at: Int) -> [U8] {
+    store.maps[store.map[at]].bytes[store.start[at]..<store.end[at]]
+}
+
+priv x64_inc_pack_add: fn(pack: ^IRX64IncPack, hash: String, bytes: [U8]) {
     if pack.count == 0 { pack.name = "{hash}" }
     pack.count += 1
     x64_put_str(^pack.head, hash)
-    x64_put_uvarint(^pack.head, end - start)
-    pack.body.bytes.extend(bytes[start..<end])
+    x64_put_uvarint(^pack.head, bytes.len())
+    pack.body.bytes.extend(bytes[0..<bytes.len()])
 }
 
 priv x64_inc_pack_write: fn(pack: ^IRX64IncPack, dir: String, tag: String) -[FS]> () {
@@ -1007,6 +1025,7 @@ priv x64_inc_pack_write: fn(pack: ^IRX64IncPack, dir: String, tag: String) -[FS]
     ^file: x64_buf_new()
     x64_put_str(^file, X64_INC_PACK_MAGIC)
     x64_put_uvarint(^file, pack.count)
+    x64_put_uvarint(^file, pack.head.bytes.len())
     file.bytes.extend(replace(^pack.head.bytes, [U8]{}))
     file.bytes.extend(replace(^pack.body.bytes, [U8]{}))
     name: "{pack.name}.{tag}"
@@ -1049,17 +1068,17 @@ priv x64_inc_select_or_load: fn(
     }
     key: x64_inc_function_key(m, row, inc.config, poll, trap, turn, zone_plot, zone_frame)
     if inc.store.row_of.get(key.hash) == .Val(at) {
-        bytes: inc.store.maps[inc.store.map[at]].bytes
-        if x64_inc_decode(m, row, bytes, key, from: inc.store.start[at], until: inc.store.end[at]) == .Val(hit) {
+        kept: x64_inc_kept(inc.store, at)
+        if x64_inc_decode(m, row, kept, key) == .Val(hit) {
             ^_: inc.hits.add(1)
-            if inc.store.renew { x64_inc_pack_add(^pack, key.hash, bytes, inc.store.start[at], inc.store.end[at]) }
+            if inc.store.renew { x64_inc_pack_add(^pack, key.hash, kept) }
             return hit
         }
     }
     ^_: inc.misses.add(1)
     compiled: shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
     if x64_inc_encode(m, fast, compiled, key) == .Val(blob) {
-        x64_inc_pack_add(^pack, key.hash, blob, 0, blob.len())
+        x64_inc_pack_add(^pack, key.hash, blob)
     }
     compiled
 }
@@ -1487,21 +1506,44 @@ priv x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> shared3
 
 #Test("a pack that lost its end or its head lists nothing") {
     ^pack: IRX64IncPack{}
-    x64_inc_pack_add(^pack, "ab", [U8]{U8{1}, U8{2}, U8{3}}, 1, 3)
-    x64_inc_pack_add(^pack, "cd", [U8]{U8{4}}, 0, 1)
+    x64_inc_pack_add(^pack, "ab", [U8]{U8{2}, U8{3}})
+    x64_inc_pack_add(^pack, "cd", [U8]{U8{4}})
     if inc_x64_files.temp_dir("jet-inc-x64-pack") == .Ok(tmp) {
         x64_inc_pack_write(^pack, "{tmp.path}/x64", "1.0")
         store: x64_inc_open("{tmp.path}")
         assert_eq(store.start.len(), 2)
-        at: store.row_of.get("ab") ?? 9
-        assert_eq(store.end[at] - store.start[at], 2)
-        assert_eq(store.maps[0].bytes[store.start[at]], U8{2})
-        size: store.maps[0].bytes.len()
-        ^cut: IRX64IncStore{}
-        x64_inc_index(^cut, store.maps[0].bytes.slice(0, size - 1))
-        x64_inc_index(^cut, store.maps[0].bytes.slice(1, size))
-        x64_inc_index(^cut, [U8]{})
-        assert_eq(cut.start.len(), 0)
+        assert_eq(x64_inc_kept(store, store.row_of.get("ab") ?? 9), [U8]{U8{2}, U8{3}})
+        assert_eq(x64_inc_kept(store, store.row_of.get("cd") ?? 9), [U8]{U8{4}})
+        size: store.maps[0].len()
+        ^cuts: [[U8]]{[U8]{}}
+        cuts.push(store.maps[0].bytes[0..<(size - 1)])
+        cuts.push(store.maps[0].bytes[1..<size])
+        cuts.push(store.maps[0].bytes[0..<9])
+        loop (index, cut) in cuts {
+            dir: "{tmp.path}/cut{index}"
+            inc_x64_files.create_dir_all("{dir}/x64") !! panic("a folder for the cut pack")
+            inc_x64_files.write_bytes("{dir}/x64/a.pack", cut) !! panic("the cut pack")
+            assert_eq(x64_inc_open(dir).start.len(), 0)
+        }
+    }
+}
+
+#Test("reading a function costs its own bytes, not its pack's") {
+    ^pack: IRX64IncPack{}
+    ^big: [U8]{}
+    loop _ in 0..<32000000 { big.push(U8{7}) }
+    x64_inc_pack_add(^pack, "big", big)
+    x64_inc_pack_add(^pack, "small", [U8]{U8{9}})
+    if inc_x64_files.temp_dir("jet-inc-x64-pack") == .Ok(tmp) {
+        x64_inc_pack_write(^pack, "{tmp.path}/x64", "1.0")
+        store: x64_inc_open("{tmp.path}")
+        at: store.row_of.get("small") ?? 9
+        ^sum: 0
+        started: inc_x64_time.instant()
+        loop _ in 0..<5000 { sum += Int{x64_inc_kept(store, at)[0]} }
+        assert_eq(sum, 45000)
+        // Copying the pack each time takes over 10 seconds.
+        assert(started.elapsed() < inc_x64_time.duration_ms(2000), "a read copies the whole pack")
     }
 }
 
