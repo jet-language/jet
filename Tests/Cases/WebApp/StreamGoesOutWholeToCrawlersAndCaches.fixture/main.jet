@@ -1,0 +1,89 @@
+// An app graph that streams after 50 ms, with a read that takes 300 ms. The
+// same page is asked for by a browser and by a crawler, and a second screen
+// is one any cache may keep. The client reads the connection's raw bytes.
+use {
+    app
+    net: core.net
+    reactive: core.reactive
+    core.reactive.loadable.[Loadable]
+    time: core.time
+    ui: core.ui
+    web: core.web
+}
+
+#Error
+CrewError: enum {
+    Unreachable(String),
+
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> CrewError { CrewError.Unreachable("{error}") }
+    }
+}
+
+Crew: struct {
+    size: Int,
+
+    // Any caller counts the crew.
+    #App.Public(limit: 1000, per: 1min) members: fn(self, project: String) -> Int CrewError! {
+        time.sleep(300ms)
+        Ok(if project == "" { 0 } else { self.size })
+    }
+}
+
+BoardView: struct {
+    project: String,
+}
+
+PosterView: struct {
+    project: String,
+}
+
+members_of: fn(crew: app.Remote<Crew>, project: String) -> reactive.Live<Int, CrewError> {
+    reactive.live(fn() { crew.members(project) })
+}
+
+count: fn(state: Loadable<Int, CrewError>) -> ui.UINode {
+    if state == {
+        .Idle | .Loading -> ui.text("loading")
+        .Failed(_) -> ui.text("failed")
+        .Loaded(number) -> ui.text("{number} members")
+    }
+}
+
+board: fn(crew: app.Remote<Crew>, view: BoardView) -> ui.UINode {
+    count(reactive.state(members_of(crew, view.project)))
+}
+
+poster: fn(crew: app.Remote<Crew>, view: PosterView) -> ui.UINode {
+    count(reactive.state(members_of(crew, view.project)))
+}
+
+ask: fn(addr: String, path: String, agent: String) -> String (IOError | NetError)! {
+    ^stream: net.tcp_connect(addr)!
+    stream.write_bytes("GET {path} HTTP/1.1\r\nHost: test\r\nUser-Agent: {agent}\r\n\r\n".bytes())!
+    ^got: ""
+    loop !got.contains("</html>") {
+        part: stream.read(65536)!
+        if part == "" { break }
+        got = "{got}{part}"
+    }
+    Ok(got)
+}
+
+show: fn(who: String, page: String) {
+    streamed: page.contains("Transfer-Encoding: chunked") && !page.contains("Content-Length: ")
+    print("{who}: streamed {streamed}, a Loading branch {page.contains("<p>loading</p>")}, the result {page.contains("3 members")}")
+}
+
+run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
+    graph: app.new("Crew").api<Crew>("/api/crew").mount(Crew{size: 3}).stream(after: 50ms)
+    _: graph.screen("/boards/:project", board).screen("/posters/:project", poster).cache<PosterView>(.Public{max_age: 10min})
+    listening: web.app().bind("127.0.0.1:0")!
+    addr: listening.local_addr()!
+    serving: #Task { listening.serve() !! panic("serve") }
+    show("a browser", ask(addr, "/boards/p1", "Mozilla/5.0")!)
+    show("a crawler", ask(addr, "/boards/p2", "Mozilla/5.0 (compatible; Googlebot/2.1)")!)
+    show("a page any cache may keep", ask(addr, "/posters/p3", "Mozilla/5.0")!)
+    _: listening.shutdown(100ms)!
+    serving.join()!
+}
