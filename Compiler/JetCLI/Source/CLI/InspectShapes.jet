@@ -3,6 +3,7 @@
 // Schema.jet `shape_fact_from_struct` from origin/port/compiler. Each declared
 // struct and enum also reports its byte layout from its checked record
 // (JetDriver LayoutSummary.jet), on the target the compile checked for.
+use naming: core.text.naming
 use {
     verbs: jet_driver.verbs
     foundation: jet_foundation.common
@@ -209,8 +210,10 @@ shape_field_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTabl
     rename: shape_marker(ast_names, field.serde_markers, "Rename")
     ^shared: String?{None}
     if rename == .Val(marker) { shared = shape_marker_string(ast_names, tables, marker, None) }
-    text: shared ?? shared3.wire_case(shared3.rename_case(ast_names, tables, tables, structure.serde_markers), names_mod.ast_name_text(ast_names, field.name))
-    ^names: declarations_mod.TShapeFieldNames{text: text.copy(), formats: [declarations_mod.TShapeFormatName]{}, args: text.replace("_", "-"), env: shape_env_name(text), db: None, layout: None}
+    style: shared3.rename_case(ast_names, tables, tables, structure.serde_markers)
+    written_field: names_mod.ast_name_text(ast_names, field.name)
+    text: shared ?? shared3.wire_case(style, written_field)
+    ^names: declarations_mod.TShapeFieldNames{text: text.copy(), formats: [declarations_mod.TShapeFormatName]{}, args: naming.outside_name(text, .Flag), env: naming.outside_name(text, .Environment), db: None, layout: None}
     if rename == .Val(marker) {
         // Each label beyond `#Rename`'s parameters keys a codec format.
         loop label in marker.arg_labels {
@@ -227,6 +230,7 @@ shape_field_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTabl
         names.db = shape_marker_string(ast_names, tables, marker, Val("db"))
         names.layout = shape_marker_string(ast_names, tables, marker, Val("layout"))
     }
+    if style == None && shared == None { shared3.package_field_names(^names, tables, written_field) }
     if shape_arg_text(ast_names, tables, field.serde_markers, "env") == .Val(env) { names.env = env }
     names
 }
@@ -239,16 +243,6 @@ shape_name_for: fn(names: declarations_mod.TShapeFieldNames, projection: String)
         "layout" -> names.layout.copy() ?? names.text.copy()
         else -> names.format_key(projection) ?? names.text.copy()
     }
-}
-
-// `shape_env_name`: `-` to `_`, then ASCII uppercase.
-shape_env_name: fn(source: String) -> String {
-    ^bytes: source.replace("-", "_").bytes()
-    loop index in 0..<bytes.len() {
-        code: Int{bytes[index]}
-        if code >= 97 && code <= 122 { bytes[index] = U8{code - 32} }
-    }
-    String.from_bytes(bytes) !! panic("jet_cli_shape_env_name: whole characters of UTF-8 text are UTF-8")
 }
 
 // A name that is blank or holds a NUL byte.

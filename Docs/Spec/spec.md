@@ -1244,8 +1244,12 @@ A value's codec is chosen in one place, strongest first. A hand-written
 marker, and the package default, and a marker beside it derives only the
 direction it lacks. A field's marker wins over its type's
 (`#Rename("amount_due")` over `#Rename(.Kebab)`), and the type's marker wins
-over the derived field names. A typed decode collects every failure into
-one `[FieldError]` list. Each `path` names the wire key that failed: the
+over the package's `naming:`, which wins over the derived field names. A key is
+read under its exact name: one that spells a field's words another way
+(`user_id` for `userId`) fails with the key it should have, and
+`csv.decode(text, match: .Words)` reads a header written for people. An
+environment variable's name matches exactly too. A typed decode collects every
+failure into one `[FieldError]` list. Each `path` names the wire key that failed: the
 field's key after renames, `[index]` for a list item, and in an enum the
 variant's key and then its payload field (`shapes[1].Circle.radius`, or
 `value` beside an internal tag). A variant the wire names reports its

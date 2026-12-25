@@ -4,6 +4,7 @@
 // is intentionally the only producer of TDeclarationFacts: checked-tree consumers get
 // resolved types, callable keys, storage/layout markers, and recursive edges
 // without looking back through raw AST declarations or guessing defaults.
+use naming: core.text.naming
 use {
     foundation: jet_foundation.common
     items_mod_mod: jet_parser.items_mod
@@ -214,21 +215,12 @@ has_name: fn(names: [String], expected: String) -> Bool {
     false
 }
 
-ascii_upper: fn(text: String) -> String {
-    ^bytes: text.bytes()
-    loop index in 0..<bytes.len() {
-        code: Int{bytes[index]}
-        if code >= 97 && code <= 122 { bytes[index] = U8{code - 32} }
-    }
-    String.from_bytes(bytes) !! text.copy()
-}
-
 shape_names2: fn(name: String) -> declarations_mod.TShapeFieldNames {
     declarations_mod.TShapeFieldNames{
         text: name.copy(),
         formats: [declarations_mod.TShapeFormatName]{},
-        args: name.replace("_", "-"),
-        env: ascii_upper(name.replace("-", "_")),
+        args: naming.outside_name(name, .Flag),
+        env: naming.outside_name(name, .Environment),
         db: None,
         layout: None,
     }
@@ -250,9 +242,9 @@ rename_formats: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables,
 priv sema_checked_stored_field_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, type_markers: [foundation.Marker], field: foundation.Field) -> declarations_mod.TShapeFieldNames {
     style: shared3.rename_case(ast_names, tables, own, type_markers)
     rename: shared3.marker_with_hook(ast_names, field.serde_markers, marker_hooks.MarkerHook.Rename)
-    ^shared: shared3.wire_case(style, foundation.ast_over_name_text(ast_names, own, field.name))
-    if rename == .Val(marker) { shared = marker_text(ast_names, tables, own, marker) ?? shared }
-    ^names: shape_names2(shared)
+    written: foundation.ast_over_name_text(ast_names, own, field.name)
+    exact: if rename == .Val(marker) { marker_text(ast_names, tables, own, marker) } else { None }
+    ^names: shape_names2(exact ?? shared3.wire_case(style, written))
     if rename == .Val(rename_marker) {
         names = declarations_mod.TShapeFieldNames{
             text: names.text.copy(),
@@ -263,6 +255,7 @@ priv sema_checked_stored_field_names: fn(ast_names: names_mod.NameTable, tables:
             layout: marker_text_label(ast_names, tables, own, rename_marker, "layout"),
         }
     }
+    if style == None && exact == None { shared3.package_field_names(^names, tables, written) }
     // Core field markers can also name an environment fallback.
     loop marker in field.serde_markers {
         if marker.declaration_module == .Val(id) && !names_mod.module_is_core(id) { skip }
@@ -1702,91 +1695,6 @@ ascii_lower: fn(text: String) -> String {
     String.from_bytes(bytes) !! text.copy()
 }
 
-wire_words: fn(name: String) -> [String] {
-    ^words: [String]{}
-    loop segment in name.split("_") {
-        if segment == "" { skip }
-        bytes: segment.bytes()
-        ^start: 0
-        loop index in 0..<bytes.len() {
-            code: Int{bytes[index]}
-            if code >= 65 && code <= 90 && index > start {
-                previous: Int{bytes[index - 1]}
-                ^next_lower: false
-                if index + 1 < bytes.len() {
-                    next_code: Int{bytes[index + 1]}
-                    next_lower = next_code >= 97 && next_code <= 122
-                }
-                if (previous >= 97 && previous <= 122) || next_lower {
-                    word: String.from_bytes(bytes.slice(start, index)) !! panic("sema_checked_wire_words: a cut at ASCII delimiters of UTF-8 text is UTF-8")
-                    if word != "" { words.push(word) }
-                    start = index
-                }
-            }
-        }
-        if start < bytes.len() {
-            word: String.from_bytes(bytes.slice(start, bytes.len())) !! panic("sema_checked_wire_words: a cut at ASCII delimiters of UTF-8 text is UTF-8")
-            if word != "" { words.push(word) }
-        }
-    }
-    words
-}
-
-restore_wire_word: fn(word: String) -> String {
-    lower: ascii_lower(word)
-    if lower == {
-        "jethttp" -> "JetHTTP"
-        "jettls" -> "JetTLS"
-        "jetdns" -> "JetDNS"
-        "jettcp" -> "JetTCP"
-        "jetudp" -> "JetUDP"
-        "jetio" -> "JetIO"
-        "jetjson" -> "JetJSON"
-        "jetcbor" -> "JetCBOR"
-        "jetmime" -> "JetMIME"
-        "utf8" -> "UTF8"
-        "utf8error" -> "UTF8Error"
-        "ipaddr" -> "IPAddr"
-        "ip" -> "IP"
-        "dbvalue" -> "DBValue"
-        "ioerror" -> "IOError"
-        "iocontext" -> "IOContext"
-        "iooperation" -> "IOOperation"
-        "macos" -> "MacOS"
-        "http" -> "HTTP"
-        "tls" -> "TLS"
-        "dns" -> "DNS"
-        "tcp" -> "TCP"
-        "udp" -> "UDP"
-        "html" -> "HTML"
-        "json" -> "JSON"
-        "toml" -> "TOML"
-        "yaml" -> "YAML"
-        "csv" -> "CSV"
-        "sql" -> "SQL"
-        "cli" -> "CLI"
-        "abi" -> "ABI"
-        "cpu" -> "CPU"
-        "gpu" -> "GPU"
-        "fs" -> "FS"
-        "db" -> "DB"
-        "io" -> "IO"
-        "os" -> "OS"
-        "js" -> "JS"
-        "cbor" -> "CBOR"
-        "url" -> "URL"
-        "mime" -> "MIME"
-        else -> {
-            ^bytes: word.bytes()
-            if bytes.len() == 0 { return word.copy() }
-            code: Int{bytes[0]}
-            if code >= 97 && code <= 122 { bytes[0] = U8{code - 32} }
-            rest: String.from_bytes(bytes.slice(1, bytes.len())) !! panic("sema_checked_restore_wire_word: a cut after an ASCII first byte is UTF-8")
-            "{String.from_bytes(bytes.slice(0, 1)) !! panic("sema_checked_restore_wire_word: an ASCII first byte is UTF-8")}{ascii_lower(rest)}"
-        }
-    }
-}
-
 cli_bindings2: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, module_name: String, definition: foundation.StructDef) -> [declarations_mod.TCLIBinding] {
     result: [loop binding in definition.cli_bindings {
         target_name: if foundation.ast_over_expr_kind(tables, own, binding.target) == {
@@ -2134,7 +2042,7 @@ variant_payload: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Regi
 
 variants2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, graph: shared3.RegistrationGraph, module_row: shared3.RegistrationModule, definition: foundation.EnumDef, generic_params: [foundation.TGenericParam], diagnostics: ^[foundation.Diagnostic]) -> [declarations_mod.TVariant] {
     ^variants: [declarations_mod.TVariant]{}
-    style: shared3.rename_case(graph.interner.names, tables, own, definition.serde_markers)
+    style: shared3.data_style(graph.interner.names, tables, own, definition.serde_markers)
     loop (index, variant) in definition.variants {
         duplicate: loop previous in 0..<index {
             if definition.variants[previous].name == variant.name {
@@ -4075,6 +3983,29 @@ rename_case: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, ow
     None
 }
 
+// The casing data gives a type's fields and cases: its own `#Rename(.Style)`,
+// else its package's `naming: { json: … }`.
+data_style: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, markers: [foundation.Marker]) -> String? {
+    if rename_case(ast_names, tables, own, markers) == .Val(style) { return Val(style) }
+    loop row in tables.package_naming {
+        if row.place == "json" { return Val(row.style.copy()) }
+    }
+    None
+}
+
+// Adds the names a package's `naming:` gives the field `written` in each place
+// the field itself names none for.
+package_field_names: fn(names: ^declarations_mod.TShapeFieldNames, tables: foundation.ASTTables, written: String) {
+    loop row in tables.package_naming {
+        name: naming.data_key(written, naming.style_named(row.style))
+        if {
+            row.place == "db" -> if names.db == None { names.db = Val(name) }
+            names.format_key(row.place) == None -> names.formats.push(declarations_mod.TShapeFormatName{format: row.place.copy(), name: name})
+            else -> {}
+        }
+    }
+}
+
 field_shape_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, definition: foundation.StructDef, field: foundation.Field) -> declarations_mod.TShapeFieldNames {
     sema_checked_stored_field_names(ast_names, tables, own, definition.serde_markers, field)
 }
@@ -4431,35 +4362,9 @@ field_skips: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, ow
     false
 }
 
-wire_case: fn(style: String?, name: String) -> String {
-    style_value: style.copy() ?? return name
-    words: wire_words(name)
-    if words.len() == 0 { return name.copy() }
-    if style_value == {
-        "kebab" | "snake" | "screaming" -> {
-            ^rendered: [String]{}
-            loop word in words {
-                if style_value == "screaming" { rendered.push(ascii_upper(word)) } else {
-                    rendered.push(ascii_lower(word))
-                }
-            }
-            rendered.join(if style_value == "kebab" { "-" } else { "_" })
-        }
-        "pascal" -> {
-            ^output: ""
-            loop word in words { output = "{output}{restore_wire_word(word)}" }
-            output
-        }
-        "camel" -> {
-            ^output: ascii_lower(words[0])
-            loop index in 1..<words.len() {
-                output = "{output}{restore_wire_word(words[index])}"
-            }
-            output
-        }
-        else -> wire_case(Val("snake"), name)
-    }
-}
+// The key data writes for `name` in a type's `style` (rename_case); the name as
+// written without one.
+wire_case: fn(style: String?, name: String) -> String { naming.data_key(name, naming.style_named(style ?? "")) }
 
 variant_wire_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, variant: foundation.Variant, style: String?) -> String {
     rename: marker_with_hook(ast_names, variant.serde_markers, marker_hooks.MarkerHook.Rename)

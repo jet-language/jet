@@ -10,6 +10,7 @@ use {
     core.grammar.error.[GrammarFault, GrammarFaults, grammar_fault]
     core.grammar.plan.[GrammarDecision, GrammarImport, GrammarNode, GrammarNodeKind, GrammarOperator, GrammarOperatorKind, GrammarOperatorRule, GrammarRule, GrammarSource, GrammarToken, RuleTree]
     __core_grammar_notation.[read_notation]
+    naming: core.text.naming
 }
 
 /// A grammar between the stages of the analysis. Each stage adds its
@@ -83,46 +84,6 @@ is_caps: fn(name: String) -> Bool {
     name.len() > 0
 }
 
-/// `name` in snake_case: `selectStmt` is `select_stmt`.
-snake_name: fn(name: String) -> String {
-    ^out: [U8]{}
-    loop (i, b) in name.bytes() {
-        c: Int{b}
-        if is_upper(c) {
-            last: if out.len() > 0 { Int{out[out.len() - 1]} } else { 95 }
-            if i > 0 && last != 95 { out.push(U8{95}) }
-            out.push(U8{c + 32})
-        } else { out.push(b) }
-    }
-    String.from_bytes(out) !! name.copy()
-}
-
-/// `name` in ALL_CAPS.
-caps_name: fn(name: String) -> String {
-    ^out: [U8]{}
-    loop b in name.bytes() {
-        c: Int{b}
-        if is_lower(c) { out.push(U8{c - 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! name.copy()
-}
-
-/// A rule's type name: `key_value` is `KeyValue`.
-pascal_name: fn(name: String) -> String {
-    ^out: [U8]{}
-    ^upper: true
-    loop b in name.bytes() {
-        c: Int{b}
-        if c == 95 {
-            upper = true
-            skip
-        }
-        if upper && is_lower(c) { out.push(U8{c - 32}) } else { out.push(b) }
-        upper = false
-    }
-    String.from_bytes(out) !! name.copy()
-}
-
 /// `name` without `_` and in lowercase: `SQLStmt` and `sql_stmt` agree.
 folded_name: fn(name: String) -> String {
     ^out: [U8]{}
@@ -148,9 +109,9 @@ check_rule_names: fn(work: ^GrammarWork) {
         }
         _: names.add(name.copy(), i)
         if rule.kind == .Parser && !is_snake(name) {
-            work.faults.push(grammar_fault(.Notation, rule.at, "the parser rule `{name}` is not snake_case", "Name it `{snake_name(name)}`: a parser rule's name is snake_case, and its type is that name in PascalCase"))
+            work.faults.push(grammar_fault(.Notation, rule.at, "the parser rule `{name}` is not snake_case", "Name it `{naming.snake(name)}`: a parser rule's name is snake_case, and its type is that name in PascalCase"))
         } else if rule.kind != .Parser && !is_caps(name) {
-            work.faults.push(grammar_fault(.Notation, rule.at, "the token rule `{name}` is not ALL_CAPS", "Name it `{caps_name(name)}`"))
+            work.faults.push(grammar_fault(.Notation, rule.at, "the token rule `{name}` is not ALL_CAPS", "Name it `{naming.screaming(name)}`"))
         }
     }
 }
@@ -273,7 +234,7 @@ check_alternatives: fn(work: ^GrammarWork) {
             if names.contains(name) {
                 work.faults.push(grammar_fault(.FieldShape, work.tree.nodes[alt].at, "two alternatives of `{rule.name}` are named `{name}`", "Give each alternative its own name"))
             } else if !is_upper(Int{name.bytes()[0]}) {
-                work.faults.push(grammar_fault(.FieldShape, work.tree.nodes[alt].at, "the alternative name `{name}` is not PascalCase", "Name it `{pascal_name(name)}`: it becomes a case of the rule's type"))
+                work.faults.push(grammar_fault(.FieldShape, work.tree.nodes[alt].at, "the alternative name `{name}` is not PascalCase", "Name it `{naming.title(name)}`: it becomes a case of the rule's type"))
             }
             names.push(name.copy())
         }
@@ -290,7 +251,7 @@ check_labels: fn(work: ^GrammarWork) {
         if work.owner[n] < 0 || node.label == "" { skip }
         label: node.label
         if !is_snake(label) {
-            work.faults.push(grammar_fault(.FieldShape, node.at, "the label `{label}` is not snake_case", "Name it `{snake_name(label)}`: it becomes a field"))
+            work.faults.push(grammar_fault(.FieldShape, node.at, "the label `{label}` is not snake_case", "Name it `{naming.snake(label)}`: it becomes a field"))
             skip
         }
         loop rule in work.tree.rules {
@@ -308,7 +269,7 @@ check_labels: fn(work: ^GrammarWork) {
 start_rule: fn(work: ^GrammarWork, start: String) -> Int {
     if start == "" { return -1 }
     loop (i, rule) in work.tree.rules {
-        if rule.kind == .Parser && pascal_name(rule.name) == start { return i }
+        if rule.kind == .Parser && naming.title(rule.name) == start { return i }
     }
     folded: folded_name(start)
     loop (i, rule) in work.tree.rules {
@@ -317,7 +278,7 @@ start_rule: fn(work: ^GrammarWork, start: String) -> Int {
     ^fix: "Name the binding for the rule a parse starts from, as `Expr` names `expr`"
     loop rule in work.tree.rules {
         if rule.kind == .Parser {
-            fix = "Name the binding for the rule a parse starts from, as `{pascal_name(rule.name)}` names `{rule.name}`"
+            fix = "Name the binding for the rule a parse starts from, as `{naming.title(rule.name)}` names `{rule.name}`"
             break
         }
     }

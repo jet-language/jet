@@ -1,7 +1,10 @@
 // Shared identifier spelling. Moved intact from
 // JetSema so parser recovery and semantic fixes use one canonical algorithm.
 // Existing compiler spellings are retained; there is no compatibility copy.
-use unicode: core.text
+use {
+    unicode: core.text
+    naming: core.text.naming
+}
 use identifier_chars
 
 SemaNameCase: enum {
@@ -56,12 +59,6 @@ sema_casing_trim_leading_underscores: fn(text: String) -> String {
     ^body: text
     loop body.starts_with("_") { body = sema_casing_drop_first_byte(body) }
     body
-}
-
-sema_casing_join: fn(scalars: [String], start: Int, end: Int) -> String {
-    ^out: ""
-    loop index in start..<end { out = "{out}{scalars[index]}" }
-    out
 }
 
 // The ASCII reading of sema_casing_has_case, straight from the name's bytes
@@ -166,80 +163,13 @@ sema_casing_has_case: fn(name: String, case: SemaNameCase) -> Bool {
     true
 }
 
-// This rule mechanical word split. Underscore is a hard boundary; a
-// capital run followed by lowercase yields its last capital to the next word
-// (`HTTPHeader` -> `HTTP` + `Header`).
-sema_casing_split_words: fn(name: String) -> [String] {
-    ^words: [String]{}
-    loop segment in name.split("_") {
-        if segment == "" { skip }
-        scalars: unicode.scalars(segment)
-        ^start: 0
-        ^index: 0
-        loop index < scalars.len() {
-            if {
-                sema_casing_is_upper(scalars[index]) -> {
-                    run_start: index
-                    loop index < scalars.len() && sema_casing_is_upper(scalars[index]) { index += 1 }
-                    if {
-                        index < scalars.len() && sema_casing_is_lower(scalars[index]) && index - run_start > 1 -> {
-                            last_capital: index - 1
-                            if last_capital > start {
-                                words.push(sema_casing_join(scalars, start, last_capital))
-                            }
-                            start = last_capital
-                            loop index < scalars.len() && !sema_casing_is_upper(scalars[index]) {
-                                index += 1
-                            }
-                            words.push(sema_casing_join(scalars, start, index))
-                            start = index
-                        }
-                        index < scalars.len() && sema_casing_is_lower(scalars[index]) -> {
-                            if run_start > start {
-                                words.push(sema_casing_join(scalars, start, run_start))
-                            }
-                            start = run_start
-                            loop index < scalars.len() && !sema_casing_is_upper(scalars[index]) {
-                                index += 1
-                            }
-                            words.push(sema_casing_join(scalars, start, index))
-                            start = index
-                        }
-                    }
-                }
-                else -> {
-                    loop index < scalars.len() && !sema_casing_is_upper(scalars[index]) {
-                        index += 1
-                    }
-                    if index > start {
-                        words.push(sema_casing_join(scalars, start, index))
-                        start = index
-                    }
-                }
-            }
-        }
-        if start < scalars.len() { words.push(sema_casing_join(scalars, start, scalars.len())) }
-    }
-    words
-}
-
-sema_casing_pascal_words: fn(name: String) -> String {
-    ^out: ""
-    loop segment in name.split("_") {
-        if segment == "" { skip }
-        scalars: unicode.scalars(segment)
-        out = "{out}{scalars[0].to_upper()}{sema_casing_join(scalars, 1, scalars.len())}"
-    }
-    out
-}
-
 sema_casing_canonical: fn(name: String, case: SemaNameCase) -> String {
     leading: if name.starts_with("_") { "_" } else { "" }
     body: sema_casing_trim_leading_underscores(name)
     out: if case == {
-        .Pascal -> sema_casing_pascal_words(body)
-        .Snake -> common.sema_casing_snake_words(body)
-        .Screaming -> common.sema_casing_snake_words(body).to_upper()
+        .Pascal -> naming.title(body)
+        .Snake -> naming.snake(body)
+        .Screaming -> naming.snake(body).to_upper()
     }
     "{leading}{out}"
 }
@@ -323,45 +253,6 @@ file_answers_module: fn(folder: String, name: String, segments: [String]) -> Boo
     file_module_name(name) == file_module_name("{segments[last]}.jet") && folders_spell(folder, segments[0..<last])
 }
 
-// The applied acronym lexicon: every initials-formed word in current Jet
-// names, in canonical caps, read while building from `ACRONYMS` in
-// Core/Text/Naming.jet, its one home.
-SEMA_CASING_ACRONYMS: #run common.list_strings("Core/Text/Naming.jet", embed_file("toolchain:Core/Text/Naming.jet"), "ACRONYMS")
-
-sema_casing_is_digit: fn(scalar: String) -> Bool {
-    code: sema_casing_ascii_code(scalar)
-    code >= 48 && code <= 57
-}
-
-// One PascalCase word: a lexicon acronym (plus trailing digits) in caps, a
-// fixed compound spelling, or the word unchanged. Coined contractions stay.
-sema_casing_acronym_word: fn(word: String) -> String {
-    if word != "Wasm" {
-        lower: word.to_lower()
-        if lower == {
-            "macos" -> return "MacOS"
-            "ipv4" -> return "IPv4"
-            "ipv6" -> return "IPv6"
-            else -> {}
-        }
-        scalars: unicode.scalars(word)
-        ^letters: scalars.len()
-        loop letters > 0 && sema_casing_is_digit(scalars[letters - 1]) { letters -= 1 }
-        // The longest lexicon acronyms (ASCII, JSONL) have five letters, and
-        // upper-casing never shortens text, so a longer head matches none of
-        // them. Raise this bound with the lexicon.
-        if letters > 0 && letters <= 5 {
-            head: sema_casing_join(scalars, 0, letters).to_upper()
-            loop acronym in SEMA_CASING_ACRONYMS {
-                if acronym == head {
-                    return "{head}{sema_casing_join(scalars, letters, scalars.len())}"
-                }
-            }
-        }
-    }
-    word.copy()
-}
-
 // Respell every word of a PascalCase name (`HttpUrlId` -> `HTTPURLID`).
 // ALL_CAPS and snake_case names are value-like and stay unchanged.
 sema_casing_acronym_name: fn(name: String) -> String {
@@ -396,11 +287,8 @@ sema_casing_acronym_name: fn(name: String) -> String {
     }
     if !respell { return name.copy() }
     segments: [loop segment in name.split("_") {
-        ^out: ""
-        loop word in sema_casing_split_words(segment) {
-            out = "{out}{sema_casing_acronym_word(word)}"
-        }
-        out
+        spelled: [loop word in naming.words(segment) { naming.acronym_word(word) }]
+        spelled.join("")
     }]
     segments.join("_")
 }
@@ -468,19 +356,4 @@ sema_casing_marker_qualifier: fn(path: String) -> String {
     assert(file_answers_module("", "net.http_client.jet", [String]{"net", "http_client"}), "a dotted file name spells the whole path")
     assert(file_answers_module("Other", "Net.HTTPClient.jet", [String]{"net", "http_client"}))
     assert(!file_answers_module("", "net.http_client.jet", http) && !file_answers_module("", "web.http_client.jet", [String]{"net", "http_client"}))
-}
-
-common: module {
-sema_casing_snake_words: fn(name: String) -> String {
-    if name.contains("_") {
-        ^already_lower: true
-        loop scalar in unicode.scalars(name) {
-            if sema_casing_is_upper(scalar) { already_lower = false }
-        }
-        if already_lower { return name.copy() }
-    }
-    ^words: [String]{}
-    loop word in sema_casing_split_words(name) { words.push(word.to_lower()) }
-    words.join("_")
-}
 }

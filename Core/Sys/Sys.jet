@@ -15,7 +15,7 @@ use {
     files: core.files
     process_api: core.process
     rt: jet.runtime.encoding
-    core.encoding.[Decode]
+    core.encoding.[Decode, __Decoding]
     sys_rt: jet.runtime.sys
     files_rt: jet.runtime.files
     host_path: __core_files_path_components
@@ -3315,12 +3315,12 @@ decode: fn<T: Decode>(prefix: String{""}, file: String{".env"}, allow: [String]{
         }
         .Err(failures) -> {
             rt.text_cells_leave(previous)
-            return Err(__decode_errors(failures, found.origins, prefix, names))
+            return Err(__decode_errors(failures, found.origins, prefix, names, found.respelled))
         }
     }
 }
 
-priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{env_name: String, key: String}]) -[FS, Env, Exec]> {tree: Dyn, origins: [{name: String, path: String}]} [FieldError]! {
+priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{env_name: String, key: String}]) -[FS, Env, Exec]> {tree: Dyn, origins: [{name: String, path: String}], respelled: [{name: String, path: String}]} [FieldError]! {
     host_platform: if files_rt.path_windows() { PathPlatform.Windows } else { PathPlatform.Unix }
     path: host_path.from_text(file, host_platform)
     if host_path.is_absolute(path) {
@@ -3344,51 +3344,84 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
     loop entry in __env_snapshot() {
         var_name: String.from_bytes(entry.name) !! skip
         value: String.from_bytes(entry.value) !! skip
-        process.push({name: var_name, value: value})
+        // Windows itself reads a variable's name in any case.
+        process.push({name: if host_platform == .Windows { var_name.to_ascii_upper() } else { var_name }, value: value})
     }
-    values: config_entries(prefix, dotenv, allow, process) !! return Err(err)
+    values: config_values(dotenv, allow, process) !! return Err(err)
     ^tree: Dyn.Object([{key: String, value: Dyn}]{})
     ^origins: [{name: String, path: String}]{}
-    loop entry in values {
-        ^segments: entry.segments.copy()
-        loop rename in names {
-            full_match: entry.name.to_ascii_lower() == rename.env_name.to_ascii_lower()
-            suffix_match: slice_ascii(entry.name.bytes(), prefix.bytes().len(), entry.name.bytes().len()).to_ascii_lower() == rename.env_name.to_ascii_lower()
-            if full_match || suffix_match {
-                segments = [String]{rename.key.copy()}
-                break
-            }
-        }
+    loop entry in config_entries(prefix, values) {
+        segments: config_segments(entry, prefix, names) ?? skip
         origins.push({name: entry.name.copy(), path: segments.join(".")})
         tree = config_insert(tree, segments, 0, entry.value)
     }
-    Ok({tree: tree, origins: origins})
+    Ok({tree: tree, origins: origins, respelled: config_respelled(prefix, names, values)})
+}
+
+// Where in the tree a variable's value goes: at the key of the field it
+// names, a nested record's under its record's. A variable no field names goes
+// where its own words say (`APP_LIMITS__CPU` in a Map field `limits`), unless
+// a field has that place: only the field's own variable, spelled exactly,
+// supplies it.
+priv config_segments: fn(entry: ConfigEntry, prefix: String, names: [{env_name: String, key: String}]) -> [String]? {
+    loop rename in names {
+        if entry.name == rename.env_name || entry.name == "{prefix}{rename.env_name}" {
+            if rename.env_name.contains("__") { return Val(rename.key.split(".").to_list()) }
+            return Val([String]{rename.key.copy()})
+        }
+    }
+    path: entry.segments.join(".")
+    loop rename in names {
+        if __Decoding.respells(path, rename.key) || __Decoding.respells(entry.segments.join("__"), rename.env_name) { return None }
+    }
+    Val(entry.segments.copy())
+}
+
+// The variables that name a field in another case, each with that field's
+// path. They supply nothing: a missing field's error names them.
+priv config_respelled: fn(prefix: String, names: [{env_name: String, key: String}], values: [ConfigValue]) -> [{name: String, path: String}] {
+    ^found: [{name: String, path: String}]{}
+    loop rename in names {
+        wanted: "{prefix}{rename.env_name}"
+        loop value in values {
+            if value.name != wanted && value.name.to_ascii_lower() == wanted.to_ascii_lower() { found.push({name: value.name.copy(), path: rename.key.copy()}) }
+        }
+    }
+    found
 }
 
 // Frames each decode failure with its variable: the one that supplied the
 // value, else, for a value that is missing, the variable that would have
 // supplied it. The value is hidden when the field path or the variable's
 // name after the prefix contains a secret word (`db_password`, `api_key`).
-priv __decode_errors: fn(errors: [FieldError], origins: [{name: String, path: String}], prefix: String, names: [{env_name: String, key: String}]) -> [FieldError] {
+// A variable of `respelled` that names the missing field in another case is
+// named too.
+priv __decode_errors: fn(errors: [FieldError], origins: [{name: String, path: String}], prefix: String, names: [{env_name: String, key: String}], respelled: [{name: String, path: String}]{[{name: String, path: String}]{}}) -> [FieldError] {
     ^framed: [FieldError]{}
     loop error in errors {
         ^variable: String?{None}
         loop entry in origins {
-            if entry.path.to_ascii_lower() == error.path.to_ascii_lower() {
+            if entry.path == error.path {
                 variable = Val(entry.name.copy())
                 break
             }
         }
-        if variable == None { variable = decode_variable(error.path, prefix, names) }
+        ^hint: ""
+        if variable == None {
+            variable = decode_variable(error.path, prefix, names)
+            loop other in respelled {
+                if other.path == error.path { hint = "; `{other.name}` is set, but a variable's name matches exactly" }
+            }
+        }
         ^hidden: decode_secret(error.path)
         if variable == .Val(name_value) {
             raw: name_value.bytes()
-            own: if name_value.to_ascii_lower().starts_with(prefix.to_ascii_lower()) { slice_ascii(raw, prefix.bytes().len(), raw.len()) } else { name_value }
+            own: if name_value.starts_with(prefix) { slice_ascii(raw, prefix.bytes().len(), raw.len()) } else { name_value }
             if decode_secret(own) { hidden = true }
         }
         reason: if hidden { "secret value rejected" } else { error.reason.copy() }
         message: if variable == {
-            .Val(name_value) -> "Jet.EnvDecodeFailed: env var {name_value} -> {error.path}: {reason}"
+            .Val(name_value) -> "Jet.EnvDecodeFailed: env var {name_value} -> {error.path}: {reason}{hint}"
             .None -> "Jet.EnvDecodeFailed: config field {error.path}: {reason}"
         }
         framed.push(FieldError{path: error.path.copy(), reason: message})
@@ -3402,26 +3435,23 @@ priv decode_secret: fn(text: String) -> Bool {
     folded.contains("secret") || folded.contains("password") || folded.contains("token") || folded.contains("key")
 }
 
-// The variable that supplies the field at `path`: the checked env name of a
-// top-level field (a full name or one the prefix starts), else the prefix and
+// The variable that supplies the field at `path`: the checked env name of the
+// field (a full name or one the prefix starts), else the prefix and
 // the upper-cased segments joined by `__`. A list element has none.
 priv decode_variable: fn(path: String, prefix: String, names: [{env_name: String, key: String}]) -> String? {
     if path.len() == 0 { return None }
     loop byte in path.bytes() {
         if byte == (U8{91}) || byte == (U8{93}) { return None }
     }
-    segments: path.split(".").to_list()
-    if segments.len() == 1 {
-        loop rename in names {
-            if rename.key.to_ascii_lower() == path.to_ascii_lower() {
-                if prefix.len() > 0 && rename.env_name.to_ascii_lower().starts_with(prefix.to_ascii_lower()) {
-                    return Val(rename.env_name.copy())
-                }
-                return Val("{prefix}{rename.env_name}")
+    loop rename in names {
+        if rename.key == path {
+            if prefix.len() > 0 && rename.env_name.starts_with(prefix) {
+                return Val(rename.env_name.copy())
             }
+            return Val("{prefix}{rename.env_name}")
         }
     }
-    Val("{prefix}{segments.join("__").to_ascii_upper()}")
+    Val("{prefix}{path.split(".").to_list().join("__").to_ascii_upper()}")
 }
 
 priv config_error: fn(reason: String) -> [FieldError] {
@@ -3435,7 +3465,6 @@ priv ConfigEntry: struct {
 }
 
 priv ConfigValue: struct {
-    folded: String,
     name: String,
     value: String,
 }
@@ -3446,22 +3475,17 @@ priv config_allowed: fn(var_name: String, allow: [String]) -> Bool {
         if byte == (U8{61}) || byte == (U8{0}) { return false }
     }
     if allow.len() == 0 { return true }
-    folded: var_name.to_ascii_lower()
-    loop candidate in allow {
-        if candidate.to_ascii_lower() == folded { return true }
-    }
-    false
+    allow.contains(var_name)
 }
 
 priv config_put: fn(values: ^[ConfigValue], var_name: String, value: String) {
-    folded: var_name.to_ascii_upper()
     loop index in 0..<values.len() {
-        if values[index].folded == folded {
-            values[index] = ConfigValue{folded: folded, name: var_name.copy(), value: value.copy()}
+        if values[index].name == var_name {
+            values[index].value = value.copy()
             return
         }
     }
-    values.push(ConfigValue{folded: folded, name: var_name.copy(), value: value.copy()})
+    values.push(ConfigValue{name: var_name.copy(), value: value.copy()})
 }
 
 priv config_find: fn(raw: [U8], needle: [U8]) -> Int? {
@@ -3490,7 +3514,8 @@ priv config_dotenv_value: fn(value: String) -> String {
 
 // Dotenv syntax joins the same typed FieldError domain as Decode failures.
 
-priv config_entries: fn(prefix: String, dotenv: String?, allow: [String], process: [{name: String, value: String}]) -> [ConfigEntry] [FieldError]! {
+// Every allowed variable, in the order of its name: the process's value beats the file's.
+priv config_values: fn(dotenv: String?, allow: [String], process: [{name: String, value: String}]) -> [ConfigValue] [FieldError]! {
     ^values: [ConfigValue]{}
     if dotenv == .Val(contents) {
         raw: contents.bytes()
@@ -3521,20 +3546,23 @@ priv config_entries: fn(prefix: String, dotenv: String?, allow: [String], proces
     loop entry in process {
         if config_allowed(entry.name, allow) { config_put(^values, entry.name, entry.value) }
     }
-    // Same bytewise uppercase-name order as the native BTreeMap, including
-    // punctuation. Lowercase sorting would move '_' before alphabetic keys.
     loop index in 1..<values.len() {
         ^at: index
-        loop at > 0 && values[at].folded < values[at - 1].folded {
+        loop at > 0 && values[at].name < values[at - 1].name {
             values.__swap(at - 1, at)
             at -= 1
         }
     }
+    Ok(values)
+}
+
+// The variables `prefix` begins, each with the lowercase parts its `__` separate.
+priv config_entries: fn(prefix: String, values: [ConfigValue]) -> [ConfigEntry] {
     ^out: [ConfigEntry]{}
     prefix_bytes: prefix.bytes()
     loop entry in values {
         name_bytes: entry.name.bytes()
-        if name_bytes.len() >= prefix_bytes.len() && slice_ascii(name_bytes, 0, prefix_bytes.len()).to_ascii_lower() == prefix.to_ascii_lower() {
+        if name_bytes.len() >= prefix_bytes.len() && slice_ascii(name_bytes, 0, prefix_bytes.len()) == prefix {
             rest: slice_ascii(name_bytes, prefix_bytes.len(), name_bytes.len())
             ^segments: [String]{}
             bytes: rest.bytes()
@@ -3553,11 +3581,11 @@ priv config_entries: fn(prefix: String, dotenv: String?, allow: [String], proces
             }
         }
     }
-    Ok(out)
+    out
 }
 
 // `tree` with `value` as text at the path `segments[at..]`, each key matched
-// ASCII-case-insensitively: a later value replaces an earlier one in its
+// exactly: a later value replaces an earlier one in its
 // place, and a path that is new is added after its siblings. A node that
 // holds no object starts one.
 priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) -> Dyn {
@@ -3567,7 +3595,7 @@ priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) 
     }
     segment: segments[at]
     loop index in 0..<out.len() {
-        matches: out[index].key.to_ascii_lower() == segment.to_ascii_lower()
+        matches: out[index].key == segment
         if matches && at + 1 == segments.len() {
             pair: out.remove(index, .Slot) ?? panic("checked config entry")
             out.insert(index, {key: pair.key.move(), value: Dyn.Text(value.copy())})
@@ -3585,9 +3613,10 @@ priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) 
     Dyn.Object(out)
 }
 
-#Test("Dotenv overlay preserves folded order, process precedence, empty values and nested names") {
-    process: [{name: String, value: String}]{{name: "App_PORT", value: "9000"}}
-    entries: config_entries("APP_", Val("APP_PORT=8000\nAPP_DB__HOST='local'\nAPP_EMPTY=\n"), [String]{}, process) !! panic("valid config")
+#Test("Dotenv overlay keeps name order, process precedence, empty values and nested names") {
+    process: [{name: String, value: String}]{{name: "APP_PORT", value: "9000"}, {name: "App_EMPTY", value: "other case"}}
+    entries: config_entries("APP_", config_values(Val("APP_PORT=8000\nAPP_DB__HOST='local'\nAPP_EMPTY=\n"), [String]{}, process) !! panic("valid config"))
+    assert_eq(entries.len(), 3)
     assert_eq(entries[0].name, "APP_DB__HOST")
     assert_eq(entries[0].segments, [String]{"db", "host"})
     assert_eq(entries[0].value, "local")
@@ -3596,7 +3625,7 @@ priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) 
 }
 
 #Test("Dotenv malformed unallowed lines still error and decoder secret errors are redacted") {
-    if config_entries("", Val("not an assignment"), [String]{"ONLY_THIS"}, [{name: String, value: String}]{}) == {
+    if config_values(Val("not an assignment"), [String]{"ONLY_THIS"}, [{name: String, value: String}]{}) == {
         .Err(errors) -> { assert_eq(errors[0].reason, "Jet.EnvDecodeFailed: invalid .env line 1") }
         .Ok(_) -> assert(false)
     }
@@ -3620,13 +3649,29 @@ priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) 
     assert_eq(full[0].reason, "Jet.EnvDecodeFailed: env var SERVICE_HOST -> host: missing")
 }
 
+#Test("a variable supplies its field by its exact name, and another case is only named") {
+    names: [{env_name: String, key: String}]{{env_name: "PORT", key: "port"}, {env_name: "DB", key: "db"}, {env_name: "DB__HOST_NAME", key: "db.hostName"}, {env_name: "STRIPE_SECRET", key: "stripe"}}
+    process: [{name: String, value: String}]{{name: "APP_DB__HOST_NAME", value: "h"}, {name: "APP_STRIPE", value: "no"}, {name: "APP_LIMITS__CPU", value: "2"}, {name: "app_port", value: "1"}, {name: "APP_Port", value: "2"}}
+    values: config_values(None, [String]{}, process) !! panic("valid config")
+    ^placed: [String]{}
+    loop entry in config_entries("APP_", values) {
+        segments: config_segments(entry, "APP_", names) ?? skip
+        placed.push("{entry.name} {segments.join(".")}")
+    }
+    assert_eq(placed, [String]{"APP_DB__HOST_NAME db.hostName", "APP_LIMITS__CPU limits.cpu"})
+    errors: __decode_errors([FieldError]{FieldError{path: "port", reason: "missing"}}, [{name: String, path: String}]{}, "APP_", names, config_respelled("APP_", names, values))
+    assert_eq(errors[0].reason, "Jet.EnvDecodeFailed: env var APP_PORT -> port: missing; `app_port` is set, but a variable's name matches exactly")
+    nested: __decode_errors([FieldError]{FieldError{path: "db.hostName", reason: "missing"}}, [{name: String, path: String}]{}, "APP_", names)
+    assert_eq(nested[0].reason, "Jet.EnvDecodeFailed: env var APP_DB__HOST_NAME -> db.hostName: missing")
+}
+
 #Test("Dotenv tree replacement preserves sibling order and nested values") {
     ^tree: Dyn.Object([{key: String, value: Dyn}]{})
     tree = config_insert(tree, [String]{"first"}, 0, "one")
     tree = config_insert(tree, [String]{"db", "host"}, 0, "local")
     tree = config_insert(tree, [String]{"last"}, 0, "three")
-    tree = config_insert(tree, [String]{"DB", "host"}, 0, "remote")
-    tree = config_insert(tree, [String]{"FIRST"}, 0, "updated")
+    tree = config_insert(tree, [String]{"db", "host"}, 0, "remote")
+    tree = config_insert(tree, [String]{"first"}, 0, "updated")
     if tree == .Object(pairs) {
         assert_eq(pairs.len(), 3)
         assert_eq(pairs[0].key, "first")

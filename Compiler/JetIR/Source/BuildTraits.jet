@@ -197,24 +197,36 @@ DECODE_ENV_NAMES: "__env_names"
 // none. Built as a literal is (NodeKind.CtLit).
 decode_env_names: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, owner: foundation.TypeID, span: foundation.Span) -> Int {
     ^rows: [foundation.TComptimeValue]{}
-    if shared3.nominal_name(m, p, shared3.untag2(m, p, owner)) == .Val(nominal) {
-        if shared3.type_def(p, nominal) == .Val(row) {
-            if p.types[row].kind == .Struct(fields, _) {
-                loop field in fields {
-                    if field.computed || field.skip { skip }
-                    env_name: foundation.TComptimeValue.String{value: field.shape_names.env.copy()}
-                    key: foundation.TComptimeValue.String{value: field.shape_names.format_key("json") ?? field.shape_names.text.copy()}
-                    rows.push(foundation.TComptimeValue.Struct{type_name: "Tuple", fields: [comptime_mod.TComptimeField]{comptime_mod.TComptimeField{name: "env_name", value: env_name}, comptime_mod.TComptimeField{name: "key", value: key}}})
-                }
-            }
-        }
-    }
+    decode_env_rows(m, p, owner, "", "", [String]{}, ^rows)
     value: foundation.TComptimeValue.List{values: rows}
     if !shared3.host_value_held(m, p, ty) {
         borrowed: shared3.static_literal_read(^m, p, ^b, ty, value)
         if borrowed >= 0 { return borrowed }
     }
     shared3.comptime(^m, p, ^b, ty, value, span)
+}
+
+// The rows of the record `owner`, held under the variables `env_base` and
+// the keys `key_base` begin: a field that is a record of its own adds its
+// fields too (`DB__HOST_NAME` for `db.host_name`). `held` are the records
+// around it, so one that holds itself ends.
+decode_env_rows: fn(m: shared3.Module, p: shared3.Program, owner: foundation.TypeID, env_base: String, key_base: String, held: [String], rows: ^[foundation.TComptimeValue]) {
+    plain: shared3.untag2(m, p, owner)
+    record: if shared3.type_view2(m, p, plain) == .Option(inner) { shared3.untag2(m, p, inner) } else { plain }
+    nominal: shared3.nominal_name(m, p, record) ?? return
+    if held.contains(nominal) { return }
+    row: shared3.type_def(p, nominal) ?? return
+    if p.types[row].kind == .Struct(fields, _) {
+        ^around: held.copy()
+        around.push(nominal)
+        loop field in fields {
+            if field.computed || field.skip { skip }
+            env: "{env_base}{field.shape_names.env}"
+            key: "{key_base}{field.shape_names.format_key("json") ?? field.shape_names.text}"
+            rows.push(foundation.TComptimeValue.Struct{type_name: "Tuple", fields: [comptime_mod.TComptimeField]{comptime_mod.TComptimeField{name: "env_name", value: foundation.TComptimeValue.String{value: env.copy()}}, comptime_mod.TComptimeField{name: "key", value: foundation.TComptimeValue.String{value: key.copy()}}}})
+            decode_env_rows(m, p, field.ty, "{env}__", "{key}.", around, ^rows)
+        }
+    }
 }
 
 // The concrete owner of function `row` when it implements a method of the

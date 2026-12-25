@@ -156,6 +156,24 @@ reporting each upward reference where it is written (E1012). Comments and
 quoted text name nothing. Such a name still binds, so the check goes on and
 reports Core's body errors as well.
 
+### Data names
+
+A package names the style its data is written in once, instead of on every
+type:
+
+```text
+naming: { json: .Camel, db: .Snake }
+```
+
+A key is `json`, `cbor`, `csv`, `toml`, `yaml`, `xml` or `db`, named once; its
+value is a `NamingCase`, as in `#Rename(.Camel)`. It applies to the fields and
+enum cases of every type the package declares: `user_id` is written `userId`,
+`FreeTier` `freeTier`. An acronym is written like any other word. The strongest
+name wins: a field's or case's own `#Rename("…")`, then its type's
+`#Rename(.Style)`, then the package's `naming:`, then the Jet name as written.
+Flags (`--user-id`) and environment variables (`USER_ID`) keep their own fixed
+styles. `jet inspect shapes` prints every outside name of a type.
+
 ### Permission purposes
 
 An app package says why it asks for each device permission (`app.ask`):

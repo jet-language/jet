@@ -1,0 +1,114 @@
+// How a name's words are found and re-cased is decided once, in
+// core.text.naming: a second converter splits `HTTPServer` or `userID` its own
+// way, and a JSON key, a flag or a generated type then has two spellings. This
+// reads every function of the compiler, Core and Jetpack and finds a private
+// converter by what it does, whatever it is called: it splits text at `_` or
+// `-` and capitalizes the parts, or it writes `_` or `-` between letters it
+// lowers. CC_CENSUS names the few that are no name converter or must not
+// change, each with its reason; a row nothing matches is a finding too.
+use cc_process: core.process
+use repo_root
+
+CaseConverter: struct {
+    home: String,
+    function: String,
+    reason: String,
+}
+
+CC_HOME: "Core/Text/Naming.jet"
+
+CC_CENSUS: [CaseConverter]{
+    CaseConverter{home: "Core/App/App.jet", function: "app_desktop_id", reason: "a desktop entry's ID from a title people read, not from a name"},
+    CaseConverter{home: "Compiler/JetSema/Source/Sema/InlineModules.jet", function: "inline_type_prefix", reason: "a mangled type prefix that counts each part's letters"},
+}
+
+// The function declared on code line `text`, or "" for none.
+cc_declared: fn(text: String) -> String {
+    ^body: text.trim().copy()
+    if body.starts_with("priv") && body.contains(" ") { body = (body.cut(" ") ?? return "").after.copy() }
+    at: body.find(": fn") ?? return ""
+    name: body.slice(0, at)
+    if name.contains(" ") || name.contains("(") || name.contains("\"") { "" } else { name }
+}
+
+// What a line does with a name, as one letter: `s` splits at a separator,
+// `c` capitalizes, `w` writes a separator, `l` lowers a letter.
+cc_marks: fn(text: String) -> String {
+    ^marks: ""
+    if text.contains("split(\"_\")") || text.contains("split(\"-\")") { marks = "{marks}s" }
+    if text.contains(".to_upper()") || text.contains(" - 32") || text.contains("capitalize") { marks = "{marks}c" }
+    if text.contains("push(\"_\")") || text.contains("push(\"-\")") || text.contains("push(U8{{95}})") || text.contains("push(U8{{45}})") || text.contains("}}_\"") || text.contains("}}-\"") { marks = "{marks}w" }
+    if text.contains(".to_lower()") || text.contains("lowercase") || text.contains(" + 32") { marks = "{marks}l" }
+    marks
+}
+
+// The findings for `git grep -n` output `lines`, in file and line order: each
+// function's declaration and each of its lines cc_marks reads.
+cc_findings: fn(lines: [String], census: [CaseConverter]) -> [String] {
+    ^findings: [String]{}
+    ^used: [String]{}
+    ^file: ""
+    ^function: ""
+    ^marks: ""
+    ^reported: false
+    loop line in lines {
+        parts: line.split(":").to_list()
+        if parts.len() < 3 { skip }
+        text: parts[2..<parts.len()].join(":")
+        if text.trim().starts_with("//") { skip }
+        name: cc_declared(text)
+        if name != "" || parts[0] != file {
+            file = parts[0].copy()
+            function = name
+            marks = ""
+            reported = false
+        }
+        marks = "{marks}{cc_marks(text)}"
+        joins: marks.contains("s") && marks.contains("c")
+        splits: marks.contains("w") && marks.contains("l")
+        if reported || file == CC_HOME || !(joins || splits) { skip }
+        reported = true
+        key: "{file} {function}"
+        if census.any(fn(row) { "{row.home} {row.function}" == key }) {
+            used.push(key)
+            skip
+        }
+        findings.push("{file}:{parts[1]}: `{function}` converts a name's case itself: call core.text.naming")
+    }
+    loop row in census {
+        if !used.contains("{row.home} {row.function}") { findings.push("CC_CENSUS row `{row.function}` of {row.home} matches nothing now: delete it") }
+    }
+    findings
+}
+
+// The lines of every tracked Jet source that declare a function or that
+// cc_marks may read.
+cc_grep: fn() -> [String] {
+    argv: [String]{"git", "-c", "core.quotePath=false", "grep", "-I", "-n", "-E", "^ *(priv(\\([a-z]+\\))? )?[a-z_][a-z0-9_]*: fn|split\\(\"[_-]\"\\)|to_upper\\(\\)|to_lower\\(\\)|capitalize|lowercase| [-+] 32|push\\(\"[_-]\"\\)|push\\(U8\\{(95|45)\\}\\)|\\}[_-]\"", "--", ":(glob)Compiler/*/Source/**/*.jet", ":(glob)Core/**/*.jet", ":(glob)Jetpack/**/*.jet", ":(exclude,glob)Jetpack/**/Tests/**"}
+    listed: cc_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run git grep: {err}")
+    assert(listed.code == 0 || listed.code == 1, "git grep failed: {cc_process.combined_output(listed).trim()}")
+    [loop line in cc_process.stdout_lines(listed), line.len() > 0 { line }]
+}
+
+#Test("single_case_converter: a private converter is found by what it does, and a stale row is a finding") {
+    findings: cc_findings([String]{
+        "Core/Log/Log.jet:3:priv title_of: fn(name: String) -> String {{",
+        "Core/Log/Log.jet:4:    loop word in name.split(\"_\") {{",
+        "Core/Log/Log.jet:5:        out = \"{{out}}{{word.to_upper()}}\"",
+        "Core/Log/Log.jet:9:words_of: fn(name: String) -> [String] {{ name.split(\"_\").to_list() }}",
+        "Compiler/JetCLI/Source/CLI/Flags.jet:7:    dashed: fn(self) -> String {{",
+        "Compiler/JetCLI/Source/CLI/Flags.jet:8:        out.push(\"-\")",
+        "Compiler/JetCLI/Source/CLI/Flags.jet:9:        out.push(letter.to_lower())",
+        "Core/Text/Naming.jet:1:snake: fn(name: String) -> String {{ words(name).join(\"_\").to_lower() }}",
+    }, [CaseConverter]{CaseConverter{home: "Core/UI/UI.jet", function: "label_of", reason: "gone"}})
+    assert_eq(findings, [String]{
+        "Core/Log/Log.jet:5: `title_of` converts a name's case itself: call core.text.naming",
+        "Compiler/JetCLI/Source/CLI/Flags.jet:9: `dashed` converts a name's case itself: call core.text.naming",
+        "CC_CENSUS row `label_of` of Core/UI/UI.jet matches nothing now: delete it",
+    })
+}
+
+#Test("single_case_converter: the compiler, Core and Jetpack convert a name's case in core.text.naming only") {
+    repo_root.guards_enter_root()
+    assert_eq(cc_findings(cc_grep(), CC_CENSUS).join("\n"), "")
+}

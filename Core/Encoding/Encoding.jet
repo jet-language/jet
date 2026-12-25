@@ -734,6 +734,8 @@ priv __DecodeSource: trait {
     next_key: fn(^self) -[]> Bool,
     key_is: fn(self, name: String) -[]> Bool,
     key_text: fn(self) -[]> String,
+    // Whether the member's key is `name` in another spelling (__Decoding.respells).
+    key_near: fn(self, name: String) -[]> Bool,
     // Enters the Array at the cursor; false (nothing read) for any other value.
     begin_array: fn(^self) -[]> Bool,
     // Moves to the open Array's next item; false, and the Array closed,
@@ -820,6 +822,57 @@ priv __Decoding: struct {
         Ok(values)
     }
 
+    // Whether `found` is `name` in another spelling: the same letters and
+    // digits in the same order, whatever their case and the `_`, `-` and
+    // spaces between them. It runs for every key a type does not know, so it
+    // reads both texts in place.
+    respells: fn(found: String, name: String) -[]> Bool {
+        left: found.bytes()
+        right: name.bytes()
+        ^i: 0
+        ^j: 0
+        loop {
+            loop i < left.len() && word_break(left[i]) { i += 1 }
+            loop j < right.len() && word_break(right[j]) { j += 1 }
+            if i == left.len() || j == right.len() { return i == left.len() && j == right.len() }
+            if small_letter(left[i]) != small_letter(right[j]) { return false }
+            i += 1
+            j += 1
+        }
+    }
+
+    // The error of a key that spells `name` another way. Keys match exactly,
+    // and the field is absent under its own name, so reading on would lose the
+    // value without a word.
+    respelled: fn(path: String, name: String, found: String) -[]> FieldError {
+        FieldError{path: path.copy(), reason: "expected the key `{name}`, found `{found}`"}
+    }
+
+    // Adds `failure` in place of what `errors` says of the same field.
+    replace_failure: fn(errors: ^[FieldError], failure: FieldError) -[]> {
+        loop index in 0..<errors.len() {
+            if errors[index].path == failure.path {
+                errors[index] = failure.copy()
+                return
+            }
+        }
+        errors.push(failure.copy())
+    }
+
+    // Reports each member of the Object `tree` that spells one of the `names`
+    // the Object does not hold another way; `prefix` frames their paths.
+    check_spelling: fn(tree: Dyn, names: [String], prefix: String, errors: ^[FieldError]) -[]> {
+        if tree == .Object(pairs) {
+            loop pair in pairs {
+                if names.contains(pair.key) { skip }
+                loop name in names {
+                    if !__Decoding.respells(pair.key, name) || tree.get(name) != None { skip }
+                    __Decoding.replace_failure(^errors, __Decoding.respelled("{prefix}{name}", name, pair.key))
+                }
+            }
+        }
+    }
+
     read_int: fn<Source: __DecodeSource>(reader: ^Source) -> Int [FieldError]! { reader.read_int()! }
 
     read_bool: fn<Source: __DecodeSource>(reader: ^Source) -> Bool [FieldError]! {
@@ -894,6 +947,8 @@ priv __DecodeTree: struct {
         key_is: fn(self, name: String) -> Bool { self.key == name }
 
         key_text: fn(self) -> String { self.key.copy() }
+
+        key_near: fn(self, name: String) -> Bool { __Decoding.respells(self.key, name) }
 
         begin_array: fn(^self) -> Bool {
             array: if self.pending == {
@@ -970,6 +1025,10 @@ priv tree_item: fn(tree: Dyn, position: Int) -> Dyn? {
 
 // `error` framed under the path `segment`: an empty child path is the segment,
 // an indexed child path joins without a dot.
+priv word_break: fn(byte: U8) -[]> Bool { byte == (U8{95}) || byte == (U8{45}) || byte == (U8{32}) }
+
+priv small_letter: fn(byte: U8) -[]> U8 { if byte >= (U8{65}) && byte <= (U8{90}) { byte + (U8{32}) } else { byte } }
+
 priv decode_under: fn(segment: String, error: FieldError) -> FieldError {
     path: if error.path == "" { segment.copy() } else if error.path.starts_with("[") { "{segment}{error.path}" } else { "{segment}.{error.path}" }
     FieldError{path: path, reason: error.reason.copy()}

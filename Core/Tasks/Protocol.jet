@@ -30,6 +30,7 @@ use {
     // The handles' `States{…}` members are read by Core's `States`, so a
     // program that expands a protocol loads it with this module.
     core.states.[States]
+    naming: core.text.naming
 }
 
 // One field of a message, as written: its name and type, and where each sits
@@ -348,7 +349,7 @@ priv protocol_fields: fn(state: ^ProtocolParse, group: Int, end: Int) -> [Protoc
                     }
                 }
                 if !protocol_is_snake(field_name) {
-                    state.errors.push(DSLError{span: name_span, message: "Message field `{field_name}` must be snake_case", why: "A message field becomes a parameter of the method that sends it and a field of the message's struct, so it is named as a value is", fix: protocol_rename_fix(field_name, protocol_snake(field_name)), code: "E0357"})
+                    state.errors.push(DSLError{span: name_span, message: "Message field `{field_name}` must be snake_case", why: "A message field becomes a parameter of the method that sends it and a field of the message's struct, so it is named as a value is", fix: protocol_rename_fix(field_name, naming.snake(field_name)), code: "E0357"})
                     return None
                 }
                 if field_name == "self" {
@@ -418,31 +419,6 @@ priv protocol_is_snake: fn(name: String) -[]> Bool {
     true
 }
 
-// `name` in PascalCase: each `_`-separated word starts with a capital.
-priv protocol_pascal: fn(name: String) -[]> String {
-    ^out: [String]{}
-    loop word in name.split("_") {
-        if word.len() > 0 { out.push("{word.slice(0, 1).to_upper()}{word.slice(1, word.len())}") }
-    }
-    out.join("")
-}
-
-// `name` in snake_case: a capital after a lowercase letter or digit starts a
-// word.
-priv protocol_snake: fn(name: String) -[]> String {
-    bytes: name.bytes()
-    ^out: [String]{}
-    loop index in 0..<bytes.len() {
-        code: Int{bytes[index]}
-        if index > 0 && protocol_upper(code) {
-            before: Int{bytes[index - 1]}
-            if protocol_lower(before) || protocol_digit(before) { out.push("_") }
-        }
-        out.push(DSLSpan.byte_slice(bytes, index, index + 1).to_lower())
-    }
-    out.join("")
-}
-
 priv protocol_rename_fix: fn(name: String, fixed: String) -[]> String {
     if fixed == name || fixed == "" { "Rename it with another word" } else { "Rename it to `{fixed}`" }
 }
@@ -481,7 +457,7 @@ priv protocol_parse_line: fn(state: ^ProtocolParse, from: Int, end: Int) {
         return
     }
     if !protocol_is_pascal(name) {
-        state.errors.push(DSLError{span: name_span, message: "Protocol message `{name}` must be PascalCase", why: "A protocol message becomes a struct of the protocol and a case of its `Wire` enum, so it is named as a type is", fix: protocol_rename_fix(name, protocol_pascal(name)), code: "E0357"})
+        state.errors.push(DSLError{span: name_span, message: "Protocol message `{name}` must be PascalCase", why: "A protocol message becomes a struct of the protocol and a case of its `Wire` enum, so it is named as a type is", fix: protocol_rename_fix(name, naming.title(name)), code: "E0357"})
         return
     }
     loop step in state.steps {

@@ -5,6 +5,7 @@
 // The keywords are the syntax registry's `JET_KEYWORD_LIST`, and the built-in
 // and reserved type names are the compiler's own lists (`TYPE_NAMES`,
 // `SEMA_RESERVED_TYPES`), never a copy.
+use naming: core.text.naming
 use spellings: jet_foundation.spellings
 use {
     collections: jet_foundation.collections
@@ -49,26 +50,7 @@ foundation_pascal_name_case: fn(name: String) -> String {
     if name.starts_with(GENERATED_NAME_COMPTIME_MARK) {
         return "{GENERATED_NAME_COMPTIME_MARK}{foundation_pascal_name_case(name.removeprefix(GENERATED_NAME_COMPTIME_MARK))}"
     }
-    leading: name.starts_with("_")
-    ^body: name
-    loop body.starts_with("_") { body = body.removeprefix("_") }
-    ^words: [String]{}
-    loop word in body.split("_") {
-        if word == "" { skip }
-        words.push(foundation_capitalize_first(word))
-    }
-    joined: words.join("")
-    if leading { return "_{joined}" }
-    joined
-}
-
-foundation_capitalize_first: fn(word: String) -> String {
-    ^out: [String]{}
-    loop scalar in word.chars() {
-        text: "{scalar}"
-        out.push(if out.len() == 0 { text.to_upper() } else { text })
-    }
-    out.join("")
+    if name.starts_with("_") { "_{naming.title(name)}" } else { naming.title(name) }
 }
 
 // `sanitize_generated_name(raw, NameCase::Pascal, fallback)`: turn an
@@ -150,33 +132,8 @@ foundation_generated_snake_name: fn(input: String, fallback: String) -> String {
         raw = raw.removeprefix("@").removeprefix("$")
     }
     raw = raw.removeprefix("{{")
-    ^normalized: ""
-    ^previous_lower_or_digit: false
-    loop scalar in raw.chars() {
-        text: "{scalar}"
-        if {
-            text == "_" -> {
-                if !normalized.ends_with("_") { normalized = "{normalized}_" }
-                previous_lower_or_digit = false
-            }
-            text.is_alphabetic() || text.is_numeric() -> {
-                upper: text != text.to_lower()
-                lower: text != text.to_upper()
-                if upper && previous_lower_or_digit && !normalized.ends_with("_") {
-                    normalized = "{normalized}_"
-                }
-                normalized = "{normalized}{foundation_first_scalar(text.to_lower())}"
-                digit: text.bytes().len() == 1 && Int{text.bytes()[0]} >= 48 && Int{text.bytes()[0]} <= 57
-                previous_lower_or_digit = lower || digit
-            }
-            normalized == "" -> previous_lower_or_digit = false
-            !normalized.ends_with("_") -> {
-                normalized = "{normalized}_"
-                previous_lower_or_digit = false
-            }
-            else -> {}
-        }
-    }
+    words: naming.foreign_words(raw, true).join("_").to_lower()
+    ^normalized: if raw.starts_with("_") { "_{words}" } else { words }
     loop normalized.ends_with("_") { normalized = normalized.removesuffix("_") }
     if normalized == "" { normalized = fallback.copy() }
     // Every letter is already lower-case, so `canonical_name_case(_, Snake)`
@@ -197,8 +154,3 @@ foundation_generated_snake_name: fn(input: String, fallback: String) -> String {
     result
 }
 
-// The first Unicode scalar of `text` (`to_lowercase().take(1)`).
-foundation_first_scalar: fn(text: String) -> String {
-    loop scalar in text.chars() { return "{scalar}" }
-    ""
-}

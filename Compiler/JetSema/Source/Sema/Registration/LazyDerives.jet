@@ -9,6 +9,7 @@
 use foundation: jet_foundation.common
 use {
     comptime: jet_foundation.comptime
+    migrations
     names_mod: jet_foundation.names
     owned_traits: jet_foundation.owned_traits
     prelude_derives
@@ -320,7 +321,7 @@ priv sema_lazy_marker_infos: fn(ast_names: names_mod.NameTable, tables: foundati
     out
 }
 
-priv sema_lazy_field_info: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, field: foundation.Field, index: Int, heads: [shared3.TypeIDHead], expr_handles: ^[foundation.ExprNode]) -> foundation.CtValue {
+priv sema_lazy_field_info: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, field: foundation.Field, style: String?, index: Int, heads: [shared3.TypeIDHead], expr_handles: ^[foundation.ExprNode]) -> foundation.CtValue {
     ty_id: foundation.types_intern_syntax(type_table, ^type_delta, field.ty)
     default_val: if field.default == .Val(expr) {
         handle_idx: expr_handles.len()
@@ -347,6 +348,8 @@ priv sema_lazy_field_info: fn(type_table: foundation.Interner, type_delta: ^[fou
         type_name: "FieldInfo",
         fields: [foundation.NamedCtValue]{
             foundation.NamedCtValue{name: "name", value: foundation.CtValue.Str{value: names_mod.ast_name_text(ast_names, field.name)}},
+            // The key data writes for the field, before its own `#Rename`.
+            foundation.NamedCtValue{name: "data_key", value: foundation.CtValue.Str{value: shared3.wire_case(style, names_mod.ast_name_text(ast_names, field.name))}},
             foundation.NamedCtValue{name: "type", value: shared3.derive_type_id(heads, ty_id, type_table, ^type_delta)},
             foundation.NamedCtValue{name: "is_pub", value: foundation.CtValue.Bool{value: field.is_pub}},
             foundation.NamedCtValue{name: "index", value: foundation.CtValue.Int{value: index}},
@@ -448,7 +451,40 @@ priv sema_lazy_item_has_field_serde_markers: fn(item: foundation.Item) -> Bool {
     false
 }
 
-priv sema_lazy_module_constants: fn(ast_names: names_mod.NameTable, items: [foundation.Item]) -> [foundation.CtValue] {
+// A migration's plan with, beside each step's names, the keys data writes for
+// them: a field's own key, or, for a name the record no longer has, that name in
+// the record's casing. Any other value stays.
+priv sema_lazy_keyed_plan: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], value: foundation.CtValue) -> foundation.CtValue {
+    if value == .Struct(type_name, plan) {
+        if type_name != migrations.MIGRATION_PLAN_TYPE && !type_name.ends_with(".{migrations.MIGRATION_PLAN_TYPE}") { return value.copy() }
+        record: migrations.migration_ct_text(plan, "record")
+        loop item in items {
+            if item == .Struct(definition) && names_mod.ast_name_text(ast_names, definition.name) == record {
+                style: shared3.data_style(ast_names, tables, tables, definition.serde_markers)
+                keyed: [loop entry in plan {
+                    if entry.name == "steps" && entry.value == .List(steps) {
+                        rows: [loop step in steps { sema_lazy_keyed_step(ast_names, tables, definition, style, step) }]
+                        foundation.NamedCtValue{name: "steps", value: foundation.CtValue.List{values: rows}}
+                    } else { entry.copy() }
+                }]
+                return foundation.CtValue.Struct{type_name: type_name.copy(), fields: keyed}
+            }
+        }
+    }
+    value.copy()
+}
+
+priv sema_lazy_keyed_step: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, style: String?, step: foundation.CtValue) -> foundation.CtValue {
+    if step == .Struct(type_name, written) {
+        ^fields: written.copy()
+        fields.push(foundation.NamedCtValue{name: "field_key", value: foundation.CtValue.Str{value: migrations.migration_json_key(ast_names, tables, definition, style, migrations.migration_ct_text(written, "field"))}})
+        fields.push(foundation.NamedCtValue{name: "to_key", value: foundation.CtValue.Str{value: migrations.migration_json_key(ast_names, tables, definition, style, migrations.migration_ct_text(written, "to"))}})
+        return foundation.CtValue.Struct{type_name: type_name.copy(), fields: fields}
+    }
+    step.copy()
+}
+
+priv sema_lazy_module_constants: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item]) -> [foundation.CtValue] {
     ^out: [foundation.CtValue]{}
     loop item in items {
         if item == .Const(definition) && definition.ct == .Val(value) {
@@ -456,7 +492,7 @@ priv sema_lazy_module_constants: fn(ast_names: names_mod.NameTable, items: [foun
                 type_name: "ConstantInfo",
                 fields: [foundation.NamedCtValue]{
                     foundation.NamedCtValue{name: "name", value: foundation.CtValue.Str{value: names_mod.ast_name_text(ast_names, definition.name)}},
-                    foundation.NamedCtValue{name: "value", value: value.copy()},
+                    foundation.NamedCtValue{name: "value", value: sema_lazy_keyed_plan(ast_names, tables, items, value)},
                 },
             })
         }
@@ -477,7 +513,8 @@ priv sema_lazy_module_structs: fn(type_table: foundation.Interner, type_delta: ^
         if item == .Struct(definition) {
             ^markers: sema_lazy_marker_infos(ast_names, tables, definition.type_markers)
             loop m in sema_lazy_marker_infos(ast_names, tables, definition.serde_markers) { markers.push(m) }
-            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, idx, heads, ^unused_handles) }]
+            style: shared3.data_style(ast_names, tables, tables, definition.serde_markers)
+            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, style, idx, heads, ^unused_handles) }]
             out.push(foundation.CtValue.Struct{
                 type_name: "TypeInfo",
                 fields: [foundation.NamedCtValue]{
@@ -497,7 +534,8 @@ priv sema_lazy_target_info_with: fn(type_table: foundation.Interner, type_delta:
             tname: names_mod.ast_name_text(ast_names, definition.name)
             ^markers: sema_lazy_marker_infos(ast_names, tables, definition.type_markers)
             loop m in sema_lazy_marker_infos(ast_names, tables, definition.serde_markers) { markers.push(m) }
-            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, idx, heads, ^expr_handles) }]
+            style: shared3.data_style(ast_names, tables, tables, definition.serde_markers)
+            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, style, idx, heads, ^expr_handles) }]
             type_params: [loop tp in definition.type_params {
                 foundation.CtValue.Struct{
                     type_name: "TypeParamInfo",
@@ -525,7 +563,8 @@ priv sema_lazy_target_info_with: fn(type_table: foundation.Interner, type_delta:
             tname: names_mod.ast_name_text(ast_names, definition.name)
             ^markers: sema_lazy_marker_infos(ast_names, tables, definition.type_markers)
             loop m in sema_lazy_marker_infos(ast_names, tables, definition.serde_markers) { markers.push(m) }
-            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, idx, heads, ^expr_handles) }]
+            style: shared3.data_style(ast_names, tables, tables, definition.serde_markers)
+            fields: [loop (idx, f) in definition.fields { sema_lazy_field_info(type_table, ^type_delta, ast_names, tables, f, style, idx, heads, ^expr_handles) }]
             cases: [loop (idx, v) in definition.variants {
                 vname: names_mod.ast_name_text(ast_names, v.name)
                 payload: if v.payload == {
@@ -550,7 +589,7 @@ priv sema_lazy_target_info_with: fn(type_table: foundation.Interner, type_delta:
                     type_name: "CaseInfo",
                     fields: [foundation.NamedCtValue]{
                         foundation.NamedCtValue{name: "name", value: foundation.CtValue.Str{value: "{vname}"}},
-                        foundation.NamedCtValue{name: "wire_name", value: foundation.CtValue.Str{value: "{vname}"}},
+                        foundation.NamedCtValue{name: "wire_name", value: foundation.CtValue.Str{value: shared3.variant_wire_name(ast_names, tables, tables, v, style)}},
                         foundation.NamedCtValue{name: "index", value: foundation.CtValue.Int{value: idx}},
                         foundation.NamedCtValue{name: "payload", value: payload},
                         foundation.NamedCtValue{name: "markers", value: foundation.CtValue.List{values: sema_lazy_marker_infos(ast_names, tables, v.serde_markers)}},
@@ -607,6 +646,8 @@ priv sema_lazy_target_info_with: fn(type_table: foundation.Interner, type_delta:
                     foundation.NamedCtValue{name: "cases", value: foundation.CtValue.List{values: [foundation.CtValue]{}}},
                     foundation.NamedCtValue{name: "traits", value: foundation.CtValue.List{values: sema_lazy_traits_lookup(traits_index, tname)}},
                     foundation.NamedCtValue{name: "range", value: range_val},
+                    // The conversion that makes the type from its base (`from_int`).
+                    foundation.NamedCtValue{name: "base_method", value: foundation.CtValue.Str{value: shared3.call_distinct_base_method(type_table, type_delta, base_id)}},
                 },
             })
         }
@@ -648,7 +689,7 @@ priv sema_lazy_demand_input: fn(type_table: foundation.Interner, type_delta: ^[f
 priv sema_lazy_expand_demanded: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, imports: ^shared3.DeriveImports, providers: shared3.LazyDeriveProviders, items: [foundation.Item], position: Int, trait_name: String, input: ^^LazyDeriveInput) -> LazyDeriveBody? {
     provider_index: shared3.sema_lazy_find_provider(providers, trait_name) ?? return None
     decl_name: shared3.sema_lazy_item_name(ast_names, items[position]) ?? return None
-    ^shared_constants: sema_lazy_module_constants(ast_names, items)
+    ^shared_constants: sema_lazy_module_constants(ast_names, tables, items)
     ^prepared: input
     target_info: prepared.target.move()
     expr_handles: prepared.handles.move()
@@ -895,7 +936,7 @@ lazy_derive_register_module_with: fn(type_table: foundation.Interner, type_delta
         }
         if matched_providers.len() == 0 { skip }
         if !constants_built {
-            shared_constants = sema_lazy_module_constants(ast_names, items)
+            shared_constants = sema_lazy_module_constants(ast_names, tables, items)
             constants_built = true
         }
         needs_module_structs: sema_lazy_item_has_field_serde_markers(items[index])

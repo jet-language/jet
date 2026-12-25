@@ -77,6 +77,13 @@ rows: fn(text: String, delimiter: String{","}, header: Bool{false}, skip_blank: 
     parse_rows_with(text, delimiter_bytes, header, skip_blank)!
 }
 
+/// How a table's header names a row type's fields: its exact key (`unitPrice`),
+/// or the words people write in a spreadsheet (`Unit Price`).
+HeaderMatch: enum {
+    Exact,
+    Words,
+}
+
 /// Header-named typed rows. A data record must have exactly the header's cell
 /// count; a short or long record is a `row N` failure, and failures from every
 /// data record are accumulated in row order. Cells decode inside the runtime's
@@ -91,9 +98,21 @@ rows: fn(text: String, delimiter: String{","}, header: Bool{false}, skip_blank: 
 /// json.at<String>(people[1], "name") !! "" // => Bo
 /// decode<Dyn>("a,b\n1\n") == .Err(_) // => true
 /// ```
-decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
+///
+/// A header names a field by its exact key. `match: .Words` reads a header
+/// written for people, so `Unit Price` fills `unitPrice`; two headers with the
+/// same words are an error.
+decode: fn<T: Decode>(text: String, match: HeaderMatch{.Exact}) -> [T] [FieldError]! {
     ^csv: TypedCSV.new(text)
     if csv.next() { csv.header = csv.fields() }
+    if match == .Words {
+        csv.words = true
+        loop (index, name) in csv.header {
+            loop other in csv.header[index + 1..<csv.header.len()] {
+                if __Decoding.respells(name, other) { return Err([FieldError]{FieldError{path: "", reason: "the headers `{name}` and `{other}` have the same words"}}) }
+            }
+        }
+    }
     ^values: [T]{}
     ^errors: [FieldError]{}
     previous: rt.text_cells_enter()
@@ -203,12 +222,14 @@ priv TypedCSV: struct {
     // The syntax error that ended the scan.
     failure: TypedCSVError?,
     header: [String],
+    // Whether a header names a field by its words (HeaderMatch.Words).
+    words: Bool,
     // TYPED_CSV_RECORD, or the open record's member at the cursor:
     // header.len() once it is closed.
     cursor: Int,
 
     new: fn(text: String) -> TypedCSV {
-        TypedCSV{raw: text.bytes(), at: 0, line: 1, line_start: 0, record: 1, spans: [Int]{}, escapes: [Int]{}, failure: None, header: [String]{}, cursor: TYPED_CSV_RECORD}
+        TypedCSV{raw: text.bytes(), at: 0, line: 1, line_start: 0, record: 1, spans: [Int]{}, escapes: [Int]{}, failure: None, header: [String]{}, words: false, cursor: TYPED_CSV_RECORD}
     }
 
     // Fails the scan at byte `at` of the current line: the column counts
@@ -400,11 +421,15 @@ priv TypedCSV: struct {
         }
 
         key_is: fn(self, name: String) -> Bool {
-            self.member() && self.header[self.cursor] == name
+            self.member() && (self.header[self.cursor] == name || self.words && __Decoding.respells(self.header[self.cursor], name))
         }
 
         key_text: fn(self) -> String {
             if self.member() { self.header[self.cursor].copy() } else { "" }
+        }
+
+        key_near: fn(self, name: String) -> Bool {
+            self.member() && __Decoding.respells(self.header[self.cursor], name)
         }
 
         object_members: fn(self) -> Int { -1 }
@@ -1874,6 +1899,29 @@ priv rows_error: fn(text: String) -> EncodingError {
         .Err(error) -> { assert_eq(error.reason, "CSV row 1 has 1 fields; the header has 2") }
         .Ok(_) -> panic("a short dict row must fail")
     }
+}
+
+#Test("a CSV header names its field exactly, by its words on request, and a near miss names the key") {
+    sheet: "Unit Price,name\n3,tea\n"
+    if decode<PricedRow>(sheet) == {
+        .Err(errors) -> {
+            assert_eq(errors.len(), 1)
+            assert_eq(errors[0].path, "row 1.unit_price")
+            assert_eq(errors[0].reason, "expected the key `unit_price`, found `Unit Price`")
+        }
+        .Ok(_) -> assert(false)
+    }
+    rows: decode<PricedRow>(sheet, match: .Words) !! panic("{err:Debug}")
+    assert_eq(rows[0].unit_price, 3)
+    if decode<PricedRow>("Unit Price,unit-price,name\n3,4,tea\n", match: .Words) == {
+        .Err(errors) -> assert_eq(errors[0].reason, "the headers `Unit Price` and `unit-price` have the same words")
+        .Ok(_) -> assert(false)
+    }
+}
+
+#Codable priv PricedRow: struct {
+    unit_price: Int,
+    name: String,
 }
 
 #Test("CSV structured cells retain compact JSON text") {

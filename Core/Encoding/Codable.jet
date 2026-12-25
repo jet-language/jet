@@ -542,7 +542,6 @@ impl Encode.Derive {
         ^enc_adjacent: false
         ^enc_tag_key: ""
         ^enc_payload_key: "value"
-        ^enc_rename_case: ""
         loop m in info.markers {
             if m.name == "Codable" || m.name.ends_with(".Codable") {
                 loop a in m.args {
@@ -565,11 +564,6 @@ impl Encode.Derive {
                     }
                 }
             }
-            if m.name == "Rename" || m.name.ends_with(".Rename") {
-                if m.args.len() > 0 && (m.args[0].name == "" || m.args[0].name == "name") {
-                    enc_rename_case = m.args[0].value.variant()
-                }
-            }
         }
         enc_has_wire_fields: enc_kind == "struct" && enc_published && !enc_denies_unknown
         ^enc_has_secret: false
@@ -582,36 +576,7 @@ impl Encode.Derive {
             if !f.computed && is_secret { enc_has_secret = true }
             ^f_skip: false
             ^f_flatten: false
-            ^f_key: fname
-            if enc_rename_case == "Camel" {
-                ^camel: ""
-                ^ci: 0
-                loop seg in fname.split("_") {
-                    if seg.len() > 0 {
-                        if ci == 0 {
-                            camel = "{camel}{seg.to_lower()}"
-                        } else {
-                            camel = "{camel}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}"
-                        }
-                        ci = ci + 1
-                    }
-                }
-                if camel != "" { f_key = camel }
-            } else if enc_rename_case == "Pascal" {
-                ^pascal: ""
-                loop seg in fname.split("_") {
-                    if seg.len() > 0 {
-                        pascal = "{pascal}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}"
-                    }
-                }
-                if pascal != "" { f_key = pascal }
-            } else if enc_rename_case == "Kebab" {
-                f_key = fname.replace("_", "-").to_lower()
-            } else if enc_rename_case == "Screaming" {
-                f_key = fname.to_upper()
-            } else if enc_rename_case == "Snake" {
-                f_key = fname.to_lower()
-            }
+            ^f_key: f.data_key
             loop fm in f.markers {
                 if fm.name == "Codable" || fm.name.ends_with(".Codable") {
                     if fm.args.len() > 0 {
@@ -644,10 +609,7 @@ impl Encode.Derive {
         }
         ^enc_cases: [EncodeCasePlan]{}
         loop c in info.cases {
-            ^c_wire: c.name
-            if enc_rename_case == "Kebab" { c_wire = c.name.replace("_", "-").to_lower() }
-            if enc_rename_case == "Screaming" { c_wire = c.name.to_upper() }
-            if enc_rename_case == "Snake" { c_wire = c.name.to_lower() }
+            ^c_wire: c.wire_name
             loop cm in c.markers {
                 if cm.name == "Rename" || cm.name.ends_with(".Rename") {
                     loop ca in cm.args {
@@ -960,7 +922,6 @@ impl Decode.Derive {
         ^dec_adjacent: false
         ^dec_tag_key: ""
         ^dec_payload_key: "value"
-        ^dec_rename_case: ""
         loop m in info.markers {
             if m.name == "Codable" || m.name.ends_with(".Codable") {
                 loop a in m.args {
@@ -983,11 +944,6 @@ impl Decode.Derive {
                     }
                 }
             }
-            if m.name == "Rename" || m.name.ends_with(".Rename") {
-                if m.args.len() > 0 && (m.args[0].name == "" || m.args[0].name == "name") {
-                    dec_rename_case = m.args[0].value.variant()
-                }
-            }
         }
         dec_has_wire_fields: dec_kind == "struct" && dec_published && !dec_denies_unknown
         dec_has_validate: info.traits.contains("Validate")
@@ -1008,26 +964,7 @@ impl Decode.Derive {
         ^dec_range_error: ""
         if dec_kind == "distinct" && info.identity.generic_bindings.len() > 0 {
             dec_base_type = info.identity.generic_bindings[0].type.name
-            if !dec_is_dsl {
-                // The destination owns from_<snake_case_base>. Keep acronym
-                // runs together, but split HTTPHeader into http_header.
-                // Empty end pieces let each scalar inspect both neighbours.
-                dec_chars: dec_base_type.split("")
-                ^dec_source: ""
-                ^ci: 1
-                loop ci < dec_chars.len() - 1 {
-                    prev: dec_chars[ci - 1]
-                    ch: dec_chars[ci]
-                    following: dec_chars[ci + 1]
-                    starts_word: prev == prev.to_lower() || following != following.to_upper()
-                    if ci > 1 && ch != ch.to_lower() && prev != "_" && starts_word {
-                        dec_source = "{dec_source}_"
-                    }
-                    dec_source = "{dec_source}{ch.to_lower()}"
-                    ci = ci + 1
-                }
-                dec_from_method = "from_{dec_source}"
-            }
+            if !dec_is_dsl { dec_from_method = info.base_method }
             if info.range != None {
                 dec_has_range = true
                 dec_range_error = "expected {info.name}, found out-of-range {dec_base_type}"
@@ -1051,30 +988,7 @@ impl Decode.Derive {
             if !f.computed && is_secret { dec_has_secret = true }
             ^f_skip: false
             ^f_flatten: false
-            ^f_key: fname
-            if dec_rename_case == "Camel" {
-                ^camel: ""
-                ^ci: 0
-                loop seg in fname.split("_") {
-                    if seg.len() > 0 {
-                        if ci == 0 { camel = "{camel}{seg.to_lower()}" } else { camel = "{camel}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}" }
-                        ci = ci + 1
-                    }
-                }
-                if camel != "" { f_key = camel }
-            } else if dec_rename_case == "Pascal" {
-                ^pascal: ""
-                loop seg in fname.split("_") {
-                    if seg.len() > 0 { pascal = "{pascal}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}" }
-                }
-                if pascal != "" { f_key = pascal }
-            } else if dec_rename_case == "Kebab" {
-                f_key = fname.replace("_", "-").to_lower()
-            } else if dec_rename_case == "Screaming" {
-                f_key = fname.to_upper()
-            } else if dec_rename_case == "Snake" {
-                f_key = fname.to_lower()
-            }
+            ^f_key: f.data_key
             loop fm in f.markers {
                 if fm.name == "Codable" || fm.name.ends_with(".Codable") {
                     if fm.args.len() > 0 {
@@ -1141,44 +1055,13 @@ impl Decode.Derive {
                     flat_seen.push(cur_name)
                     loop ms in info.module_structs {
                         if ms.name != cur_name { skip }
-                        ^ms_rename: ""
-                        loop mm in ms.markers {
-                            if mm.name == "Rename" || mm.name.ends_with(".Rename") {
-                                if mm.args.len() > 0 && (mm.args[0].name == "" || mm.args[0].name == "name") {
-                                    ms_rename = mm.args[0].value.variant()
-                                }
-                            }
-                        }
                         loop ff in ms.fields {
                             ffname: ff.name
                             if ff.computed || ffname == "__jet_wire_order" || ffname == "__jet_wire_known" { skip }
                             ff_secret: ff.type.name.starts_with("#Secret ")
                             ^ff_skip: false
                             ^ff_flatten: false
-                            ^ff_key: ffname
-                            if ms_rename == "Camel" {
-                                ^fc: ""
-                                ^fci: 0
-                                loop seg in ffname.split("_") {
-                                    if seg.len() > 0 {
-                                        if fci == 0 { fc = "{fc}{seg.to_lower()}" } else { fc = "{fc}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}" }
-                                        fci = fci + 1
-                                    }
-                                }
-                                if fc != "" { ff_key = fc }
-                            } else if ms_rename == "Pascal" {
-                                ^fp: ""
-                                loop seg in ffname.split("_") {
-                                    if seg.len() > 0 { fp = "{fp}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}" }
-                                }
-                                if fp != "" { ff_key = fp }
-                            } else if ms_rename == "Kebab" {
-                                ff_key = ffname.replace("_", "-").to_lower()
-                            } else if ms_rename == "Screaming" {
-                                ff_key = ffname.to_upper()
-                            } else if ms_rename == "Snake" {
-                                ff_key = ffname.to_lower()
-                            }
+                            ^ff_key: ff.data_key
                             loop ffm in ff.markers {
                                 if ffm.name == "Codable" || ffm.name.ends_with(".Codable") {
                                     if ffm.args.len() > 0 {
@@ -1289,10 +1172,7 @@ impl Decode.Derive {
         }
         ^dec_cases: [DecodeCasePlan]{}
         loop c in info.cases {
-            ^c_wire: c.name
-            if dec_rename_case == "Kebab" { c_wire = c.name.replace("_", "-").to_lower() }
-            if dec_rename_case == "Screaming" { c_wire = c.name.to_upper() }
-            if dec_rename_case == "Snake" { c_wire = c.name.to_lower() }
+            ^c_wire: c.wire_name
             loop cm in c.markers {
                 if cm.name == "Rename" || cm.name.ends_with(".Rename") {
                     loop ca in cm.args {
@@ -1340,7 +1220,7 @@ impl Decode.Derive {
                     fi = fi + 1
                 }
             }
-            dec_cases.push(DecodeCasePlan{name: c.name, wire: c_wire, payload_kind: pkind, payload_type: ptype, wire_fields: wfields, ctor_args: cargs})
+            dec_cases.push(DecodeCasePlan{name: c.name, wire: c_wire, payload_kind: pkind, payload_type: ptype, wire_fields: wfields, field_keys: [loop wf in wfields { wf.name }], wire_prefix: "{c_wire}.", ctor_args: cargs})
         }
         // Only a published, non-generic struct has older shapes to migrate.
         ^dec_plans: [SchemaMigrationPlan]{}
@@ -1359,27 +1239,7 @@ impl Decode.Derive {
         loop plan in dec_plans {
             ^plan_ops: [MigrationOpInfo]{}
             loop plan_step in plan.steps {
-                ^step_keys: [String]{}
-                loop step_name in [plan_step.field, plan_step.to] {
-                    ^step_key: step_name
-                    if dec_rename_case == "Camel" || dec_rename_case == "Pascal" {
-                        ^cased: ""
-                        loop seg in step_name.split("_") {
-                            if seg.len() > 0 {
-                                if cased == "" && dec_rename_case == "Camel" { cased = seg.to_lower() } else { cased = "{cased}{seg.slice(0, 1).to_upper()}{seg.slice(1, seg.len()).to_lower()}" }
-                            }
-                        }
-                        step_key = cased
-                    }
-                    if dec_rename_case == "Kebab" { step_key = step_name.replace("_", "-").to_lower() }
-                    if dec_rename_case == "Screaming" { step_key = step_name.to_upper() }
-                    if dec_rename_case == "Snake" { step_key = step_name.to_lower() }
-                    loop own in dec_fields {
-                        if own.name == step_name { step_key = own.key }
-                    }
-                    step_keys.push(step_key)
-                }
-                plan_ops.push(MigrationOpInfo{kind: plan_step.verb, key: step_keys[0], to_key: step_keys[1], from_type: plan_step.from_type, to_type: plan_step.to_type, helper: plan_step.helper})
+                plan_ops.push(MigrationOpInfo{kind: plan_step.verb, key: plan_step.field_key, to_key: plan_step.to_key, from_type: plan_step.from_type, to_type: plan_step.to_type, helper: plan_step.helper})
             }
             dec_plan_ops.push(MigrationOpsInfo{ops: plan_ops})
         }
@@ -1470,6 +1330,8 @@ impl Decode.Derive {
             streams: dec_streams,
             migrates: dec_migrates,
             denies_unknown: dec_denies_unknown,
+            // A type that keeps or hands on the keys it does not know reads any of them.
+            checks_spelling: !dec_has_wire_fields && !dec_has_flatten,
             has_wire_fields: dec_has_wire_fields,
             has_secret: dec_has_secret,
             has_validate: dec_has_validate,
@@ -1487,6 +1349,7 @@ impl Decode.Derive {
             adjacent: dec_adjacent,
             tag_key: dec_tag_key,
             payload_key: dec_payload_key,
+            payload_prefix: "{dec_payload_key}.",
             has_allowed_keys: dec_allowed_keys.len() > 0,
             has_stored_allowed_keys: dec_stored_allowed_keys.len() > 0,
             allowed_keys: dec_allowed_keys,
@@ -1516,6 +1379,7 @@ impl Decode.Derive {
 
                 __read: fn<__Source: __DecodeSource>(jet_serde_reader: ^__Source) -> #{name} [FieldError]! {
                     ^jet_serde_errors: [FieldError]{}
+                    ^jet_serde_respelled: [FieldError]{}
                     if !jet_serde_reader.begin_object() {
                         jet_serde_reader.skip()
                         return Err(__decode_shape_fail([FieldError]{FieldError{path: "", reason: "expected an object"}}))
@@ -1583,6 +1447,13 @@ impl Decode.Derive {
                             }
                         }
                         if !jet_serde_matched {
+                            #loop dec_f in target.fields {
+                                #if !dec_f.computed && !dec_f.skips {
+                                    if jet_serde_reader.key_near(__str(dec_f.key)) {
+                                        jet_serde_respelled.push(__Decoding.respelled(__str(dec_f.key), __str(dec_f.key), jet_serde_reader.key_text()))
+                                    }
+                                }
+                            }
                             #if target.denies_unknown {
                                 jet_serde_unknown_key: jet_serde_reader.key_text()
                                 jet_serde_errors.push(FieldError{path: jet_serde_unknown_key.copy(), reason: "Jet.UnknownDecodedField: unknown field `{jet_serde_unknown_key}`"})
@@ -1648,6 +1519,15 @@ impl Decode.Derive {
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                    loop jet_serde_found in jet_serde_respelled {
+                        #loop dec_f in target.fields {
+                            #if !dec_f.computed && !dec_f.skips {
+                                if !__ident(dec_f.seen_var) && jet_serde_found.path == __str(dec_f.key) {
+                                    __Decoding.replace_failure(^jet_serde_errors, jet_serde_found)
                                 }
                             }
                         }
@@ -1945,6 +1825,12 @@ impl Decode.Derive {
                                     }
                                 }
                             }
+                        }
+                        #if target.checks_spelling && target.has_allowed_keys {
+                            #run {
+                                dec_near_keys: target.allowed_keys
+                            }
+                            __Decoding.check_spelling(__ident(dec_pass.tree_var), #{dec_near_keys}, "", ^jet_serde_errors)
                         }
                         if jet_serde_errors.is_empty() {
                             #loop dec_f in target.fields {
@@ -2270,6 +2156,12 @@ impl Decode.Derive {
                                     }
                                 }
                             }
+                            #if target.checks_spelling && target.has_stored_allowed_keys {
+                                #run {
+                                    dec_near_skeys: target.stored_allowed_keys
+                                }
+                                __Decoding.check_spelling(__ident(dec_pass.tree_var), #{dec_near_skeys}, "", ^jet_serde_errors)
+                            }
                             if jet_serde_errors.is_empty() {
                                 #loop dec_sf in target.fields {
                                     #if !dec_sf.computed && !dec_sf.is_wire_field && !dec_sf.drops_stored && (dec_sf.flattens || !dec_sf.is_option) {
@@ -2525,6 +2417,17 @@ impl Decode.Derive {
                                                     }
                                                 }
                                             }
+                                            #if target.adjacent {
+                                                #run {
+                                                    dec_near_cf: dec_c.field_keys
+                                                }
+                                                __Decoding.check_spelling(jet_serde_enum_content, #{dec_near_cf}, __str(target.payload_prefix), ^jet_serde_enum_errors)
+                                            } else {
+                                                #run {
+                                                    dec_near_cf: dec_c.field_keys
+                                                }
+                                                __Decoding.check_spelling(tree, #{dec_near_cf}, "", ^jet_serde_enum_errors)
+                                            }
                                             if jet_serde_enum_errors.is_empty() {
                                                 #loop dec_cf in dec_c.wire_fields {
                                                     #if !dec_cf.is_option {
@@ -2607,6 +2510,10 @@ impl Decode.Derive {
                                                         }
                                                     }
                                                 }
+                                                #run {
+                                                    dec_near_cf: dec_c.field_keys
+                                                }
+                                                __Decoding.check_spelling(jet_serde_candidate, #{dec_near_cf}, __str(dec_c.wire_prefix), ^jet_serde_enum_errors)
                                                 if jet_serde_enum_errors.is_empty() {
                                                     #loop dec_cf in dec_c.wire_fields {
                                                         #if !dec_cf.is_option {
@@ -2646,6 +2553,7 @@ impl Decode.Derive {
                         }
                         ^jet_serde_enum_read: #{dec_target_ty}?{None}
                         ^jet_serde_enum_read_errors: [FieldError]{}
+                        ^jet_serde_respelled: [FieldError]{}
                         if jet_serde_reader.begin_object() {
                             loop jet_serde_reader.next_key() {
                                 ^jet_serde_ematched: false
@@ -2714,6 +2622,11 @@ impl Decode.Derive {
                                                             }
                                                         }
                                                         if !jet_serde_nfmatched {
+                                                            #loop dec_cf in dec_c.wire_fields {
+                                                                if jet_serde_reader.key_near(__str(dec_cf.name)) {
+                                                                    jet_serde_respelled.push(__Decoding.respelled(__str(dec_cf.ext_path), __str(dec_cf.name), jet_serde_reader.key_text()))
+                                                                }
+                                                            }
                                                             jet_serde_reader.skip()
                                                         }
                                                     }
@@ -2745,6 +2658,13 @@ impl Decode.Derive {
                                                                     }
                                                                 }
                                                             }
+                                                        }
+                                                    }
+                                                }
+                                                loop jet_serde_found in jet_serde_respelled {
+                                                    #loop dec_cf in dec_c.wire_fields {
+                                                        if !__ident(dec_cf.seen_var) && jet_serde_found.path == __str(dec_cf.ext_path) {
+                                                            __Decoding.replace_failure(^jet_serde_enum_read_errors, jet_serde_found)
                                                         }
                                                     }
                                                 }

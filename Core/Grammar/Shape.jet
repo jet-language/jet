@@ -11,7 +11,8 @@ use {
     core.collections.map.[Map]
     core.grammar.error.[grammar_fault]
     core.grammar.plan.[GrammarCase, GrammarField, GrammarFieldKind, GrammarShape]
-    __core_grammar_analyze.[GrammarWork, is_digit, is_lower, is_upper, pascal_name]
+    __core_grammar_analyze.[GrammarWork, is_digit, is_lower, is_upper]
+    naming: core.text.naming
 }
 
 /// How a field is reached: plainly, under `?` or a group alternative, or
@@ -37,7 +38,7 @@ is_token_atom: fn(work: GrammarWork, n: Int) -> Bool {
 /// The type a field shows as in a refusal.
 field_type: fn(work: GrammarWork, field: GrammarField) -> String {
     ^base: "String"
-    if field.kind == .Rule { base = pascal_name(work.tree.rules[field.rule].name) }
+    if field.kind == .Rule { base = naming.title(work.tree.rules[field.rule].name) }
     if field.kind == .Flag { base = "Bool" }
     if field.list { return "[{base}]" }
     if field.optional { return "{base}?" }
@@ -200,7 +201,7 @@ rule_shape: fn(work: ^GrammarWork, r: Int) -> GrammarShape {
     rule: work.tree.rules[r]
     ^alts: work.tree.nodes[rule.body].children.copy()
     if work.operator_of[r] >= 0 { alts = work.operators[work.operator_of[r]].alts.copy() }
-    ^shape: GrammarShape{rule: r, name: pascal_name(rule.name), is_enum: alts.len() > 1, fields: [GrammarField]{}, cases: [GrammarCase]{}}
+    ^shape: GrammarShape{rule: r, name: naming.title(rule.name), is_enum: alts.len() > 1, fields: [GrammarField]{}, cases: [GrammarCase]{}}
     if alts.len() == 1 {
         collect_fields(^work, alts[0], SHAPE_PLAIN, ^shape.fields)
         return shape
@@ -233,7 +234,7 @@ rule_shape: fn(work: ^GrammarWork, r: Int) -> GrammarShape {
                 work.faults.push(grammar_fault(.FieldShape, node.at, "the rule `{rule.name}` has several alternatives without `# Name`, so each must be one rule reference, or each one token", "Name every alternative with `# Name`"))
                 return shape
             }
-            name = pascal_name(work.tree.rules[wraps].name)
+            name = naming.title(work.tree.rules[wraps].name)
         }
         ^taken: false
         loop case in shape.cases {
@@ -266,14 +267,7 @@ plan_shapes: fn(work: ^GrammarWork) -> [GrammarShape] {
 
 /// `name` in TitleCase, as a generated case names it: `KEY` and `key` are
 /// `Key`, `QUOTED_ID` is `QuotedId`.
-title_name: fn(name: String) -> String {
-    ^lower: [U8]{}
-    loop b in name.bytes() {
-        c: Int{b}
-        if is_upper(c) { lower.push(U8{c + 32}) } else { lower.push(b) }
-    }
-    pascal_name(String.from_bytes(lower) !! name.copy())
-}
+title_name: fn(name: String) -> String { naming.title(name.to_lower()) }
 
 /// The case-name word of one byte of a literal that is no letter, digit or
 /// `_`: a sign's name, "" for a space, and `X` with the byte in hex for any
@@ -382,7 +376,7 @@ plan_kind_names: fn(work: ^GrammarWork, shapes: [GrammarShape]) -> [String] {
         if token.rule >= 0 {
             name = title_name(work.tree.rules[token.rule].name)
         } else if token.hole != "" {
-            name = "Hole{pascal_name(token.hole)}"
+            name = "Hole{naming.title(token.hole)}"
         } else if k > 0 {
             name = literal_case(token.text)
         }

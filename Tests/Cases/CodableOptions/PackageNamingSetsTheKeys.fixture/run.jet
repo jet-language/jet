@@ -1,0 +1,69 @@
+use {
+    csv: core.encoding.csv
+    env: core.sys
+    json: core.encoding.json
+}
+
+// The package's style: no marker on the type or its enum.
+#Codable
+Profile: struct {
+    user_id: Int,
+    avatar_url: String,
+    plan: Plan,
+    #Rename("LegacyID") legacy_id: Int?,
+}
+
+#Codable
+Plan: enum { FreeTier, ProTier }
+
+// A type's own style wins over the package's.
+#[Codable, Rename(.Snake)]
+Charge: struct {
+    charge_id: Int,
+    state: ChargeState,
+}
+
+#[Codable, Rename(.Snake)]
+ChargeState: enum { NotPaid, HTTPError }
+
+#Codable
+Settings: struct {
+    max_users: Int,
+    db: Database,
+}
+
+#Codable
+Database: struct { host_name: String }
+
+#Codable
+Price: struct { unit_price: Int }
+
+tell: fn(errors: [FieldError]) {
+    loop error in errors { print("{error.path}: {error.reason}") }
+}
+
+run: fn() {
+    text: json.encode(Profile{user_id: 7, avatar_url: "a.png", plan: .FreeTier, legacy_id: 1})
+    print(text)
+    print((json.decode<Profile>(text) !! panic("profile")).plan == .FreeTier)
+    print(json.encode([Charge]{{charge_id: 1, state: .NotPaid}, {charge_id: 2, state: .HTTPError}}))
+
+    // Keys match exactly: the same words in another spelling name the key.
+    if json.decode<Profile>("{{\"user_id\":7,\"avatarUrl\":\"a\",\"plan\":\"freeTier\",\"legacyID\":3}}") == {
+        .Ok(_) -> print("read a wrong key")
+        .Err(errors) -> tell(errors)
+    }
+
+    // A variable's name stays the environment's own, whatever the package's style.
+    if env.decode<Settings>(prefix: "SHOP_", file: "") == {
+        .Ok(settings) -> print("{settings.max_users} {settings.db.host_name}")
+        .Err(errors) -> tell(errors)
+    }
+
+    sheet: "Unit Price\n3\n"
+    if csv.decode<Price>(sheet) == {
+        .Ok(_) -> print("read a wrong header")
+        .Err(errors) -> tell(errors)
+    }
+    print((csv.decode<Price>(sheet, match: .Words) !! panic("words"))[0].unit_price)
+}

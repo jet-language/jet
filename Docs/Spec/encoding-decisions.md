@@ -1950,7 +1950,9 @@ Unicode-scalar columns and the exact `E2701` failure text. It intentionally
 does not impose streaming `EncodingLimits` on the shipped unbounded whole-value
 operation. Each header names a text cell, and a data record must have exactly
 the header's cell count: a short or long record is a `row N` error, never
-padded or truncated. All typed errors are accumulated in data-record order
+padded or truncated. A header names a field by its exact key; `match: .Words`
+reads one written for people (`Unit Price` for `unitPrice`), and two headers
+with the same words are then an error. All typed errors are accumulated in data-record order
 with the native `row N` path prefix.
 
 One CSV record contract covers the eager `csv.rows`, `csv.dict_rows`, typed

@@ -264,6 +264,7 @@ impl PackageFacts {
             "commands" -> self.commands = pkg_parse_command_settings(value)!
             "layers" -> self.layers = pkg_parse_layers(value)!
             "purposes" -> self.purposes = pkg_parse_purposes(value)!
+            "naming" -> self.naming = pkg_parse_naming(value)!
             "services" -> self.services = pkg_parse_services(value)!
             syntax_registry.MANIFEST_BLOCK_OUTPUTS -> {
                 parsed: pkg_parse_outputs(value)!
@@ -316,7 +317,7 @@ pkg_package_only_field: fn(field: String) -> Bool shared4.PackageParseError! {
     Ok(
         if field == {
             "jet" | "edition" | "description" | "license" | "repository" | "targets" | "allocator" | "log" | "runtime" | "packages" | "dev" | "grants" | "authority" | "policy" | "strictness" | "configs" -> true
-            syntax_registry.MANIFEST_BLOCK_BOUNDARIES | syntax_registry.MANIFEST_BLOCK_BUILD | syntax_registry.MANIFEST_BLOCK_SETTINGS | syntax_registry.MANIFEST_FIELD_CORE | "commands" | "layers" | "purposes" | "test" | "suites" -> true
+            syntax_registry.MANIFEST_BLOCK_BOUNDARIES | syntax_registry.MANIFEST_BLOCK_BUILD | syntax_registry.MANIFEST_BLOCK_SETTINGS | syntax_registry.MANIFEST_FIELD_CORE | "commands" | "layers" | "naming" | "purposes" | "test" | "suites" -> true
             else -> false
         },
     )
@@ -633,6 +634,34 @@ pkg_parse_purposes: fn(value: String) -> [shared4.ManifestEntry] shared4.Package
             }
         }
         out.push(shared4.ManifestEntry{key: key, value: text})
+    }
+    Ok(out)
+}
+
+// The places a package names a casing for. Flags, environment variables and
+// headers keep the one spelling their own standard gives them.
+PACKAGE_NAMING_PLACES: [String]{"json", "cbor", "csv", "toml", "yaml", "xml", "db"}
+
+// `naming: { json: .Snake, db: .Snake }`: the casing the package's types take in
+// each place, a case of `NamingCase`, kept as its lowercase word. A type's own
+// `#Rename(.Style)` and a field's own name win over it.
+pkg_parse_naming: fn(value: String) -> [shared4.ManifestEntry] shared4.PackageParseError! {
+    ^out: [shared4.ManifestEntry]{}
+    loop entry in manifest_text.pkg_record_entries(value, "naming")! {
+        key: entry.key.trim()
+        if !PACKAGE_NAMING_PLACES.contains(key) { return Err(shared4.PackageParseError.UnknownField("naming.{key}")) }
+        written: binder_tools.pkg_binder_trim_end_matches(entry.value.trim(), ",").trim()
+        style: written.removeprefix(".")
+        known: core_modules.core_enum_cases("NamingCase") ?? [String]{}
+        if !written.starts_with(".") || !known.contains(style) {
+            return Err(shared4.PackageParseError.InvalidValue{field: "naming.{key}", value: entry.value.copy()})
+        }
+        loop seen in out {
+            if seen.key == key {
+                return Err(shared4.PackageParseError.Composition("`naming.{key}` is declared more than once"))
+            }
+        }
+        out.push(shared4.ManifestEntry{key: key, value: style.to_lower()})
     }
     Ok(out)
 }

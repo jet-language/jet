@@ -7,6 +7,7 @@ use {
     compiler: core.compiler
     crypto: core.crypto
     core.encoding.[Dyn]
+    naming: core.text.naming
     unicode: core.text
 }
 
@@ -39,92 +40,12 @@ priv routing_ascii_code: fn(scalar: String) -> Int {
     Int{bytes[0]}
 }
 
-priv routing_is_upper: fn(scalar: String) -> Bool {
-    code: routing_ascii_code(scalar)
-    if code >= 0 { return code >= 65 && code <= 90 }
-    scalar.to_upper() == scalar && scalar.to_lower() != scalar
-}
-
-priv routing_is_lower: fn(scalar: String) -> Bool {
-    code: routing_ascii_code(scalar)
-    if code >= 0 { return code >= 97 && code <= 122 }
-    scalar.to_lower() == scalar && scalar.to_upper() != scalar
-}
-
 priv routing_is_alphanumeric: fn(scalar: String) -> Bool {
     code: routing_ascii_code(scalar)
     if code >= 0 {
         return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
     }
     unicode.is_alphabetic(scalar) || unicode.is_numeric(scalar)
-}
-
-priv routing_join_scalars: fn(scalars: [String], start: Int, end: Int) -> String {
-    ^out: ""
-    loop index in start..<end { out = "{out}{scalars[index]}" }
-    out
-}
-
-priv routing_split_words: fn(name: String) -> [String] {
-    ^words: [String]{}
-    loop segment in name.split("_") {
-        if segment == "" { skip }
-        scalars: unicode.scalars(segment)
-        ^start: 0
-        ^index: 0
-        loop index < scalars.len() {
-            if {
-                routing_is_upper(scalars[index]) -> {
-                    run_start: index
-                    loop index < scalars.len() && routing_is_upper(scalars[index]) { index += 1 }
-                    if {
-                        index < scalars.len() && routing_is_lower(scalars[index]) && index - run_start > 1 -> {
-                            last_capital: index - 1
-                            if last_capital > start {
-                                words.push(routing_join_scalars(scalars, start, last_capital))
-                            }
-                            start = last_capital
-                            loop index < scalars.len() && !routing_is_upper(scalars[index]) {
-                                index += 1
-                            }
-                            words.push(routing_join_scalars(scalars, start, index))
-                            start = index
-                        }
-                        index < scalars.len() && routing_is_lower(scalars[index]) -> {
-                            if run_start > start {
-                                words.push(routing_join_scalars(scalars, start, run_start))
-                            }
-                            start = run_start
-                            loop index < scalars.len() && !routing_is_upper(scalars[index]) {
-                                index += 1
-                            }
-                            words.push(routing_join_scalars(scalars, start, index))
-                            start = index
-                        }
-                    }
-                }
-                else -> {
-                    loop index < scalars.len() && !routing_is_upper(scalars[index]) {
-                        index += 1
-                    }
-                    if index > start {
-                        words.push(routing_join_scalars(scalars, start, index))
-                        start = index
-                    }
-                }
-            }
-        }
-        if start < scalars.len() { words.push(routing_join_scalars(scalars, start, scalars.len())) }
-    }
-    words
-}
-
-priv app_route_file_run_words: fn(run_value: String) -> String {
-    ^words: [String]{}
-    loop piece in run_value.split("-") {
-        loop word in routing_split_words(piece) { words.push(word.to_lower()) }
-    }
-    words.join("-")
 }
 
 priv app_route_file_words: fn(component: String) -> String {
@@ -135,10 +56,10 @@ priv app_route_file_words: fn(component: String) -> String {
             run_value = "{run_value}{scalar}"
             skip
         }
-        out = "{out}{app_route_file_run_words(run_value)}{scalar.to_lower()}"
+        out = "{out}{naming.kebab(run_value)}{scalar.to_lower()}"
         run_value = ""
     }
-    "{out}{app_route_file_run_words(run_value)}"
+    "{out}{naming.kebab(run_value)}"
 }
 
 /// Normalizes a `.routes(from:)` root-relative file path to its route address.
@@ -171,9 +92,7 @@ app_route_file_address: fn(relative: String) -> AppRouteAddress {
                 return AppRouteAddress{path: "", bad_part: Val(part.copy())}
             }
         }
-        ^words: [String]{}
-        loop word in routing_split_words(name) { words.push(word.to_lower()) }
-        path = "{path}/:{words.join("_")}"
+        path = "{path}/:{naming.snake(name)}"
     }
     AppRouteAddress{path: path, bad_part: None}
 }
@@ -2077,11 +1996,7 @@ priv wg_route_codec: fn(ty: Type) -> String {
 }
 
 priv wg_form_label: fn(name: String) -> String {
-    ^words: [String]{}
-    loop part in name.split("_") {
-        if part == "" { skip }
-        words.push("{part.slice(0, 1).to_upper()}{part.slice(1, part.len())}")
-    }
+    words: [loop word in naming.words(name) { naming.capitalized(word) }]
     words.join(" ")
 }
 
