@@ -880,7 +880,7 @@ priv app_routing_extract_functions: fn(functions: [FunctionInfo]) -> [AppRouting
             }
             recorded.push(AppRoutingSettledCall{
                 callee: call.callee.copy(),
-                method: call.name.text.copy(),
+                method: routing_type_leaf(call.name.text),
                 type_args: type_args,
                 arg_texts: arg_texts,
                 arg_types: arg_types,
@@ -2311,7 +2311,7 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
     }
     ^found_app: false
     loop call in run_fn.recorded {
-        m: call.name.text
+        m: routing_type_leaf(call.name.text)
         c: call.callee
         if (m == "app" && call.args.len() == 0 && (c == "app" || c.ends_with(".app"))) || (m == "new" && c.ends_with(".new") && c.contains("app")) || c.ends_with(".App") || c.contains(".App.") {
             found_app = true
@@ -2341,7 +2341,7 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
     ^next_override: String?{None}
 
     loop call in run_fn.recorded {
-        m: call.name.text
+        m: routing_type_leaf(call.name.text)
         c: call.callee
         on_app: c.ends_with(".App") || c.contains(".App.") || c == "App"
         span: WgRouteSpan{start: call.span.start, end: call.span.end}
@@ -2366,6 +2366,19 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
                 addr: wg_arg_string_at(call.args, 0) ?? "<dynamic>"
                 handler: wg_arg_handler_at(call.args, 1) ?? "<closure>"
                 table_rows.push(WgTableRow{verb: verb, address: addr, target: handler, form: "handler", file: "", start: call.span.start, is_convention: false})
+                skip
+            }
+            // A route call as lowered: its method, pattern and handler.
+            if m == "__http_route_checked" || m == "__http_route_read_checked" || m == "__http_route_dynamic_checked" || m == "__http_route_custom_checked" {
+                table_rows.push(WgTableRow{
+                    verb: wg_arg_string_at(call.args, 0) ?? "<dynamic>",
+                    address: wg_arg_string_at(call.args, 1) ?? "<dynamic>",
+                    target: wg_arg_handler_at(call.args, 2) ?? "<closure>",
+                    form: "handler",
+                    file: "",
+                    start: call.span.start,
+                    is_convention: false,
+                })
                 skip
             }
             if m == "custom" {
@@ -2447,10 +2460,12 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
                 skip
             }
             "mount" -> {
-                if call.type_args.len() > 0 {
-                    mounted_ty: call.type_args[0]
+                // `app.mount(prefix, service)` is lowered; its record holds the
+                // service, then the prefix (core.web's WebMountRecord).
+                if c.ends_with("MountRecord.mount") && call.args.len() > 0 {
+                    mounted_ty: call.args[0].type
                     mounted_leaf: routing_type_leaf(mounted_ty.name)
-                    prefix: if call.args.len() >= 2 { wg_trim_slashes(wg_arg_string_at(call.args, 0) ?? "<dynamic>") } else { "" }
+                    prefix: if call.args.len() >= 2 { wg_trim_slashes(wg_arg_string_at(call.args, 1) ?? "<dynamic>") } else { "" }
                     if wg_find_type(round.types, mounted_ty.identity) == .Val(ty_idx) {
                         ty_info: round.types[ty_idx]
                         loop method in ty_info.methods {
@@ -2809,7 +2824,7 @@ priv wg_extract_projected: fn(round: compiler.Round) -> WgProjected? {
         if function.is_test { skip }
         source: function.name.copy()
         loop call in function.recorded {
-            m: call.name.text
+            m: routing_type_leaf(call.name.text)
             c: call.callee
             if (m == "load" || m == "watch") && c.contains("query") {
                 ^key: ""
