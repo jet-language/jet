@@ -150,12 +150,29 @@ without_bundles: fn(source: String) -> String {
     text
 }
 
-#Test("the role index reads every canonical effect as the parser records it") {
-    records: require_source("the canonical effect module", without_bundles(effect_vocabulary.EFFECT_CANONICAL_MODULE.source))
-    assert_eq(records.effects.len(), effect_vocabulary.EFFECT_CANONICAL_MODULE.decls.len())
-    loop (at, declared) in effect_vocabulary.EFFECT_CANONICAL_MODULE.decls {
-        assert_eq(records.effects[at].name, declared.name)
+// The names of the traits `source` marks `#Effect`: an effect of its own that
+// no type's `impl Effect` declares, so the index has no row for it.
+effect_trait_starts: fn(source: String) -> [Int] {
+    parsed: index_parsed("the effect traits", source)
+    ^starts: [Int]{}
+    loop item in parsed.program.items {
+        if item == .Trait(definition) {
+            loop marker in definition.markers {
+                if names_mod.ast_name_text(parsed.names, marker.name) == "Effect" { starts.push(definition.name_span.start) }
+            }
+        }
     }
+    starts
+}
+
+#Test("the role index reads every canonical effect as the parser records it") {
+    source: without_bundles(effect_vocabulary.EFFECT_CANONICAL_MODULE.source)
+    records: require_source("the canonical effect module", source)
+    traits: effect_trait_starts(source)
+    assert(traits.len() > 0 && records.effects.len() > 0, "the canonical effect module declares no effects")
+    typed: [loop declared in effect_vocabulary.EFFECT_CANONICAL_MODULE.decls if !traits.contains(declared.name_span.start) { declared.name.copy() }]
+    assert_eq(typed.len() + traits.len(), effect_vocabulary.EFFECT_CANONICAL_MODULE.decls.len())
+    assert_eq([loop declared in records.effects { declared.name.copy() }], typed)
 }
 
 #Test("the driver's packed effect declarations select the Prelude marker catalog") {

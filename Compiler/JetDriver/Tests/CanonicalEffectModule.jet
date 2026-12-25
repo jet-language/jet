@@ -4,13 +4,14 @@
 // the byte where each line of that text starts.
 use {
     foundation: jet_foundation.common
-    parser: jet_parser.shared
+    entry: jet_parser.entry
+    names_mod: jet_foundation.names
 }
 use effect_vocabulary: jet_foundation.effect_vocabulary
 
 // A style lint (an L-code finding) is no parse failure: the text parses.
 canonical_effect_parsed: fn(label: String, source: String) -> [foundation.EffectEntry] {
-    parsed: parser.parse_source(source.bytes())
+    parsed: entry.parse_generated_source(source.bytes())
     ^refused: false
     loop diagnostic in parsed.diagnostics { refused = refused || diagnostic.severity != foundation.LINT }
     if refused {
@@ -22,9 +23,42 @@ canonical_effect_parsed: fn(label: String, source: String) -> [foundation.Effect
             loop declaration in effect_impl.decls { decls.push(declaration) }
         } else if item == .Enum(definition) && definition.effect_impl == .Val(effect_impl) {
             loop declaration in effect_impl.decls { decls.push(declaration) }
+        } else if item == .Trait(definition) {
+            loop marker in definition.markers {
+                if names_mod.ast_name_text(parsed.names, marker.name) == "Effect" {
+                    decls.push(trait_effect(source, parsed, definition, marker))
+                }
+            }
         }
     }
     decls
+}
+
+// The effect a trait marked `#Effect(parent: Net, leaf: "Read", …)` declares:
+// `parent.leaf`, or the trait's own name when no leaf is written.
+trait_effect: fn(source: String, parsed: foundation.ParseResult, definition: foundation.TraitDef, marker: foundation.Marker) -> foundation.EffectEntry {
+    ^written: [String: String]{}
+    loop (at, argument) in marker.args {
+        label: marker.arg_labels[at] ?? panic("an `#Effect` argument has no name")
+        if argument == .Expr(value) {
+            span: foundation.ast_expr_span(parsed.program.tables, value)
+            written[names_mod.ast_name_text(parsed.names, label.name)] = String.from_bytes_lossy(source.bytes()[span.start..<span.end])
+        }
+    }
+    leaf: (written.get("leaf") ?? "").replace("\"", "")
+    reach: written.get("access") ?? ""
+    access: if reach == {
+        ".Replaces" -> foundation.EffectAccess.Replaces
+        ".Adds" -> foundation.EffectAccess.Adds
+        else -> foundation.EffectAccess.Reads
+    }
+    foundation.EffectEntry{
+        name: if leaf == "" { names_mod.ast_name_text(parsed.names, definition.name) } else { "{written.get("parent") ?? ""}.{leaf}" },
+        name_span: definition.name_span,
+        irreversible: (written.get("irreversible") ?? "") == "true",
+        span: definition.name_span,
+        access: access,
+    }
 }
 
 // `source` with each declared bundle blanked to spaces, so every other byte
@@ -47,8 +81,12 @@ canonical_effect_require: fn(label: String, effects: effect_vocabulary.EffectMod
     if parsed.len() != effects.decls.len() {
         panic("{label}: the parser reads {parsed.len()} effect declarations, the module holds {effects.decls.len()}")
     }
+    // The module holds the services' effects in groups; within the text's own
+    // order every declaration still has exactly one.
+    ^ordered: effects.decls.copy()
+    ordered.sort_by(fn(declared) { declared.name_span.start })
     loop (index, declaration) in parsed {
-        built: effects.decls[index]
+        built: ordered[index]
         same_spans: declaration.span.start == built.span.start && declaration.span.end == built.span.end && declaration.name_span.start == built.name_span.start && declaration.name_span.end == built.name_span.end
         if declaration.name != built.name || declaration.irreversible != built.irreversible || declaration.access != built.access || !same_spans {
             panic("{label}: declaration {index}: the parser reads {declaration:Debug}, the module holds {built:Debug}")
