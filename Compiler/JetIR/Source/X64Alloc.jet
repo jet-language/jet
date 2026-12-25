@@ -1239,7 +1239,11 @@ x64_phis: fn(m: shared3.Module, f: shared3.Function, starts: [Int], ends: [Int],
 // returns it, its only write is a StackAddress of exactly the result's size
 // and no stricter alignment than 8, and no parameter can carry an address
 // (an aggregate or pointer), so no argument can point into the
-// caller's storage the result overwrites. -1 otherwise.
+// caller's storage the result overwrites. A program's result that owns
+// memory stays in this frame too when a call here is lent it: a container
+// grown there asks its own address which allocator serves it (JetRuntime
+// Alloc.jet alloc_owner), and the caller's storage may be older than the
+// `#Context(allocator: a)` block this function runs in. -1 otherwise.
 x64_result_storage: fn(m: shared3.Module, f: shared3.Function, last_write: [Int], writes: [Int]) -> Int {
     if f.result < 0 || m.types[f.result].kind != .Aggregate { return -1 }
     loop slot in 0..<f.param_count {
@@ -1257,7 +1261,24 @@ x64_result_storage: fn(m: shared3.Module, f: shared3.Function, last_write: [Int]
     if at < 0 || f.op[at] != .StackAddress || shared3.x64_storage_size(f, at) != m.types[f.result].size || f.b[at] > 8 {
         return -1
     }
+    if m.user_values && m.types[f.result].drop.id != U32{0} && x64_storage_lent(f, found) { return -1 }
     found
+}
+
+// Whether a call of `f` takes an address in the frame storage `storage`.
+x64_storage_lent: fn(f: shared3.Function, storage: Int) -> Bool {
+    ^inside: [loop slot in 0..<f.slot_type.len() { slot == storage }]
+    loop at in 0..<f.op.len() {
+        op: f.op[at]
+        if op == .Offset || op == .Move || op == .Copy {
+            if f.dst[at] >= 0 && inside[f.a[at]] { inside[f.dst[at]] = true }
+        } else if op == .Call || op == .CallRuntime || op == .CallIndirect {
+            loop argument in f.b[at]..<f.b[at] + f.c[at] {
+                if inside[f.args[argument]] { return true }
+            }
+        }
+    }
+    false
 }
 
 // Linear scan of the `eligible` slots over the registers of `pool`, by start
