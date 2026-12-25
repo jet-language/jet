@@ -791,7 +791,7 @@ still runs on x86-64 Linux. Example:
 options of the command itself. Each has one field for each build option, spelled
 as in the option table. Change a copy and give it to an output:
 
-```jet ignore
+```jet
 build: fn(b: Build) Err! {
     ^web: b.options()
     web.os = .Web
