@@ -153,6 +153,7 @@ and `#Transact` restores what it writes from automatic snapshots only
 import siblings; a relative path and a canonical filename import name the
 same file. Explicit `name: module { ... }` fragments extend the same path
 within one package. Dependencies expose their root and exported children.
+A `b.generate` or `#code` block is a file too, with its `use` lines at its top.
 
 **D-GLOBIMPORT2=A** — No wildcard imports. Qualify or explicitly select
 members. A Tidy lint flags public names that repeat the module or package

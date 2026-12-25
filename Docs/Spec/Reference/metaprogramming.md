@@ -514,6 +514,18 @@ re-lexes generated text. The old `derive T.Trait { ... }` provider declaration
 is not Jet syntax; a trait's provider is its
 `impl Trait.Derive { expand: fn(target: Target) { ... } }` block, and any other
 provider is a marker.
+A `b.generate` or `#code` block is the text of a file of its own, so it starts
+with the `use` lines that file needs, and sees no other file's names without
+one, the build entry's included:
+
+```jet
+b.generate("report") {
+    use prices
+
+    total: fn(count: Int) -> Int { prices.UNIT * count }
+}!
+```
+
 This is the `D-META-CODE1` / `D-META-BODY1` rule in the [syntax decisions](../syntax-decisions.md).
 
 A `#{name}` paste in a `b.generate` body that names a local of the build entry splices

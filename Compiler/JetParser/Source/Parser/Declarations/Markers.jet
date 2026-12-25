@@ -258,7 +258,7 @@ parse_marker_expand: fn(state: ^shared.State, declaration: ^foundation.RoleImpl)
         }
         if shared.current_kind(^state) != lexer.TOKEN_LBRACE { return signature }
     }
-    body: shared.marker_body2(^state)
+    body: shared.marker_body2(^state, false)
     span: shared.cover(start.span, shared.lookahead(^state, -1).span)
     if !shaped { return span }
     if declaration.body != None {
@@ -317,11 +317,11 @@ marker_template_if: fn(state: ^shared.State) -> foundation.DeriveBodyItem {
     start: shared.bump(^state)
     shared.expect(^state, lexer.TOKEN_KW_IF, "`if` after `#`")
     condition: shared.parse_expression_no_struct_lit(^state, 1)
-    then_body: shared.marker_body2(^state)
+    then_body: shared.marker_body2(^state, false)
     ^else_body: [foundation.DeriveBodyItem]?{None}
     if shared.current_kind(^state) == lexer.TOKEN_KW_ELSE {
         shared.bump(^state)
-        else_body = Val(if shared.prep_verb_ahead(^state, 0, lexer.TOKEN_KW_IF) { [foundation.DeriveBodyItem]{marker_template_if(^state)} } else { shared.marker_body2(^state) })
+        else_body = Val(if shared.prep_verb_ahead(^state, 0, lexer.TOKEN_KW_IF) { [foundation.DeriveBodyItem]{marker_template_if(^state)} } else { shared.marker_body2(^state, false) })
     }
     foundation.DeriveBodyItem.If{cond: condition.expr.copy(), cond_span: condition.span.copy(), then_body: then_body.move(), else_body: else_body.move(), span: shared.cover(start.span, shared.lookahead(^state, -1).span)}
 }
@@ -735,14 +735,26 @@ finish_fact_struct: fn(state: ^State, value: ^foundation.StructDef) {
 }
 
 // The body is a template, so nested `#loop` statements are template loops and a
-// body-level `#if` selects the items of one branch.
-marker_body2: fn(state: ^State) -> [foundation.DeriveBodyItem] {
+// body-level `#if` selects the items of one branch. With `holds_file` the body
+// is the text of a file of its own, so `use` stands in it as in any file.
+marker_body2: fn(state: ^State, holds_file: Bool) -> [foundation.DeriveBodyItem] {
     expect(^state, lexer.TOKEN_LBRACE, "`{{` before a marker body")
     state.derive_template_depth += 1
     ^body: [foundation.DeriveBodyItem]{}
     loop current_kind(^state) != lexer.TOKEN_RBRACE && current_kind(^state) != lexer.TOKEN_EOF {
         skip_semicolons(^state)
         if current_kind(^state) == lexer.TOKEN_RBRACE { break }
+        if holds_file && use_ahead(^state) {
+            start: current2(^state).span
+            ^imports: [foundation.ImportDecl]{}
+            loop use_ahead(^state) {
+                loop import in parse_item_or_import(^state).imports { imports.push(import) }
+                skip_semicolons(^state)
+            }
+            end: if imports.len() > 0 { imports[imports.len() - 1].span } else { start }
+            body.push(foundation.DeriveBodyItem.Use{imports: imports, span: cover(start, end)})
+            skip
+        }
         if template_loop_ahead(^state) {
             body.push(marker_template_loop(^state))
             skip
@@ -774,6 +786,10 @@ marker_body2: fn(state: ^State) -> [foundation.DeriveBodyItem] {
     body
 }
 
+use_ahead: fn(state: ^State) -> Bool {
+    current_kind(^state) == lexer.TOKEN_KW_USE || prep_verb_ahead(^state, 0, lexer.TOKEN_KW_USE)
+}
+
 // A declaration loop is `#loop`, in marker bodies and at the root.
 template_loop_ahead: fn(state: ^State) -> Bool {
     prep_verb_ahead(^state, 0, lexer.TOKEN_KW_LOOP)
@@ -787,7 +803,7 @@ parse_template_loop: fn(state: ^State) -> foundation.ComptimeItem {
     // `expr_no_struct_lit`, so `T.reflect().fields {` opens the loop body instead of
     // a struct literal.
     source: parse_expression_no_struct_lit(^state, 0)
-    body: marker_body2(^state)
+    body: marker_body2(^state, false)
     end: lookahead(^state, -1).span
     foundation.ComptimeItem{
         origin: foundation.ComptimeOrigin.TemplateLoop{var: variable.decoded.copy(), var_span: variable.span.copy(), source: source.expr.copy()},
