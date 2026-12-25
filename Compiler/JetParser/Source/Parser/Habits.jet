@@ -524,12 +524,18 @@ map_start_habit: fn(state: ^State, base: foundation.Span, key: foundation.Span, 
         right: assigned_span(^state)
         calls_right: span_holds(state, right, lexer.TOKEN_LPAREN) || span_holds(state, right, lexer.TOKEN_LBRACE)
         if steady && !calls_key && !(calls_start && calls_right) {
-            sign: text2(state, state.tokens[after])
-            plain: start_simple(state, right)
-            right_text: source_slice(state, right.start, right.end)
-            value: if plain { right_text } else { "({right_text})" }
-            total: "{bare} = ({base_text}.get({key_text}) ?? {start_text}) {sign.slice(0, sign.len() - 1)} {value}"
-            return add_habit(^state, whole, what, why, "write `{total}`", foundation.TextEdit{span: foundation.Span{start: base.start, end: right.end}, new_text: total}, [foundation.TextEdit]{})
+            // The entry starts on a line before, so the operator stays,
+            // whatever the values are: `+=` joins texts, `+` does not.
+            starts: "if !{base_text}.has_key({key_text}) {{ {bare} = {start_text} }}\n"
+            first: foundation.Span{start: base.start, end: base.start}
+            if !calls_right {
+                return add_habit(^state, whole, what, why, line, foundation.TextEdit{span: first, new_text: starts}, [foundation.TextEdit]{drop_start})
+            }
+            // A right side that calls runs before the entry starts, so it
+            // never sees a start the old form had not stored yet.
+            name: "value_{right.start}"
+            worked_out: "{name}: {source_slice(state, right.start, right.end)}\n{starts}"
+            return add_habit(^state, whole, what, why, line, foundation.TextEdit{span: first, new_text: worked_out}, [foundation.TextEdit]{drop_start, foundation.TextEdit{span: right, new_text: name}})
         }
     }
     fails: span_holds(state, foundation.Span{start: close.end, end: line_end_of(state, close.end)}, lexer.TOKEN_QUESTION) || span_holds(state, foundation.Span{start: close.end, end: line_end_of(state, close.end)}, lexer.TOKEN_BANG)
