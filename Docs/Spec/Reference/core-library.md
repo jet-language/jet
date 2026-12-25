@@ -1609,7 +1609,6 @@ trim: fn(body: String) -> String
 
 ```text
 import: fn<T>(batch: ^^DataArrowBatch<T>) -> DataArrowBatch<T>
-query: fn<T>(batch: ^^DataArrowBatch<T>) -> Query<T> DataError!
 ```
 
 ### `core.data.loader`
