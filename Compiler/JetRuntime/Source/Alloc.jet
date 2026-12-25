@@ -1096,10 +1096,16 @@ priv alloc_slab_held: fn(slab: I64) -> Bool {
     mark != ALLOC_SLAB_TRIMMED && mark != ALLOC_SLAB_PAST
 }
 
+// Drops the pages of the `bytes` at `mapping` past page 0, which holds the
+// block's words. The caller alone holds it.
+priv alloc_pages_give: fn(mapping: I64, bytes: I64) {
+    ^_: host_sys_madvise(HostSysPages{address: wrapping(mapping + I64{4096}), size: wrapping(bytes - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
+}
+
 // Gives back the pages of stacked slab `slab` past page 0. The caller alone
 // holds it.
 priv alloc_slab_give: fn(slab: I64, mark: I64) {
-    ^_: host_sys_madvise(HostSysPages{address: wrapping(slab + I64{4096}), size: wrapping(ALLOC_SLAB_BYTES - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
+    alloc_pages_give(slab, ALLOC_SLAB_BYTES)
     sync_store(wrapping(slab + I64{8}), mark)
 }
 
@@ -2027,10 +2033,10 @@ priv alloc_large_shelve: fn(mapping: I64, class: I64) {
 // cache; 0 when alloc_trim gave it back, which says nothing about the cache.
 priv alloc_large_shelve_purged: fn(index: I64, shard: I64, mapping: I64, class: I64, earns: I64) {
     phead: alloc_large_purged_head(index, class)
+    sync_store(wrapping(mapping + I64{8}), earns)
     alloc_lock(shard)
-    #Raw("the shard's lock owns its purged medium class lists; page 0 of mapping remains mapped for its link and `earns` words") {
+    #Raw("the shard's lock owns its purged medium class lists; page 0 of mapping remains mapped for its link word") {
         os_store_i64(mapping, os_load_i64(phead))
-        os_store_i64(wrapping(mapping + I64{8}), earns)
         os_store_i64(phead, mapping)
     }
     alloc_unlock(shard)
@@ -2245,7 +2251,7 @@ alloc_large_free: fn(mapping: I64, bytes: I64) {
             return
         }
         if (class <= ALLOC_MEDIUM_MAX_CLASS) {
-            ^_: host_sys_madvise(HostSysPages{address: wrapping(mapping + I64{4096}), size: wrapping(bytes - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
+            alloc_pages_give(mapping, bytes)
             alloc_large_shelve_purged(idx, shard, mapping, class, I64{1})
             return
         }
@@ -2331,7 +2337,7 @@ priv alloc_large_trim: fn(index: I64) {
             next: sync_load(mapping)
             ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES), wrapping(I64{0} - bytes))
             if (class <= ALLOC_MEDIUM_MAX_CLASS) {
-                ^_: host_sys_madvise(HostSysPages{address: wrapping(mapping + I64{4096}), size: wrapping(bytes - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
+                alloc_pages_give(mapping, bytes)
                 alloc_large_shelve_purged(index, shard, mapping, class, I64{0})
             } else {
                 alloc_unmap(mapping, bytes)
