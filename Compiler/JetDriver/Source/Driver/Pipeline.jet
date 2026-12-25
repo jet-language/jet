@@ -9621,6 +9621,9 @@ required_effects: fn(functions: [foundation.FnBody], entry_key: String, provider
     EntryEffects{required: required.move(), delegations: delegations.move()}
 }
 
+// Whether two runs can get different answers from the effect.
+effect_varies: fn(effect_name: String) -> Bool { effect_name == "Time" || effect_name == "Rand" }
+
 // What the code reached from the functions `starts` marks does that two runs
 // can answer differently though they read the same files, in words that
 // follow "a program that": it reads the clock or a file's times, draws random
@@ -9628,19 +9631,29 @@ required_effects: fn(functions: [foundation.FnBody], entry_key: String, provider
 // test result can't rest on such a program (JetBackend InputTrace.jet
 // trace_tell). Waiting (`Time.Wait`) reads no clock. Whether an SQL text asks
 // for the time or a random number is known only when it runs, so any use of
-// the engine's own sources counts.
-unseen_reads: fn(functions: [foundation.FnBody], starts: [Bool]) -> [String] {
+// the engine's own sources counts. `provider_effects` holds what a function
+// reaches through an effect provider (`effects.Time.now_ms()`): no edge leads
+// there.
+unseen_reads: fn(functions: [foundation.FnBody], starts: [Bool], provider_effects: [String:[String]]) -> [String] {
     by_key: build_mod.first_function_rows(functions)
     ^pending: [Int]{}
-    loop (row, start) in starts { if start { pending.push(row) } }
-    ^seen: ([loop _ in functions { false }])
     ^reads: [String]{}
+    loop (row, start) in starts {
+        if !start { skip }
+        pending.push(row)
+        if provider_effects.get(functions[row].key) == .Val(provided) {
+            loop effect_name in provided {
+                if effect_varies(effect_name) { reads.push(authority.effect_action(effect_name)) }
+            }
+        }
+    }
+    ^seen: ([loop _ in functions { false }])
     loop pending.len() > 0 {
         row: pending.pop() ?? break
         if seen[row] { skip }
         seen[row] = true
         loop effect_name in functions[row].effects.direct {
-            if effect_name == "Time" || effect_name == "Rand" { reads.push(authority.effect_action(effect_name)) }
+            if effect_varies(effect_name) { reads.push(authority.effect_action(effect_name)) }
             if effect_name == "FFI" || effect_name.starts_with("FFI(") { reads.push("calls foreign code") }
         }
         if functions[row].module_name == {
@@ -11693,6 +11706,9 @@ LoweringInputs: struct {
     c_exports: [CExportRow]{[CExportRow]{}},
     // The entry module's jobs (jet_driver_job_rows).
     jobs: [JobRow]{[JobRow]{}},
+    // By function key, the effects each function reaches through an `#Effect`
+    // provider, which its `direct` row doesn't list.
+    provider_effects: [String:[String]]{[String:[String]]{}},
     // The checked functions whose `#On(.Deep)` bodies the build emits, by
     // key (jet_driver_deep_checks).
     deep_checks: [String]{[String]{}},
@@ -13521,7 +13537,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         trace_step_begin(request.trace_sink, "driver.result.capture")
         sources: captured_sources.pop() ?? build_mod.source_texts(load.source_files)
         companions: if request.expanded_companions { expand_source.expand_companions(registration_graph.modules, interner.names, sema_functions) } else { [expand_source.Companion]{} }
-        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), companions: companions.move()})
+        capture.lowering_inputs = Val(LoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), provider_effects: provider_effects, deep_checks: deep_kept.selected.move(), type_reflections: foundation.compiler_take_rows<foundation.TConstantDef>(^checked_graph.type_reflections), pool_pins: foundation.compiler_take_rows<shared3_mod.PoolMark>(^trace.pool_pins), plugin_bytes: plugins.bytes.move(), companions: companions.move()})
         trace_step_end(request.trace_sink, "driver.result.capture", -1)
     } else { doc_interner = Val(interner.move()) }
     result.entry_effects = entry_effects.required.move()
