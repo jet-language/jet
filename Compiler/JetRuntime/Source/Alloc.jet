@@ -1966,11 +1966,14 @@ priv alloc_large_shelve: fn(mapping: I64, class: I64) {
 
 // Links purged medium block `mapping` onto shard `index`'s purged list for
 // `class`. Its pages past page 0 have already been released with MADV_DONTNEED.
-priv alloc_large_shelve_purged: fn(index: I64, shard: I64, mapping: I64, class: I64) {
+// `earns`: 1 when the cache was too small for it, so that its reuse grows the
+// cache; 0 when alloc_trim gave it back, which says nothing about the cache.
+priv alloc_large_shelve_purged: fn(index: I64, shard: I64, mapping: I64, class: I64, earns: I64) {
     phead: alloc_large_purged_head(index, class)
     alloc_lock(shard)
-    #Raw("the shard's lock owns its purged medium class lists; page 0 of mapping remains mapped for its link word") {
+    #Raw("the shard's lock owns its purged medium class lists; page 0 of mapping remains mapped for its link and `earns` words") {
         os_store_i64(mapping, os_load_i64(phead))
+        os_store_i64(wrapping(mapping + I64{8}), earns)
         os_store_i64(phead, mapping)
     }
     alloc_unlock(shard)
@@ -2162,7 +2165,7 @@ priv alloc_large_cached: fn(class: I64) -> I64 {
             }
             step = wrapping(step + I64{1})
         }
-        if (mapping != I64{0}) { alloc_large_note_reuse(bytes) }
+        if (mapping != I64{0} && sync_load(wrapping(mapping + I64{8})) != I64{0}) { alloc_large_note_reuse(bytes) }
     }
     mapping
 }
@@ -2186,7 +2189,7 @@ alloc_large_free: fn(mapping: I64, bytes: I64) {
         }
         if (class <= ALLOC_MEDIUM_MAX_CLASS) {
             ^_: host_sys_madvise(HostSysPages{address: wrapping(mapping + I64{4096}), size: wrapping(bytes - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
-            alloc_large_shelve_purged(idx, shard, mapping, class)
+            alloc_large_shelve_purged(idx, shard, mapping, class, I64{1})
             return
         }
     }
@@ -2244,7 +2247,8 @@ alloc_trim: fn() {
             alloc_large_trim(index)
             index = wrapping(index + I64{1})
         }
-        // The next burst earns its own cache space (alloc_large_note_reuse).
+        // The next burst earns its own cache space (alloc_large_note_reuse,
+        // alloc_large_shard_mark).
         sync_store(wrapping(alloc_root + ALLOC_LARGE_REUSE_BYTES), I64{0})
     }
     if (chain != I64{0}) {
@@ -2276,13 +2280,16 @@ priv alloc_large_trim: fn(index: I64) {
             ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_CACHED_BYTES), wrapping(I64{0} - bytes))
             if (class <= ALLOC_MEDIUM_MAX_CLASS) {
                 ^_: host_sys_madvise(HostSysPages{address: wrapping(mapping + I64{4096}), size: wrapping(bytes - I64{4096})}, I64{4}, HOST_SYS_RUNTIME)
-                alloc_large_shelve_purged(index, shard, mapping, class)
+                alloc_large_shelve_purged(index, shard, mapping, class, I64{0})
             } else {
                 alloc_unmap(mapping, bytes)
             }
             mapping = next
         }
         class = wrapping(class + I64{1})
+    }
+    if (sync_cas(wrapping(shard + ALLOC_SHARD_SEEN), I64{1}, I64{0}) == I64{1}) {
+        ^_: sync_add(wrapping(alloc_root + ALLOC_LARGE_ACTIVE_SHARDS), I64{-1})
     }
 }
 
