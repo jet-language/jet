@@ -445,8 +445,8 @@ It is exported by `core.collections`.
 | --- | --- |
 | `DoubleBuffer<E>.new(start)` | a buffer whose current state is `start`, which it takes |
 | `now()` | the current state as a `View<E>`, read in place |
-| `step(rule)` | element `i` of the next state is `rule(old, i)`, called once for every `i` in order; then the next state becomes the current one, with no element copied |
-| `edit(change)` | changes the current state between steps; `change` gets the list with write access, so it may also add and remove elements |
+| `step(rule)` | element `i` of the next state is `rule(old, i)`, called once for every `i` in order; then the next state becomes the current one, with no element copied. A failure of `rule` is the step's, and the current state stays as it was |
+| `edit(change)` | changes the current state between steps; `change` gets the list with write access, so it may also add and remove elements. A failure of `change` is the edit's |
 
 `old` is lent for reading, a rule that panics leaves the current state as it
 was, and the rule's effects are those of the function that calls `step`.

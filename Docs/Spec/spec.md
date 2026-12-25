@@ -3624,7 +3624,8 @@ of the current state. `cells.edit(fn(cells) { … })` changes it between steps,
 adding and removing elements included. The buffer holds two lists once its
 first step has run.
 
-The rule's effects are the caller's. Writing through `old` is **E0205** and
+The rule's effects and failures are the caller's; a step that fails leaves the
+current state as it was. Writing through `old` is **E0205** and
 giving `old` a new value is **E0111**; the state a step is writing has no name,
 and reaching for the buffer inside its own step is **E0204**; a view from
 `now()` still in use after the next step is **E0212**. An element that owns

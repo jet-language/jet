@@ -132,33 +132,32 @@ DoubleBuffer: struct<E> {
     now: fn(self) -> View<E> from self { self.front[0..<self.front.len()] }
 
     /// Changes the current state between steps: sets, adds or removes elements.
+    /// A failure of `change` is this call's; what it changed before stays.
     ///
     /// ```jet
     /// ^cells: DoubleBuffer<Int>.new([1, 2])
     /// cells.edit(fn(now) { now.push(3) })
     /// cells.now().len() // => 3
     /// ```
-    edit: fn(^self, change: fn(^[E])) { change(^self.front) }
+    edit: fn<F>(^self, change: fn(^[E]) F!) F! { change(^self.front)! }
 
     /// One step: element `i` of the next state is `rule(old, i)`, for every `i`
-    /// in order; then the next state becomes the current one.
+    /// in order; then the next state becomes the current one. A failure of
+    /// `rule` is this call's, and the current state stays as it was.
     ///
     /// ```jet
     /// ^cells: DoubleBuffer<Int>.new([1, 2, 3])
     /// cells.step(fn(old, i) { old[(i + 1) % old.len()] })
     /// cells.now()[2] // => 1
     /// ```
-    step: fn(^self, rule: fn([E], Int) -> E) {
+    step: fn<F>(^self, rule: fn([E], Int) -> E F!) F! {
         count: self.front.len()
         // `pop` closes each element the state no longer has; a step that grew
         // pushes the elements the other copy lacks.
         loop self.back.len() > count { _stale: self.back.pop() }
         loop i in 0..<count {
-            if i < self.back.len() {
-                self.back[i] = rule(self.front, i)
-            } else {
-                self.back.push(rule(self.front, i))
-            }
+            next: rule(self.front, i)!
+            if i < self.back.len() { self.back[i] = next } else { self.back.push(next) }
         }
         mem.swap(^self.front, ^self.back)
     }
