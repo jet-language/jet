@@ -55,91 +55,58 @@ sentry_ledger_parent: fn(path: I64, scratch: I64) -> Bool {
     valid
 }
 
-// The ledger's path: JET_MEMORY_LEDGER, or the default.
-sentry_ledger_path: fn() -> {path: I64, named: Bool} {
-    name: services_msg_ledger_key()
-    path: rt_env_get(name)
-    jet_rt_string_drop(name)
-    if (path != I64{0} && rt_text_len(path) != I64{0}) { return {path: path, named: true} }
-    jet_rt_string_drop(path)
-    {path: services_msg_ledger_default(), named: false}
-}
-
-// The entry of a program with a filter calls this before it. A run in a folder
-// without `.jet` makes none for a ledger nobody named: its faults are only
-// shown.
-#Export(c) jet_rt_sentry_ledger_hold: fn() {
-    ledger: sentry_ledger_path()
-    ^opens: ledger.named
-    if !opens {
-        // `.jet` and its NUL, as a little-endian word.
-        scratch: jet_rt_alloc(I64{152}, I64{8})
-        sync_store(scratch, I64{1952803374})
-        opens = sentry_ledger_stat(scratch, wrapping(scratch + I64{8})) == I64{0} && (sync_load(wrapping(scratch + I64{32})) & I64{61440}) == I64{16384}
-        jet_rt_free(scratch, I64{152}, I64{8})
-    }
-    opened: if opens { sentry_ledger_open(ledger.path) } else { I64{-2} }
-    sync_store(wrapping(alloc_root + STARTUP_SENTRY_LEDGER), if (opened < I64{0}) { I64{1} } else { opened + I64{2} })
-    jet_rt_string_drop(ledger.path)
-}
-
-// Opens the ledger at `path` for appending, with the folders it needs; a
-// negative number when that can't be.
-sentry_ledger_open: fn(path: I64) -> I64 {
+sentry_ledger_write: fn(path: I64, row: I64) {
     length: rt_text_len(path)
     data_value: rt_text_data(path)
     ^at: I64{0}
     loop at < length {
-        if (trap_byte(wrapping(data_value + at)) == I64{0}) { return I64{-2} }
+        if (trap_byte(wrapping(data_value + at)) == I64{0}) {
+            return
+        }
         at += I64{1}
     }
     name: jet_rt_alloc(length + I64{1}, I64{1})
     coll_copy(data_value, name, length)
     trap_put(wrapping(name + length), I64{0})
     scratch: jet_rt_alloc(I64{144}, I64{8})
-    ^opened: I64{-2}
-    if sentry_ledger_parent(path, scratch) {
-        // Never through a link, and only into a plain file.
-        status: sentry_ledger_stat(name, scratch)
-        if (status == I64{-2} || (status == I64{0} && (sync_load(wrapping(scratch + I64{24})) & I64{61440}) == I64{32768})) {
-            // O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, mode 0600.
-            opened = host_sys_call_open(HostSysPath{address: name}, I64{656449}, I64{384}, HOST_SYS_RUNTIME)
-        }
-    }
-    jet_rt_free(scratch, I64{144}, I64{8})
-    jet_rt_free(name, length + I64{1}, I64{1})
-    opened
-}
-
-sentry_ledger_write: fn(row: I64) {
     sync_mutex_lock(sentry_root)
-    held: sync_load(wrapping(alloc_root + STARTUP_SENTRY_LEDGER))
-    ^fd: held - I64{2}
-    if (held == I64{0}) {
-        ledger: sentry_ledger_path()
-        fd = sentry_ledger_open(ledger.path)
-        jet_rt_string_drop(ledger.path)
-    }
-    if (fd >= I64{0}) {
-        // The ledger stops growing at 4 MiB (st_size at 48).
-        scratch: jet_rt_alloc(I64{144}, I64{8})
-        status: fs_held_fstat(fd, scratch)
-        fits: status == I64{0} && rt_text_len(row) <= I64{4194304} && sync_load(wrapping(scratch + I64{48})) <= I64{4194304} - rt_text_len(row)
-        jet_rt_free(scratch, I64{144}, I64{8})
-        ^used: I64{0}
-        count: rt_text_len(row)
-        loop fits && used < count {
-            written: host_sys_call_write(HostSysFd{number: fd}, HostSysBytes{address: rt_text_data(row) + used, length: count - used}, HOST_SYS_PROGRAM)
-            if (written == I64{-4}) { skip }
-            if (written <= I64{0}) { break }
-            used += written
+    ^allowed: rt_text_len(row) <= I64{4194304} && sentry_ledger_parent(path, scratch)
+    if allowed {
+        status: sentry_ledger_stat(name, scratch)
+        if {
+            (status == I64{0}) -> {
+                allowed = ((sync_load(wrapping(scratch + I64{24}))) & I64{61440}) == I64{32768} && sync_load(wrapping(scratch + I64{48})) <= I64{4194304} - rt_text_len(row)
+            }
+            (status != I64{-2}) -> allowed = false
         }
-        if (held == I64{0}) { ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_RUNTIME) }
+    }
+    if allowed {
+        fd: host_sys_call_open(HostSysPath{address: name}, I64{525377}, I64{384}, HOST_SYS_PROGRAM)
+        if (fd >= I64{0}) {
+            ^used: I64{0}
+            count: rt_text_len(row)
+            loop used < count {
+                written: host_sys_call_write(HostSysFd{number: fd}, HostSysBytes{address: rt_text_data(row) + used, length: count - used}, HOST_SYS_PROGRAM)
+                if (written == I64{-4}) { skip }
+                if (written <= I64{0}) { break }
+                used += written
+            }
+            ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
+        }
     }
     sync_mutex_unlock(sentry_root)
+    jet_rt_free(scratch, I64{144}, I64{8})
+    jet_rt_free(name, length + I64{1}, I64{1})
 }
 
 sentry_ledger: fn(fault: I64, gate: I64, detail: I64) {
+    name: services_msg_ledger_key()
+    ^path: rt_env_get(name)
+    jet_rt_string_drop(name)
+    if (path == I64{0} || rt_text_len(path) == I64{0}) {
+        jet_rt_string_drop(path)
+        path = services_msg_ledger_default()
+    }
     code: sentry_code(fault)
     row: services_msg_ledger_head()
     rt_text_push_scalar(row, I64{48} + code)
@@ -167,6 +134,7 @@ sentry_ledger: fn(fault: I64, gate: I64, detail: I64) {
         else -> services_msg_ledger_repairs1()
     }
     sentry_append_owned(row, repairs)
-    sentry_ledger_write(row)
+    sentry_ledger_write(path, row)
+    jet_rt_string_drop(path)
     jet_rt_string_drop(row)
 }

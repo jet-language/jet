@@ -3995,9 +3995,8 @@ A file scope (`files.scope(authority)`) holds the `FS.Read("<root>")` roots
 its authority grants and reaches a path only below one of them. Every held
 root (a file scope, a held `Directory`, a plugin's resource root and its
 guest imports) walks below the root in one step that never leaves it; on
-Linux that step is `openat2` with `RESOLVE_BENEATH`. Where the kernel has no
-`openat2`, or the program's lock withholds it, a read opens each part of the
-path in turn, never following a link by itself, with the same answers. By default the walk
+Linux that step is `openat2` with `RESOLVE_BENEATH`, and a system that refuses
+`openat2` gets `IOError.Unsupported`, never a weaker walk. By default the walk
 follows no symbolic link (`IOError.InvalidInput`). Trusted host code that makes
 the scope may opt in with `files.scope(authority, links: .InsideRoot)`: a link
 is then followed only while its target stays below the root, and an absolute
@@ -4871,55 +4870,20 @@ on any system; nothing else turns it off.
   that leaves it unlocked: `System Calls on Linux: not locked, because the
   program uses Exec`. For a locked one it says `limited to the runtime's own &
   the ones its effects need`.
-- A program that has no right to write files can't: the kernel refuses every
-  call that makes, changes, renames or removes one, on every thread, also by
-  the 32-bit entry and the x32 numbers. It may open a file only to read it, and
-  that covers `/dev/null` and `/proc/self/fd` too. The rights are `FS.Add`,
-  `FS.Replace`, `DB` and `Secret`. `openat2` answers such a program that the
-  kernel has no such call, because no filter can see its flags: a held root is
-  then walked with `openat`, part by part. `io_uring` is refused to every
-  locked program.
-- Some Core functions keep a file of their own, and a program that reaches one
-  may make the calls for it without a file right: `log.set_sink`, a new
-  pseudoterminal and the device store may open files for writing, a Unix
-  listener may remove its socket file, and `testing.temp_dir` may create and
-  clear folders. So does a checked allocator, for its record.
-- A locked program can't signal, slow down or change another process: `kill` and
-  `tgkill` reach only the program itself, `prlimit64` only its own limits, and it
-  can't have the kernel send a file's signals for it. Whether a process is there
-  may still be asked. A program that reaches `sys.kill` or `sys.setpriority` may
-  make these calls on every process of its user, not only on those it names.
-- A profiled or recorded run may write files, signal other processes and make the
-  calls that profiling adds. A run in development (`-O0`, `-O1`) opens the memory ledger before the
-  lock when `JET_MEMORY_LEDGER` names it or the folder has a `.jet`; otherwise
-  a fault is reported but not recorded.
-
-What the lock does not do:
-
-- It knows no paths. A program with one of those rights may, as far as the
-  kernel goes, write everywhere its user may; only the checker holds the
-  program's own code to the paths its rights name.
-- Reading stays open: every locked program may read any file its user may, for
-  the runtime reads the program's own image for a backtrace and the kernel's
-  processor counts.
-- What is open for writing when the lock is set stays writable: the output the
-  program was started with, whatever else its starter left open, and the memory
-  ledger.
-- `Net` may still make a socket file, with `bind`, and ask another program on
-  the system to write or to end a process.
-- A program that may write files may write the kernel's own too, as far as its
-  user may: a control group's `cgroup.kill` ends the processes in it.
-- A terminal's own requests stay open, but for typing into it and signaling its
-  programs: a program started on one may still change its size and which group
-  of programs is in front there, and the kernel tells or stops the others.
-- A program with `Exec` has no lock, and what it starts has none.
+- The lock is no guard for files. Every program may still open, create, read
+  and write them (`open`, `openat`, `read`, `write`), whatever its effects: the
+  runtime opens the program's own image for a backtrace and the kernel's
+  processor counts, and writes output and crash reports. The checker holds a
+  program's own code to its file rights, not this lock.
+- A profiled or recorded run may also make the calls that profiling adds.
+- A program that makes a temporary folder with `testing.temp_dir` may make the
+  calls that create and clear it, without a file right.
 - A web program makes no system calls: the browser's own sandbox confines it.
 
 `jet Tools/Agent/ProgramFilterRows.jet --check` proves the list: it follows
 every runtime function to the system calls it can reach and compares them with
 the effects that function declares. It also refuses a call that is allowed
-although nothing reaches it, and holds the calls a program without a right to
-write has left against every call of the kernel's table that changes files.
+although nothing reaches it.
 
 ### The oldest Linux kernel
 

@@ -1,0 +1,31 @@
+// A named pipe and a device file, which only a privileged run may make: what
+// the kernel answers is an IOError, never a stop.
+package: {
+    name: "makes"
+    authority: { allow: [Env, FS, IO] }
+}
+
+use {
+    files: core.files
+    sys: core.sys
+}
+
+run: fn() {
+    #Raw("the pipe and the device file are this run's own, in its own folder") {
+        print(
+            if sys.mkfifo("made.pipe", 0o600) == {
+                .Ok(_) -> "pipe: made"
+                .Err(_) -> "pipe: refused"
+            },
+        )
+        made: if sys.mknod("made.null", 0o600, .Character, 1, 3) == {
+            .Ok(_) -> true
+            .Err(_) -> false
+        }
+        print("device: made or refused")
+        if made { files.remove("made.null").drop("the folder goes with the case") }
+        files.remove("made.pipe").drop("the folder goes with the case")
+    }
+    status: files.read("/proc/self/status") !! ""
+    print("locked: {status.contains("Seccomp:\t2")}")
+}
