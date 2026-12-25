@@ -570,21 +570,41 @@ written_returns: fn(doc_module: shared4.DocModule) -> [Int:foundation.Span] {
     written
 }
 
-// The checked type of every let-bound local in the module's checked bodies,
-// keyed by name and name span (sema gives the checked local its binding's
-// name span). A generic body's instances share spans and keep the first.
+// The checked type of every local a statement of the module's checked bodies
+// binds (a `:` binding, a loop's variable, a destructured name), keyed by name
+// and name span: sema gives the checked local its written name's span. A
+// generic body's instances share spans and keep the first.
 local_types: fn(doc_module: shared4.DocModule, interner_value: foundation.Interner) -> [String:foundation.Type] {
     ^types: [String:foundation.Type]{}
     loop function in doc_module.functions {
         if function.synthetic { skip }
         loop statement in function.tree.stmts {
-            if statement == .Wide(slot) && function.tree.wide_stmts[slot] == .Let(local, _, _, _) {
-                key: shared.local_type_key(local.name, local.span)
-                if types.get(key) == None { types[key] = foundation.type_syntax(interner_value, local.ty) }
+            if statement == .Wide(slot) {
+                if function.tree.wide_stmts[slot] == {
+                    .Let(local, _, _, _) | .ForRange(_, local, _, _, _, _, _, _, _) | .Range(_, local, _, _, _, _, _, _, _, _) -> {
+                        local_type(local, interner_value, ^types)
+                    }
+                    .ForIn(_, local, second, _, _, _, _, _, _, _, _, _) -> {
+                        local_type(local, interner_value, ^types)
+                        if second == .Val(value) { local_type(value, interner_value, ^types) }
+                    }
+                    .TupleDestructure(_, _, _, binds, _) | .StructDestructure(_, _, _, binds, _) -> {
+                        loop bind in binds { local_type(bind.local, interner_value, ^types) }
+                    }
+                    .ListDestructure(_, _, _, _, elements, _) -> {
+                        loop local in elements { local_type(local, interner_value, ^types) }
+                    }
+                    else -> {}
+                }
             }
         }
     }
     types
+}
+
+local_type: fn(local: foundation.TLocal, interner_value: foundation.Interner, types: ^[String:foundation.Type]) {
+    key: shared.local_type_key(local.name, local.span)
+    if types.get(key) == None { types[key] = foundation.type_syntax(interner_value, local.ty) }
 }
 
 item_head: fn(item: foundation.Item) -> {name: String, span: foundation.Span} {
@@ -1133,8 +1153,10 @@ list: fn(slot: String, exprs: [foundation.ExprNode], db: ^shared.SemDB, ctx: ^Se
     slot_leave(^ctx, saved)
 }
 
+// A local's definition, with its written type `ty`, else its checked one.
 local_def: fn(name: String, span: foundation.Span, kind: String, mutable: Bool, ty: foundation.Type?, db: ^shared.SemDB, ctx: SemWalk) {
-    db.defs.push(def2(ctx, local_identity(active_scope(ctx), kind, name), name, name, span, types_mod.SemKind.Local{mutable: mutable, ty: ty.copy()}))
+    known: if ty == .Val(written) { Val(written.copy()) } else { ctx.local_types.get(shared.local_type_key(name, span)) }
+    db.defs.push(def2(ctx, local_identity(active_scope(ctx), kind, name), name, name, span, types_mod.SemKind.Local{mutable: mutable, ty: known}))
 }
 
 label_def: fn(label: foundation.NamedSpan?, db: ^shared.SemDB, ctx: SemWalk) {
@@ -1367,8 +1389,7 @@ binding2: fn(binding: foundation.Binding, db: ^shared.SemDB, ctx: ^SemWalk, modu
     }
     bname: names_2.ast_name_text(ctx.ast_names, binding.name)
     key: shared.local_type_key(bname, binding.name_span)
-    ty: if binding.ty == .Val(written) { Val(written.copy()) } else { ctx.local_types.get(key) }
-    local_def(bname, binding.name_span, "local", binding.mutable, ty, ^db, ctx)
+    local_def(bname, binding.name_span, "local", binding.mutable, binding.ty, ^db, ctx)
     if !binding.mutable {
         if ctx.local_stages.get(key) == .Val(stage) {
             db.defs[db.defs.len() - 1].local_stage = Val(stage)

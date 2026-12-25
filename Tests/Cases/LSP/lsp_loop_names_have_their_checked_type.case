@@ -1,0 +1,44 @@
+# Claim: a name a loop or a destructuring binds has its checked type in the
+# editor. From `square`, `named` and `first`, whose type comes from another
+# file, "go to type" opens `Square`, and `square.` offers its members. A type
+# hint stands only where a type can be written, and names the type as a reader
+# would, without the checker's module numbers.
+fixture: LSPLoopNamesHaveTheirCheckedType.fixture
+session lsp content-length: jet self lsp
+stderr: null
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"initialize\",\"params\":{\"rootUri\":\"file://{work}\",\"capabilities\":{}}}"
+recv lsp until $.id = 7
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/shapes.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"/// Anything with an area.\\nShape: trait {\\n    area: fn(self) -> Int,\\n}\\n\\nSquare: struct {\\n    side: Int,\\n\\n    impl Shape {\\n        area: fn(self) -> Int { self.side * self.side }\\n    }\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"use shapes: \\\"./shapes\\\"\\n\\ntotal_area: fn(squares: [shapes.Square]) -> Int {\\n    ^total: 0\\n    loop square in squares { total += square.area() }\\n    loop (at, named) in squares { total += at * named.side }\\n    (first, count): (shapes.Square{side: 1}, 2)\\n    total + first.side * count\\n}\\n\\nrun: fn() {\\n    squares: [shapes.Square]{shapes.Square{side: 2}}\\n    print(\\\"{total_area(squares)}\\\")\\n}\\n\"}}}"
+# `square`
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/typeDefinition\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\"},\"position\":{\"line\":4,\"character\":38}}}"
+recv lsp until $.id = 7
+json: stdout doc $.result #= 1
+json: stdout doc $.result[0].uri = "file://{work}/shapes.jet"
+json: stdout doc $.result[0].range.start = {"line":5,"character":0}
+# `named`
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/typeDefinition\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\"},\"position\":{\"line\":5,\"character\":48}}}"
+recv lsp until $.id = 7
+json: stdout doc $.result #= 1
+json: stdout doc $.result[0].uri = "file://{work}/shapes.jet"
+json: stdout doc $.result[0].range.start = {"line":5,"character":0}
+# `first`
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/typeDefinition\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\"},\"position\":{\"line\":7,\"character\":12}}}"
+recv lsp until $.id = 7
+json: stdout doc $.result #= 1
+json: stdout doc $.result[0].uri = "file://{work}/shapes.jet"
+json: stdout doc $.result[0].range.start = {"line":5,"character":0}
+# after `square.`
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\"},\"position\":{\"line\":4,\"character\":45}}}"
+recv lsp until $.id = 7
+stdout: ~ "\"label\":\"area" # the method of its trait
+stdout: ~ "\"label\":\"side" # its field
+# type hints: `total` & `squares`, none in the loops
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/main.jet\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":14,\"character\":0}}}}"
+recv lsp until $.id = 7
+json: stdout doc $.result[?kind=1] #= 2
+json: stdout doc $.result[?kind=1][*].label in [": Int",": [Square]"]
+stdout: !~ "module:"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"shutdown\",\"params\":{}}"
+recv lsp until $.id = 7
+close lsp

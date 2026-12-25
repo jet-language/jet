@@ -35,14 +35,17 @@ checked_inlay_hints: fn(view: shared.View2) -> [InlayHint] {
     ^hints: [InlayHint]{}
     index: view.checked.index ?? return hints
     module_path: view.module_path ?? return hints
+    bytes: view.doc.text.bytes()
     loop definition in index.definitions {
         def: definition.def
         if def.module_path != module_path { skip }
         if !shared.source_spells(view.doc.text, def.def_span, def.name) { skip }
         if def.kind == {
             .Local(_, ty) -> {
-                if ty == .Val(shown) {
-                    hints.push(InlayHint{at: def.def_span.end, label: ": {foundation.type_name(shown)}", kind: Val(INLAY_HINT_TYPE)})
+                // Only a `name: value` has a place for the type; a loop's
+                // variable & a destructured name have none.
+                if ty == .Val(shown) && def.def_span.end < bytes.len() && bytes[def.def_span.end] == U8{58} {
+                    hints.push(InlayHint{at: def.def_span.end, label: ": {foundation.type_name(foundation.type_identity_unqualified_nominals(shown))}", kind: Val(INLAY_HINT_TYPE)})
                 }
             }
             .Struct(_, _) | .Enum(_, _) -> breadcrumb_hints(view.checked, index, def, ^hints)
