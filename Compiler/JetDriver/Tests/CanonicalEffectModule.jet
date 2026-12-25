@@ -66,14 +66,16 @@ trait_effect: fn(source: String, parsed: foundation.ParseResult, definition: fou
 // the vocabulary's scan reads it; each must stand in the text exactly once,
 // with exactly the members the scan read.
 without_bundles: fn(source: String) -> String {
-    ^text: source.copy()
-    loop bundle in effect_vocabulary.BUNDLES {
-        written: "{bundle.name}: struct {{\n    impl Effect {{\n        members: [{bundle.members.join(", ")}],\n    }}\n}}\n"
-        parts: text.split(written).to_list()
-        assert_eq(parts.len(), 2)
-        text = parts.join(" ".repeat(written.bytes().len()))
-    }
+    ^text: without_bundle(source, effect_vocabulary.BUNDLES[0])
+    loop at in 1..<effect_vocabulary.BUNDLES.len() { text = without_bundle(text, effect_vocabulary.BUNDLES[at]) }
     text
+}
+
+without_bundle: fn(text: String, bundle: effect_vocabulary.Bundle) -> String {
+    written: "{bundle.name}: struct {{\n    impl Effect {{\n        members: [{bundle.members.join(", ")}],\n    }}\n}}\n"
+    parts: text.split(written).to_list()
+    assert_eq(parts.len(), 2)
+    parts.join(" ".repeat(written.bytes().len()))
 }
 
 canonical_effect_require: fn(label: String, effects: effect_vocabulary.EffectModuleSource, parsed_text: String) {
@@ -83,10 +85,10 @@ canonical_effect_require: fn(label: String, effects: effect_vocabulary.EffectMod
     }
     // The module holds the services' effects in groups; within the text's own
     // order every declaration still has exactly one.
-    ^ordered: effects.decls.copy()
-    ordered.sort_by(fn(declared) { declared.name_span.start })
+    ^order: [loop at in 0..<effects.decls.len() { at }]
+    order.sort_by(fn(at) { effects.decls[at].name_span.start })
     loop (index, declaration) in parsed {
-        built: ordered[index]
+        built: effects.decls[order[index]]
         same_spans: declaration.span.start == built.span.start && declaration.span.end == built.span.end && declaration.name_span.start == built.name_span.start && declaration.name_span.end == built.name_span.end
         if declaration.name != built.name || declaration.irreversible != built.irreversible || declaration.access != built.access || !same_spans {
             panic("{label}: declaration {index}: the parser reads {declaration:Debug}, the module holds {built:Debug}")
