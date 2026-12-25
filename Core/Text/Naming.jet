@@ -163,6 +163,40 @@ title: fn(name: String) -[]> String {
 
 // ---- The spelling each outside place gives a name -------------------------
 
+// `name` with each spelling its capitals would cut apart written as one plain
+// word: a fixed one of ACRONYM_COMPOUNDS (`IPv6Only` as `Ipv6Only`), and a run
+// of capitals with a lone `s` behind it (`userURLs` as `userUrls`).
+priv outside_spelling: fn(name: String) -[]> String {
+    if name.to_lower() == name { return name.copy() }
+    letters: [loop letter in name.chars() { "{letter}" }]
+    ^out: ""
+    ^at: 0
+    loop at < letters.len() {
+        count: uncut_letters(letters, at)
+        end: at + (if count == 0 { 1 } else { count })
+        text: letters[at..<end].join("")
+        out = "{out}{if count == 0 { text } else { capitalized(text.to_lower()) }}"
+        at = end
+    }
+    out
+}
+
+// How many of `letters` from `at` on are one such spelling: 0 for none.
+priv uncut_letters: fn(letters: [String], at: Int) -[]> Int {
+    loop compound in ACRONYM_COMPOUNDS {
+        spelled: compound.field_1
+        end: at + spelled.len()
+        if end > letters.len() || letters[at..<end].join("") != spelled { skip }
+        if end == letters.len() || !(small(letters[end]) || letters[end].is_numeric()) { return spelled.len() }
+    }
+    if at > 0 && capital(letters[at - 1]) { return 0 }
+    ^end: at
+    loop end < letters.len() && capital(letters[end]) { end += 1 }
+    if end - at < 2 || end == letters.len() || letters[end] != "s" { return 0 }
+    if end + 1 < letters.len() && small(letters[end + 1]) { return 0 }
+    end + 1 - at
+}
+
 /// The style a `#Rename(.Camel)` or a package's `naming:` names by its word
 /// (`camel`); None for a word that is no style.
 ///
@@ -190,11 +224,11 @@ style_named: fn(word: String) -[]> NamingCase? {
 /// ```
 data_key: fn(name: String, style: NamingCase?) -[]> String {
     if style == {
-        .Val(.Camel) -> camel(name)
-        .Val(.Pascal) -> pascal(name)
-        .Val(.Snake) -> snake(name)
-        .Val(.Kebab) -> kebab(name)
-        .Val(.Screaming) -> screaming(name)
+        .Val(.Camel) -> camel(outside_spelling(name))
+        .Val(.Pascal) -> pascal(outside_spelling(name))
+        .Val(.Snake) -> snake(outside_spelling(name))
+        .Val(.Kebab) -> kebab(outside_spelling(name))
+        .Val(.Screaming) -> screaming(outside_spelling(name))
         .None -> name.copy()
     }
 }
@@ -217,9 +251,9 @@ NamePlace: enum {
 /// ```
 outside_name: fn(name: String, place: NamePlace) -[]> String {
     if place == {
-        .Environment -> screaming(name)
-        .Flag | .Header -> kebab(name)
-        .SQL -> snake(name)
+        .Environment -> screaming(outside_spelling(name))
+        .Flag | .Header -> kebab(outside_spelling(name))
+        .SQL -> snake(outside_spelling(name))
     }
 }
 
@@ -409,6 +443,33 @@ type_name: fn(name: String) -[]> String {
     assert_eq(data_key("HTTPError", Val(.Camel)), "httpError")
     assert_eq(data_key("HTTPError", Val(.Pascal)), "HttpError")
     assert_eq(data_key("FreeTier", Val(.Snake)), "free_tier")
+}
+
+#Test("naming/projection_whole: a fixed spelling and a plural of capitals stay one word outside") {
+    rows: [{name: String, snake: String, camel: String}]{
+        {name: "IPv4", snake: "ipv4", camel: "ipv4"},
+        {name: "IPv6Only", snake: "ipv6_only", camel: "ipv6Only"},
+        {name: "DualIPv6", snake: "dual_ipv6", camel: "dualIpv6"},
+        {name: "HTTPIPv4", snake: "http_ipv4", camel: "httpIpv4"},
+        {name: "MacOS", snake: "macos", camel: "macos"},
+        {name: "IDs", snake: "ids", camel: "ids"},
+        {name: "userURLs", snake: "user_urls", camel: "userUrls"},
+        {name: "URLsSeen", snake: "urls_seen", camel: "urlsSeen"},
+        {name: "IsOK", snake: "is_ok", camel: "isOk"},
+        {name: "DNSserver", snake: "dn_sserver", camel: "dnSserver"},
+        {name: "user_ids", snake: "user_ids", camel: "userIds"},
+    }
+    loop row in rows {
+        assert_eq(data_key(row.name, Val(.Snake)), row.snake)
+        assert_eq(data_key(row.name, Val(.Camel)), row.camel)
+        assert_eq(data_key(row.name, None), row.name)
+    }
+    assert_eq(data_key("IPv6Only", Val(.Kebab)), "ipv6-only")
+    assert_eq(data_key("IPv6Only", Val(.Screaming)), "IPV6_ONLY")
+    assert_eq(data_key("IPv6Only", Val(.Pascal)), "Ipv6Only")
+    assert_eq(outside_name("userURLs", .Flag), "user-urls")
+    // Names inside Jet's own source keep the cut they have.
+    assert_eq(snake("IPv4"), "i_pv4")
 }
 
 #Test("naming/projection_environment: a variable is the words in capitals") {
