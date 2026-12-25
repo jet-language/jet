@@ -48,6 +48,21 @@ deps_test_root: fn(path: String, source: String) -> shared4.AuthorizedSourceRoot
     }
     assert(lint_found)
 
+    // Only a package Jet carries is the toolchain's own: neither another
+    // package nor one of the script's own folder that takes its name.
+    assert(!roots[1].toolchain)
+    script: "use web#0.1.0\nrun: fn() {{}}\n"
+    ^carried: [shared4.AuthorizedSourceRoot]{deps_test_root(path, script)}
+    ^carried_admitted: [identity.ScriptDependency]{}
+    assert(shared5.script_dependency_roots(^carried, "{path}/stats.jet", ^carried_admitted, false) == None)
+    assert(carried.len() == 2 && carried[1].toolchain)
+    namesake: "{path}/.jet/inline-deps/web/0.1.0"
+    cli_files.create_dir_all(namesake) !! panic("namesake source tree")
+    cli_files.write("{namesake}/web.jet", "hi: fn() -> String {{ \"hi\" }}\n") !! panic("namesake source")
+    ^taken: [shared4.AuthorizedSourceRoot]{deps_test_root(path, script)}
+    assert(shared5.script_dependency_roots(^taken, "{path}/stats.jet", ^carried_admitted, false) == None)
+    assert(taken.len() == 2 && taken[1].canonical_path == namesake && !taken[1].toolchain)
+
     ^unmatched: [shared4.AuthorizedSourceRoot]{deps_test_root(path, "use textkit#9.9.9\nrun: fn() {{}}\n")}
     ^rejected: [identity.ScriptDependency]{}
     refusal: shared5.script_dependency_roots(^unmatched, "{path}/stats.jet", ^rejected, false) ?? panic("local package with no matching version must fail")
