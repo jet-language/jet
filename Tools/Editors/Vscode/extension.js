@@ -12,7 +12,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const vscode = require("vscode");
-const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
+const { LanguageClient } = require("vscode-languageclient/node");
 
 /** @type {LanguageClient | undefined} */
 let client;
@@ -781,8 +781,9 @@ function activate(context) {
       {
         command: serverPath,
         args: ["self", "lsp"],
+        // No `transport`: naming stdio here makes the client add `--stdio`, a
+        // flag `jet` doesn't have; without it the client talks over stdio too.
         options: { cwd: workspaceFolder },
-        transport: TransportKind.stdio,
       },
       {
         documentSelector: [{ scheme: "file", language: "jet" }],

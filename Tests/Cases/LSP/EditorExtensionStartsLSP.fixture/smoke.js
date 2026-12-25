@@ -12,7 +12,9 @@ const ignored = () => ({ dispose() {} });
 
 class LanguageClient {
   constructor(_id, _name, serverOptions, clientOptions) {
-    this.serverOptions = serverOptions;
+    // The library adds this flag itself when the extension names stdio.
+    const flags = serverOptions.transport === 0 ? ["--stdio"] : [];
+    this.serverOptions = { ...serverOptions, args: [...serverOptions.args, ...flags] };
     this.clientOptions = clientOptions;
   }
 
