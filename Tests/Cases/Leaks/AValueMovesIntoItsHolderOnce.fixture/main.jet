@@ -1,0 +1,293 @@
+// Every way a value goes into something that keeps it, for every kind of value
+// that holds a resource: the resource closes once, after its last use. An enum
+// keeps small contents in place and large ones in a box; an optional always
+// keeps a box here.
+use core.collections
+
+Res: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("  closes {self.name}") }
+    }
+}
+
+// More than an enum keeps in place.
+Wide: struct { res: Res, words: [String], a: Int, b: Int, c: Int, d: Int }
+
+Small: enum { Open(Res), Name(String) }
+
+Large: enum { Open(Wide), Name(String) }
+
+Outer: enum<T> { Has(T), Nothing }
+
+Field: struct<T> { value: T, n: Int }
+
+res: fn(name: String) -> Res { Res{name: name.copy()} }
+
+wide: fn(name: String) -> Wide { Wide{res: res(name), words: ["{name}, a text long enough for the heap", "more"], a: 1, b: 2, c: 3, d: 4} }
+
+small: fn(name: String) -> Small { Small.Open(res(name)) }
+
+large: fn(name: String) -> Large { Large.Open(wide(name)) }
+
+small_seen: fn(value: Small) -> String { if value == { .Open(held) -> held.name.copy(), .Name(name) -> name.copy() } }
+
+wide_seen: fn(value: Wide) -> String { value.res.name.copy() }
+
+maybe_small: fn(name: String) -> Res? { Val(res(name)) }
+
+maybe_small_seen: fn(value: Res?) -> String { if value == { .Val(held) -> held.name.copy(), .None -> "none" } }
+
+maybe_large: fn(name: String) -> Large? { Val(large(name)) }
+
+maybe_large_seen: fn(value: Large?) -> String { if value == { .Val(held) -> large_seen(held), .None -> "none" } }
+
+large_seen: fn(value: Large) -> String { if value == { .Open(held) -> held.res.name.copy(), .Name(name) -> name.copy() } }
+
+in_shared: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} in Shared")
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("holds {seen(guard.value)}")
+}
+
+in_list: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} in a List")
+    list: [T]{value}
+    print("holds {seen(list[0])}")
+}
+
+in_push: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} pushed")
+    ^list: [T]{}
+    list.push(value)
+    print("holds {seen(list[0])}")
+}
+
+in_map: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} in a Map")
+    map: [String:T]{"k": value}
+    print("holds {seen(map["k"])}")
+}
+
+in_map_write: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} written to a Map")
+    ^map: [String:T]{}
+    map["k"] = value
+    print("holds {seen(map["k"])}")
+}
+
+in_queue: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} queued")
+    ^queue: Queue<T>.new()
+    queue.push_back(value)
+    print("holds {queue.len()}")
+}
+
+in_field: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} in a field")
+    field: Field{value: value, n: 1}
+    print("holds {seen(field.value)}")
+}
+
+in_tuple: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} in a tuple")
+    tuple: {value: value, n: 1}
+    print("holds {seen(tuple.value)}")
+}
+
+in_enum: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} in an enum")
+    outer: Outer<T>.Has(value)
+    if outer == { .Has(held) -> print("holds {seen(held)}"), .Nothing -> {} }
+}
+
+in_closure: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} captured")
+    read: fn() -> String { seen(value) }
+    print("holds {read()}")
+}
+
+in_channel: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind} sent")
+    {sender: sender, receiver: receiver}: channel<T>(capacity: 1)
+    sender.send(value) !! return
+    print("holds {seen(receiver.receive() !! return)}")
+}
+
+shared_of: fn<T>(make: fn(String) -> T, name: String) -> Shared<T> {
+    value: make(name)
+    Shared{value}
+}
+
+returned_shared: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    cell: shared_of(make, "{kind} returned in Shared")
+    guard: cell.guard_read()
+    print("holds {seen(guard.value)}")
+}
+
+list_of: fn<T>(make: fn(String) -> T, name: String) -> [T] {
+    value: make(name)
+    [T]{value}
+}
+
+returned_list: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    list: list_of(make, "{kind} returned in a List")
+    print("holds {seen(list[0])}")
+}
+
+result_of: fn<T>(make: fn(String) -> T, name: String, ok: Bool) -> T Err! {
+    value: make(name)
+    if !ok { return Err("left early") }
+    Ok(value)
+}
+
+in_result: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: result_of(make, "{kind} in a Result", true) !! return
+    print("holds {seen(value)}")
+    _: result_of(make, "{kind} left early", false) !! return
+}
+
+// Given away in one branch only: the other branch keeps & closes it.
+one_branch: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String, give: Bool) {
+    value: make("{kind}, branch that gives: {give}")
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("holds {seen(guard.value)}")
+    } else { print("keeps {seen(value)}") }
+    print("after the branch")
+}
+
+// A new value in the variable after the old one was given away.
+given_twice: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    ^value: make("{kind}, first")
+    ^cells: [Shared<T>]{}
+    cells.push(Shared{value})
+    value = make("{kind}, second")
+    cells.push(Shared{value})
+    loop cell in cells {
+        guard: cell.guard_read()
+        print("holds {seen(guard.value)}")
+    }
+}
+
+every: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    in_shared(make, seen, kind)
+    in_list(make, seen, kind)
+    in_push(make, seen, kind)
+    in_map(make, seen, kind)
+    in_map_write(make, seen, kind)
+    in_queue(make, seen, kind)
+    in_field(make, seen, kind)
+    in_tuple(make, seen, kind)
+    in_enum(make, seen, kind)
+    in_closure(make, seen, kind)
+    in_channel(make, seen, kind)
+    returned_shared(make, seen, kind)
+    returned_list(make, seen, kind)
+    in_result(make, seen, kind)
+    given_twice(make, seen, kind)
+    one_branch(make, seen, kind, true)
+    one_branch(make, seen, kind, false)
+}
+
+Text: enum { Open(Page), Name(String) }
+
+Page: struct { text: String, words: [String], a: Int, b: Int, c: Int, d: Int }
+
+page: fn(name: String) -> Text { Text.Open(Page{text: "{name}", words: ["{name}, a text long enough for the heap", "more"], a: 1, b: 2, c: 3, d: 4}) }
+
+page_seen: fn(value: Text) -> String { if value == { .Open(held) -> "{held.text} {held.words.len()}", .Name(name) -> name.copy() } }
+
+in_task: fn() {
+    large_one: large("large enum in a task")
+    first: #Task print("holds {large_seen(large_one)}")
+    first.join() !! return
+    optional_one: maybe_small("optional in a task")
+    second: #Task print("holds {maybe_small_seen(optional_one)}")
+    second.join() !! return
+}
+
+// A closure that only looks at the value leaves it with its variable, which
+// is used after both calls and then gives it away.
+twice: fn(read: fn() -> String) -> String { "sees {read()}; sees {read()}" }
+
+looked_at: fn<T>(make: fn(String) -> T, seen: fn(T) -> String, kind: String) {
+    value: make("{kind}, looked at by a named closure")
+    read: fn() -> String { seen(value) }
+    print("sees {read()}; sees {read()}")
+    print("still {seen(value)}")
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("holds {seen(guard.value)}")
+}
+
+looked_at_small: fn() {
+    value: small("small enum, looked at")
+    print(twice(fn() -> String { small_seen(value) }))
+    print(twice(fn() -> String { small_seen(value) }))
+    print("still {small_seen(value)}")
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("holds {small_seen(guard.value)}")
+}
+
+looked_at_large: fn() {
+    value: large("large enum, looked at")
+    print(twice(fn() -> String { large_seen(value) }))
+    print(twice(fn() -> String { large_seen(value) }))
+    print("still {large_seen(value)}")
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("holds {large_seen(guard.value)}")
+}
+
+looked_at_struct: fn() {
+    value: wide("struct, looked at")
+    print(twice(fn() -> String { wide_seen(value) }))
+    print(twice(fn() -> String { wide_seen(value) }))
+    print("still {wide_seen(value)}")
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("holds {wide_seen(guard.value)}")
+}
+
+looked_at_optional: fn() {
+    value: maybe_small("optional, looked at")
+    print(twice(fn() -> String { maybe_small_seen(value) }))
+    print(twice(fn() -> String { maybe_small_seen(value) }))
+    print("still {maybe_small_seen(value)}")
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("holds {maybe_small_seen(guard.value)}")
+}
+
+looked_at_optional_large: fn() {
+    value: maybe_large("optional large enum, looked at")
+    print(twice(fn() -> String { maybe_large_seen(value) }))
+    print(twice(fn() -> String { maybe_large_seen(value) }))
+    print("still {maybe_large_seen(value)}")
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("holds {maybe_large_seen(guard.value)}")
+}
+
+run: fn() {
+    every(small, small_seen, "small enum")
+    every(large, large_seen, "large enum")
+    every(wide, wide_seen, "struct")
+    every(maybe_small, maybe_small_seen, "optional")
+    every(maybe_large, maybe_large_seen, "optional large enum")
+    every(page, page_seen, "text")
+    in_task()
+    looked_at_small()
+    looked_at_large()
+    looked_at_struct()
+    looked_at_optional()
+    looked_at_optional_large()
+    looked_at(large, large_seen, "large enum")
+    looked_at(maybe_small, maybe_small_seen, "optional")
+    looked_at(maybe_large, maybe_large_seen, "optional large enum")
+}

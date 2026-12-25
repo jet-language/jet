@@ -1,0 +1,447 @@
+// The two kinds of handle a value may hold, small and too large to lie in
+// place: a directory, whose type has a `Close`, and a task, which has no copy.
+// Whatever keeps the value next can still use it, and it ends once.
+use core.collections
+use fs: core.files
+
+Rest: struct { a: Int, b: Int, c: Int, d: Int, e: Int, f: Int }
+
+DirWide: struct { held: fs.Directory, rest: Rest }
+
+DirSmall: enum { Open(fs.Directory), Name(String) }
+
+DirLarge: enum { Open(DirWide), Name(String) }
+
+RunWide: struct { held: Task<String>, rest: Rest }
+
+RunSmall: enum { Open(Task<String>), Name(String) }
+
+RunLarge: enum { Open(RunWide), Name(String) }
+
+dir: fn() -> fs.Directory { fs.open_directory(".") !! panic("open: {err}") }
+
+work: fn(n: Int) -> String { "result {n}, a text long enough for the heap" }
+
+dir_small: fn(_: Int) -> DirSmall { DirSmall.Open(dir()) }
+
+dir_large: fn(_: Int) -> DirLarge { DirLarge.Open(DirWide{held: dir(), rest: Rest{a: 1, b: 2, c: 3, d: 4, e: 5, f: 6}}) }
+
+dir_option: fn(_: Int) -> fs.Directory? { Val(dir()) }
+
+works: fn(held: fs.Directory) -> String { if held.open("main.jet") == .Ok(_) { "works" } else { "is closed" } }
+
+dir_small_seen: fn(value: DirSmall) -> String { if value == { .Open(held) -> works(held), .Name(name) -> name.copy() } }
+
+dir_large_seen: fn(value: DirLarge) -> String { if value == { .Open(held) -> works(held.held), .Name(name) -> name.copy() } }
+
+dir_option_seen: fn(value: fs.Directory?) -> String { if value == { .Val(held) -> works(held), .None -> "none" } }
+
+run_small: fn(n: Int) -> RunSmall { RunSmall.Open(#Task work(n)) }
+
+run_large: fn(n: Int) -> RunLarge { RunLarge.Open(RunWide{held: #Task work(n), rest: Rest{a: 1, b: 2, c: 3, d: 4, e: 5, f: 6}}) }
+
+Res: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("    closes {self.name}") }
+    }
+}
+
+ResWide: struct { held: Res, rest: Rest }
+
+ResLarge: enum { Open(ResWide), Name(String) }
+
+res_large: fn(n: Int) -> ResLarge { ResLarge.Open(ResWide{held: Res{name: "large {n}"}, rest: Rest{a: 1, b: 2, c: 3, d: 4, e: 5, f: 6}}) }
+
+res_large_seen: fn(value: ResLarge) -> String { if value == { .Open(held) -> held.held.name.copy(), .Name(name) -> name.copy() } }
+
+res_option: fn(n: Int) -> Res? { Val(Res{name: "optional {n}"}) }
+
+res_option_seen: fn(value: Res?) -> String { if value == { .Val(held) -> held.name.copy(), .None -> "none" } }
+
+twice: fn(read: fn() -> String) -> String { "{read()}, {read()}" }
+
+dir_small_shared: fn() -> Shared<DirSmall> {
+    value: dir_small(1)
+    Shared{value}
+}
+
+dir_small_gives: fn(value: ^^DirSmall) {
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("dir_small given by a defer {dir_small_seen(guard.value)}")
+}
+
+dir_small_branch: fn(give: Bool) {
+    ^value: dir_small(7)
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("dir_small given in a branch {dir_small_seen(guard.value)}")
+        value = dir_small(8)
+    }
+    last: Shared{value}
+    guard: last.guard_read()
+    print("dir_small after the branch {dir_small_seen(guard.value)}")
+}
+
+dir_small_forms: fn() {
+    cell: dir_small_shared()
+    guard: cell.guard_read()
+    print("dir_small in Shared {dir_small_seen(guard.value)}")
+    two: dir_small(2)
+    list: [DirSmall]{two}
+    print("dir_small in a List {dir_small_seen(list[0])}")
+    three: dir_small(3)
+    ^pushed: [DirSmall]{}
+    pushed.push(three)
+    print("dir_small pushed {dir_small_seen(pushed[0])}")
+    four: dir_small(4)
+    moved: four.move()
+    print("dir_small moved {dir_small_seen(moved)}")
+    five: dir_small(5)
+    print("dir_small looked at {twice(fn() -> String { dir_small_seen(five) })}")
+    after: Shared{five}
+    later: after.guard_read()
+    print("dir_small then given away {dir_small_seen(later.value)}")
+    dir_small_branch(true)
+    dir_small_branch(false)
+    six: dir_small(6)
+    #Defer { dir_small_gives(six) }
+    print("dir_small before the defer")
+}
+
+dir_large_shared: fn() -> Shared<DirLarge> {
+    value: dir_large(1)
+    Shared{value}
+}
+
+dir_large_gives: fn(value: ^^DirLarge) {
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("dir_large given by a defer {dir_large_seen(guard.value)}")
+}
+
+dir_large_branch: fn(give: Bool) {
+    ^value: dir_large(7)
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("dir_large given in a branch {dir_large_seen(guard.value)}")
+        value = dir_large(8)
+    }
+    last: Shared{value}
+    guard: last.guard_read()
+    print("dir_large after the branch {dir_large_seen(guard.value)}")
+}
+
+dir_large_forms: fn() {
+    cell: dir_large_shared()
+    guard: cell.guard_read()
+    print("dir_large in Shared {dir_large_seen(guard.value)}")
+    two: dir_large(2)
+    list: [DirLarge]{two}
+    print("dir_large in a List {dir_large_seen(list[0])}")
+    three: dir_large(3)
+    ^pushed: [DirLarge]{}
+    pushed.push(three)
+    print("dir_large pushed {dir_large_seen(pushed[0])}")
+    four: dir_large(4)
+    moved: four.move()
+    print("dir_large moved {dir_large_seen(moved)}")
+    five: dir_large(5)
+    print("dir_large looked at {twice(fn() -> String { dir_large_seen(five) })}")
+    after: Shared{five}
+    later: after.guard_read()
+    print("dir_large then given away {dir_large_seen(later.value)}")
+    dir_large_branch(true)
+    dir_large_branch(false)
+    six: dir_large(6)
+    #Defer { dir_large_gives(six) }
+    print("dir_large before the defer")
+}
+
+dir_option_shared: fn() -> Shared<fs.Directory?> {
+    value: dir_option(1)
+    Shared{value}
+}
+
+dir_option_gives: fn(value: ^^fs.Directory?) {
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("dir_option given by a defer {dir_option_seen(guard.value)}")
+}
+
+dir_option_branch: fn(give: Bool) {
+    ^value: dir_option(7)
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("dir_option given in a branch {dir_option_seen(guard.value)}")
+        value = dir_option(8)
+    }
+    last: Shared{value}
+    guard: last.guard_read()
+    print("dir_option after the branch {dir_option_seen(guard.value)}")
+}
+
+dir_option_forms: fn() {
+    cell: dir_option_shared()
+    guard: cell.guard_read()
+    print("dir_option in Shared {dir_option_seen(guard.value)}")
+    two: dir_option(2)
+    list: [fs.Directory?]{two}
+    print("dir_option in a List {dir_option_seen(list[0])}")
+    three: dir_option(3)
+    ^pushed: [fs.Directory?]{}
+    pushed.push(three)
+    print("dir_option pushed {dir_option_seen(pushed[0])}")
+    four: dir_option(4)
+    moved: four.move()
+    print("dir_option moved {dir_option_seen(moved)}")
+    five: dir_option(5)
+    print("dir_option looked at {twice(fn() -> String { dir_option_seen(five) })}")
+    after: Shared{five}
+    later: after.guard_read()
+    print("dir_option then given away {dir_option_seen(later.value)}")
+    dir_option_branch(true)
+    dir_option_branch(false)
+    six: dir_option(6)
+    #Defer { dir_option_gives(six) }
+    print("dir_option before the defer")
+}
+
+res_large_shared: fn() -> Shared<ResLarge> {
+    value: res_large(1)
+    Shared{value}
+}
+
+res_large_gives: fn(value: ^^ResLarge) {
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("res_large given by a defer {res_large_seen(guard.value)}")
+}
+
+res_large_branch: fn(give: Bool) {
+    ^value: res_large(7)
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("res_large given in a branch {res_large_seen(guard.value)}")
+        value = res_large(8)
+    }
+    last: Shared{value}
+    guard: last.guard_read()
+    print("res_large after the branch {res_large_seen(guard.value)}")
+}
+
+res_large_forms: fn() {
+    cell: res_large_shared()
+    guard: cell.guard_read()
+    print("res_large in Shared {res_large_seen(guard.value)}")
+    two: res_large(2)
+    list: [ResLarge]{two}
+    print("res_large in a List {res_large_seen(list[0])}")
+    three: res_large(3)
+    ^pushed: [ResLarge]{}
+    pushed.push(three)
+    print("res_large pushed {res_large_seen(pushed[0])}")
+    four: res_large(4)
+    moved: four.move()
+    print("res_large moved {res_large_seen(moved)}")
+    five: res_large(5)
+    print("res_large looked at {twice(fn() -> String { res_large_seen(five) })}")
+    after: Shared{five}
+    later: after.guard_read()
+    print("res_large then given away {res_large_seen(later.value)}")
+    res_large_branch(true)
+    res_large_branch(false)
+    six: res_large(6)
+    #Defer { res_large_gives(six) }
+    print("res_large before the defer")
+}
+
+res_option_shared: fn() -> Shared<Res?> {
+    value: res_option(1)
+    Shared{value}
+}
+
+res_option_gives: fn(value: ^^Res?) {
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("res_option given by a defer {res_option_seen(guard.value)}")
+}
+
+res_option_branch: fn(give: Bool) {
+    ^value: res_option(7)
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("res_option given in a branch {res_option_seen(guard.value)}")
+        value = res_option(8)
+    }
+    last: Shared{value}
+    guard: last.guard_read()
+    print("res_option after the branch {res_option_seen(guard.value)}")
+}
+
+res_option_forms: fn() {
+    cell: res_option_shared()
+    guard: cell.guard_read()
+    print("res_option in Shared {res_option_seen(guard.value)}")
+    two: res_option(2)
+    list: [Res?]{two}
+    print("res_option in a List {res_option_seen(list[0])}")
+    three: res_option(3)
+    ^pushed: [Res?]{}
+    pushed.push(three)
+    print("res_option pushed {res_option_seen(pushed[0])}")
+    four: res_option(4)
+    moved: four.move()
+    print("res_option moved {res_option_seen(moved)}")
+    five: res_option(5)
+    print("res_option looked at {twice(fn() -> String { res_option_seen(five) })}")
+    after: Shared{five}
+    later: after.guard_read()
+    print("res_option then given away {res_option_seen(later.value)}")
+    res_option_branch(true)
+    res_option_branch(false)
+    six: res_option(6)
+    #Defer { res_option_gives(six) }
+    print("res_option before the defer")
+}
+
+run_small_seen: fn(value: RunSmall) -> String { if value == { .Open(_) -> "held", .Name(name) -> name.copy() } }
+
+run_small_shared: fn() -> Shared<RunSmall> {
+    value: run_small(1)
+    Shared{value}
+}
+
+run_small_gives: fn(value: ^^RunSmall) {
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("run_small given by a defer {run_small_seen(guard.value)}")
+}
+
+run_small_branch: fn(give: Bool) {
+    ^value: run_small(7)
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("run_small given in a branch {run_small_seen(guard.value)}")
+        value = run_small(8)
+    }
+    last: Shared{value}
+    guard: last.guard_read()
+    print("run_small after the branch {run_small_seen(guard.value)}")
+}
+
+run_small_renewed: fn() {
+    ^value: run_small(9)
+    renew: fn(^value) { value = run_small(10) }
+    renew()
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("run_small renewed by a closure {run_small_seen(guard.value)}")
+}
+
+run_small_forms: fn() {
+    cell: run_small_shared()
+    guard: cell.guard_read()
+    print("run_small in Shared {run_small_seen(guard.value)}")
+    two: run_small(2)
+    list: [RunSmall]{two}
+    print("run_small in a List {run_small_seen(list[0])}")
+    three: run_small(3)
+    ^pushed: [RunSmall]{}
+    pushed.push(three)
+    print("run_small pushed {run_small_seen(pushed[0])}")
+    four: run_small(4)
+    moved: four.move()
+    print("run_small moved {run_small_seen(moved)}")
+    five: run_small(5)
+    print("run_small looked at {twice(fn() -> String { run_small_seen(five) })}")
+    after: Shared{five}
+    later: after.guard_read()
+    print("run_small then given away {run_small_seen(later.value)}")
+    run_small_branch(true)
+    run_small_branch(false)
+    run_small_renewed()
+    six: run_small(6)
+    #Defer { run_small_gives(six) }
+    print("run_small before the defer")
+}
+
+run_large_seen: fn(value: RunLarge) -> String { if value == { .Open(_) -> "held", .Name(name) -> name.copy() } }
+
+run_large_shared: fn() -> Shared<RunLarge> {
+    value: run_large(1)
+    Shared{value}
+}
+
+run_large_gives: fn(value: ^^RunLarge) {
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("run_large given by a defer {run_large_seen(guard.value)}")
+}
+
+run_large_branch: fn(give: Bool) {
+    ^value: run_large(7)
+    if give {
+        cell: Shared{value}
+        guard: cell.guard_read()
+        print("run_large given in a branch {run_large_seen(guard.value)}")
+        value = run_large(8)
+    }
+    last: Shared{value}
+    guard: last.guard_read()
+    print("run_large after the branch {run_large_seen(guard.value)}")
+}
+
+run_large_renewed: fn() {
+    ^value: run_large(9)
+    renew: fn(^value) { value = run_large(10) }
+    renew()
+    cell: Shared{value}
+    guard: cell.guard_read()
+    print("run_large renewed by a closure {run_large_seen(guard.value)}")
+}
+
+run_large_forms: fn() {
+    cell: run_large_shared()
+    guard: cell.guard_read()
+    print("run_large in Shared {run_large_seen(guard.value)}")
+    two: run_large(2)
+    list: [RunLarge]{two}
+    print("run_large in a List {run_large_seen(list[0])}")
+    three: run_large(3)
+    ^pushed: [RunLarge]{}
+    pushed.push(three)
+    print("run_large pushed {run_large_seen(pushed[0])}")
+    four: run_large(4)
+    moved: four.move()
+    print("run_large moved {run_large_seen(moved)}")
+    five: run_large(5)
+    print("run_large looked at {twice(fn() -> String { run_large_seen(five) })}")
+    after: Shared{five}
+    later: after.guard_read()
+    print("run_large then given away {run_large_seen(later.value)}")
+    run_large_branch(true)
+    run_large_branch(false)
+    run_large_renewed()
+    six: run_large(6)
+    #Defer { run_large_gives(six) }
+    print("run_large before the defer")
+}
+
+run: fn() {
+    dir_small_forms()
+    dir_large_forms()
+    dir_option_forms()
+    res_large_forms()
+    res_option_forms()
+    run_small_forms()
+    run_large_forms()
+}
