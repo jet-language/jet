@@ -37,6 +37,9 @@
 //   condition holds for, and a live query over it re-runs only for a write
 //   that changes such a row; any other predicate reads the whole table, and
 //   its live query re-runs for every write to it.
+//   In a program whose app graph streams (`App.stream`), also each
+//   `reactive.state` call: the part of a page it draws is a region, sent
+//   Loading with the shell while its read runs, then again once it ends.
 // - Layout: in a program with a `run: fn`, the index width each `ID<T>`
 //   takes and its cause: the widest `Slots<T, N>` limit the program names
 //   for T (8, 16 or 32 bits), or 64 bits for an unbounded `Slots<T>` or a
@@ -208,6 +211,30 @@ choices_report: fn(choices: [shared5.Choice], scope: String, file: String, profi
         status.field4("linkage", status.array3(linkage_rows)),
     }
     "{status.render10("inspect.choices", true, fields)}\n"
+}
+
+// The regions of a streamed page, at the line of the function that draws
+// each: every `reactive.state` call of the program's own `functions`, with
+// the function that names its read. A program that never calls
+// `App.stream(after:)` has none: its pages are sent whole.
+region_choices: fn(functions: [foundation.FnBody], decls: types.DeclTable, symbols: types.SymbolTable, out: ^[shared5.Choice]) {
+    ^streams: false
+    ^rows: [shared5.Choice]{}
+    loop function in functions {
+        if function.synthetic || names.module_is_core(function.module_identity) { skip }
+        loop node in function.tree.nodes {
+            if node.kind == .Wide(slot) && function.tree.wide_nodes[slot] == .MethodCall(_, method, _, _) && method.name == "stream" {
+                if types.symbol_table_key(symbols, method.symbol).starts_with("function:{names.MODULE_CORE_PREFIX}app.") { streams = true }
+            }
+            if node.kind == .Call(callee, _, args) && args.len() == 1 && types.decl_table_key(decls, symbols, callee) == "function:{names.MODULE_CORE_PREFIX}core.reactive.state" {
+                read: if foundation.node2(function.tree, args[0].value).kind == .Call(maker, _, _) { types.decl_table_key(decls, symbols, maker) } else { "" }
+                named: if read == "" { "the read it is given" } else { "`{foundation.symbol_key_leaf(read)}`" }
+                choice: shared5.function_choice("live reads", function, "region of {named}: a page whose shell goes out first shows its Loading branch until the read ends (byte {node.span.start})")
+                if !choice_seen(rows, choice) { rows.push(choice) }
+            }
+        }
+    }
+    if streams { out.extend(rows) }
 }
 
 shared5: module {
@@ -437,6 +464,7 @@ host7: fn(job: Job, source: String) -> verbs.VerbOutput Err! {
             rights_choices(inputs.functions, ^choices)
             context_choices(inputs.functions, ^choices)
             module_live_read_choices(inputs.functions, ^choices)
+            region_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
             policy_choices(inputs.functions, inputs.decls, inputs.symbols, ^choices)
             // Source sites use the entry-root-relative display path. Layout
             // and linkage below are whole-program choices without a site.
