@@ -286,7 +286,7 @@ sentry_access: fn(m: ^Module, p: Program, b: ^Builder, pointer: Int, row: Int, o
         return runtime3(^m, ^b, "jet_rt_sentry_read", [Int]{pointer, size, align, site[0], site[1], site[2]}, pointer_row)
     }
     name: static_text(p, ^m, ^b, operation)
-    mode: word_const(^m, ^b, if operation == "volatile_read" || operation == "ptr_read_move" || operation == "ptr_drop_in_place" { SENTRY_READ } else { SENTRY_WRITE })
+    mode: word_const(^m, ^b, if operation == "volatile_read" || operation == "ptr_read_move" || operation == "ptr_drop_in_place" || operation == "ptr_drop_storage" { SENTRY_READ } else { SENTRY_WRITE })
     runtime3(^m, ^b, "jet_rt_sentry_access", [Int]{pointer, size, align, name[0], name[1], site[0], site[1], site[2], mode}, pointer_row)
 }
 
@@ -367,12 +367,14 @@ core_volatile: fn(m: ^Module, p: Program, b: ^Builder, member: String, args: [In
 // nothing there, and moves it to the heap; PtrReadMove takes the pointee's
 // value as a fresh one its consumer owns, an aggregate's bytes copied to the
 // frame first so a later write of the storage cannot change it; PtrDropInPlace closes and drops the
-// pointee where it stands, as an overwriting write does before its store.
+// pointee where it stands, as an overwriting write does before its store;
+// PtrDropStorage drops it there and closes no resource in it.
 core_ptr_move: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrinsicKind, args: [Int], type_args: [foundation.TypeID], span: foundation.Span) -> Int {
     writes: operation == RuntimeIntrinsicKind.PtrWriteUninit
     member: if {
         writes -> "ptr_write_uninit"
         operation == RuntimeIntrinsicKind.PtrReadMove -> "ptr_read_move"
+        operation == RuntimeIntrinsicKind.PtrDropStorage -> "ptr_drop_storage"
         else -> "ptr_drop_in_place"
     }
     if type_args.len() != 1 || args.len() != (if writes { 2 } else { 1 }) {
@@ -419,7 +421,7 @@ core_ptr_move: fn(m: ^Module, p: Program, b: ^Builder, operation: RuntimeIntrins
         b.fresh[taken] = true
         return taken
     }
-    glue: close_glue2(^m, p, ^b, row, false, span)
+    glue: if operation == RuntimeIntrinsicKind.PtrDropStorage { storage_glue(^m, p, ^b, row, span) } else { close_glue2(^m, p, ^b, row, false, span) }
     if failed2(b) { return -1 }
     drops: m.types[row].drop.id != U32{0}
     if m.types[row].kind != .Unit && (glue >= 0 || drops) {

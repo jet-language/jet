@@ -93,6 +93,21 @@ copy_site_guard_projection: fn(value: shared3.TExpr) -> Bool {
     }
 }
 
+COPY_SITE_CELL_FIX: "use it where it is: the cell keeps owning it"
+
+// Whether `value` reads a `Shared` or local `Cell` through its fields: the
+// locked read `cell.f` becomes (SharedAccess.jet), or a place below one.
+copy_site_reads_cell: fn(value: shared3.TExpr) -> Bool {
+    if value.kind == .Field(base, _) | .Index(base, _, _, _, _, _) | .OptField(base, _, _) { return copy_site_reads_cell(base) }
+    if value.kind == .HostCall(call) { return copy_site_call_reads_cell(call) }
+    false
+}
+
+copy_site_call_reads_cell: fn(call: shared3.THostCall) -> Bool {
+    if call == .Method(_, method, _) { return method == "shared.read" || method == "cell.read" }
+    false
+}
+
 // Where the owned walk is in its owning position's value.
 CopySiteWalk: struct {
     exact_move: Bool,
@@ -109,6 +124,9 @@ CopySiteWalk: struct {
     // The compiler locals of the match tables around the value that hold what
     // `map.get(key)` lent. Their scopes have closed by now.
     lent: [String]{[]},
+    // The position copies a plain value unasked (a closure's last line), so
+    // only a second owner of a resource is refused.
+    resources_only: Bool,
 }
 
 copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
@@ -137,6 +155,8 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         } else { check.diagnostics.push(diagnostic) }
         return false
     }
+    // The cell keeps what a read through it gives, a `.move()` included.
+    if copy_site_reads_cell(value) && !shared3.copy_site_refuse_owned_resource(^type_delta, value.ty, value.span, "", COPY_SITE_CELL_FIX, program, environment, ^check) { return false }
     ^forwarding: walk
     forwarding.forwarded = true
     if value.kind == {
@@ -173,6 +193,7 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         }
         .Field(_, _) | .Index(_, _, _, _, _, _) | .OptField(_, _, _) -> {
             if walk.taken { return true }
+            if walk.resources_only { return copy_site_check_resource_place(^type_delta, value, program, environment, ^check, walk) }
             if !shared3.copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check) { return false }
             if !walk.binds_view && !copy_site_refuse_in_place_copy(^type_delta, value, program, environment, ^check) {
                 return false
@@ -181,6 +202,7 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         }
         .Local(local) -> {
             if walk.taken { return copy_site_refuse_lent_name(^type_delta, value, program, environment, ^check) }
+            if walk.resources_only { return copy_site_check_resource_place(^type_delta, value, program, environment, ^check, walk) }
             if walk.forwarded && !copy_site_refuse_forwarded_param(^type_delta, value, local.name, walk.binds_view, program, environment, ^check) {
                 return false
             }
@@ -234,6 +256,12 @@ copy_site_check_owned_row: fn(type_delta: ^[foundation.InternerDelta], tables: f
         last: body_mod.stmt_at(check.context.arena.tree, body[body.len() - 1] - check.context.arena.tree.stmt_base)
         if last == .ExprStmt(tail, _) { return copy_site_check_owned_row(^type_delta, tables, tail, ^arms, program, environment, ^check, forwarding) }
         return true
+    }
+    if copy_site_row_reads_cell(check.context.arena.tree, row) {
+        at: row - base
+        ty: check.context.arena.tree.expr_types[at].ty
+        span: check.context.arena.tree.nodes[at].span
+        return shared3.copy_site_refuse_owned_resource(^type_delta, ty, span, "", COPY_SITE_CELL_FIX, program, environment, ^check)
     }
     place: copy_site_row_place(check.context.arena.tree, row)
     if place.kind == .Flat(_) { return true }
@@ -291,6 +319,16 @@ copy_site_row_binding: fn(type_table: foundation.Interner, type_delta: [foundati
         }
         .Plain(_) -> None
     }
+}
+
+// copy_site_reads_cell for a flat row.
+copy_site_row_reads_cell: fn(tree: foundation.Tree, row: Int) -> Bool {
+    kind: body_mod.kind_at(tree, row - tree.node_base)
+    if kind == .Field(base, _) | .Index(base, _, _, _, _, _) | .OptField(base, _, _) { return copy_site_row_reads_cell(tree, base) }
+    if kind == .HostCall(call) {
+        if call == .Method(_, method, _) { return method == "shared.read" || method == "cell.read" }
+    }
+    false
 }
 
 // The place row `row` reads (a name, a field or an element of one) as a tree,
@@ -919,7 +957,16 @@ copy_site_is_type_parameter: fn(type_delta: [foundation.InternerDelta], type_tab
 // `.move()` at the position itself.
 copy_site_check_guard_owned: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, exact_move: Bool) -> Bool {
     ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
-    walk: CopySiteWalk{exact_move: exact_move, taken: exact_move, forwarded: false, binds_view: false}
+    walk: CopySiteWalk{exact_move: exact_move, taken: exact_move, forwarded: false, binds_view: false, resources_only: false}
+    copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
+}
+
+// A closure's last line hands its value to the caller, so a resource read
+// there from a place that keeps it would be closed twice
+// (`boxes.map(fn(b) { b.handle })`). A plain value is copied, as the common
+// `users.map(fn(u) { u.name })` expects.
+copy_site_check_closure_tail: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: true, binds_view: false, resources_only: true}
     copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
 
@@ -929,7 +976,7 @@ copy_site_check_guard_owned: fn(type_delta: ^[foundation.InternerDelta], tables:
 // it; every other check is the owning position's.
 copy_site_check_view_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
-    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: false, binds_view: true}
+    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: false, binds_view: true, resources_only: false}
     copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
 
@@ -986,15 +1033,22 @@ copy_site_refuse_resource_copy: fn(type_delta: ^[foundation.InternerDelta], valu
     if scope_type_is_copy(^type_delta, value.ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
     if copy_site_map_lookup(program.registration_graph.interner, type_delta, value, check.scopes) { return copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check) }
     fix: copy_site_in_place_fix(value, check.scopes) ?? return true
-    facts: classify(^type_delta, value.ty, Intent.Clone, environment, program, check.context.generic_params, false)
+    copy_site_refuse_owned_resource(^type_delta, value.ty, value.span, copy_site_place_base_text(value), fix, program, environment, ^check)
+}
+
+// E0211 for a value of type `ty` holding a resource whose place (`place`, empty
+// when it has no name to show) keeps it; true when it holds none.
+copy_site_refuse_owned_resource: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, span: foundation.Span, place: String, fix: String, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    if scope_type_is_copy(^type_delta, ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, ty) == .String { return true }
+    facts: classify(^type_delta, ty, Intent.Clone, environment, program, check.context.generic_params, false)
     if !facts.complete || !facts.holds_resource {
         // A type parameter's argument decides it at each call (GenericDuties.jet).
-        if facts.complete { generic_duty_note(type_delta, value.ty, copy_site_place_base_text(value), false, environment, program, ^check.context) }
+        if facts.complete { generic_duty_note(type_delta, ty, place, false, environment, program, ^check.context) }
         return true
     }
-    val_ty_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))
-    why_copy: place_duty_why(^type_delta, value.ty, program, environment, check)
-    check.diagnostics.push(error2("E0211", value.span, "`{val_ty_name}` can't be copied out of the place it is read from", why_copy, fix))
+    val_ty_name: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))
+    why_copy: place_duty_why(^type_delta, ty, program, environment, check)
+    check.diagnostics.push(error2("E0211", span, "`{val_ty_name}` can't be copied out of the place it is read from", why_copy, fix))
     false
 }
 

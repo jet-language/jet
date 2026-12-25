@@ -511,6 +511,8 @@ window: fn<T, O>(owner: O, pointer: *T, count: Int) -[Raw]> View<T> from owner {
 // first). `__ptr_read_move` moves the T at `pointer` out as an owned value
 // without a copy, and `__ptr_drop_in_place` closes and drops it where it
 // stands; after either the bytes hold no value until a write fills them.
+// `__ptr_drop_storage` drops it there too, but closes no resource in it: the
+// T is a copy whose resources another owner closes.
 // Reserved `__` names, never public.
 /// Caller guarantees: `pointer` names live, aligned, writable storage for a `T` that holds no value to drop
 #Builtin.Role(.InlinePtrWriteUninit) priv __ptr_write_uninit: fn<T>(pointer: *T, value: ^^T) -[Raw]> { __ptr_write_uninit<T>(pointer, ^^value) }
@@ -520,6 +522,9 @@ window: fn<T, O>(owner: O, pointer: *T, count: Int) -[Raw]> View<T> from owner {
 
 /// Caller guarantees: `pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage
 #Builtin.Role(.InlinePtrDropInPlace) priv __ptr_drop_in_place: fn<T>(pointer: *T) -[Raw]> { __ptr_drop_in_place<T>(pointer) }
+
+/// Caller guarantees: `pointer` names a live, aligned `T` that holds a value, another owner closes the resources in it, and nothing reads that value again until a write fills the storage
+#Builtin.Role(.InlinePtrDropStorage) priv __ptr_drop_storage: fn<T>(pointer: *T) -[Raw]> { __ptr_drop_storage<T>(pointer) }
 
 // A region's fresh pages: `__region_reserve` maps `bytes` of private pages,
 // which the system commits on first touch, and answers their address, or 0
@@ -1182,6 +1187,17 @@ priv TableSlots: struct<E> {
         dst.trailer_set(j, src.trailer_get(j))
     }
     dst
+}
+
+// Ends what each entry of a table copied out of a `Shared` or a `Cell` holds
+// itself, and closes no resource in it: the cell closes those. Called by
+// `JetIR/BuildOwn.jet`, which then empties the table and closes it.
+#Builtin.Role(.TableSlotsLetGo) priv __table_slots_let_go: fn<E>(slots: TableSlots<E>) {
+    if slots.buf == .Val(buf) {
+        #Raw("every slot in `0..<count` holds a live copy, whose resources the cell closes, and the caller empties the table before anything reads it") {
+            loop i in 0..<slots.count { __ptr_drop_storage<E>(buf.slot(i)) }
+        }
+    }
 }
 
 // Internal word storage for Core's locked static cells and their heap buffers.

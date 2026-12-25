@@ -786,7 +786,7 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
     inline_enum: shared3.enum_inline(m, p, row)
     if kind == .Aggregate && !inline_enum {
         if shared3.buffer_element(^m, p, row) == .Val(element) {
-            handle: shared3.close_handle(m, element)
+            handle: shared3.ends_handle(m, b, element)
             glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, element, false, span) }
             if !handle && glue < 0 {
                 return
@@ -820,7 +820,7 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
                 if part.bit < 0 && part.path.len() == depth + 1 { borrowed = true }
             }
             if borrowed { skip }
-            if !member.boxed && shared3.close_handle(m, member.ty) {
+            if !member.boxed && shared3.ends_handle(m, b, member.ty) {
                 close_handle_member(p, ^m, ^b, value, member, under, armed)
                 skip
             }
@@ -836,7 +836,7 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
     }
     if shared3.type_view2(m, p, ty) == .Option(inner) {
         inner_row: shared3.value_type2(^m, p, inner) ?? return
-        handle: shared3.close_handle(m, inner_row)
+        handle: shared3.ends_handle(m, b, inner_row)
         glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, inner_row, false, span) }
         if !handle && glue < 0 {
             return
@@ -855,8 +855,8 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
         ok_row: shared3.value_type2(^m, p, ok) ?? return
         err_row: shared3.value_type2(^m, p, err) ?? return
         // A view Result's Ok closes with its allocator (ir_view_result).
-        ok_handle: !shared3.allocator_view_type(m, p, ok) && shared3.close_handle(m, ok_row)
-        err_handle: shared3.close_handle(m, err_row)
+        ok_handle: !shared3.allocator_view_type(m, p, ok) && shared3.ends_handle(m, b, ok_row)
+        err_handle: shared3.ends_handle(m, b, err_row)
         ok_glue: if shared3.allocator_view_type(m, p, ok) || ok_handle { -1 } else { shared3.close_glue2(^m, p, ^b, ok_row, false, span) }
         err_glue: if err_handle { -1 } else { shared3.close_glue2(^m, p, ^b, err_row, false, span) }
         if ok_glue < 0 && err_glue < 0 && !ok_handle && !err_handle {
@@ -893,7 +893,7 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
             concrete_id: shared3.intern_tid(^m, p, concrete)
             if shared3.unit_type(m, p, concrete_id) { skip }
             payload_row: shared3.value_type2(^m, p, concrete_id) ?? skip
-            handle: shared3.close_handle(m, payload_row)
+            handle: shared3.ends_handle(m, b, payload_row)
             glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, payload_row, false, span) }
             if !handle && glue < 0 { skip }
             closing_rows.push(payload_row)
@@ -930,7 +930,7 @@ close_parts: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
             ^handles: [Bool]{}
             ^closing: false
             loop member in members {
-                handle: !member.boxed && shared3.close_handle(m, member.ty)
+                handle: !member.boxed && shared3.ends_handle(m, b, member.ty)
                 glue: if handle { -1 } else { shared3.close_glue2(^m, p, ^b, member.ty, false, span) }
                 glues.push(glue)
                 handles.push(handle)
@@ -1097,7 +1097,7 @@ end_builtin_receiver: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
     if result >= 0 && !b.fresh[result] && shared3.has_drop2(m, b, result) {
         return shared3.end_read_base(^m, p, ^b, subject, result, span)
     }
-    if b.views.get(subject) == None && !shared3.lent2(b, subject) { shared3.end_operand(^m, p, ^b, subject, span) }
+    if b.views.get(subject) == None && (!shared3.lent2(b, subject) || b.kept.get(subject) != None) { shared3.end_operand(^m, p, ^b, subject, span) }
     result
 }
 
@@ -2071,6 +2071,10 @@ close_method: fn(m: Module, p: Program, row: Int) -> Int {
     -1
 }
 
+// Whether a value `b` ends closes its move-only handle of type row `row`: one
+// that only frees storage leaves the handle to the cell it was read from.
+ends_handle: fn(m: Module, b: Builder, row: Int) -> Bool { !b.storage_only && close_handle(m, row) }
+
 // Whether type row `row` is a value that only moves and has a drop (a
 // Task, a file or socket handle). A value holding one (a tuple
 // or struct, a list, an Option, a Result, an enum) does not drop it with its
@@ -2170,7 +2174,12 @@ has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
 // `members_only` (the receiver of the type's own close method); -1 when
 // nothing in the value closes or its glue cannot be built.
 close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Bool, span: foundation.Span) -> Int {
-    key: if members_only { "#close.members<{row_key2(m, row)}>" } else { "#close<{row_key2(m, row)}>" }
+    storage: b.storage_only
+    key: if {
+        storage -> "#close.storage<{row_key2(m, row)}>"
+        members_only -> "#close.members<{row_key2(m, row)}>"
+        else -> "#close<{row_key2(m, row)}>"
+    }
     known: names.name_column_value(m.close_glue_keys, m.close_glue, key) ?? -3
     if known == -2 {
         message: failed_helper_message(m, key)
@@ -2178,16 +2187,21 @@ close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Boo
         return -1
     }
     if known != -3 { return known }
-    method: if members_only { -1 } else { close_method(m, p, row) }
-    if method < 0 && !close_parts_reach(^m, p, row) {
+    method: if members_only || storage { -1 } else { close_method(m, p, row) }
+    closes: if storage { holds_table(^m, p, row) } else { method >= 0 || close_parts_reach(^m, p, row) }
+    if !closes {
         names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, -1)
         return -1
     }
     id: reserve_slot(^m, key)
     names.name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
     ^a: builder_new(hashed_function(^m, "close", key, "jet_ir_close_", "", 0))
+    a.storage_only = storage
     value: new_slot(^a, row, SlotKind.Param, intern_name(^m, "value"))
-    if method >= 0 {
+    table: if storage { table_slots_element(m, p, row_ty2(m, p, row)) } else { foundation.type_none() }
+    if !foundation.type_is_none(table) {
+        end_table_storage(^m, p, ^a, row, value, table, span)
+    } else if method >= 0 {
         method_key: p.functions[method].key
         generic: p.functions[method].generic_params.len() > 0
         // A Close method of a generic type is built for this instance.
@@ -2262,6 +2276,48 @@ close_glue2: fn(m: ^Module, p: Program, b: ^Builder, row: Int, members_only: Boo
     id
 }
 
+// The glue that frees the tables in a value of type row `row` and closes no
+// resource (-1: it holds no table). A read out of a `Shared` or a `Cell` copies
+// a Map's table, which only a Close frees, but its entries' resources stay the
+// cell's.
+storage_glue: fn(m: ^Module, p: Program, b: ^Builder, row: Int, span: foundation.Span) -> Int {
+    outer: b.storage_only
+    b.storage_only = true
+    glue: close_glue2(^m, p, ^b, row, false, span)
+    b.storage_only = outer
+    glue
+}
+
+// Whether a value of type row `row` holds one of Core's tables at any depth.
+priv holds_table: fn(m: ^Module, p: Program, row: Int) -> Bool {
+    ^seen: [Int:Bool]{}
+    ^pending: [Int]{row}
+    loop pending.len() > 0 {
+        part: pending.pop() ?? break
+        if part < 0 || seen.get(part) != None { skip }
+        seen[part] = true
+        if !foundation.type_is_none(table_slots_element(m, p, row_ty2(m, p, part))) { return true }
+        loop next_row in close_part_rows(^m, p, part) { pending.push(next_row) }
+    }
+    false
+}
+
+// Frees the table at `value`, of type row `row` with entries of `element`: Core
+// ends what each entry holds itself (`mem.__table_slots_let_go`), then the
+// table closes with no entry left.
+priv end_table_storage: fn(m: ^Module, p: Program, b: ^Builder, row: Int, value: Int, element: foundation.TypeID, span: foundation.Span) {
+    role: core_role_row(p, "TableSlotsLetGo") ?? return fail(^b, span, "Core TableSlotsLetGo role absent from the checked facts")
+    _: call_row_typed_values(^m, p, ^b, role, [foundation.TypeID]{element}, [Int]{value}, span)
+    if failed2(b) { return }
+    count: member_of_row(^m, p, row, "count") ?? return fail(^b, span, "a table without its count")
+    none: int_constant(p, ^m, ^b, count.ty, 0)
+    emit2(^b.f, Op2.Store, -1, value, count.offset, none, b.line)
+    b.storage_only = false
+    glue: close_glue2(^m, p, ^b, row, false, span)
+    b.storage_only = true
+    if glue >= 0 { close_call(^b, glue, value) }
+}
+
 // The glue a stop edge runs on a Task handle of type row `row` that no join
 // has taken (ir_guard_operand): jet_rt_native_task_settle cancels the child
 // and waits for it to unwind, as a stopped join does, so it never outlives
@@ -2324,7 +2380,7 @@ slot_close_glue: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, members_only
     if b.tuple_loans.get(slot) == .Val(loans) {
         return part_close_helper(^m, p, ^b, row, members_only, loans, true)
     }
-    if lent2(b, slot) { return -1 }
+    if lent2(b, slot) { return if b.kept.get(slot) != None { storage_glue(^m, p, ^b, row, span) } else { -1 } }
     close_glue2(^m, p, ^b, row, members_only, span)
 }
 
