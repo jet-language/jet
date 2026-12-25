@@ -364,19 +364,12 @@ check_module_prefixes: fn(graph: shared3.RegistrationGraph, module_index_value: 
         if owner == "" { skip }
         shorter: casing.name_without_owner(name, owner) ?? skip
         finding: shared3.lint2("L3406", span, "Name `{name}` repeats `{owner}`", "The package or module it lives in already says `{owner}`.", "Rename it to `{shorter}`, or to another name without `{owner}` if that one is taken, and update its uses.")
-        if (shorter.bytes()[0] >= 48 && shorter.bytes()[0] <= 57) || spellings.KEYWORD_NAMES.contains(shorter) || shared3.name_is_written(row.source, shorter) {
+        if (shorter.bytes()[0] >= 48 && shorter.bytes()[0] <= 57) || spellings.KEYWORD_NAMES.contains(shorter) || name_wins.prelude2(shorter) || shared3.name_is_written(row.source, shorter) {
             diagnostics.push(finding)
             skip
         }
-        ^uses: [foundation.Span]{}
-        name_wins.scan_ident_spans(row.source, foundation.Span{start: 0, end: row.source.count_bytes()}, name, ^uses)
-        ^renamed: name_wins.with_edits(finding, span, uses, name, shorter)
-        loop (index, other) in graph.modules {
-            if index != module_index_value && !names.module_is_core(other.module_identity) && other.source.contains(name) {
-                renamed.fix_calls = Val(diagnostic_mod.CallRewrite{symbol: row.symbols[position].id, method: shorter})
-                break
-            }
-        }
+        ^renamed: name_wins.with_edits(finding, span, name_wins.declaration_uses(row.source, name), name, shorter)
+        name_wins.rename_elsewhere(graph, module_index_value, name, shorter, ^renamed)
         diagnostics.push(renamed)
     }
     shared3.attach_diagnostic_source_locations(^diagnostics, start, row.source_segments)

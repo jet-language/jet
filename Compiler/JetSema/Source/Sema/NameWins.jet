@@ -8,7 +8,9 @@ use {
     diagnostic_mod: jet_foundation.diagnostic
     expressions: jet_foundation.expressions
     foundation: jet_foundation.common
+    lexer: jet_lexer.shared
     names_mod: jet_foundation.names
+    terminators: jet_lexer.terminators
     types: jet_foundation.types
 }
 
@@ -139,14 +141,15 @@ with_edits: fn(base: ^^foundation.Diagnostic, primary_span: foundation.Span, ext
 }
 
 // Whether the byte immediately preceding `span` (ignoring spaces/tabs) is `.`,
-// meaning `span` is a member/field access rather than a local identifier.
+// meaning `span` is a member/field access rather than a local identifier. The
+// dot of a range or spread (`0..end`, `...rest`) opens an expression instead.
 after_dot2: fn(bytes: [U8], span: foundation.Span) -> Bool {
     if span.start <= 0 || span.start > bytes.len() { return false }
     ^back: span.start - 1
     loop back >= 0 && (bytes[back] == 32 || bytes[back] == 9) {
         back -= 1
     }
-    back >= 0 && bytes[back] == 46
+    back >= 0 && bytes[back] == 46 && (back == 0 || bytes[back - 1] != 46)
 }
 
 // Whether `span` in `bytes` spells `name` exactly and is not preceded by `.`.
@@ -198,70 +201,97 @@ err_diagnostic: fn(suggested: String, primary_span: foundation.Span, extra_spans
     with_edits(base, primary_span, extra_spans, "err", suggested)
 }
 
-// Scans `source` within `region` for whole-identifier occurrences of `name`
-// outside line comments and string literals, skipping member names after `.`.
+// Where the code of one source writes a name on its own, member names after a
+// dot aside: `labels` are the mentions a `:` follows (`name: value`), `uses`
+// all others, and `member` tells whether `.name` is written too.
+Mentions: struct {
+    uses: [foundation.Span],
+    labels: [foundation.Span],
+    member: Bool,
+}
+
+// Every mention of `name` in the code of `source`, read by the lexer, so in
+// each place code can stand: the holes of a text at any depth, and the
+// ```jet examples of a doc comment. Text and other comments hold none.
+mentions_of: fn(source: String, name: String) -> Mentions {
+    ^found: Mentions{uses: [foundation.Span]{}, labels: [foundation.Span]{}, member: false}
+    if name.is_empty() || !source.contains(name) { return found }
+    push_code_mentions(source.bytes(), 0, name, ^found)
+    found
+}
+
+// Adds the mentions of `name` in `code`, which starts at `offset` in its file.
+push_code_mentions: fn(code: [U8], offset: Int, name: String, found: ^Mentions) {
+    lexed: terminators.lex(code)
+    push_token_mentions(lexed.tables, lexed.tokens, offset, name, false, ^found)
+    ^example: false
+    loop token in lexed.tokens {
+        if token.kind != lexer.TOKEN_LINE_COMMENT {
+            // The end of a line keeps an example open, code closes it.
+            if token.span.end > token.span.start && token.kind != lexer.TOKEN_SEMI { example = false }
+            skip
+        }
+        text: lexer.token_text(lexed.tables, token)
+        if !text.starts_with(syntax_registry.DOC_COMMENT_PREFIX) {
+            example = false
+            skip
+        }
+        marks: syntax_registry.DOC_COMMENT_PREFIX.count_bytes()
+        line: text.slice(marks, text.len()).trim()
+        if {
+            example && line == "```" -> { example = false }
+            example -> { push_code_mentions(code.slice(token.span.start + marks, token.span.end), offset + token.span.start + marks, name, ^found) }
+            line == "```" || line.to_lower() == "```jet" -> { example = true }
+            else -> {}
+        }
+    }
+}
+
+// Adds the mentions of `name` among `tokens`, the holes of their texts
+// included. In a `hole`, the `:` outside every bracket opens the format, so
+// the name before it is a use.
+push_token_mentions: fn(tables: lexer.TokenTables, tokens: [lexer.Token], offset: Int, name: String, hole: Bool, found: ^Mentions) {
+    ^previous: -1
+    ^depth: 0
+    loop (index, token) in tokens {
+        if token.kind == lexer.TOKEN_LINE_COMMENT || token.kind == lexer.TOKEN_BLOCK_COMMENT { skip }
+        before: previous
+        previous = token.kind
+        if token.kind == {
+            lexer.TOKEN_LPAREN | lexer.TOKEN_LBRACKET | lexer.TOKEN_LBRACE -> { depth += 1 }
+            lexer.TOKEN_RPAREN | lexer.TOKEN_RBRACKET | lexer.TOKEN_RBRACE -> { depth -= 1 }
+            else -> {}
+        }
+        if token.literal >= 0 {
+            loop part in tables.literals[token.literal].string_parts {
+                if part.kind == lexer.STRING_PART_INTERPOLATION { push_token_mentions(tables, part.tokens, offset, name, true, ^found) }
+            }
+        }
+        if token.span.end - token.span.start != name.count_bytes() || lexer.token_text(tables, token) != name { skip }
+        if before == lexer.TOKEN_DOT || before == lexer.TOKEN_QUESTION_DOT {
+            found.member = true
+            skip
+        }
+        span: foundation.Span{start: token.span.start + offset, end: token.span.end + offset}
+        label: index + 1 < tokens.len() && tokens[index + 1].kind == lexer.TOKEN_COLON && !(hole && depth == 0)
+        if label { found.labels.push(span) } else { found.uses.push(span) }
+    }
+}
+
+// Collects the mentions of `name` in the code of `source` within `region`.
 scan_ident_spans: fn(source: String, region: foundation.Span, name: String, out: ^[foundation.Span]) {
-    src: source.bytes()
-    needle: name.bytes()
-    name_len: needle.len()
-    source_len: src.len()
-    if name_len == 0 || region.start < 0 || region.end > source_len || region.end - region.start < name_len {
-        return
-    }
-    ^pos: region.start
-    limit: region.end - name_len
-    loop pos <= limit {
-        // Skip `//` line comments.
-        if pos + 1 < region.end && src[pos] == LINE_COMMENT_FIRST2 && src[pos + 1] == LINE_COMMENT_SECOND2 {
-            pos += 2
-            loop pos < region.end && src[pos] != 10 {
-                pos += 1
-            }
-            skip
-        }
-        // Skip `"..."` string literals.
-        if src[pos] == 34 {
-            pos += 1
-            loop pos < region.end {
-                if src[pos] == 92 && pos + 1 < region.end {
-                    pos += 2
-                    skip
-                }
-                if src[pos] == 34 {
-                    pos += 1
-                    break
-                }
-                pos += 1
-            }
-            skip
-        }
-        ^matched: true
-        ^offset: 0
-        loop offset < name_len {
-            if src[pos + offset] != needle[offset] {
-                matched = false
-                break
-            }
-            offset += 1
-        }
-        if matched {
-            before_ok: pos == 0 || !ident_byte(src[pos - 1])
-            after_ok: pos + name_len >= source_len || !ident_byte(src[pos + name_len])
-            // Skip `.Name` enum shorthand or qualified `mod.Name` member reads.
-            ^after_dot: false
-            ^back: pos - 1
-            loop back >= 0 && (src[back] == 32 || src[back] == 9) {
-                back -= 1
-            }
-            if back >= 0 && src[back] == 46 { after_dot = true }
-            if before_ok && after_ok && !after_dot {
-                out.push(foundation.Span{start: pos, end: pos + name_len})
-                pos += name_len
-                skip
-            }
-        }
-        pos += 1
-    }
+    found: mentions_of(source, name)
+    loop span in found.uses { if span.start >= region.start && span.end <= region.end { out.push(span.copy()) } }
+    loop span in found.labels { if span.start >= region.start && span.end <= region.end { out.push(span.copy()) } }
+}
+
+// The mentions in `source` a rename of its declaration `name` takes along.
+// Where the file reads `.name` too, a `name:` labels that member instead.
+declaration_uses: fn(source: String, name: String) -> [foundation.Span] {
+    ^found: mentions_of(source, name)
+    ^uses: found.uses.copy()
+    if !found.member { uses.extend(found.labels.copy()) }
+    uses
 }
 
 // Whether `name` is declared as a nominal type in `module_row`.
@@ -413,20 +443,6 @@ has_marker_decl_at: fn(items: [foundation.Item], name_span: foundation.Span) -> 
     false
 }
 
-// Collects module-level reference spans to a declaration named `name` owned by
-// `module_identity`.
-module_ref_spans: fn(module_result: shared3.GraphModuleResult, module_identity: names_mod.ModuleID, decl_span: foundation.Span, name: String) -> [foundation.Span] {
-    ^spans: [foundation.Span]{}
-    loop reference in module_result.name_references {
-        if reference.symbol.module_identity == module_identity && reference.symbol.name == name && reference.symbol.span.start == decl_span.start && reference.symbol.span.end == decl_span.end {
-            if exact_span(reference.span, name) {
-                spans.push(reference.span)
-            }
-        }
-    }
-    spans
-}
-
 // Extracts the names of a type-parameter list.
 type_param_names2: fn(ast_names: names_mod.NameTable, params: [foundation.TypeParam]) -> [String] {
     ^names: [String]{}
@@ -436,24 +452,56 @@ type_param_names2: fn(ast_names: names_mod.NameTable, params: [foundation.TypePa
 
 // Checks a top-level type declaration against Core prelude number families
 // (`Signed`, `Unsigned`, L0538) and prelude aliases (L0510).
-check_top_type_prelude: fn(module_row: shared3.RegistrationModule, module_identity: names_mod.ModuleID, name: String, name_span: foundation.Span, module_result: ^shared3.GraphModuleResult) {
+check_top_type_prelude: fn(graph: shared3.RegistrationGraph, module_index: Int, name: String, name_span: foundation.Span, module_result: ^shared3.GraphModuleResult) {
+    module_row: graph.modules[module_index]
     empty_names: [String]{}
     if {
         name == "Signed" || name == "Unsigned" -> {
             suggested: suggest_type_name(module_row, empty_names, empty_names, name, "Local")
-            ^extra: module_ref_spans(module_result, module_identity, name_span, name)
-            scan_ident_spans(module_row.source, foundation.Span{start: 0, end: module_row.source.count_bytes()}, name, ^extra)
-            module_result.diagnostics.push(diagnostic3("Type", name, "the Core prelude number family `{name}`", suggested, name_span, extra))
+            ^renamed: diagnostic3("Type", name, "the Core prelude number family `{name}`", suggested, name_span, declaration_uses(module_row.source, name))
+            rename_elsewhere(graph, module_index, name, suggested, ^renamed)
+            module_result.diagnostics.push(renamed)
         }
         prelude2(name) -> {
             suggested: suggest_type_name(module_row, empty_names, empty_names, name, "Local")
-            extra: module_ref_spans(module_result, module_identity, name_span, name)
-            what: "Declaration `{name}` replaces the Core prelude alias `{name}`."
-            why: "The readable Core prelude opens `{name}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
-            base: shared3.lint2("L0510", name_span, what, why, "Rename `{name}` and its calls to a name the prelude does not open.")
-            module_result.diagnostics.push(with_edits(base, name_span, extra, name, suggested))
+            module_result.diagnostics.push(prelude_shadow(graph, module_index, name, name_span, suggested))
         }
     }
+}
+
+// L0510 for the declaration `name` (written at `name_span`) of the module at
+// `module_index`, renamed to `suggested` in this file here and in the
+// package's other files once every module is checked (rename_edits).
+prelude_shadow: fn(graph: shared3.RegistrationGraph, module_index: Int, name: String, name_span: foundation.Span, suggested: String) -> foundation.Diagnostic {
+    row: graph.modules[module_index]
+    what: "Declaration `{name}` replaces the Core prelude alias `{name}`."
+    why: "The readable Core prelude opens `{name}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
+    base: shared3.lint2("L0510", name_span, what, why, "Rename `{name}` and its uses to `{suggested}` (or run `jet fix`).")
+    ^renamed: with_edits(base, name_span, declaration_uses(row.source, name), name, suggested)
+    rename_elsewhere(graph, module_index, name, suggested, ^renamed)
+    renamed
+}
+
+// Leaves the uses in other files of `name`, declared by the module at
+// `module_index`, to rename_edits, where another file writes it at all.
+rename_elsewhere: fn(graph: shared3.RegistrationGraph, module_index: Int, name: String, renamed: String, diag: ^foundation.Diagnostic) {
+    row: graph.modules[module_index]
+    position: shared3.registration_symbol_position(row, name, names_mod.name_text_hash(name)) ?? return
+    loop (index, other) in graph.modules {
+        if index != module_index && !names_mod.module_is_core(other.module_identity) && other.source.contains(name) {
+            diag.fix_calls = Val(diagnostic_mod.CallRewrite{symbol: row.symbols[position].id, method: "{renamed}"})
+            return
+        }
+    }
+}
+
+// A name for the function or value `name` that `source` does not write yet.
+suggest_value_name: fn(source: String, name: String) -> String {
+    first: "local_{name}"
+    if !shared3.name_is_written(source, first) { return first }
+    ^suffix: 2
+    loop shared3.name_is_written(source, "{first}_{suffix}") { suffix += 1 }
+    "{first}_{suffix}"
 }
 
 // Whether `byte` is ASCII whitespace in an import clause (space, tab, LF, CR).
@@ -468,10 +516,9 @@ row_opens: fn(bytes: [U8], pos: Int) -> Bool {
 
 // Appends bare mention renames of `local` -> `suggested` outside `skip_regions`,
 // skipping `name:` field and named-argument labels.
-push_import_mentions: fn(source: String, bytes: [U8], local: String, suggested: String, skip_regions: [foundation.Span], diag: ^foundation.Diagnostic) {
-    ^scanned: [foundation.Span]{}
-    scan_ident_spans(source, foundation.Span{start: 0, end: bytes.len()}, local, ^scanned)
-    loop mention in scanned {
+push_import_mentions: fn(source: String, local: String, suggested: String, skip_regions: [foundation.Span], diag: ^foundation.Diagnostic) {
+    found: mentions_of(source, local)
+    loop mention in found.uses {
         ^skipped: false
         loop region in skip_regions {
             if mention.start < region.end && mention.end > region.start {
@@ -480,9 +527,6 @@ push_import_mentions: fn(source: String, bytes: [U8], local: String, suggested: 
             }
         }
         if skipped { skip }
-        ^after: mention.end
-        loop after < bytes.len() && (bytes[after] == 32 || bytes[after] == 9) { after += 1 }
-        if after < bytes.len() && bytes[after] == 58 { skip }
         diag.fix_edits.push(foundation.TextEdit{span: mention, new_text: suggested.copy()})
     }
 }
@@ -502,7 +546,7 @@ import_edits: fn(base: ^^foundation.Diagnostic, source: String, local: String, s
         ^all_skips: skip_regions.copy()
         all_skips.push(span)
         ^diag: diagnostic_mod.with_edit_grade(base, foundation.TextEdit{span: foundation.Span{start: span.start, end: span.start}, new_text: "{suggested}: "}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-        push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+        push_import_mentions(source, local, suggested, all_skips, ^diag)
         return diag
     }
 
@@ -538,7 +582,7 @@ import_edits: fn(base: ^^foundation.Diagnostic, source: String, local: String, s
         ^all_skips: skip_regions.copy()
         all_skips.push(foundation.Span{start: span.start, end: target_end})
         ^diag: diagnostic_mod.with_edit_grade(base, foundation.TextEdit{span: span, new_text: suggested.copy()}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-        push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+        push_import_mentions(source, local, suggested, all_skips, ^diag)
         return diag
     }
 
@@ -583,7 +627,7 @@ import_edits: fn(base: ^^foundation.Diagnostic, source: String, local: String, s
             ^all_skips: skip_regions.copy()
             all_skips.push(row_span)
             ^diag: diagnostic_mod.with_edit_grade(base, foundation.TextEdit{span: row_span, new_text: "{suggested}: {owner}.{item_text}"}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-            push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+            push_import_mentions(source, local, suggested, all_skips, ^diag)
             return diag
         }
         // Multi-item member list: remove this item from the list and add a new
@@ -626,7 +670,7 @@ import_edits: fn(base: ^^foundation.Diagnostic, source: String, local: String, s
         all_skips.push(foundation.Span{start: path_start, end: insert_at})
         ^diag: diagnostic_mod.with_edit_grade(base, foundation.TextEdit{span: foundation.Span{start: del_start, end: del_end}, new_text: ""}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
         diag.fix_edits.push(foundation.TextEdit{span: foundation.Span{start: insert_at, end: insert_at}, new_text: "\n{indent}{row_prefix}{suggested}: {owner}.{item_text}"})
-        push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+        push_import_mentions(source, local, suggested, all_skips, ^diag)
         return diag
     }
 
@@ -635,7 +679,7 @@ import_edits: fn(base: ^^foundation.Diagnostic, source: String, local: String, s
     ^all_skips: skip_regions.copy()
     all_skips.push(foundation.Span{start: item_start, end: span.end})
     ^diag: diagnostic_mod.with_edit_grade(base, foundation.TextEdit{span: foundation.Span{start: item_start, end: item_start}, new_text: "{suggested}: "}, foundation.FixApplicability.Safe, DiagnosticFixSafety.BehaviorPreserving)
-    push_import_mentions(source, bytes, local, suggested, all_skips, ^diag)
+    push_import_mentions(source, local, suggested, all_skips, ^diag)
     diag
 }
 
@@ -727,7 +771,7 @@ rename_edits: fn(graph: RegistrationGraph, modules: [GraphModuleResult], rewrite
         row: graph.modules[registration_module_index2(graph, checked.module_identity) ?? return false]
         // The declaring file's plain uses have their edits already.
         ^edited: [foundation.Span]{}
-        if row.module_identity == owner { scan_ident_spans(row.source, foundation.Span{start: 0, end: row.source.count_bytes()}, name, ^edited) }
+        if row.module_identity == owner { edited = declaration_uses(row.source, name) }
         ^used: false
         loop reference in checked.name_references {
             if reference.symbol.id == rewrite.symbol && (rename_use(row, reference.span, name, rewrite.method, edited, ^edits) ?? return false) { used = true }
@@ -858,7 +902,7 @@ check_markers: fn(ast_names: names_mod.NameTable, catalog: MarkerRegistry, modul
     }
 }
 
-// Checks top-level declarations (non-function prelude alias shadows, number
+// Checks top-level declarations (prelude alias shadows, number
 // family shadows, and type-level generic parameter shadows) once module
 // references have been collected.
 check_module2: fn(environment: ScopeEnvironment, program: ProgramTables, module_index: Int, module_result: ^GraphModuleResult) {
@@ -873,7 +917,7 @@ check_module2: fn(environment: ScopeEnvironment, program: ProgramTables, module_
         if item == {
             .Struct(definition) -> {
                 if !has_marker_decl_at(items, definition.name_span) && check_prelude {
-                    check_top_type_prelude(module_row, environment.module_identity, program_name_text(program, definition.name), definition.name_span, ^module_result)
+                    check_top_type_prelude(graph, module_index, program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
                 existing: type_param_names2(program.registration_graph.interner.names, definition.type_params)
                 loop tp in definition.type_params {
@@ -894,7 +938,7 @@ check_module2: fn(environment: ScopeEnvironment, program: ProgramTables, module_
             }
             .Enum(definition) -> {
                 if check_prelude {
-                    check_top_type_prelude(module_row, environment.module_identity, program_name_text(program, definition.name), definition.name_span, ^module_result)
+                    check_top_type_prelude(graph, module_index, program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
                 existing: type_param_names2(program.registration_graph.interner.names, definition.type_params)
                 loop tp in definition.type_params {
@@ -912,38 +956,33 @@ check_module2: fn(environment: ScopeEnvironment, program: ProgramTables, module_
                 }
             }
             .Const(definition) -> {
-                if check_prelude && prelude2(program_name_text(program, definition.name)) {
-                    name: definition.name
-                    suggested: "{names_mod.ast_name_text(program.registration_graph.interner.names, name)}_value"
-                    extra: module_ref_spans(module_result, environment.module_identity, definition.name_span, program_name_text(program, name))
-                    what: "Declaration `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}` replaces the Core prelude alias `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}`."
-                    why: "The readable Core prelude opens `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
-                    base: lint2("L0510", definition.name_span, what, why, "Rename `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}` and its calls to a name the prelude does not open.")
-                    module_result.diagnostics.push(with_edits(base, definition.name_span, extra, program_name_text(program, name), suggested))
+                name: program_name_text(program, definition.name)
+                if check_prelude && prelude2(name) {
+                    module_result.diagnostics.push(prelude_shadow(graph, module_index, name, definition.name_span, suggest_value_name(module_row.source, name)))
+                }
+            }
+            .Func(definition) -> {
+                name: program_name_text(program, definition.name)
+                if check_prelude && !definition.compiler_generated && prelude2(name) {
+                    module_result.diagnostics.push(prelude_shadow(graph, module_index, name, definition.name_span, suggest_value_name(module_row.source, name)))
                 }
             }
             .Distinct(definition) -> {
                 if check_prelude {
-                    check_top_type_prelude(module_row, environment.module_identity, program_name_text(program, definition.name), definition.name_span, ^module_result)
+                    check_top_type_prelude(graph, module_index, program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
             }
             .TypeAlias(definition) -> {
                 if check_prelude {
-                    check_top_type_prelude(module_row, environment.module_identity, program_name_text(program, definition.name), definition.name_span, ^module_result)
+                    check_top_type_prelude(graph, module_index, program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
             }
             .Trait(definition) -> {
-                if check_prelude && prelude2(program_name_text(program, definition.name)) {
-                    name: definition.name
-                    suggested: suggest_type_name(module_row, empty_names, empty_names, program_name_text(program, name), "Local")
-                    extra: module_ref_spans(module_result, environment.module_identity, definition.name_span, program_name_text(program, name))
-                    what: "Declaration `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}` replaces the Core prelude alias `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}`."
-                    why: "The readable Core prelude opens `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}` in every file, and this declaration silently wins over it in its file, so a call that reads like the prelude's runs this one."
-                    base: lint2("L0510", definition.name_span, what, why, "Rename `{names_mod.ast_name_text(program.registration_graph.interner.names, name)}` and its calls to a name the prelude does not open.")
-                    module_result.diagnostics.push(with_edits(base, definition.name_span, extra, program_name_text(program, name), suggested))
+                if check_prelude {
+                    check_top_type_prelude(graph, module_index, program_name_text(program, definition.name), definition.name_span, ^module_result)
                 }
             }
-            .Func(_) | .Impl(_) | .Module(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
+            .Impl(_) | .Module(_) | .UnitFamily(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
     if check_prelude { check_prelude_imports(module_row, ^module_result) }
