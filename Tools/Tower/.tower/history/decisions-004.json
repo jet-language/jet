@@ -36488,6 +36488,262 @@
       "comment": "Ratified directly from owner ruling in chat: unique-owner 24B SSO String with zero-copy borrowed String slices (no COW refcount) plus first-class builder methods (with_capacity, push_str, push_byte, clear).",
       "ratifiedAt": "2026-12-04",
       "retiredAt": "2026-12-21T12:08:07.258Z"
+    },
+    {
+      "id": "D-SANDBOX-API1",
+      "cardId": "c0dlrfkp",
+      "group": "api",
+      "title": "Unify Jetpack and Core process sandboxing into one API",
+      "situation": "Jet currently runs sandboxed external tools through two separate engines. One engine powers package builds and compiler probes, letting callers mount arbitrary source folders, output folders, and read-only toolchains. The other powers user code, accepting a workspace permission handle that only maps the current working directory and its build folder. Keeping two engines means bugs fixed in one stay broken in the other, and user programs cannot build custom tool sandboxes. This decision picks one public Core sandbox API to replace both engines. We recommend extending the existing process builder with authority-checked mount methods, guest path translation, and a sandbox readiness check.",
+      "gist": "How should one Core process sandbox API handle both simple workspace runs and custom build mounts?",
+      "lesson": "An authority value states which host paths a caller may lend. A process spec states how a child sees those paths as read-only or writable mounts, with cleared environment and limits. Keeping both roles separate lets simple workspace runs and custom build sandboxes share one engine, one plan, and one receipt without splitting runners.",
+      "explainer": "A mount maps a host file or folder to a path inside the child's private view, either read-only or read-write. An authority token names the host permissions the caller already holds and lends to the child. Lending never mints access the caller does not hold.\n\nA policy digest is a hash of the exact command, rights, mounts, and limits computed before launch. Both the dry-run plan and the finished receipt carry that digest. A sandbox status probe reports whether the host can enforce isolation without starting the caller's target command.",
+      "story": "Jet grew two sandbox engines for different callers. Package builds and compiler probes needed arbitrary read-only source trees, writable output folders, extra toolchain mounts, guest path translation, and an upfront readiness check. User code only needed a quick workspace sandbox around the current working directory.\n\nToday both engines assemble separate isolation rules and build separate command lines. Every hardening fix—such as tighter environment clearing, host path validation, or a native kernel sandbox backend—must be written and tested twice. Worse, user programs that run external tools cannot express custom mounts through the Core library at all.\n\nMerging both paths gives package builds, compiler probes, agent runners, and user apps one policy engine. Every caller then shares one plan, one receipt, and one fail-closed error when a host cannot sandbox.",
+      "inWild": "Bubblewrap pairs isolation flags with explicit read-only and writable bind mounts on one command:\nbwrap --unshare-all --clearenv --ro-bind /src /work/in --bind /out /work/out /opt/cc /work/in/a.c\n\nsystemd unit files declare mounts and network isolation directly on the service block:\nReadOnlyPaths=/src /opt/cc\nBindPaths=/out:/work/out\nPrivateNetwork=yes\n\nWasmtime maps host folders to guest paths with WasiCtxBuilder::preopened_dir(host, guest, FsPerms::ReadOnly).\nModern Wasmtime unified file and folder flags into FsPerms to prevent permission-mismatch bugs.",
+      "detail": "Today Jet maintains two sandbox engines. Jetpack/Foundation/Source/NativeSandbox.jet (766 lines) runs builds, probes, and recipes with arbitrary mounts, executable staging, path translation, and status checks. Core/Process/Process.jet and Compiler/JetRuntime/Source/ProcessExecutionAuthority.jet back ProcessSpec.under(authority). Live ProcessGrants.jet accepts 7 grant forms, with only 2 path grants (FS.Read(\"repo\") and FS(\".jet/build\")) derived from spec.cwd.\n\nThis API respects all settled security decisions. D-WORKSPACE-API1 keeps Authority.workspace() and spec.under(policy) as the canonical pipeline, with separate ProcessPlan and ProcessReceipt types. D-SANDBOX-CONFINEMENT1 ensures Authority is held, never minted, and deferred typed authority rows to a separate follow-up. This ballot scopes itself to the sandbox API and validates mounts against Authority regardless of how it is constructed. D-SECCOMP-DEFAULT1 and D-LINUX-MIN-KERNEL1 guarantee Linux 5.14 primitives while narrowing defaults and failing closed.\n\nOption A keeps Core minimal with two explicit mount primitives on ProcessSpec: mount_read(source, target) and mount_write(source, target). Dropping mount_work from Core eliminates the RO-versus-RW flip between NativeSandbox (RW when output is None) and ProcessExecutionAuthority (RO when output is absent). Jetpack builds its workspace and probe layouts on top of mount_read, mount_write, cwd, and env. Beginners keep Authority.workspace() unchanged.\n\nProcessSpec adds sandbox_path(host_path) -> String IOError! to resolve any mounted host path before args_extend, env, or cwd are finalized. On mount-namespace Linux it returns the guest path; on non-virtualizing hosts it returns the canonical host path; unmounted paths fail closed with PermissionDenied. Executables granted by Exec outside mounted trees stage read-only at a deterministic path hashed into policy_digest. process.sandbox_status() -[FS, Env, Exec, Time.Wait]> SandboxStatus probes backend readiness without starting the caller's target command.\n\nMount authorization matches OS enforcement exactly. mount_read(source, target) accepts host files or directories via lstat (no is_file flag) and requires FS.Read(source). mount_write(source, target) accepts real directories only and requires full FS(source). Narrower FS.Add or FS.Replace grants fail closed with PermissionDenied because writable mounts permit full mutation. Host sources are validated no-follow before bind; inside the sandbox, mount namespaces and Landlock confine child syscalls.\n\nEvery mount edge case fails closed with InvalidInput before spawn. Mounts without under(auth), relative or non-canonical guest targets, reserved targets (/, /proc, /dev, /tmp, /homeless-shelter), duplicate targets, and writable mounts nested inside read-only mounts are refused. Read-only submounts inside writable trees are applied shortest-prefix first. Combining isolate() or bind() with under() is refused. Both run() and non-detached spawn() refuse Inherit, Stream, and terminal() to protect receipt redaction; missing backends and web return Unsupported.\n\nCutover deletes Jetpack/Foundation/Source/NativeSandbox.jet as a second execution engine. It migrates callers in Jetpack/Store/Source/Build/Executor.jet, Jetpack/Recipe/Source/Build/RecipeRun.jet, and Jetpack/Environment/Source/RuntimePolicy/SandboxStatus.jet onto core.process. Jetpack/Foundation/Source/SandboxPolicy.jet stays as Jetpack's config and cache-fingerprint helper, reading backend identity from process.sandbox_status(); AllowFallback allows substitute reuse, never unsandboxed execution. Proof requires git grep finding one policy engine and passing Authority/sandbox_policy_single_home.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Extend ProcessSpec.under with mounts, path lookup, and status probe",
+          "detail": "Keep ProcessSpec.under(authority) as the one sandbox entry point. Add explicit mount_read and mount_write methods plus pre-argv sandbox_path translation on ProcessSpec, alongside process.sandbox_status(). Beginners keep Authority.workspace() unchanged; build tools layer workspace helpers on these two Core primitives.",
+          "technical": "ProcessSpec holds mount projections alongside authority, env, stdio, and limits. Calling sandbox_path(host) resolves guest paths before args_extend, env, or cwd are set, failing closed with PermissionDenied on unmounted paths. Because ProcessSpec moves self on builders and binds one argv, multi-command reuse copies a base spec or uses a helper function. All callers share ProcessPlan, ProcessReceipt, policy_digest, secret redaction, spawn(), and process.run_all().",
+          "code": "use process: core.process\n\ncompile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    status: process.sandbox_status()\n    // => SandboxStatus{available: true, backend: \"...\", policy: \"...\", reason: \"\"}\n\n    auth: Authority.from_rights([\n        \"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\",\n        \"FS.Read(\\\"/opt/cc\\\")\",\n        \"Exec(\\\"/opt/cc/bin/cc\\\")\",\n    ])\n    base: process.cmd([\"/opt/cc/bin/cc\"])\n        .under(auth)\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    work_dir: base.sandbox_path(\"/proj/src\")!\n    in_c: base.sandbox_path(\"/proj/src/a.c\")!   // Linux: \"/work/source/a.c\"\n    out_o: base.sandbox_path(\"/proj/out/a.o\")!  // Linux: \"/work/output/a.o\"\n    spec: base.cwd(work_dir).args_extend([\"-c\", in_c, \"-o\", out_o])\n    plan: spec.plan()!\n    spec.run()!   // receipt.policy_digest == plan.policy_digest\n    // Ungranted mount or FS.Add/FS.Replace alone for mount_write => Err(IOError.PermissionDenied(...))\n}\n\n// Beginner workspace shortcut stays unchanged:\n// process.cmd([\"jet\", \"test\"]).cwd(repo).under(Authority.workspace()).run()!"
+        },
+        {
+          "key": "B",
+          "name": "Add a separate reusable Sandbox builder beside ProcessSpec",
+          "detail": "Introduce a dedicated process.sandbox(authority) builder that holds mount_read, mount_write, and sandbox_path, plus plan, run, and spawn methods taking a ProcessSpec. Keep ProcessSpec.under(Authority.workspace()) as a thin shortcut. Callers translate paths before process.cmd and reuse one Sandbox across multiple commands.",
+          "technical": "ProcessSpec stays free of mount methods, while Sandbox owns authority, mounts, path translation, and confinement launch methods. Launch options split across two types: argv, env, stdio, and limits live on ProcessSpec, while authority and mounts live on Sandbox. Batch pools like process.run_all must add a parallel Sandbox entry or convert back to ProcessSpec.",
+          "code": "use process: core.process\n\ncompile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    status: process.sandbox_status()\n    // => SandboxStatus{available: true, backend: \"...\", policy: \"...\", reason: \"\"}\n\n    auth: Authority.from_rights([\n        \"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\",\n        \"FS.Read(\\\"/opt/cc\\\")\",\n        \"Exec(\\\"/opt/cc/bin/cc\\\")\",\n    ])\n    box: process.sandbox(auth)\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    in_c: box.sandbox_path(\"/proj/src/a.c\")!    // translated before process.cmd\n    out_o: box.sandbox_path(\"/proj/out/a.o\")!\n    spec: process.cmd([\"/opt/cc/bin/cc\", \"-c\", in_c, \"-o\", out_o])\n        .cwd(box.sandbox_path(\"/proj/src\")!)\n    plan: box.plan(spec)!\n    box.run(spec)!   // box stays reusable for a second command\n}"
+        },
+        {
+          "key": "C",
+          "name": "Attach mount targets and path lookup directly to Authority",
+          "detail": "Keep ProcessSpec unchanged with only under(authority), and add mount_read, mount_write, and sandbox_path directly on Authority. One Authority value then carries host permissions, guest mount paths, and pre-argv translation. Callers still use process.sandbox_status() for readiness.",
+          "technical": "Zero new methods land on ProcessSpec, and one Authority value captures rights and mounts for reuse across commands. However, Authority is shared with files.scope and core.plugin, neither of which has an OS mount namespace. Passing a mount-annotated Authority to in-process file scopes or plugins must either silently drop mount targets or fail at runtime.",
+          "code": "use process: core.process\n\ncompile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    status: process.sandbox_status()\n    // => SandboxStatus{available: true, backend: \"...\", policy: \"...\", reason: \"\"}\n\n    auth: Authority.from_rights([\n        \"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\",\n        \"FS.Read(\\\"/opt/cc\\\")\",\n        \"Exec(\\\"/opt/cc/bin/cc\\\")\",\n    ])\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    in_c: auth.sandbox_path(\"/proj/src/a.c\")!   // translated before process.cmd\n    out_o: auth.sandbox_path(\"/proj/out/a.o\")!\n    spec: process.cmd([\"/opt/cc/bin/cc\", \"-c\", in_c, \"-o\", out_o])\n        .cwd(auth.sandbox_path(\"/proj/src\")!)\n        .under(auth)\n    plan: spec.plan()!\n    spec.run()!   // files.scope(auth) has no mount table for target paths\n}"
+        },
+        {
+          "key": "D",
+          "name": "Reusable ProcessSandbox policy with auto-mount from Authority and optional remap",
+          "detail": "Add a reusable ProcessSandbox value carrying Authority, optional path remaps, and limits, passed to ProcessSpec.under(sandbox). Every directory granted in Authority auto-mounts at its canonical path with its granted read or write mode. Optional .remap(host, as: guest) remaps paths for hermetic tools while inheriting RO/RW from Authority and failing closed on ungranted paths. Beginners keep process.cmd(tool).under(Authority.workspace()) unchanged.",
+          "technical": "ProcessSandbox wraps Authority + optional .remap(host_path, as: guest_path) + .guest_path(host_path) + process.sandbox_status(). ProcessSpec.under accepts Authority (beginners) or ProcessSandbox (build tools and multi-command pipelines, working uniformly with process.run_all). Auto-mounting granted Authority directories eliminates repeating paths and RO/RW modes; .remap strictly checks Authority coverage and inherits its mode.",
+          "code": "sandbox: process.sandbox(auth).remap(\"/proj/src\", as: \"/work/src\")\nin_c: sandbox.guest_path(\"/proj/src/a.c\")!\nprocess.cmd([\"cc\", \"-c\", in_c]).under(sandbox).run()!\nprocess.cmd([\"tool\"]).under(Authority.workspace()).run()!"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Bubblewrap",
+          "note": "Pairs namespace isolation and cleared env with explicit read-only and writable bind mounts on one command.",
+          "code": "bwrap --unshare-all --clearenv --ro-bind /proj/src /work/source --bind /proj/out /work/output /opt/cc/bin/cc"
+        },
+        {
+          "lang": "systemd.exec",
+          "note": "Declares read-only paths, bind mounts, and private networking directly on the service execution block.",
+          "code": "PrivateNetwork=yes\nReadOnlyPaths=/proj/src /opt/cc\nBindPaths=/proj/out:/work/output"
+        },
+        {
+          "lang": "Wasmtime WASI",
+          "note": "Maps host folders to guest paths with preopened_dir using unified ReadOnly or ReadWrite permissions.",
+          "code": "builder.preopened_dir(\"/proj/src\", \"/work/source\", FsPerms::ReadOnly)?;"
+        }
+      ],
+      "rec": "D",
+      "recommendation": {
+        "rec": "D",
+        "why": "Auto-mounting granted Authority directories removes path and RO/RW duplication, ProcessSandbox gives multi-command reuse and pre-argv translation without a second runner, and Authority stays portable.",
+        "gains": [
+          "Zero path or RO/RW duplication: granted Authority directories mount automatically.",
+          "One reusable ProcessSandbox works across multiple commands and process.run_all with one runner.",
+          "Beginners keep process.cmd(tool).under(Authority.workspace()) with zero ceremony."
+        ],
+        "losses": [],
+        "whyNot": [
+          {
+            "key": "A",
+            "reason": "Requires repeating host paths and RO/RW modes in mount calls and lacks multi-command reuse without cloning."
+          },
+          {
+            "key": "B",
+            "reason": "Splits launch options across a second runner beside ProcessSpec.under."
+          },
+          {
+            "key": "C",
+            "reason": "Leaks OS mount tables into portable Authority values shared with files.scope and plugins."
+          }
+        ],
+        "tradeoff": "Adds one small reusable ProcessSandbox value in exchange for eliminating path duplication, RO/RW drift, and runner fragmentation."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": "owner",
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": "Confirm Jetpack/Foundation/Source/NativeSandbox.jet is deleted as a second engine. Verify Jetpack/Store/Source/Build/Executor.jet, Jetpack/Recipe/Source/Build/RecipeRun.jet, and Jetpack/Environment/Source/RuntimePolicy/SandboxStatus.jet migrate to core.process. Confirm Jetpack/Foundation/Source/SandboxPolicy.jet reads backend identity from process.sandbox_status() without allowing unsandboxed execution.\n\nRun jet test Compiler --profile cases --filter Authority/sandbox_policy_single_home on every applicable tier. Test Authority.workspace(), single-file and folder mount_read, folder mount_write, and read-only submounts inside writable trees. Verify pre-argv sandbox_path resolution and matching policy_digest between ProcessPlan and ProcessReceipt.\n\nVerify fail-closed errors before spawn. Mounting an ungranted path or using FS.Add/FS.Replace alone for mount_write returns PermissionDenied. Mounts without under(auth), symlink sources, duplicate or reserved targets, writable mounts inside read-only mounts, and isolate()/bind() with under() return InvalidInput. Both run() and non-detached spawn() refuse Inherit, Stream, and terminal(); missing backends and web return Unsupported.",
+      "surface": {
+        "gist": "How should one Core process sandbox API handle both simple workspace runs and custom build mounts?",
+        "lesson": "Authority names which host paths a caller may lend. ProcessSpec mounts them with cleared env and limits. Keeping roles separate lets workspaces and builds share one engine.",
+        "trio": {
+          "current": {
+            "note": "Today package builds use a private Foundation engine while user code uses ProcessSpec.under.",
+            "code": "// Tooling (Jetpack Foundation):\nfoundation_run_native_sandboxed(cc, args, src, Val(out), env, false, mounts: ro)\n// User code (Core ProcessSpec, cwd-only):\nprocess.cmd([\"tool\"]).cwd(repo).under(Authority.workspace()).run()!"
+          },
+          "wild": {
+            "lang": "Bubblewrap",
+            "note": "Bubblewrap pairs isolation flags with explicit read-only and writable bind mounts on one command.",
+            "code": "bwrap --unshare-all --clearenv \\\n  --ro-bind /proj/src /work/source \\\n  --bind /proj/out /work/output \\\n  --ro-bind /opt/cc /opt/cc \\\n  /opt/cc/bin/cc -c /work/source/a.c -o /work/output/a.o"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Extend ProcessSpec.under with mounts and path lookup",
+            "gist": "Add checked read/write mounts and path lookup on ProcessSpec, plus status.",
+            "gains": [
+              "One builder and one policy engine for every caller.",
+              "Authority stays clean for file scopes and plugins.",
+              "Works directly with plan, spawn, and batch pools."
+            ],
+            "losses": [
+              "One ProcessSpec binds one command, unlike reusable Sandbox.",
+              "Mounted host paths appear in both Authority and mounts.",
+              "Adds two mount methods and one path lookup."
+            ],
+            "proposed": {
+              "code": "compile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    auth: Authority.from_rights([\"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\", \"FS.Read(\\\"/opt/cc\\\")\", \"Exec(\\\"/opt/cc/bin/cc\\\")\"])\n    base: process.cmd([\"/opt/cc/bin/cc\"]).under(auth)\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    work_dir: base.sandbox_path(\"/proj/src\")!\n    in_c: base.sandbox_path(\"/proj/src/a.c\")!   // Linux: \"/work/source/a.c\"\n    out_o: base.sandbox_path(\"/proj/out/a.o\")!  // Linux: \"/work/output/a.o\"\n    spec: base.cwd(work_dir).args_extend([\"-c\", in_c, \"-o\", out_o])\n    spec.run()!   // ungranted mount => Err(IOError.PermissionDenied(...))\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Add a separate reusable Sandbox builder",
+            "gist": "Configure mounts and path lookup on a reusable Sandbox runner over ProcessSpec.",
+            "gains": [
+              "Keeps ProcessSpec free of mount methods.",
+              "One Sandbox value launches many commands cleanly."
+            ],
+            "losses": [
+              "Splits launch knobs across Sandbox and ProcessSpec.",
+              "Adds a second runner beside spec.under."
+            ],
+            "proposed": {
+              "code": "compile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    auth: Authority.from_rights([\"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\", \"FS.Read(\\\"/opt/cc\\\")\", \"Exec(\\\"/opt/cc/bin/cc\\\")\"])\n    box: process.sandbox(auth)\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    in_c: box.sandbox_path(\"/proj/src/a.c\")!    // translated before process.cmd\n    out_o: box.sandbox_path(\"/proj/out/a.o\")!\n    spec: process.cmd([\"/opt/cc/bin/cc\", \"-c\", in_c, \"-o\", out_o])\n        .cwd(box.sandbox_path(\"/proj/src\")!)\n    box.run(spec)!   // box stays reusable for a second command\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Put mount paths inside Authority",
+            "gist": "Attach mount targets and path lookup directly to Authority.",
+            "gains": [
+              "Adds zero new methods to ProcessSpec.",
+              "One Authority value carries rights and mounts."
+            ],
+            "losses": [
+              "Leaks OS mount paths into shared Authority.",
+              "File scopes and plugins cannot use mount targets."
+            ],
+            "proposed": {
+              "code": "compile: fn() -[FS, Env, Exec, Time.Wait]> ProcessReceipt IOError! {\n    auth: Authority.from_rights([\"FS.Read(\\\"/proj/src\\\")\",\n        \"FS(\\\"/proj/out\\\")\", \"FS.Read(\\\"/opt/cc\\\")\", \"Exec(\\\"/opt/cc/bin/cc\\\")\"])\n        .mount_read(\"/proj/src\", \"/work/source\")\n        .mount_write(\"/proj/out\", \"/work/output\")\n        .mount_read(\"/opt/cc\", \"/opt/cc\")\n    in_c: auth.sandbox_path(\"/proj/src/a.c\")!   // translated before process.cmd\n    out_o: auth.sandbox_path(\"/proj/out/a.o\")!\n    spec: process.cmd([\"/opt/cc/bin/cc\", \"-c\", in_c, \"-o\", out_o])\n        .cwd(auth.sandbox_path(\"/proj/src\")!).under(auth)\n    spec.run()!   // files.scope(auth) has no mount table for target paths\n}"
+            }
+          },
+          {
+            "key": "D",
+            "name": "Reusable ProcessSandbox with auto-mount",
+            "gist": "Auto-mount granted Authority directories; optional .remap(host, as: guest); reusable across commands in .under(sandbox).",
+            "gains": [
+              "No repeated paths or RO/RW modes.",
+              "One reusable sandbox policy across multiple commands and process.run_all.",
+              "Authority stays portable for file scopes and plugins."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "sandbox: process.sandbox(auth).remap(\"/proj/src\", as: \"/work/src\")\nin_c: sandbox.guest_path(\"/proj/src/a.c\")!\nprocess.cmd([\"cc\", \"-c\", in_c]).under(sandbox).run()!"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "D",
+          "why": "Auto-mounting granted Authority directories eliminates duplication while keeping one runner and portable Authority.",
+          "gains": [
+            "Zero repeated paths or RO/RW flags.",
+            "Reusable across commands and batch pools via .under(sandbox)."
+          ],
+          "losses": [],
+          "whyNot": [
+            {
+              "key": "A",
+              "reason": "Repeats host paths and RO/RW modes and binds one command per spec."
+            },
+            {
+              "key": "B",
+              "reason": "Adds a second runner beside ProcessSpec.under."
+            },
+            {
+              "key": "C",
+              "reason": "Leaks Linux mount layout into portable Authority."
+            }
+          ],
+          "tradeoff": "One small ProcessSandbox policy value eliminates path duplication, mode drift, and runner split."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "One ProcessSpec binds one command, unlike a reusable Sandbox.",
+          "attempts": [
+            "Introduce a reusable Sandbox runner separate from ProcessSpec (Option B). Rejected because it splits launch options across two builders and breaks one-type composition with process.run_all.",
+            "Allow ProcessSpec to omit argv and supply it later at run(argv) time. Rejected because ProcessSpec already represents one concrete command across plan(), run(), spawn(), and pipeline()."
+          ]
+        },
+        {
+          "loss": "Mounted host paths appear in both Authority and mount calls.",
+          "attempts": [
+            "Let mount_read and mount_write grant host access without listing the path in Authority. Rejected because D-SANDBOX-CONFINEMENT1 forbids minting authority a caller does not hold.",
+            "Combine host rights and mount destinations inside Authority (Option C). Rejected because files.scope and core.plugin share Authority without having OS mount namespaces."
+          ]
+        },
+        {
+          "loss": "ProcessSpec gains two mount methods and one path lookup.",
+          "attempts": [
+            "Keep only a single mount_work helper on ProcessSpec. Rejected because toggling RO versus RW when output is absent created a silent mode-flip hazard and could not express extra toolchain mounts.",
+            "Infer guest mount targets automatically from Authority path grants. Rejected because hermetic build tools require explicit deterministic guest paths independent of host directories."
+          ]
+        }
+      ],
+      "reports": [
+        {
+          "title": "Jet language specification — Effect scopes and Authority",
+          "path": "Docs/Spec/spec.md",
+          "note": "Defines Authority, scoped FS/FS.Read/FS.Add/FS.Replace and Exec rights, and held-authority rules."
+        },
+        {
+          "title": "Jet design philosophy",
+          "path": "Docs/Spec/philosophy.md",
+          "note": "Establishes Beginner Magic + Expert Control, Ladders Not Cliffs, and Fewer Layers."
+        },
+        {
+          "title": "Bubblewrap unprivileged sandboxing tool",
+          "url": "https://github.com/containers/bubblewrap",
+          "note": "Primary reference for --unshare-all, --clearenv, --ro-bind, and --bind mount projection."
+        },
+        {
+          "title": "systemd.exec(5) execution environment manual",
+          "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html",
+          "note": "Primary reference for ReadOnlyPaths=, BindPaths=, and PrivateNetwork= on one execution unit."
+        },
+        {
+          "title": "Wasmtime WasiCtxBuilder API documentation",
+          "url": "https://docs.wasmtime.dev/api/wasmtime_wasi/struct.WasiCtxBuilder.html",
+          "note": "Primary reference for explicit host-to-guest preopened_dir mount mapping with unified ReadOnly/ReadWrite permissions."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "590502ab (jet-verify)",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-16T12:17:20.286Z",
+      "outcome": "D",
+      "comment": "Owner ratified ProcessSandbox with auto-mount from Authority, optional .remap, and single .under runner",
+      "ratifiedAt": "2026-12-16",
+      "retiredAt": "2026-12-25T12:43:02.756Z"
     }
   ]
 }
