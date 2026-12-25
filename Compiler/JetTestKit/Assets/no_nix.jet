@@ -26,7 +26,7 @@ use {
     term: core.term
 }
 
-NO_NIX_FAILED: "JET_TESTKIT_NO_NIX_SETUP_FAILED"
+priv NO_NIX_FAILED: "JET_TESTKIT_NO_NIX_SETUP_FAILED"
 
 run: fn() {
     args: process.args()
@@ -37,14 +37,14 @@ run: fn() {
     no_nix_inner(args)
 }
 
-no_nix_say: fn(text: String) {
+priv no_nix_say: fn(text: String) {
     ^errors: term.stderr()
     errors.write(text).drop("no-nix stderr")
 }
 
 // The subject's status as the kit would have seen it from sh: a subject's
 // 101 (a Jet defect) passes through unchanged.
-no_nix_exit: fn(code: Int) -> Never {
+priv no_nix_exit: fn(code: Int) -> Never {
     if code == 101 {
         #Raw("the no-nix launcher passes its subject's status 101 through unchanged; process.exit would report it as 1") {
             process.exit_unmapped(code)
@@ -54,14 +54,14 @@ no_nix_exit: fn(code: Int) -> Never {
 }
 
 // A setup failure: the reason, then the marker the kit reports as ERROR.
-no_nix_fail: fn(reason: String) -> Never {
+priv no_nix_fail: fn(reason: String) -> Never {
     no_nix_say("no-nix: {reason}\n{NO_NIX_FAILED}\n")
     process.exit(1)
 }
 
 // Run `spec` to completion as a child that dies with this process; a signal
 // death reads as 128+n.
-no_nix_wait: fn(spec: ProcessSpec, what: String) -> Int {
+priv no_nix_wait: fn(spec: ProcessSpec, what: String) -> Int {
     results: process.run_all([ProcessSpec]{spec}, 1) !! no_nix_fail("{what} could not start: {err:Debug}")
     if results[0] == {
         .Ok(receipt) -> if receipt.signal == .Val(number) { 128 + number } else { receipt.code }
@@ -71,7 +71,7 @@ no_nix_wait: fn(spec: ProcessSpec, what: String) -> Int {
 
 // The namespace runner: unshare runs the inner launcher; a run that never
 // wrote BOOTSTRAP/entered failed before the subject started.
-no_nix_outer: fn(bootstrap: String, argv: [String]) -> Never {
+priv no_nix_outer: fn(bootstrap: String, argv: [String]) -> Never {
     if argv.len() == 0 { no_nix_fail("--outer takes BOOTSTRAP and the unshare command") }
     status: no_nix_wait(process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), argv[0])
     if !files.exists(files.join(bootstrap, "entered")) { no_nix_say("{NO_NIX_FAILED}\n") }
@@ -80,7 +80,7 @@ no_nix_outer: fn(bootstrap: String, argv: [String]) -> Never {
 
 // A host tool run before the subject, on the host PATH; its output is the
 // step's, as the shell launcher's was.
-no_nix_tool: fn(argv: [String], host_path: String) {
+priv no_nix_tool: fn(argv: [String], host_path: String) {
     status: no_nix_wait(process.cmd(argv).env("PATH", host_path).stdout(.Inherit).stderr(.Inherit), argv[0])
     if status != 0 { no_nix_fail("{argv.join(" ")} exited {status}") }
 }
@@ -88,23 +88,23 @@ no_nix_tool: fn(argv: [String], host_path: String) {
 // `to` becomes a recursive bind of `from` that receives the host's later
 // mounts and never sends its own back. Each spawned mount owns its argv, so
 // the mount path and `to` are copied once per call.
-no_nix_rbind: fn(mount_real: String, from: String, to: String, host_path: String) {
+priv no_nix_rbind: fn(mount_real: String, from: String, to: String, host_path: String) {
     no_nix_tool([mount_real, "--rbind", from, to], host_path)
     no_nix_tool([mount_real, "--make-rslave", to], host_path)
 }
 
 // `to` becomes a bind of `from`, as no_nix_rbind runs its mount.
-no_nix_bind: fn(mount_real: String, from: String, to: String, host_path: String) {
+priv no_nix_bind: fn(mount_real: String, from: String, to: String, host_path: String) {
     no_nix_tool([mount_real, "--bind", from, to], host_path)
 }
 
 // `readlink -f`, or "" for a path that does not resolve.
-no_nix_real: fn(path: String) -> String { files.canonicalize(path) !! "" }
+priv no_nix_real: fn(path: String) -> String { files.canonicalize(path) !! "" }
 
 // The words `ldd` prints for `path`. Root discovery is best effort: `ldd`
 // reports "not a dynamic executable" for scripts (ldd itself is one) and
 // static binaries, and that report must not reach the subject's stderr.
-no_nix_ldd: fn(ldd: String, path: String, host_path: String) -> [String] {
+priv no_nix_ldd: fn(ldd: String, path: String, host_path: String) -> [String] {
     ^words: [String]{}
     spec: process.cmd([ldd, path]).env("PATH", host_path).stdout(.Capture).stderr(.Capture)
     results: process.run_all([ProcessSpec]{spec}, 1) !! return words
@@ -120,7 +120,7 @@ no_nix_ldd: fn(ldd: String, path: String, host_path: String) -> [String] {
 }
 
 // The /nix/store/NAME root of `candidate`, if it lies in the Nix store.
-no_nix_store_root_one: fn(candidate: String, roots: ^[String]) {
+priv no_nix_store_root_one: fn(candidate: String, roots: ^[String]) {
     if !candidate.starts_with("/nix/store/") { return }
     rest: candidate.slice(11, candidate.len())
     name: if rest.index("/") == .Val(slash) { rest.slice(0, slash) } else { rest }
@@ -129,12 +129,12 @@ no_nix_store_root_one: fn(candidate: String, roots: ^[String]) {
 }
 
 // The /nix/store/NAME root of `path` and of what it resolves to.
-no_nix_store_root: fn(path: String, roots: ^[String]) {
+priv no_nix_store_root: fn(path: String, roots: ^[String]) {
     no_nix_store_root_one(path, ^roots)
     no_nix_store_root_one(no_nix_real(path), ^roots)
 }
 
-no_nix_roots_of: fn(ldd: String, path: String, host_path: String, roots: ^[String]) {
+priv no_nix_roots_of: fn(ldd: String, path: String, host_path: String, roots: ^[String]) {
     if files.is_file(path) {
         loop word in no_nix_ldd(ldd, path, host_path) { no_nix_store_root(word, ^roots) }
     }
@@ -142,26 +142,26 @@ no_nix_roots_of: fn(ldd: String, path: String, host_path: String, roots: ^[Strin
 }
 
 // The Nix loader that runs `path`, or "" if `ldd` finds none.
-no_nix_loader_one: fn(ldd: String, path: String, host_path: String) -> String {
+priv no_nix_loader_one: fn(ldd: String, path: String, host_path: String) -> String {
     loop word in no_nix_ldd(ldd, path, host_path) {
         if word.contains("/ld-linux") && word.contains(".so") { return word }
     }
     ""
 }
 
-no_nix_stage_path: fn(stage: String, path: String) -> String {
+priv no_nix_stage_path: fn(stage: String, path: String) -> String {
     if path.starts_with("/nix/store/") { "{stage}/store/{path.slice(11, path.len())}" } else { path.copy() }
 }
 
 // `ln -sf TARGET LINK`.
-no_nix_link: fn(target: String, link: String) {
+priv no_nix_link: fn(target: String, link: String) {
     if files.is_symlink(link) || files.exists(link) {
         files.remove(link) !! no_nix_fail("replace {link}: {err:Debug}")
     }
     files.symlink(target, link) !! no_nix_fail("link {link}: {err:Debug}")
 }
 
-no_nix_inner: fn(args: [String]) -> Never {
+priv no_nix_inner: fn(args: [String]) -> Never {
     bootstrap: args[0]
     unshare: args[1]
     mount: args[2]
@@ -272,7 +272,7 @@ no_nix_inner: fn(args: [String]) -> Never {
 }
 
 // Whether `ldd` accepts `path` as a dynamic executable.
-no_nix_dynamic: fn(ldd: String, path: String, host_path: String) -> Bool {
+priv no_nix_dynamic: fn(ldd: String, path: String, host_path: String) -> Bool {
     spec: process.cmd([ldd, path]).env("PATH", host_path).stdout(.Capture).stderr(.Capture)
     results: process.run_all([ProcessSpec]{spec}, 1) !! return false
     if results[0] == {
@@ -282,7 +282,7 @@ no_nix_dynamic: fn(ldd: String, path: String, host_path: String) -> Bool {
 }
 
 // `argv` through the staged loader, or as it is on a host without one.
-no_nix_via: fn(loader: String, library_path: String, argv: ^^[String]) -> [String] {
+priv no_nix_via: fn(loader: String, library_path: String, argv: ^^[String]) -> [String] {
     if loader == "" { return argv.move() }
     ^result: [String]{loader.copy()}
     if library_path != "" {
@@ -296,7 +296,7 @@ no_nix_via: fn(loader: String, library_path: String, argv: ^^[String]) -> [Strin
 // A host without Nix keeps its system trust store under /etc/ssl/certs. On a
 // Nix host those entries link into /nix/store, which the subject must not see,
 // so the subject gets a directory of real copies of the files they name.
-no_nix_trust_store: fn(bootstrap: String, mount_real: String, host_path: String) {
+priv no_nix_trust_store: fn(bootstrap: String, mount_real: String, host_path: String) {
     trust_store: "/etc/ssl/certs"
     if !files.is_dir(trust_store) {
         return
