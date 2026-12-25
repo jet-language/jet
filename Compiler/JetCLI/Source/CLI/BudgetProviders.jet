@@ -74,10 +74,10 @@ BudgetArtifact: struct {
     sha256: String,
 }
 
-// One measured claim's samples: nanoseconds per iteration, as taken.
+// One measured claim's samples: picoseconds per iteration, as taken.
 BudgetBench: struct {
     name: String,
-    samples: [budget.PerfRational],
+    samples: [Int],
 }
 
 // One service's readiness samples, in nanoseconds.
@@ -102,21 +102,21 @@ budget_build_artifact: fn(root: String, entry: String) -> BudgetArtifact Failure
 }
 
 // The built program at `path`, sized and hashed.
-budget_artifact: fn(path: String) -> BudgetArtifact Failure! {
+budget_artifact: fn(path: ^^String) -> BudgetArtifact Failure! {
     info: cli_files.stat(path) !! return Err(failure2("selected artifact was not produced: {io_error_text(err)}"))
     if info.is_symlink || !info.is_file {
         return Err(failure2("selected artifact is not a regular file"))
     }
     bytes: cli_files.read_bytes(path) !! return Err(failure2("cannot hash selected artifact: {io_error_text(err)}"))
-    Ok(BudgetArtifact{path: path.copy(), bytes: bytes.len(), sha256: providers_crypto.sha256(bytes).hex()})
+    Ok(BudgetArtifact{path: path, bytes: bytes.len(), sha256: providers_crypto.sha256(bytes).hex()})
 }
 
 // The times of the measured claim `name`: this `jet` builds the project's
 // tests under the release profile and runs the claim's `.measure` region, five
 // warmups and then 20 serial samples. A claim that fails, or that two files
 // declare, is no evidence.
-budget_bench: fn(root: String, entry: String, name: String) -> BudgetBench Failure! {
-    target: if root_manifest(root) == .Val(_) { root.copy() } else { entry.copy() }
+budget_bench: fn(root: String, entry: String, name: ^^String) -> BudgetBench Failure! {
+    target: if root_manifest(root) == .Val(_) { root } else { entry }
     receipt: cli_process.cmd([String]{cli_sys.executable(), "test", target, "--measure", "--json", "--filter", name}).cwd(root).stdout(.Capture).stderr(.Capture).timeout(600s).run() !! return Err(failure2("BenchMeasurement `{name}` was not measured: {io_error_text(err)}"))
     if receipt.timed_out {
         return Err(failure2("BenchMeasurement `{name}` exceeded its 600 second deadline"))
@@ -125,9 +125,7 @@ budget_bench: fn(root: String, entry: String, name: String) -> BudgetBench Failu
     if taken.len() != BUDGET_BENCH_SAMPLES {
         return Err(failure2("BenchMeasurement `{name}` took {taken.len()} samples, not {BUDGET_BENCH_SAMPLES}"))
     }
-    ^samples: [budget.PerfRational]{}
-    loop ps in taken { samples.push(budget.perf_rational_new(ps, 1000) !! return Err(failure2(err.message))) }
-    Ok(BudgetBench{name: name.copy(), samples: samples})  // copy: the caller keeps the provider's claim name.
+    Ok(BudgetBench{name: name, samples: taken})
 }
 
 // The readiness evidence of the service `name`. Evidence that can't be
@@ -165,7 +163,11 @@ budget_samples: fn(spec: budget_specs.BudgetSpec, facts: pipeline.BudgetFacts, a
         "BenchMeasurement" -> {
             name: budget_specs.budget_provider_identity(spec.provider) ?? ""
             loop bench in benches {
-                if bench.name == name { return Ok(bench.samples.copy()) }  // copy: another budget may read the same claim.
+                if bench.name == name {
+                    ^samples: [budget.PerfRational]{}
+                    loop ps in bench.samples { samples.push(budget.perf_rational_new(ps, 1000) !! return Err(failure2(err.message))) }
+                    return Ok(samples)
+                }
             }
             return Err(failure2("BenchMeasurement `{name}` was not measured"))
         }

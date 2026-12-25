@@ -152,10 +152,9 @@ axis_applies: fn(axis: budget_specs.BudgetAxis, current: String, title: String) 
 // BuildArtifact budget sizes it and each measured claim timed, then the report, published immutably.
 // Sema admits only the closed provider set, so every provider here is one
 // `jet budget` knows. `profile` is the measured compile's. A build's `gate`
-// brings the artifact it built, and keeps a passing summary.
-check2: fn(options: shared5.Options, root: String, entry: String, active: [pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, sources: [shared5.BudgetSource], measured_start: String, profile: String, color: Bool, gate: shared5.BudgetGate?{None}) -> verbs.VerbOutput {
+// keeps a passing summary, and `built_already` is the artifact it built.
+check2: fn(options: shared5.Options, root: String, entry: String, active: ^^[pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, sources: [shared5.BudgetSource], measured_start: String, profile: String, color: Bool, gate: shared5.BudgetGate?{None}, built_already: ^^shared5.BudgetArtifact?{None}) -> verbs.VerbOutput {
     ^ordered: active
-    ordered = [loop fresh in ordered { fresh }]
     ordered.sort_by(fn(left: pipeline.BudgetSpec2, right: pipeline.BudgetSpec2) { left.spec.name <=> right.spec.name })
     toolchain: toolchain2(entry) !! return tool_failure(options, err.message, color)
     loop row in ordered {
@@ -201,20 +200,19 @@ check2: fn(options: shared5.Options, root: String, entry: String, active: [pipel
     }
     ^artifact: shared5.BudgetArtifact?{None}
     if sized {
-        built_artifact: if gate == .Val(held) {
-            held.artifact.copy()  // copy: the gate keeps the build's artifact.
-        } else {
-            shared5.budget_build_artifact(root, entry) !! return tool_failure(options, err.message, color)
+        artifact = built_already
+        if artifact == None {
+            built_artifact: shared5.budget_build_artifact(root, entry) !! return tool_failure(options, err.message, color)
+            artifact = Val(built_artifact)
         }
-        artifact = Val(built_artifact)
     }
     // Timed last, when nothing else of this command runs beside a claim.
     ^benches: [shared5.BudgetBench]{}
-    loop name in timed {
-        bench: shared5.budget_bench(root, entry, name) !! return tool_failure(options, err.message, color)
+    loop name in timed.move() {
+        bench: shared5.budget_bench(root, entry, ^^name) !! return tool_failure(options, err.message, color)
         benches.push(bench)
     }
-    built: shared5.budget_build(root, ordered, facts, toolchain, sources, measured_start, profile, artifact, services, benches, options.bootstrap) !! return tool_failure(options, err.message, color)
+    built: shared5.budget_build(root, ^^ordered, facts, ^^toolchain, sources, measured_start, profile, artifact, services, benches, options.bootstrap) !! return tool_failure(options, err.message, color)
     report_path: ".jet/perf/reports/{built.report_id}.json"
     if options.command == "update" && (built.fail == 0 || options.accept_regression || options.bootstrap) {
         return update2(options, root, built, report_path, color)
@@ -541,26 +539,26 @@ run2: fn(options: Options, root: String, entry: String, color: Bool) -> verbs.Ve
     measured_start: rfc3339(cli_time.unix_ns())
     if prepared.move() == {
         .Refused(output) -> output.move()
-        .Prepared(checked, snapshot) -> {
-            profile: checked.profile.copy()
-            projection: pipeline.budget_projection(checked.move())!
+        .Prepared(request, snapshot) -> {
+            profile: request.profile
+            projection: pipeline.budget_projection(^^request)!
             diagnostics: verbs.present_diagnostics(projection.compile.diagnostics, snapshot, projection.compile.generated_source_files)
             if errors2(diagnostics).len() > 0 {
                 return compiler_failure(options, entry, diagnostics, color)
             }
             if projection.compile.internal_problem == .Val(problem) { return ice2(problem) }
-            active: active_budgets(projection.budgets.specs, profile, false)
-            check2(options, root, entry, active, projection.budgets.facts, measured_sources(root, snapshot), measured_start, profile, color)
+            active: active_budgets(projection.budgets.specs.move(), profile, false)
+            check2(options, root, entry, ^^active, projection.budgets.facts, measured_sources(root, snapshot), measured_start, profile, color)
         }
     }
 }
 
 // The specs that hold under `profile`; `deterministic` leaves out the ones a
 // baseline decides.
-active_budgets: fn(specs: [pipeline.BudgetSpec2], profile: String, deterministic: Bool) -> [pipeline.BudgetSpec2] {
+active_budgets: fn(specs: ^^[pipeline.BudgetSpec2], profile: String, deterministic: Bool) -> [pipeline.BudgetSpec2] {
     ^active: [pipeline.BudgetSpec2]{}
-    loop row in specs {
-        if applies2(row.spec, profile) && (!deterministic || row.spec.comparison_fact.kind == "Absolute") { active.push(row.copy()) }
+    loop row in specs.move() {
+        if applies2(row.spec, profile) && (!deterministic || row.spec.comparison_fact.kind == "Absolute") { active.push(row) }
     }
     active
 }
@@ -581,10 +579,9 @@ measured_sources: fn(root: String, snapshot: shared4.AuthorizedSourceSnapshot) -
     sources
 }
 
-// What a build hands its budgets: the program it built, and the file that
-// keeps the last passing summary with the digest of what it depends on.
+// The file that keeps a build's last passing summary, with the digest of what
+// that depends on.
 BudgetGate: struct {
-    artifact: BudgetArtifact,
     kept: String,
     digest: String,
 }
@@ -612,23 +609,21 @@ gate_kept: fn(root: String, gate: BudgetGate) -> String? {
     Val(lines.join("\n"))
 }
 
-// Every `jet build` of a native program holds it to its package's
-// deterministic budgets (`D-PERFBUDGET-INTEGRATION1`): a missed one is E2907
-// and leaves no executable. A build of the same program from the same sources
-// reuses the report of its last pass. `budgets` are the ones the build's own
-// check read; a package that declares none itself is held to none. A host
-// copy, which only the build's own steps run, has none.
-budget_gate: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, binary: String, color: Bool, json: Bool, budgets: pipeline.CheckedBudgets, trace_sink: shared5.TraceSink?) -> verbs.VerbOutput {
+// Every `jet build` of a native program holds it to its package's deterministic
+// budgets: a missed one is E2907 and leaves no executable. A build of the same
+// program from the same sources reuses the report of its last pass. `budgets`
+// are the ones the build's own check read; a package that declares none itself
+// is held to none. A host copy, which only the build's own steps run, has none.
+budget_gate: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, binary: String, color: Bool, json: Bool, budgets: ^^pipeline.CheckedBudgets, trace_sink: shared5.TraceSink?) -> verbs.VerbOutput {
     passed: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     native: build_options.options_value(options, "output_kind") == "executable" && build_options.options_value(options, "os") != "web" && options.target_machine == "" && !build_options.options_value(options, "output_dir").ends_with(declarations.BUILD_SESSION_HOST_DIR)
     if !native || cli_sys.get(environment_names.ENV_JET_BUDGET_BUILD) == Val("1") { return passed }
-    active: active_budgets(budgets.specs, options.profile, true)
-    if active.len() == 0 { return passed }
+    if budgets.specs.len() == 0 { return passed }
     measured_start: rfc3339(cli_time.unix_ns())
     root: root3(snapshot)
     prefix: join(root, "")
     ^declared: false
-    ^identity: [String]{compiler_id2(), options.profile.copy(), snapshot.entry_path.copy()}
+    ^identity: [String]{"{compiler_id2()}\n{options.profile}\n{snapshot.entry_path}"}
     loop held in snapshot.roots {
         if held.identity != snapshot.entry_root_identity { skip }
         loop file in held.files {
@@ -639,20 +634,22 @@ budget_gate: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_optio
         }
     }
     if !declared { return passed }
+    active: active_budgets(budgets.specs.move(), options.profile, true)
+    if active.len() == 0 { return passed }
+    measuring: active.len()
     if trace_sink == .Val(sink) { sink.begin("cli.budget", "", -1, -1) }
-    output: budget_gate_measured(snapshot, options, binary, root, color, json, active, budgets.facts, measured_start, ^identity)
-    if trace_sink == .Val(sink) { sink.end("cli.budget", active.len()) }
+    output: budget_gate_measured(snapshot, options, binary, root, color, json, ^^active, budgets.facts, measured_start, identity.join("\n"))
+    if trace_sink == .Val(sink) { sink.end("cli.budget", measuring) }
     output
 }
 
-budget_gate_measured: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, binary: String, root: String, color: Bool, json: Bool, active: [pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, measured_start: String, identity: ^[String]) -> verbs.VerbOutput {
+budget_gate_measured: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, binary: String, root: String, color: Bool, json: Bool, active: ^^[pipeline.BudgetSpec2], facts: pipeline.BudgetFacts, measured_start: String, identity: String) -> verbs.VerbOutput {
     artifact: budget_artifact(binary) !! return tool_failure(gate_options(json), err.message, color)
-    identity.push(artifact.sha256.copy())
-    gate: BudgetGate{artifact: artifact, kept: join(state_root(root), ".jet/perf/gates/{file_name2(binary)}-{options.profile}"), digest: budget_crypto.sha256(identity.join("\n").bytes()).hex()}
+    gate: BudgetGate{kept: join(state_root(root), ".jet/perf/gates/{file_name2(binary)}-{options.profile}"), digest: budget_crypto.sha256("{identity}\n{artifact.sha256}".bytes()).hex()}
     if gate_kept(root, gate) == .Val(summary) {
         return verbs.VerbOutput{stdout: "", stderr: summary, exit_code: verbs.EXIT_OK2}
     }
-    output: check2(gate_options(json), root, snapshot.entry_path, active, facts, measured_sources(root, snapshot), measured_start, options.profile, color, Val(gate))
+    output: check2(gate_options(json), root, snapshot.entry_path, ^^active, facts, measured_sources(root, snapshot), measured_start, options.profile, color, Val(gate), Val(artifact))
     if output.exit_code != verbs.EXIT_OK2 { cli_files.remove(binary).drop("an executable that is already gone is what a missed budget leaves") }
     output
 }

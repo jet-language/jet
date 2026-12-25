@@ -1794,7 +1794,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     prepared: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
     ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color)!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
-    checked: shared5.take_lowering_inputs(^compiled)
+    ^checked: shared5.take_lowering_inputs(^compiled)
     if trace_sink == .Val(sink) { sink.end("cli.build.inputs", -1) }
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
@@ -1805,10 +1805,10 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
             } else {
                 [shared4.ComptimeInputRecord]{}
             }
-            budgets: shared5.declared_budgets(checked)
+            budgets: shared5.take_declared_budgets(^checked)
             ^built: shared5.build_result(file, shared5.stem2(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, ^^checked, snap)
             if built.exit_code == verbs.EXIT_OK2 {
-                gated: shared5.budget_gate(snap, options, target_binary, color, json || build_options.options_value(options, "diagnostic_format") == "json", budgets, trace_sink)
+                gated: shared5.budget_gate(snap, options, target_binary, color, json || build_options.options_value(options, "diagnostic_format") == "json", ^^budgets, trace_sink)
                 if gated.exit_code != verbs.EXIT_OK2 {
                     built = gated
                 } else if !json && !quiet { built.stderr = "{built.stderr}{gated.stderr}" }
@@ -6464,14 +6464,14 @@ compile_target: fn(file: String, name: String, source: String, sources: [String]
             compile_executable(Prepared.Prepared{request: with_generated.move(), snapshot: snapshot}, None, options, trace_sink, color)!
         }
     }
-    checked: take_lowering_inputs(^compiled)
+    ^checked: take_lowering_inputs(^compiled)
     if compiled.move() == {
         .Refused(refusal) -> refusal
         .Checked(result, _, snapshot) -> {
-            budgets: declared_budgets(checked)
+            budgets: take_declared_budgets(^checked)
             ^built: build_result(file, name, source, color, options, invocation, false, false, false, false, false, result, ^^checked, snapshot)
             if built.exit_code == verbs.EXIT_OK2 {
-                gated: budget_gate(snapshot, options, "{output_dir_path(snapshot, options)}/{name}", color, false, budgets, trace_sink)
+                gated: budget_gate(snapshot, options, "{output_dir_path(snapshot, options)}/{name}", color, false, ^^budgets, trace_sink)
                 if gated.exit_code != verbs.EXIT_OK2 { built = gated } else { built.stderr = "{built.stderr}{gated.stderr}" }
             }
             if trace_sink == .Val(sink) { sink.begin("cli.release", "", -1, -1) }
@@ -6491,9 +6491,12 @@ take_lowering_inputs: fn(compiled: ^ExecutableCompiled) -> shared4.LoweringInput
     None
 }
 
-// The budgets of a build's lowering inputs, read before the build takes them.
-declared_budgets: fn(checked: shared4.LoweringInputs?) -> pipeline.CheckedBudgets {
-    if checked == .Val(inputs) { inputs.budgets.copy() } else { pipeline.checked_budgets_empty() }
+// The budgets of a build's lowering inputs, which lowering doesn't read.
+take_declared_budgets: fn(checked: ^shared4.LoweringInputs?) -> pipeline.CheckedBudgets {
+    if checked.in_place() == .Val(inputs) {
+        return replace(^inputs.budgets, pipeline.checked_budgets_empty())
+    }
+    pipeline.checked_budgets_empty()
 }
 
 // Explicit status exit for refusals, errors, and verbs that still terminate

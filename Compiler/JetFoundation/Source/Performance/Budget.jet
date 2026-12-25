@@ -313,27 +313,32 @@ perf_decimal: fn(value: PerfRational) -> String {
 // comparison with a baseline is the distance past the limit, so the limit is
 // added back; a relative one counts basis points.
 perf_compared_text: fn(comparison: PerfComparison, decided: PerfEvaluation, unit: String, against: String) -> String PerfBudgetError! {
-    seen: if comparison == {
+    if comparison == {
         .RelativeTo(basis_points, goal) -> {
             ceiling: goal == PerfRelativeGoal.RegressionAtMost
-            {limit: perf_rational_integer(basis_points), past: true, ceiling: ceiling, scale: 100, what: if ceiling { "regression" } else { "improvement" }, unit: "%"}
+            perf_seen_text(decided, perf_rational_integer(basis_points), true, ceiling, 100, if ceiling { "regression" } else { "improvement" }, "%", against)
         }
-        .Absolute(limit, side) -> {limit: limit.copy(), past: false, ceiling: side == PerfLimitDirection.AtMost, scale: 1, what: "measured value", unit: unit.copy()}
-        .AbsoluteFrom(limit, side) -> {limit: limit.copy(), past: true, ceiling: side == PerfLimitDirection.AtMost, scale: 1, what: "measured value", unit: unit.copy()}
+        .Absolute(limit, side) -> perf_seen_text(decided, limit, false, side == PerfLimitDirection.AtMost, 1, "measured value", unit, against)
+        .AbsoluteFrom(limit, side) -> perf_seen_text(decided, limit, true, side == PerfLimitDirection.AtMost, 1, "measured value", unit, against)
     }
-    words: fn(value: PerfRational) -> String { "{perf_decimal(PerfRational{num: value.num, den: value.den * seen.scale})}{seen.unit}" }
+}
+
+// `past`: the statistic is the distance past `limit`. `ceiling`: the limit is
+// the most that passes. A shown value is divided by `scale`.
+perf_seen_text: fn(decided: PerfEvaluation, limit: PerfRational, past: Bool, ceiling: Bool, scale: Int, what: String, unit: String, against: String) -> String PerfBudgetError! {
+    words: fn(value: PerfRational) -> String { "{perf_decimal(PerfRational{num: value.num, den: value.den * scale})}{unit}" }
     shown: fn(statistic: PerfRational) -> String PerfBudgetError! {
         if {
-            !seen.past -> Ok(words(statistic))
-            seen.ceiling -> Ok(words(perf_rational_add(statistic, seen.limit)!))
-            else -> Ok(words(perf_rational_sub(seen.limit, statistic)!))
+            !past -> Ok(words(statistic))
+            ceiling -> Ok(words(perf_rational_add(statistic, limit)!))
+            else -> Ok(words(perf_rational_sub(limit, statistic)!))
         }
     }
     point: shown(decided.point)!
-    lower: shown(decided.lower95.copy() ?? decided.point)!
-    upper: shown(decided.upper95.copy() ?? decided.point)!
-    interval: if seen.ceiling || !seen.past { "{lower} to {upper}" } else { "{upper} to {lower}" }
-    Ok("the {seen.what} is {point}{against}, 95% interval {interval}; {if seen.ceiling { "at most" } else { "at least" }} {words(seen.limit)} passes")
+    lower: if decided.lower95 == .Val(bound) { shown(bound)! } else { shown(decided.point)! }
+    upper: if decided.upper95 == .Val(bound) { shown(bound)! } else { shown(decided.point)! }
+    interval: if ceiling || !past { "{lower} to {upper}" } else { "{upper} to {lower}" }
+    Ok("the {what} is {point}{against}, 95% interval {interval}; {if ceiling { "at most" } else { "at least" }} {words(limit)} passes")
 }
 
 perf_relative_stat: fn(candidate: PerfRational, baseline: PerfRational, limit_basis_points: Int, goal: PerfRelativeGoal, direction: PerfDirection) -> PerfRational PerfBudgetError! {
