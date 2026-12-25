@@ -67,9 +67,8 @@ budget_probe_service: fn(root: String, name: String) -> [Int] shared5.Failure! {
 }
 
 shared5: module {
-// The built artifact: its path, size in bytes and SHA-256.
+// The built artifact's size in bytes and SHA-256.
 BudgetArtifact: struct {
-    path: String,
     bytes: Int,
     sha256: String,
 }
@@ -102,13 +101,13 @@ budget_build_artifact: fn(root: String, entry: String) -> BudgetArtifact Failure
 }
 
 // The built program at `path`, sized and hashed.
-budget_artifact: fn(path: ^^String) -> BudgetArtifact Failure! {
+budget_artifact: fn(path: String) -> BudgetArtifact Failure! {
     info: cli_files.stat(path) !! return Err(failure2("selected artifact was not produced: {io_error_text(err)}"))
     if info.is_symlink || !info.is_file {
         return Err(failure2("selected artifact is not a regular file"))
     }
     bytes: cli_files.read_bytes(path) !! return Err(failure2("cannot hash selected artifact: {io_error_text(err)}"))
-    Ok(BudgetArtifact{path: path, bytes: bytes.len(), sha256: providers_crypto.sha256(bytes).hex()})
+    Ok(BudgetArtifact{bytes: bytes.len(), sha256: providers_crypto.sha256(bytes).hex()})
 }
 
 // The times of the measured claim `name`: this `jet` builds the project's
@@ -116,7 +115,11 @@ budget_artifact: fn(path: ^^String) -> BudgetArtifact Failure! {
 // warmups and then 20 serial samples. A claim that fails, or that two files
 // declare, is no evidence.
 budget_bench: fn(root: String, entry: String, name: ^^String) -> BudgetBench Failure! {
-    target: if root_manifest(root) == .Val(_) { root } else { entry }
+    if root_manifest(root) == .Val(_) { return Ok(budget_bench_target(root, root, ^^name)!) }
+    budget_bench_target(root, entry, ^^name)!
+}
+
+budget_bench_target: fn(root: String, target: String, name: ^^String) -> BudgetBench Failure! {
     receipt: cli_process.cmd([String]{cli_sys.executable(), "test", target, "--measure", "--json", "--filter", name}).cwd(root).stdout(.Capture).stderr(.Capture).timeout(600s).run() !! return Err(failure2("BenchMeasurement `{name}` was not measured: {io_error_text(err)}"))
     if receipt.timed_out {
         return Err(failure2("BenchMeasurement `{name}` exceeded its 600 second deadline"))
