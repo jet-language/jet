@@ -642,7 +642,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.ini`
 - `core.encoding.migration` — `Migration`: library DSL for published `#Codable(published)` record migrations (`rename`, `remove`, `add`, `change`), read by the compiler before builds compare schema snapshots (see [`Docs/Spec/spec.md`](../spec.md#published-schemas-and-migrations))
 - `core.encoding.msgpack`
-- `core.encoding.patchable` — `#Patchable` struct marker generating nested `T.Patch` (each stored field wrapped `?` with default `None`), `t.apply(patch)` (`T ValidationError<T>!` when `T` has `Validate`, e.g. `#Check` rules), `T.diff(new, old)`, `patch.merge(other)`, and shallow `patch.set(.field, value)` (`patch.field = Val(value)`; multi-segment or indexed paths are refused)
+- `core.encoding.patchable` — `#Patchable` struct marker generating nested `T.Patch` (each stored field wrapped `?` with default `None`), `t.swap(^patch)`, which trades the fields the patch sets with the value's own so that the patch undoes the change (`Patched`, the trait bound for it), `t.apply(patch)` (a copy with the patch swapped in; `T ValidationError<T>!` when `T` has `Validate`, e.g. `#Check` rules), `T.diff(new, old)`, `patch.merge(other)`, and shallow `patch.set(.field, value)` (`patch.field = Val(value)`; multi-segment or indexed paths are refused)
 - `core.encoding.plist`
 - `core.encoding.quoted_printable` — RFC 2045 quoted-printable over bytes: `encode`, `decode`, an incremental `decoder` and a streaming `reader`
 - `core.encoding.validate` — `Validate` trait, `FieldChecks<T>` builder (`FieldChecks.over(value).check(holds, at: .steps[i].title, reason: "…").finish()`), and `ValidationError<T>` (`errors_at`, `has_error_at`, `form_errors`) keyed by `FieldPath<T>` (see [`Examples/Data/Validate.jet`](../../../Examples/Data/Validate.jet))
@@ -729,6 +729,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.ui.host.accessibility`
 - `core.ui.xkb`
 - `core.ui.font`
+- `core.undo` — `History<T>`, a document's values with the steps that undo and redo their changes, and the `#UndoGroup(label)` wrap marker that makes a block's changes one step (see [`Examples/Types/UndoGroups.jet`](../../../Examples/Types/UndoGroups.jet))
 - `core.units`
 - `core.watcher`
 - `core.web`
@@ -4178,6 +4179,35 @@ project: fn(node: UINode, node_id: UINodeID) -[IO]> UIAccessibilityProjection? U
 ```text
 keymap: fn(bytes: [U8]) -> Keymap UIError!
 ```
+
+### `core.undo`
+
+Undo and redo for a document's values. `History<T>` takes any `T: Patched`,
+which every `#Patchable` struct is; a copy of it is another handle to the same
+document. Import it with `use core.undo.[History]`. The marker
+`#UndoGroup(label)` is written bare
+(see [`UndoGroups.jet`](../../../Examples/Types/UndoGroups.jet)).
+
+```text
+History<T>.new: fn(limit: Int) -> History<T>
+history.add: fn(value: ^^T) -> ID<T>?
+history.edit: fn(id: ID<T>, patch: ^^T.Patch) -> Bool
+history.remove: fn(id: ID<T>) -> Bool
+history.get: fn(id: ID<T>) -> T?
+history.has: fn(id: ID<T>) -> Bool
+history.undo: fn() -> Bool
+history.redo: fn() -> Bool
+history.undo_label: fn() -> String?
+history.redo_label: fn() -> String?
+```
+
+- `add` is `None`, and `edit` and `remove` are `false`, while a group that is
+  not around the call holds the history. `edit` is also `false` for a value
+  that is gone and for a patch that breaks the type's rules.
+- `undo` and `redo` are `false` when there is no step, inside a group, and
+  while a group holds the history.
+- An edit costs the fields it changes. A step is kept as the patch that undoes
+  it, never as a copy of the document.
 
 ### `core.units`
 

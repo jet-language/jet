@@ -166,7 +166,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.encoding.ini` | Jet | `Core/Encoding/Ini.jet` owns the strict INI profile (parse to `Dyn`, typed decode, explicit interpolation, the writer); its line grammar is the private `Syntax/Ini.jet` part. |
 | `core.encoding.migration` | Jet | `Core/Encoding/Migration.jet` parses a published record's `Migration{…}` steps and expands their helpers. |
 | `core.encoding.msgpack` | Jet | `Core/Encoding/MsgPack.jet` owns the strict MessagePack profile (parse to `Dyn`, typed decode, the writer) and `Extension`, which carries extension values. |
-| `core.encoding.patchable` | Jet | `Core/Encoding/Patchable.jet` owns the `#Patchable` marker's `Patch` type, `apply`, `diff` and `merge`. |
+| `core.encoding.patchable` | Jet | `Core/Encoding/Patchable.jet` owns the `#Patchable` marker's `Patch` type, `swap` (the `Patched` trait), `apply`, `diff` and `merge`. |
 | `core.encoding.plist` | Jet | `Core/Encoding/Plist.jet` owns the strict property-list profile (XML and binary parse to `Dyn`, typed decode, both writers) and `PlistUID`, which carries UIDs. |
 | `core.encoding.quoted_printable` | Jet | `Core/Encoding/QuotedPrintable.jet` owns the RFC 2045 codec (encode, decode, streaming decoder). |
 | `core.encoding.validate` | Jet | `Core/Encoding/Validate.jet` owns the `Validate` trait, the `FieldChecks` builder and `ValidationError`. |
@@ -221,6 +221,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.ui.host.ime` | Host | `Core/UI/Host/IME.jet` decodes the provider's input-method events. |
 | `core.ui.host.shortcuts` | Host | `Core/UI/Host/Shortcuts.jet` owns the shortcut registry and its matching; the provider takes key claims. |
 | `core.ui.xkb` | Jet | `Core/UI/Xkb.jet` compiles XKB keymaps and tracks keyboard state. |
+| `core.undo` | Jet | `Core/Undo/Undo.jet` owns `History<T>`, a document's values with their undo and redo steps, and the `#UndoGroup` wrap marker. |
 | `core.watcher` | Host | `Core/Watcher/Watcher.jet` watches files, processes and ports. |
 | `core.web` | Host | `Core/Web/Web.jet` builds server-rendered apps on `core.http`. |
 | `core.web.devserver` | Jet | `Core/Web/DevServer.jet` describes the hot-reload wrapper around an app. |

@@ -1,13 +1,43 @@
 // core.encoding.patchable — declarative `#Patchable` struct marker.
 //
 // A `#Patchable` struct `T` gains the nested struct `T.Patch` (each stored
-// field wrapped `?` with default `None`), `t.apply(patch) -> T` (`-> T
-// ValidationError<T>!` when `T` has `Validate`, as every `#Check` type does:
-// the patched value is validated before it is returned),
+// field wrapped `?` with default `None`), `t.swap(^patch) -> Bool` (the
+// `Patched` trait: each field the patch sets trades places with the value's
+// own, so the patch then holds what undoes the change), `t.apply(patch) -> T`
+// (a copy with the patch swapped in; `-> T ValidationError<T>!` when `T` has
+// `Validate`, as every `#Check` type does: the patched value is validated
+// before it is returned, and `swap` takes back a patch that breaks a rule),
 // `T.diff(new, old) -> T.Patch`, `patch.merge(other) -> T.Patch`, and
 // compiler-lowered shallow `patch.set(.field, value)` (`patch.field = Val(value)`).
 // `merge` keeps each field the receiver sets and takes `other`'s for the
 // rest, so `later.merge(earlier)` is the patch of both edits in order.
+
+use core.mem
+
+/// A type whose value takes a patch in place, as every `#Patchable` type does.
+///
+/// `swap` trades each field the patch sets with the value's own, so afterwards
+/// the patch undoes the change, and swapping it again makes the change again.
+/// It returns false, with the value and the patch as they were, when the
+/// patched value breaks a rule the type checks.
+Patched: trait {
+    /// The patch: the fields to change.
+    Patch: type,
+    /// Trades the fields `patch` sets with the value's own.
+    swap: fn(^self, patch: ^Patch) -> Bool,
+}
+
+// Trades one field with its patch slot when the slot is set. It moves both
+// values: nothing is copied or allocated.
+priv patch_trade: fn<F>(value: ^F, slot: ^F?) {
+    ^taken: F?{None}
+    mem.swap(^slot, ^taken)
+    if taken.move() == .Val(new) {
+        ^held: new
+        mem.swap(^value, ^held)
+        slot = Val(held)
+    }
+}
 
 priv PatchableGenericStruct: struct {
     name: String,
@@ -50,7 +80,7 @@ priv PatchableFunctionField: struct {
     }
 }
 
-/// Derives a nested `T.Patch` with `apply`, `diff` and `merge`.
+/// Derives a nested `T.Patch` with `swap`, `apply`, `diff` and `merge`.
 Patchable: struct {
     impl Marker {
         sites: [.Type],
@@ -76,11 +106,10 @@ Patchable: struct {
                     if patch_tr.name == "Validate" { patch_validates = true }
                 }
                 patch_name: "{target.name}.Patch"
-                ^patch_apply_fields: [String]{}
+                patch_trade_method: "__patch_trade"
                 ^patch_diff_fields: [String]{}
                 ^patch_merge_fields: [String]{}
                 loop patch_f in target.fields {
-                    patch_apply_fields.push("{patch_f.name}:__patch_apply_{patch_f.name}")
                     patch_diff_fields.push("{patch_f.name}:__patch_diff_{patch_f.name}")
                     patch_merge_fields.push("{patch_f.name}:__patch_merge_{patch_f.name}")
                 }
@@ -103,17 +132,34 @@ Patchable: struct {
                         }
                     }
 
+                    impl #{patch_base} {
+                        // The one writer of a patch's fields: `swap` and
+                        // `apply` both go through it.
+                        #{patch_trade_method}: fn(^self, patch: ^#{patch_name}) {
+                            #loop patch_f in target.fields {
+                                #run { patch_fname: patch_f.name }
+                                patch_trade(^self.#{patch_fname}, ^patch.#{patch_fname})
+                            }
+                        }
+                    }
+
                     #if patch_validates {
+                        impl #{patch_base}.Patched {
+                            Patch: #{patch_name},
+
+                            swap: fn(^self, patch: ^#{patch_name}) -> Bool {
+                                self.#{patch_trade_method}(^patch)
+                                if self.validate() == .Ok(_) { return true }
+                                self.#{patch_trade_method}(^patch)
+                                false
+                            }
+                        }
+
                         impl #{patch_base} {
                             apply: fn(self, patch: #{patch_name}) -> #{patch_base} ValidationError<#{patch_base}>! {
-                                #loop patch_f in target.fields {
-                                    #run {
-                                        patch_fname: patch_f.name
-                                        patch_avar: "__patch_apply_{patch_f.name}"
-                                    }
-                                    #{patch_avar}: (patch.#{patch_fname} ?? self.#{patch_fname}).copy()
-                                }
-                                patch_applied: #{patch_base}{...#{patch_apply_fields}}
+                                ^patch_applied: self.copy()
+                                ^patch_held: patch.copy()
+                                patch_applied.#{patch_trade_method}(^patch_held)
                                 // The pattern takes the Result whole, so the
                                 // failure is returned here, never propagated.
                                 if patch_applied.validate() == .Err(patch_invalid) {
@@ -123,16 +169,21 @@ Patchable: struct {
                             }
                         }
                     } else {
+                        impl #{patch_base}.Patched {
+                            Patch: #{patch_name},
+
+                            swap: fn(^self, patch: ^#{patch_name}) -> Bool {
+                                self.#{patch_trade_method}(^patch)
+                                true
+                            }
+                        }
+
                         impl #{patch_base} {
                             apply: fn(self, patch: #{patch_name}) -> #{patch_base} {
-                                #loop patch_f in target.fields {
-                                    #run {
-                                        patch_fname: patch_f.name
-                                        patch_avar: "__patch_apply_{patch_f.name}"
-                                    }
-                                    #{patch_avar}: (patch.#{patch_fname} ?? self.#{patch_fname}).copy()
-                                }
-                                return #{patch_base}{...#{patch_apply_fields}}
+                                ^patch_applied: self.copy()
+                                ^patch_held: patch.copy()
+                                patch_applied.#{patch_trade_method}(^patch_held)
+                                return patch_applied
                             }
                         }
                     }

@@ -1,6 +1,6 @@
 // Unified `#Defer(when:, scope:)` lowering, strict single LIFO unwinding,
 // Law C inner-local hand-over slots, unified cleanup-failure masking on the
-// stop path (`jet_rt_transaction_hook_enter`/`_leave`), and `#Undo` rollback
+// stop path (`jet_rt_transaction_hook_enter`/`_leave`), and `#Compensate` rollback
 // records for foreign calls inside `#Transact`.
 use body_mod: jet_foundation.body
 use {
@@ -607,7 +607,7 @@ defer_close_unguard: fn(m: ^shared3.Module, b: ^shared3.Builder, frame: Int) {
 }
 
 // Drains `Bounded(n)` stack records, `Unbounded` linked-list records, their
-// untaken Law C handover slots, and `#Undo` rollback records owned by `scope_idx`.
+// untaken Law C handover slots, and `#Compensate` rollback records owned by `scope_idx`.
 defer_drain_scope: fn(m: ^shared3.Module, b: ^shared3.Builder, scope_idx: Int, outcome_ok: Int, dyn_ok: Int) {
     if scope_idx < 0 || scope_idx >= b.scope_meta.len() { return }
     meta: b.scope_meta[scope_idx]
@@ -678,7 +678,7 @@ defer_drain_scope_with: fn(m: ^shared3.Module, program: shared3.Program, b: ^sha
         shared3.end2(^b.f, b.line)
     }
 
-    // 3. Drain `#Undo` rollback records owned by this `.Transact` scope.
+    // 3. Drain `#Compensate` rollback records owned by this `.Transact` scope.
     if meta.undo_entries.len() > 0 {
         undo_drain(^m, program, ^b, scope_idx, outcome_ok == 0)
     }
@@ -866,7 +866,7 @@ undo_core_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     result
 }
 
-// Drains `#Undo` records of `scope_idx`: runs each inverse if `run_inverses`
+// Drains `#Compensate` records of `scope_idx`: runs each inverse if `run_inverses`
 // (rollback), drops captured arguments, and frees each node.
 undo_drain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, scope_idx: Int, run_inverses: Bool) {
     meta: b.scope_meta[scope_idx]
@@ -1452,7 +1452,7 @@ defer_close_loop_scope: fn(m: ^Module, b: ^Builder, label: String?) {
     }
 }
 
-// Whether any open scope has `#Defer` entries, dynamic stacks, `#Undo` records,
+// Whether any open scope has `#Defer` entries, dynamic stacks, `#Compensate` records,
 // or Law C handovers that require cleanup on a stop edge or return copy.
 defer_has_any_open: fn(b: Builder) -> Bool {
     if b.defer_entries.len() > 0 { return true }
@@ -1546,7 +1546,7 @@ undo_prepare_scope: fn(m: ^Module, p: Program, b: ^Builder, scope_idx: Int, body
     }
 }
 
-// Registers a `#Undo(inverse)` call with captured arguments on the nearest
+// Registers a `#Compensate(inverse)` call with captured arguments on the nearest
 // enclosing `.Transact` scope. On rollback, `inverse(saved_args...)` runs in
 // reverse registration order; on commit, saved arguments are dropped un-run.
 undo_register: fn(m: ^Module, p: Program, b: ^Builder, callee_key: String, arg_slots: [Int], span: foundation.Span) {

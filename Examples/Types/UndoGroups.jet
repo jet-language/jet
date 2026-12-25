@@ -1,0 +1,84 @@
+// Undo groups: a `History` holds a document's values and the steps that undo
+// their changes, and `#UndoGroup("label") { … }` makes many changes one step.
+use core.undo.[History]
+
+#Patchable
+Shape: struct {
+    x: Int,
+    y: Int,
+    name: String,
+}
+
+#Error
+OffPage: struct {
+    name: String,
+}
+
+// One label for however many shapes move; the user undoes them together.
+move_all: fn(doc: History<Shape>, ids: [ID<Shape>], dx: Int) {
+    #UndoGroup("Move {ids.len()} objects") {
+        loop id in ids {
+            at: doc.get(id) ?? skip
+            doc.edit(id, Shape.Patch{x: at.x + dx})
+        }
+    }
+}
+
+// Fails at the first shape that would leave the page, after others moved.
+move_on_page: fn(doc: History<Shape>, ids: [ID<Shape>], dx: Int) OffPage! {
+    #UndoGroup("Move on the page") {
+        loop id in ids {
+            at: doc.get(id) ?? skip
+            on_page(at.name, at.x + dx)!
+            doc.edit(id, Shape.Patch{x: at.x + dx})
+        }
+    }
+}
+
+on_page: fn(name: String, x: Int) OffPage! {
+    if x > 100 { return Err(OffPage{name: name.copy()}) }
+    Ok()
+}
+
+// A group inside a group joins the outer one.
+duplicate: fn(doc: History<Shape>, id: ID<Shape>) {
+    #UndoGroup("Duplicate") {
+        if doc.get(id) == .Val(shape) {
+            if doc.add(shape) == .Val(made) { move_all(doc, [made], 5) }
+        }
+    }
+}
+
+show: fn(doc: History<Shape>, ids: [ID<Shape>]) -> String {
+    [loop id in ids {
+        shape: doc.get(id) ?? skip
+        "{shape.name}={shape.x}"
+    }].join(" ")
+}
+
+run: fn() {
+    doc: History<Shape>.new(limit: 100)
+    a: doc.add(Shape{x: 0, y: 0, name: "a"}) ?? return
+    b: doc.add(Shape{x: 50, y: 5, name: "b"}) ?? return
+    ids: [a, b]
+
+    move_all(doc, ids, 10)
+    print("moved: {show(doc, ids)}, undo takes back \"{doc.undo_label() ?? "nothing"}\"")
+    doc.undo()
+    print("undone: {show(doc, ids)}, redo makes \"{doc.redo_label() ?? "nothing"}\"")
+    doc.redo()
+    print("redone: {show(doc, ids)}")
+
+    // `a` had moved when `b` failed: the block's changes are taken back.
+    if move_on_page(doc, ids, 45) == .Err(off) { print("{off.name} would leave the page") }
+    print("after the failure: {show(doc, ids)}, undo still takes back \"{doc.undo_label() ?? "nothing"}\"")
+
+    duplicate(doc, a)
+    print("\"{doc.undo_label() ?? "nothing"}\" is one step: {doc.undo()}, then \"{doc.undo_label() ?? "nothing"}\"")
+
+    // A removed value comes back under the ID it had.
+    doc.remove(a)
+    print("removed a: {show(doc, ids)}")
+    doc.undo()
+    print("a is back: {show(doc, ids)}")
+}

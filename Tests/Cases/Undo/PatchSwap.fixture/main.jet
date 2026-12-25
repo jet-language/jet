@@ -1,0 +1,56 @@
+// `swap` trades the fields a patch sets, so the patch then undoes the change; a
+// patch that breaks a rule changes nothing. A function over `T: Patched` takes
+// any such type with its own `T.Patch`.
+use core.encoding.patchable.[Patched]
+
+#Patchable
+Note: struct {
+    text: String,
+    tags: [String],
+    due: Int?,
+}
+
+#[Patchable, Check(.seats >= 1 && .seats <= 8, "1 to 8 seats")]
+Booking: struct {
+    seats: Int,
+    name: String,
+}
+
+there_and_back: fn<T: Patched>(value: ^T, patch: ^T.Patch) -> Bool {
+    value.swap(^patch) && value.swap(^patch)
+}
+
+note_text: fn(n: Note) -> String {
+    due: if n.due == .Val(day) { "{day}" } else { "none" }
+    "{n.text} [{n.tags.join(",")}] {due}"
+}
+
+report: fn() -> String {
+    ^out: [String]{}
+    ^note: Note{text: "draft", tags: ["a"], due: Val(3)}
+    ^patch: Note.Patch{text: "final", tags: ["b", "c"]}
+    done: note.swap(^patch)
+    out.push("{done} {note_text(note)}, patch holds {patch.text ?? "nothing"} [{(patch.tags ?? []).join(",")}]")
+    done2: note.swap(^patch)
+    out.push("{done2} {note_text(note)}")
+    ^later: Note.Patch{text: "later"}
+    out.push("{there_and_back(^note, ^later)} {note_text(note)}, patch holds {later.text ?? "nothing"}")
+    applied: note.apply(Note.Patch{text: "applied"})
+    out.push("{note_text(applied)} from {note_text(note)}")
+
+    ^booking: Booking{seats: 2, name: "Ada"}
+    ^crowd: Booking.Patch{seats: 9, name: "Bob"}
+    refused: booking.swap(^crowd)
+    out.push("{refused} {booking.seats} {booking.name}, patch holds {crowd.seats ?? 0} {crowd.name ?? "nothing"}")
+    ^more: Booking.Patch{seats: 8}
+    taken: booking.swap(^more)
+    out.push("{taken} {booking.seats}, patch holds {more.seats ?? 0}")
+    out.join("\n")
+}
+
+BUILT: #run report()
+
+run: fn() {
+    print(report())
+    print("the same while compiling: {BUILT == report()}")
+}

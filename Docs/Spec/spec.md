@@ -3466,6 +3466,11 @@ recoverable error: after the cleanup the panic keeps propagating.
 A hard kill (SIGKILL, power loss) runs nothing; the buffered writes were never
 applied, so no half transaction is visible.
 
+A foreign function's effect can't be rolled back, so calling one inside
+`#Transact` is E0746 unless its binding names the function that reverses it:
+`#Compensate(refund) charge: fn(cents: Int) -> Int = "charge"`. A rollback then
+calls `refund` with the arguments `charge` was given.
+
 ```jet
 transfer: fn(from: Shared<Account>, to: Shared<Account>, amount: Int) {
     #Transact {
@@ -3474,6 +3479,57 @@ transfer: fn(from: Shared<Account>, to: Shared<Account>, amount: Int) {
     }
 }
 ```
+
+#### Undo histories and groups
+
+A `#Patchable` struct `T` has a patch type `T.Patch`, with each stored field
+optional. `t.swap(^patch)` trades every field the patch sets with the value's
+own: the value is changed in place, without a copy, and the patch then holds
+what undoes the change. Swapping it again makes the change again. A type with
+rules (`Validate`, as every `#Check` type) refuses a patch that breaks one:
+`swap` returns `false` and leaves both as they were. `t.apply(patch)` is a copy
+of `t` with the patch swapped in. `T: Patched` (`core.encoding.patchable`) is
+the bound for any type that takes a patch this way.
+
+`History<T>` (`core.undo`) holds a document's values and the steps that
+undo and redo their changes. `add`, `edit(id, patch)` and `remove` each make a
+step. `undo()` and `redo()` walk them, `undo_label()` and `redo_label()` name
+the next one, and a new step drops what could be redone. A removed value keeps
+its `ID<T>`, so undoing brings it back under the same one. `new(limit: n)`
+keeps the last `n` steps. What no remaining step can bring back is freed.
+
+`#UndoGroup("Move 3 objects") { … }` makes every history change inside it one
+step under that label:
+
+```jet
+#UndoGroup("Move {ids.len()} objects") {
+    loop id in ids {
+        at: doc.get(id) ?? skip
+        doc.edit(id, Shape.Patch{x: at.x + dx})
+    }
+}
+```
+
+- A group inside a group joins the outermost one, whose label counts.
+- A block that fails, panics or is cancelled takes back its own changes and
+  leaves no step, and what could be redone stays. When the code around an inner
+  group handles its failure, only the inner group's changes are taken back.
+- Each history the block changes gets a step of its own. A group that changes
+  nothing leaves none.
+- A history belongs to one open group at a time. While a group holds it, a
+  change from code outside that group is refused: `edit` and `remove` return
+  `false`, `add` returns `None`. `undo` and `redo` are refused in a group and
+  while one holds the history.
+- A task started in a group works in that group. What it changes after the
+  group has ended is a step of its own.
+
+A `History` is a handle: a copy names the same document, `==` tells whether two
+do, and tasks can share it. Its operations wait for the history's lock
+(`Time.Wait`) and never hold two locks. A group takes back history changes
+only. A file written or a message sent inside it stays done, and writes to
+other `Shared` values are the business of `#Transact`. A history works while
+building too, inside one `#run`
+([`UndoGroups.jet`](../../Examples/Types/UndoGroups.jet)).
 
 `Cell<T>` is the thread-confined spelling of `Shared<T>`: one cell, one access
 surface, kept on the thread that made it. `Cell.new(value)` infers `T`. Field

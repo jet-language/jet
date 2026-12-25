@@ -1,0 +1,394 @@
+package: {
+    name: "core.undo"
+    version: "0.0.1"
+    edition: "2026"
+    description: "Undo histories with labelled steps, and the `#UndoGroup` wrap marker."
+    license: "MIT"
+    outputs: {
+        undo: .Library{ entry: undo }
+    }
+}
+
+// core.undo: a document's values together with the steps that undo and redo
+// their changes. A step holds typed patches (core.encoding.patchable), so it
+// costs what changed, never a copy of the document.
+use {
+    core.encoding.patchable.[Patched]
+    core.mem
+}
+
+// How a group stands. A history reads it while it holds its own lock, so it
+// never waits there: a group whose end is being written still counts as open.
+priv OPEN: 0
+
+priv DONE: 1
+
+priv ABORTED: 2
+
+priv Level: struct {
+    label: String,
+    state: Shared<Int>,
+
+    stands: fn(self) -> Int {
+        guard: self.state.try_guard_read() ?? return OPEN
+        guard.value
+    }
+
+    end: fn(self, state: Int) {
+        ^guard: self.state.guard_edit()
+        guard.value = state
+    }
+}
+
+// The open groups around the running code, outermost first.
+#ContextKey undo_group: [Level]{}
+
+/// `#UndoGroup("Move 3 objects") { … }` on a block, function, method or
+/// expression collects every `History` change made inside into one step under
+/// that label, so `undo` and `redo` take it as a unit.
+///
+/// A group inside a group joins the outermost one, whose label counts. A block
+/// that fails, panics or is cancelled takes back its own changes and leaves no
+/// step; when code around it handles the failure, the changes of the group
+/// around it stay. Each history the block changes gets its own step.
+///
+/// A group takes back history changes only: a file written or a message sent
+/// inside it stays done.
+UndoGroup: struct {
+    label: String,
+
+    impl Marker {
+        sites: [.Function, .Method, .Block, .Expression],
+
+        /// Runs `call` as one undo step.
+        ///
+        /// ```jet
+        /// UndoGroup{label: "Answer"}.wrap(fn() -> Int { 42 }) // => 42
+        /// ```
+        wrap: fn<R, F>(self, call: #Once fn() -> R F!) -> R F! { undo_group_run(self.label, call)! }
+    }
+}
+
+priv undo_group_run: fn<R, F>(label: String, call: #Once fn() -> R F!) -> R F! {
+    level: Level{label: label.copy(), state: Shared{OPEN}}
+    // A history notices the end of a group at its next operation, so ending
+    // one touches no history.
+    #Defer(.Err) { level.end(ABORTED) }
+    ^path: context.get(undo_group).copy()
+    path.push(level.copy())
+    value: #Context(undo_group: path) { call()! }
+    level.end(DONE)
+    Ok(value)
+}
+
+priv Change: enum<T: Patched> {
+    Edit(id: ID<T>, patch: T.Patch),
+    Add(ID<T>),
+    Remove(ID<T>),
+}
+
+priv Step: struct<T: Patched> {
+    label: String?,
+    changes: [Change<T>],
+}
+
+// A group's first change in the open list.
+priv Mark: struct {
+    level: Level,
+    start: Int,
+}
+
+priv Journal: struct<T: Patched> {
+    values: Slots<T>,
+    // Removed values a step can still bring back, in ID order.
+    gone: [ID<T>],
+    done: [Step<T>],
+    undone: [Step<T>],
+    open: [Change<T>],
+    marks: [Mark],
+    limit: Int,
+
+    has: fn(self, id: ID<T>) -> Bool { self.values.has(id) && self.gone.binary_search(id) == None }
+
+    hide: fn(^self, id: ID<T>) {
+        ^at: self.gone.len()
+        loop at > 0 && self.gone[at - 1] > id { at -= 1 }
+        self.gone.insert(at, id)
+    }
+
+    show: fn(^self, id: ID<T>) {
+        if self.gone.binary_search(id) == .Val(at) { _: self.gone.remove(at, .Slot) }
+    }
+
+    free: fn(^self, id: ID<T>) {
+        self.show(id)
+        _: self.values.remove(id)
+    }
+
+    // Reverses a change, or makes a reversed one again, and returns the change
+    // that does the opposite.
+    turn: fn(^self, change: ^^Change<T>, back: Bool) -> Change<T> {
+        if change == {
+            .Edit(id, patch) -> {
+                ^held: patch
+                _: self.values[id].swap(^held)
+                Change<T>.Edit{id: id, patch: held}
+            }
+            .Add(id) -> {
+                if back { self.hide(id) } else { self.show(id) }
+                Change<T>.Add(id)
+            }
+            .Remove(id) -> {
+                if back { self.show(id) } else { self.hide(id) }
+                Change<T>.Remove(id)
+            }
+        }
+    }
+
+    turn_all: fn(^self, changes: ^^[Change<T>], back: Bool) -> [Change<T>] {
+        ^left: changes
+        ^turned: [Change<T>]{}
+        loop {
+            change: left.pop() ?? break
+            turned.push(self.turn(^^change, back))
+        }
+        turned
+    }
+
+    // Takes back every open change from `start` on.
+    abort: fn(^self, start: Int) {
+        loop self.open.len() > start {
+            change: self.open.pop() ?? break
+            if self.turn(^^change, true) == .Add(id) { self.free(id) }
+        }
+    }
+
+    // A step the user can no longer redo holds the only way back to what it added.
+    forget_undone: fn(^self) {
+        loop {
+            step: self.undone.pop() ?? break
+            loop change in step.changes {
+                if change == .Add(id) { self.free(id) }
+            }
+        }
+    }
+
+    // Keeps a finished step and drops the oldest ones past the limit.
+    record: fn(^self, step: ^^Step<T>) {
+        self.forget_undone()
+        self.done.push(step)
+        loop self.done.len() > self.limit {
+            oldest: self.done.remove(0, .Slot) ?? break
+            loop change in oldest.changes {
+                if change == .Remove(id) { self.free(id) }
+            }
+        }
+    }
+
+    // Brings the journal up to date with the groups that ended since the last
+    // operation.
+    settle: fn(^self) {
+        first: self.marks.position(fn(mark) { mark.level.stands() == ABORTED })
+        if first == .Val(at) {
+            self.abort(self.marks[at].start)
+            loop self.marks.len() > at { _: self.marks.pop() }
+        }
+        ^i: self.marks.len() - 1
+        loop i > 0 {
+            if self.marks[i].level.stands() != OPEN { _: self.marks.remove(i, .Slot) }
+            i -= 1
+        }
+        loop self.marks.len() > 0 && self.marks[0].level.stands() != OPEN {
+            ended: self.marks.remove(0, .Slot) ?? break
+            end: if self.marks.len() > 0 { self.marks[0].start } else { self.open.len() }
+            // Only a task that outlives its group's parent leaves later changes.
+            ^changes: mem.replace(^self.open, [])
+            loop changes.len() > end { self.open.insert(0, changes.pop() ?? break) }
+            loop ^mark in self.marks { mark.start -= end }
+            if changes.len() > 0 {
+                self.record(Step<T>{label: ended.level.label.copy(), changes: changes})
+            }
+        }
+    }
+
+    // Whether code inside the groups `path` may change this history now: a
+    // group that is not around the running code may not hold it open.
+    enter: fn(^self, path: [Level]) -> Bool {
+        self.settle()
+        next: if {
+            self.marks.last() == .Val(mark) -> (path.position(fn(level) { level.state.same(mark.level.state) }) ?? return false) + 1
+            else -> 0
+        }
+        loop i in next..<path.len() {
+            if path[i].stands() == OPEN {
+                self.marks.push(Mark{level: path[i].copy(), start: self.open.len()})
+            }
+        }
+        true
+    }
+
+    add_change: fn(^self, change: ^^Change<T>) {
+        if {
+            self.marks.is_empty() -> self.record(Step<T>{label: None, changes: [change]})
+            else -> self.open.push(change)
+        }
+    }
+
+    // Undoing inside a group would take back a step the group may still need.
+    step_over: fn(^self, path: [Level], back: Bool) -> Bool {
+        self.settle()
+        if !self.marks.is_empty() || path.any(fn(level) { level.stands() == OPEN }) { return false }
+        step: (if back { self.done.pop() } else { self.undone.pop() }) ?? return false
+        turned: Step<T>{label: step.label.copy(), changes: self.turn_all(step.changes.move(), back)}
+        if back { self.undone.push(turned) } else { self.done.push(turned) }
+        true
+    }
+}
+
+/// A document's values with the steps that undo and redo their changes.
+///
+/// Every change goes through the history: `add`, `edit` with a patch, and
+/// `remove`. Each is a step of its own, or part of the `#UndoGroup` it happens
+/// in. A new step drops what could be redone. A copy of a `History` is another
+/// handle to the same document, so tasks can share it; while a group of one
+/// task holds the history open, changes from outside that group are refused.
+///
+/// ```jet
+/// #Patchable
+/// Shape: struct { x: Int }
+/// doc: History<Shape>.new(limit: 100)
+/// id: doc.add(Shape{x: 1}) ?? panic("another group is open")
+/// doc.edit(id, Shape.Patch{x: 5})
+/// doc.undo()
+/// doc.get(id)?.x // => Val(1)
+/// ```
+History: struct<T: Patched> {
+    priv journal: Shared<Journal<T>>,
+
+    impl Equatable {
+        /// Whether both name the same document.
+        equal: fn(self, rhs: History<T>) -> Bool { self.journal.same(rhs.journal) }
+    }
+
+    /// An empty history that keeps the last `limit` steps. With a limit of 0
+    /// nothing can be undone.
+    new: fn(limit: Int) -> History<T> {
+        History<T>{journal: Shared{Journal<T>{values: Slots<T>.new(), gone: [], done: [], undone: [], open: [], marks: [], limit: limit}}}
+    }
+
+    /// Adds a value. None while another task's group holds the history.
+    add: fn(self, value: ^^T) -> ID<T>? {
+        path: context.get(undo_group)
+        ^guard: self.journal.guard_edit()
+        if !guard.value.enter(path) { return None }
+        id: guard.value.values.add(value)
+        guard.value.add_change(Change<T>.Add(id))
+        Val(id)
+    }
+
+    /// Writes the fields `patch` sets. False, with nothing changed, when the
+    /// value is gone, its checks refuse the patch, or another task's group
+    /// holds the history.
+    edit: fn(self, id: ID<T>, patch: ^^T.Patch) -> Bool {
+        path: context.get(undo_group)
+        ^guard: self.journal.guard_edit()
+        if !guard.value.has(id) || !guard.value.enter(path) || !guard.value.has(id) { return false }
+        ^held: patch
+        if !guard.value.values[id].swap(^held) { return false }
+        guard.value.add_change(Change<T>.Edit{id: id, patch: held})
+        true
+    }
+
+    /// Removes a value. Undoing brings it back under the same ID.
+    remove: fn(self, id: ID<T>) -> Bool {
+        path: context.get(undo_group)
+        ^guard: self.journal.guard_edit()
+        if !guard.value.enter(path) || !guard.value.has(id) { return false }
+        guard.value.hide(id)
+        guard.value.add_change(Change<T>.Remove(id))
+        true
+    }
+
+    /// Takes back the last step. False when there is none or a group is open.
+    undo: fn(self) -> Bool {
+        path: context.get(undo_group)
+        ^guard: self.journal.guard_edit()
+        guard.value.step_over(path, true)
+    }
+
+    /// Makes the last undone step again. False when there is none or a group is open.
+    redo: fn(self) -> Bool {
+        path: context.get(undo_group)
+        ^guard: self.journal.guard_edit()
+        guard.value.step_over(path, false)
+    }
+
+    /// The label of the step `undo` takes back.
+    undo_label: fn(self) -> String? {
+        ^guard: self.journal.guard_edit()
+        guard.value.settle()
+        guard.value.done.last()?.label.copy()
+    }
+
+    /// The label of the step `redo` makes again.
+    redo_label: fn(self) -> String? {
+        ^guard: self.journal.guard_edit()
+        guard.value.settle()
+        guard.value.undone.last()?.label.copy()
+    }
+
+    /// A copy of the value, or None when it is gone.
+    get: fn(self, id: ID<T>) -> T? {
+        ^guard: self.journal.guard_edit()
+        guard.value.settle()
+        if guard.value.has(id) { guard.value.values.get(id) } else { None }
+    }
+
+    /// Whether the value is there.
+    has: fn(self, id: ID<T>) -> Bool {
+        ^guard: self.journal.guard_edit()
+        guard.value.settle()
+        guard.value.has(id)
+    }
+}
+
+#Patchable
+priv UndoSample: struct { x: Int }
+
+// How many values the history still holds, hidden ones included.
+priv undo_held: fn(doc: History<UndoSample>) -> Int {
+    ^guard: doc.journal.guard_edit()
+    guard.value.values.len()
+}
+
+#Test("a value is freed once no step can bring it back") {
+    doc: History<UndoSample>.new(limit: 1)
+    a: doc.add(UndoSample{x: 1}) ?? panic("held")
+    b: doc.add(UndoSample{x: 2}) ?? panic("held")
+    doc.remove(a)
+    assert_eq(undo_held(doc), 2)
+    // The step that removed `a` is dropped past the limit.
+    doc.edit(b, UndoSample.Patch{x: 3})
+    assert_eq(undo_held(doc), 1)
+    c: doc.add(UndoSample{x: 4}) ?? panic("held")
+    doc.undo()
+    assert_eq(undo_held(doc), 2)
+    // A new step ends the redo of `c`'s add.
+    doc.edit(b, UndoSample.Patch{x: 5})
+    assert_eq(undo_held(doc), 1)
+    assert(!doc.has(c))
+}
+
+#Test("a value added in a group that fails is freed") {
+    doc: History<UndoSample>.new(limit: 10)
+    stop: fn() -> Int String! { Err("stop") }
+    failing: fn() -> Int String! {
+        #UndoGroup("Fails") {
+            loop x in 0..<5 { _: doc.add(UndoSample{x: x}) }
+            stop()!
+        }
+    }
+    assert(failing() == .Err(_))
+    assert(!doc.undo())
+    assert_eq(undo_held(doc), 0)
+}

@@ -412,7 +412,7 @@ Throughout this analysis, **hard numbers for future Jet performance are labeled 
 ### 9.2 What Jet Already Has (2026-12-01 Snapshot)
 
 - **Ratified UI architecture (`#6447`, `D-UI-HOME1=A`):** UI node trees, windows, and previews live in the first-party `ui` battery (`Jetpack/Provider/Batteries/ui/`), while only `core.ui.host` stays in Core.
-- **Shipped undo & cycle-management foundations:** `#Undo(inverse:)` (`Markers.jet`) and `#UndoGroup` (`#7026`) already provide first-class undo primitives; `E0221` statically refuses accidental reference cycles, while `#Policy(gc)` (`#6295`) provides an explicit opt-in cycle-collecting escape hatch where graph-heavy UI models truly need it.
+- **Shipped undo & cycle-management foundations:** `#Undo(inverse:)` (`Markers.jet`) and `#UndoGroup` (`#7026`) already provide first-class undo primitives; `E0221` statically refuses accidental reference cycles, while `#Policy(gc)` (`#6295`) provides an explicit opt-in cycle-collecting escape hatch where graph-heavy UI models truly need it. *Erratum (2026-12-24): `#UndoGroup` had not shipped when this was written. It ships with `core.undo`; the foreign-call marker `#Undo` is `#Compensate` since then and is no undo primitive for documents.*
 - **Patchable state:** `#Patchable` supports structural diffing and 3-way merging (note: `#Patchable.merge` is a **3-way state merge**, *not* a sequence CRDT like RGA, Fugue, or Eg-walker—collaborative rich-text editing requires a dedicated CRDT library).
 - **Hard prerequisite gates:** macOS and Windows native GUI apps are gated on unfreezing `#525` (and AArch64 `#4136` for Apple Silicon); GPU rendering is gated on `#3027`/`#4731` or a clean host GPU-API seam.
 

@@ -1,0 +1,96 @@
+// Every way out of a group inside a group: the outermost group is the step, so
+// what leaves both leaves nothing, and what leaves the inner one alone leaves
+// the outer one's changes.
+use {
+    core.undo.[History]
+    time: core.time
+}
+
+#Patchable
+Shape: struct {
+    x: Int,
+    name: String,
+}
+
+#Error
+Off: struct { why: String }
+
+off: fn(why: String) -> Int Off! { Err(Off{why: why.copy()}) }
+
+shown: fn(doc: History<Shape>, ids: [ID<Shape>]) -> String {
+    values: [loop id in ids { if doc.get(id) == .Val(s) { "{s.name}{s.x}" } else { "-" } }].join(" ")
+    "{values} {doc.undo_label() ?? "none"}/{doc.redo_label() ?? "none"}"
+}
+
+// A failure that leaves the inner group and the outer one.
+through_both: fn(doc: History<Shape>, ids: [ID<Shape>]) -> Int Off! {
+    #UndoGroup("Outer") {
+        doc.edit(ids[0], Shape.Patch{x: 11})
+        #UndoGroup("Inner") { doc.edit(ids[1], Shape.Patch{x: 12}); off("both")! }
+    }
+}
+
+// An early `return` ends a marked function's group like its last line does.
+#UndoGroup("Early")
+early: fn(doc: History<Shape>, ids: [ID<Shape>], stop: Bool) -> String {
+    doc.edit(ids[0], Shape.Patch{x: 21})
+    if stop { return "stopped" }
+    doc.edit(ids[1], Shape.Patch{x: 22})
+    "finished"
+}
+
+// An early `return` with a failure takes the group back.
+#UndoGroup("Early failure")
+early_failure: fn(doc: History<Shape>, ids: [ID<Shape>]) -> Int Off! {
+    doc.edit(ids[0], Shape.Patch{x: 31})
+    if doc.has(ids[0]) { return Err(Off{why: "early"}) }
+    0
+}
+
+run: fn() {
+    doc: History<Shape>.new(limit: 20)
+    a: doc.add(Shape{x: 0, name: "a"}) ?? panic("held")
+    b: doc.add(Shape{x: 5, name: "b"}) ?? panic("held")
+    ids: [a, b]
+
+    print("failure {through_both(doc, ids) !! -1}: {shown(doc, ids)}")
+
+    panicking: #Task {
+        #UndoGroup("Outer") {
+            doc.edit(a, Shape.Patch{x: 13})
+            #UndoGroup("Inner") { doc.edit(b, Shape.Patch{x: 14}); if doc.has(a) { panic("stop") }; 0 }
+        }
+    }
+    print("panic {panicking.join() == .Err(_)}: {shown(doc, ids)}")
+
+    slow: #Task {
+        #UndoGroup("Outer") {
+            doc.edit(a, Shape.Patch{x: 15})
+            #UndoGroup("Inner") { doc.edit(b, Shape.Patch{x: 16}); time.sleep(20s); 0 }
+        }
+    }
+    loop doc.get(b)?.x != Val(16) { time.sleep(1ms) }
+    slow.cancel()
+    print("cancel {slow.join() == .Err(_)}: {shown(doc, ids)}")
+
+    print("return {early(doc, ids, true)}: {shown(doc, ids)}")
+    doc.undo()
+    print("no return {early(doc, ids, false)}: {shown(doc, ids)}")
+    doc.undo()
+    print("return Err {early_failure(doc, ids) !! -1}: {shown(doc, ids)}")
+
+    // A loop inside a group may be left early; the group goes on.
+    #UndoGroup("Loop") {
+        loop n in 1..9 {
+            if n == 3 { break }
+            #UndoGroup("Turn") { doc.edit(a, Shape.Patch{x: n}) }
+        }
+        doc.edit(b, Shape.Patch{x: 6})
+    }
+    print("break: {shown(doc, ids)}")
+    doc.undo()
+
+    // A group no history takes part in is just its block.
+    seven: #UndoGroup("Nothing") { #UndoGroup("Inside") { 7 } }
+    print("no history {seven}: {shown(doc, ids)}")
+}

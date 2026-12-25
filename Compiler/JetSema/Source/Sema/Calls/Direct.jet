@@ -2402,13 +2402,7 @@ call_collect_inference_facts: fn(type_delta: ^[foundation.InternerDelta], tables
                     }
                 } else if call_lambda_params_written(tables, check.tables_own, args[index].expr) {
                     ^probe_diagnostics: [foundation.Diagnostic]{}
-                    // The probe only reads the lambda's type: whether it
-                    // escapes is the parameter's call, settled when the
-                    // argument is checked against the inferred signature.
-                    previous_escapes: check.context.lambda_escapes
-                    check.context.lambda_escapes = Val(false)
-                    probed: probe_expression(^type_delta, tables, args[index].expr, foundation.type_none(), program, environment, ^check, ^probe_diagnostics)
-                    check.context.lambda_escapes = previous_escapes.copy()
+                    probed: call_probe_lambda(^type_delta, tables, args[index].expr, program, environment, ^check, ^probe_diagnostics)
                     checked: probed ?? {
                         if failed == None && has_error_since(probe_diagnostics, 0) {
                             failed = Val(index)
@@ -2491,6 +2485,17 @@ call_lambda_params_written: fn(tables: foundation.ASTTables, own: foundation.AST
     false
 }
 
+// The probe only reads a lambda's type: whether it escapes, so whether a
+// capture has to be copied, is the parameter's call, settled when the
+// argument is checked against the inferred signature.
+call_probe_lambda: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, diagnostics: ^[foundation.Diagnostic]) -> TExpr? {
+    previous_escapes: check.context.lambda_escapes
+    check.context.lambda_escapes = Val(false)
+    probed: probe_expression(^type_delta, tables, value, foundation.type_none(), program, environment, ^check, ^diagnostics)
+    check.context.lambda_escapes = previous_escapes.copy()
+    probed
+}
+
 // A lambda whose parameters are all written is typed on its own, so its
 // return fills the type parameters of the required `fn` return. Of a
 // `U E!` return only `U` is this fact: the failure part is
@@ -2542,7 +2547,7 @@ call_lambda_failure_facts: fn(type_delta: ^[foundation.InternerDelta], tables: f
                                 if generic {
                                     ^failure: foundation.TYPE_ID_NEVER
                                     ^probe_diagnostics: [foundation.Diagnostic]{}
-                                    value: probe_expression(^type_delta, tables, args[index].expr, foundation.type_none(), program, environment, ^check, ^probe_diagnostics)
+                                    value: call_probe_lambda(^type_delta, tables, args[index].expr, program, environment, ^check, ^probe_diagnostics)
                                     if value == .Val(checked) {
                                         if foundation.types_view(program.registration_graph.interner, type_delta, checked.ty) == .Fn(_, lambda_ret, _, _, _, _) {
                                             if !foundation.type_is_none(lambda_ret) {

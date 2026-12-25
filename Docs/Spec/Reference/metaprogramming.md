@@ -1188,6 +1188,13 @@ marked value again while its failure's `Transient.transient()` says the
 failure may clear, waiting `d` and doubling the wait before each later call
 ([`TransientRetry.jet`](../../../Examples/ErrorsAndEffects/Errors/TransientRetry.jet)).
 
+Core's `#UndoGroup(label)` (from `core.undo`) is one too: it runs the marked
+code once, and every `History` change made inside becomes one labelled
+step. The group travels to the changes in a `#ContextKey`, so functions the
+block calls and tasks it starts belong to it, and a `#Defer(.Err)` in the wrap
+marks a failed group, whose changes are then taken back
+([`UndoGroups.jet`](../../../Examples/Types/UndoGroups.jet)).
+
 Each application of a package marker is charged one marker role, a rung of
 `Meta` in `core.compiler`, against the package that declares the marker:
 `Meta.Note` for a marker with no `expand`, `check` or `wrap` member, which

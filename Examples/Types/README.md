@@ -47,6 +47,7 @@ Run a lesson from the repository root, for example `jet run Examples/Types/<Less
 - [TypeMarksSuffix](TypeMarksSuffix.jet) — `?` and `!` follow the type they mark.
 - [TypeState](TypeState.jet) — Typestate: order-of-events safety, checked at compile time.
 - [UnderFxBoundary](UnderFxBoundary/) — `.under(grant)` hands a child process the authority an #FX region holds, and nothing more.
+- [UndoGroups](UndoGroups.jet) — Undo groups: a `History` holds a document's values and the steps that undo their changes, and `#UndoGroup("label") { … }` makes many changes one step.
 - [UpdateLiterals](UpdateLiterals.jet) — An update literal builds a new value from a base: the fields it writes replace the base's, and one `...base`, written last, supplies the rest.
 
 ## Generics

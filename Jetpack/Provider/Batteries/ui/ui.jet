@@ -13,6 +13,7 @@ use {
     shortcuts: core.ui.host.shortcuts
     accessibility: core.ui.host.accessibility
     core.color.[Color]
+    core.undo.[History]
 }
 
 // The library output names this module; its public helpers belong to the
@@ -27,15 +28,21 @@ TextEdit: struct {
     selection: TextSelection,
 }
 
-EditorState: struct {
+// The text an editor's undo steps change.
+#Patchable
+Draft: struct {
     body: String,
+}
+
+// A copy shows the same text: the text and its steps live in `drafts`.
+EditorState: struct {
+    drafts: History<Draft>,
+    draft: ID<Draft>,
     title: String,
     theme: String,
     settings_open: Bool,
     selection: TextSelection,
     composition: String,
-    undo: [String],
-    redo: [String],
     revision: Int,
     status: String,
 }
@@ -155,23 +162,26 @@ grapheme_cursor_boundary: fn(value: String, grapheme_index_value: Int) -> Int {
     grapheme_boundary(value, grapheme_index_value)
 }
 
+// The steps an editor keeps.
+UNDO_LIMIT: 1000
+
 new_editor: fn(body: String, title: String) -> EditorState {
     cursor: text.scalar_count(body)
+    drafts: History<Draft>.new(limit: UNDO_LIMIT)
     EditorState{
-        body: body.copy(),
+        drafts: drafts,
+        draft: drafts.add(Draft{body: body.copy()}) ?? panic("a new history has no open group"),
         title: title.copy(),
         theme: "dark",
         settings_open: false,
         selection: TextSelection{anchor: cursor, active: cursor},
         composition: "",
-        undo: [String]{},
-        redo: [String]{},
         revision: 0,
         status: "new",
     }
 }
 
-body_of: fn(state: EditorState) -> String { state.body.copy() }
+body_of: fn(state: EditorState) -> String { state.drafts.get(state.draft)?.body ?? "" }
 
 title_of: fn(state: EditorState) -> String { state.title.copy() }
 
@@ -187,200 +197,91 @@ revision_of: fn(state: EditorState) -> Int { state.revision }
 
 status_of: fn(state: EditorState) -> String { state.status.copy() }
 
+// The state after the text changed.
+changed: fn(state: EditorState, next_selection: TextSelection, status: String) -> EditorState {
+    ^state_after: state.copy()
+    state_after.selection = next_selection
+    state_after.composition = ""
+    state_after.revision = state.revision + 1
+    state_after.status = status.copy()
+    state_after
+}
+
 commit_edit: fn(state: EditorState, next: String, next_selection: TextSelection, status: String) -> EditorState {
-    if state.body == next { return state.copy() }
-    ^history: state.undo.copy()
-    history.push(state.body.copy())
-    EditorState{
-        body: next.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: next_selection,
-        composition: "",
-        undo: history.copy(),
-        redo: [String]{},
-        revision: state.revision + 1,
-        status: status.copy(),
+    if body_of(state) == next { return state.copy() }
+    #UndoGroup(status) {
+        _: state.drafts.edit(state.draft, Draft.Patch{body: next.copy()})
     }
+    changed(state, next_selection, status)
 }
 
 with_selection: fn(state: EditorState, next: TextSelection) -> EditorState {
-    normalized: normalize_selection(state.body, next)
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: normalized,
-        composition: state.composition.copy(),
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: state.status.copy(),
-    }
+    ^moved: state.copy()
+    moved.selection = normalize_selection(body_of(state), next)
+    moved
 }
 
 apply_text: fn(state: EditorState, replacement: String) -> EditorState {
-    edit: replace_selection(state.body, state.selection, replacement)
-    commit_edit(state, edit.text.copy(), edit.selection, "edited")
+    edit: replace_selection(body_of(state), state.selection, replacement)
+    commit_edit(state, edit.text, edit.selection, "edited")
 }
 
-start_composition: fn(state: EditorState) -> EditorState {
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: state.selection,
-        composition: "",
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: "composing",
-    }
+// The state while an input method composes, or after it stopped.
+composing: fn(state: EditorState, composition: String, status: String) -> EditorState {
+    ^state_after: state.copy()
+    state_after.composition = composition.copy()
+    state_after.status = status.copy()
+    state_after
 }
 
-update_composition: fn(state: EditorState, composition: String) -> EditorState {
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: state.selection,
-        composition: composition.copy(),
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: "composing",
-    }
-}
+start_composition: fn(state: EditorState) -> EditorState { composing(state, "", "composing") }
+
+update_composition: fn(state: EditorState, composition: String) -> EditorState { composing(state, composition, "composing") }
 
 commit_composition: fn(state: EditorState, composition: String) -> EditorState {
-    committed: if composition == "" { state.composition.copy() } else { composition.copy() }
-    apply_text(state, committed.copy())
+    apply_text(state, if composition == "" { state.composition.copy() } else { composition.copy() })
 }
 
-cancel_composition: fn(state: EditorState) -> EditorState {
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: state.selection,
-        composition: "",
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: "composition-canceled",
-    }
-}
+cancel_composition: fn(state: EditorState) -> EditorState { composing(state, "", "composition-canceled") }
 
 drop_text: fn(state: EditorState, dropped: String) -> EditorState { apply_text(state, dropped) }
 
 undo: fn(state: EditorState) -> EditorState {
-    ^history: state.undo.copy()
-    previous: history.pop() ?? return state
-    ^forward: state.redo.copy()
-    forward.push(state.body.copy())
-    cursor: text.scalar_count(previous)
-    EditorState{
-        body: previous.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: TextSelection{anchor: cursor, active: cursor},
-        composition: "",
-        undo: history.copy(),
-        redo: forward.copy(),
-        revision: state.revision + 1,
-        status: "undo",
-    }
+    // Every edit has a label. The step without one brought the text in.
+    if state.drafts.undo_label() == None || !state.drafts.undo() { return state.copy() }
+    cursor: text.scalar_count(body_of(state))
+    changed(state, TextSelection{anchor: cursor, active: cursor}, "undo")
 }
 
 redo: fn(state: EditorState) -> EditorState {
-    ^forward: state.redo.copy()
-    next: forward.pop() ?? return state
-    ^history: state.undo.copy()
-    history.push(state.body.copy())
-    cursor: text.scalar_count(next)
-    EditorState{
-        body: next.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: TextSelection{anchor: cursor, active: cursor},
-        composition: "",
-        undo: history.copy(),
-        redo: forward.copy(),
-        revision: state.revision + 1,
-        status: "redo",
-    }
+    if !state.drafts.redo() { return state.copy() }
+    cursor: text.scalar_count(body_of(state))
+    changed(state, TextSelection{anchor: cursor, active: cursor}, "redo")
 }
 
 set_theme: fn(state: EditorState, theme: String) -> EditorState {
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: theme.copy(),
-        settings_open: state.settings_open,
-        selection: state.selection,
-        composition: state.composition.copy(),
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: state.status.copy(),
-    }
+    ^state_after: state.copy()
+    state_after.theme = theme.copy()
+    state_after
 }
 
 set_settings_open: fn(state: EditorState, open: Bool) -> EditorState {
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: open,
-        selection: state.selection,
-        composition: state.composition.copy(),
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: state.status.copy(),
-    }
+    ^state_after: state.copy()
+    state_after.settings_open = open
+    state_after
 }
 
-mark_saved: fn(state: EditorState) -> EditorState {
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: state.selection,
-        composition: state.composition.copy(),
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: "saved",
-    }
-}
+mark_saved: fn(state: EditorState) -> EditorState { mark_error(state, "saved") }
 
 mark_error: fn(state: EditorState, message: String) -> EditorState {
-    EditorState{
-        body: state.body.copy(),
-        title: state.title.copy(),
-        theme: state.theme.copy(),
-        settings_open: state.settings_open,
-        selection: state.selection,
-        composition: state.composition.copy(),
-        undo: state.undo.copy(),
-        redo: state.redo.copy(),
-        revision: state.revision,
-        status: message.copy(),
-    }
+    ^state_after: state.copy()
+    state_after.status = message.copy()
+    state_after
 }
 
 // Keep body and UI settings as separate records. This lets a reload recover
 // the Unicode document even when a host cancels its settings transaction.
-persisted_body: fn(state: EditorState) -> String { state.body.copy() }
+persisted_body: fn(state: EditorState) -> String { body_of(state) }
 
 persisted_session: fn(state: EditorState) -> String {
     mode: if state.settings_open { "open" } else { "closed" }

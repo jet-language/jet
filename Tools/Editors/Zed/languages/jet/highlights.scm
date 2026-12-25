@@ -97,7 +97,7 @@
 ] @type.builtin
 
 ; builtin: assert assert_eq channel input join print
-; marker.rule: ABI Allow Arg As CLI CatchAll Check Codable Commutative Comparable Context ContextKey Copy Credential Deadline Debug Defer Deprecated DevPanel Dir Display Doc Effect Ensures Equatable Error EveryField Export FFI FX Frame HTML Import Impure Inline Input Interrupt Job Kernel Layout Linear Live Local MaxDepth Memo Meta MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Raw Reactive Receipt Recorded Redact Region Rename Repeatable Requires Retry Root Runtime SQL Scalar Scrub Secret Shared Shield Specified Startup Static StepLimit Target Task Test Through Todo Track Transact Unchecked Undo UnitFamily Unsafe Waive
+; marker.rule: ABI Allow Arg As CLI CatchAll Check Codable Commutative Comparable Compensate Context ContextKey Copy Credential Deadline Debug Defer Deprecated DevPanel Dir Display Doc Effect Ensures Equatable Error EveryField Export FFI FX Frame HTML Import Impure Inline Input Interrupt Job Kernel Layout Linear Live Local MaxDepth Memo Meta MustUse NoPrelude Nondeterministic Numeric Off On Once Open PII Patchable Persist Policy Raw Reactive Receipt Recorded Redact Region Rename Repeatable Requires Retry Root Runtime SQL Scalar Scrub Secret Shared Shield Specified Startup Static StepLimit Target Task Test Through Todo Track Transact Unchecked UnitFamily Unsafe Waive
 ; take: ^^
 ; sigil: # $ ... : :> <: ^
 ; operator: ! != % %% %%= %= & && &= &~ &~= * *= + += - -= -> .. ..< .[ / /% /%= /= < << <<= <= <=> <> == > >= >> >>= ? ?. ?? | |= |> || ~ ~=

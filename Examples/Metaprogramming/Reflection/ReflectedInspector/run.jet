@@ -1,13 +1,15 @@
 // A reflected inspector: the editor in `engine` knows nothing about `Rock` or
 // `Door`. `#Engine.Entity` writes each one's inspector rows, its `Edit` impl,
-// `diff`, `save` and `load` from the struct's fields, so a new field shows up
-// in the inspector, the patches and the files with no registry edit.
+// `save` and `load` from the struct's fields, so a new field shows up in the
+// inspector and the files with no registry edit. `#Patchable` gives it the
+// typed patches that Core's `History` keeps, so undo covers it too.
 use {
     engine
     fs: core.files
+    core.undo.[History]
 }
 
-#Engine.Entity(version: 2)
+#[Engine.Entity(version: 2), Patchable]
 Rock: struct {
     name: String{"rock"},
     size: Float{Float{1.5}},
@@ -33,23 +35,32 @@ show: fn<T: engine.Inspect>(title: String, entity: T) {
     }
 }
 
+// Sets one field by name from text, as a step of the history.
+set: fn(doc: History<Rock>, id: ID<Rock>, field: String, text: String) -> Bool {
+    before: doc.get(id) ?? return false
+    ^after: before.copy()  // copy: `before` keeps the old value for the patch
+    after.set(field, text) && doc.edit(id, Rock.diff(after, before))
+}
+
 run: fn() {
-    ^rock: Rock{}
-    show("new rock", rock)
+    doc: History<Rock>.new(limit: 20)
+    id: doc.add(Rock{}) ?? return
+    show("new rock", doc.get(id) ?? return)
 
-    before: rock.copy()  // copy: `before` keeps the pre-edit value for the diff
-    print("set size 2.5: {rock.set("size", "2.5")}")
-    print("set name boulder: {rock.set("name", "boulder")}")
-    print("set cache 7: {rock.set("cache", "7")}")
-    print("set size big: {rock.set("size", "big")}")
-    print("set weight 3: {rock.set("weight", "3")}")
-    show("edited rock", rock)
+    // One undo step for the three edits that take.
+    #UndoGroup("Edit rock") {
+        print("set size 2.5: {set(doc, id, "size", "2.5")}")
+        print("set name boulder: {set(doc, id, "name", "boulder")}")
+        print("set cache 7: {set(doc, id, "cache", "7")}")
+        print("set size big: {set(doc, id, "size", "big")}")
+        print("set weight 3: {set(doc, id, "weight", "3")}")
+    }
+    show("edited rock", doc.get(id) ?? return)
 
-    patch: before.diff(rock)
-    loop change in patch.changes { print("patch {change.field}: {change.before} -> {change.after}") }
-    print("undo: {engine.undo(^rock, patch)}")
-    show("after undo", rock)
-    print("redo: {engine.redo(^rock, patch)}")
+    print("undo {doc.undo_label() ?? "nothing"}: {doc.undo()}")
+    show("after undo", doc.get(id) ?? return)
+    print("redo {doc.redo_label() ?? "nothing"}: {doc.redo()}")
+    rock: doc.get(id) ?? return
     show("after redo", rock)
 
     path: Path.from("/tmp").join("jet_reflected_inspector_rock.txt").to_string()

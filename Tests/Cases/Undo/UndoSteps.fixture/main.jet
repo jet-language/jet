@@ -1,0 +1,115 @@
+// Steps, groups, savepoints and limits of `core.undo` in one task, computed
+// while the program runs and while it compiles.
+use core.undo.[History]
+
+#Patchable
+Shape: struct {
+    x: Int,
+    name: String,
+}
+
+#Error
+Off: struct { why: String }
+
+off: fn(why: String) -> Int Off! { Err(Off{why: why.copy()}) }
+
+shapes: fn(doc: History<Shape>, ids: [ID<Shape>]) -> String {
+    [loop id in ids { if doc.get(id) == .Val(s) { "{s.name}{s.x}" } else { "-" } }].join(" ")
+}
+
+steps: fn(doc: History<Shape>) -> String { "{doc.undo_label() ?? "none"}/{doc.redo_label() ?? "none"}" }
+
+failing: fn(doc: History<Shape>, ids: [ID<Shape>]) -> Int Off! {
+    #UndoGroup("Fails") {
+        doc.edit(ids[0], Shape.Patch{x: 100})
+        doc.remove(ids[1])
+        _: doc.add(Shape{x: 9, name: "lost"})
+        off("middle")!
+    }
+}
+
+// A failed inner group takes back its own changes only.
+savepoint: fn(doc: History<Shape>, ids: [ID<Shape>]) -> String {
+    #UndoGroup("Outer") {
+        doc.edit(ids[0], Shape.Patch{x: 7})
+        got: (#UndoGroup("Inner") { doc.edit(ids[0], Shape.Patch{x: 8}); doc.edit(ids[1], Shape.Patch{x: 9}); off("inner")! }) !! -1
+        inside: "{got} {shapes(doc, ids)}"
+        doc.edit(ids[1], Shape.Patch{x: 11})
+        inside
+    }
+}
+
+#UndoGroup("Whole function")
+rename: fn(doc: History<Shape>, ids: [ID<Shape>], name: String) {
+    loop id in ids { doc.edit(id, Shape.Patch{name: name.copy()}) }
+}
+
+report: fn() -> String {
+    ^out: [String]{}
+    doc: History<Shape>.new(limit: 4)
+    a: doc.add(Shape{x: 0, name: "a"}) ?? panic("held")
+    b: doc.add(Shape{x: 5, name: "b"}) ?? panic("held")
+    ids: [a, b]
+
+    doc.edit(a, Shape.Patch{x: 1})
+    doc.undo()
+    out.push("failed {failing(doc, ids) !! -1}: {shapes(doc, ids)} {steps(doc)}, redo kept {doc.redo()} {shapes(doc, ids)}")
+
+    out.push("savepoint {savepoint(doc, ids)}, after {shapes(doc, ids)} {steps(doc)}")
+    doc.undo()
+    out.push("one step back {shapes(doc, ids)} {steps(doc)}")
+
+    // The same label twice is two steps.
+    loop n in 1..2 { #UndoGroup("Nudge") { doc.edit(a, Shape.Patch{x: n * 10}) } }
+    doc.undo()
+    out.push("nudged twice, one back {shapes(doc, ids)} {steps(doc)}")
+
+    // A label BUILT while running, a value out of a group that can't fail, and
+    // a group around one expression.
+    sum: #UndoGroup("Add {ids.len()}") { doc.edit(a, Shape.Patch{x: 3}); 3 + 4 }
+    out.push("sum {sum} {steps(doc)}")
+    changed: #UndoGroup("One") doc.edit(b, Shape.Patch{x: 6})
+    out.push("expression {changed} {steps(doc)}")
+    rename(doc, ids, "z")
+    out.push("function {shapes(doc, ids)} {steps(doc)}")
+    doc.undo()
+
+    // A group without a change leaves no step and keeps the redo list.
+    #UndoGroup("Empty") { _: doc.get(a) }
+    out.push("empty {steps(doc)}")
+
+    // Undo inside a group is refused.
+    #UndoGroup("Inside") { out.push("inside {doc.undo()} {doc.redo()}") }
+
+    // Two histories of one type each get their own step.
+    other: History<Shape>.new(limit: 4)
+    o: other.add(Shape{x: 1, name: "o"}) ?? panic("held")
+    #UndoGroup("Both") { doc.edit(a, Shape.Patch{x: 40}); other.edit(o, Shape.Patch{x: 41}) }
+    out.push("same document {doc == doc.copy()} {doc == other}")
+    doc.undo()
+    out.push("two histories {shapes(doc, ids)} {shapes(other, [o])} {steps(other)}")
+
+    // A value that is gone keeps its ID for the step that brings it back.
+    doc.remove(a)
+    out.push("removed {shapes(doc, ids)} edit {doc.edit(a, Shape.Patch{x: 1})} again {doc.remove(a)} has {doc.has(a)}")
+    doc.undo()
+    out.push("back {shapes(doc, ids)}")
+
+    // Only the last four steps are kept.
+    loop n in 1..6 { doc.edit(b, Shape.Patch{x: n}) }
+    ^undone: 0
+    loop doc.undo() { undone += 1 }
+    out.push("limit {undone} {shapes(doc, ids)}")
+    none: History<Shape>.new(limit: 0)
+    n: none.add(Shape{x: 1, name: "n"}) ?? panic("held")
+    none.edit(n, Shape.Patch{x: 2})
+    out.push("no steps {none.undo()} {shapes(none, [n])}")
+    out.join("\n")
+}
+
+BUILT: #run report()
+
+run: fn() {
+    print(report())
+    print("the same while compiling: {BUILT == report()}")
+}

@@ -430,7 +430,32 @@ projection_lookup_concrete: fn(type_delta: ^[foundation.InternerDelta], graph: s
         return ProjectionLookup.Resolved{ty: scalar_assoc, trait_id: tid, trait_name: "Add"}
     }
     nominal_row: shared3.type_resolve_nominal_row_at(^type_delta, graph, owner_ty, caller) ?? return ProjectionLookup.Missing
-    sema_projection_lookup_concrete_nominal(^type_delta, graph, caller, graph.modules[nominal_row.module_index].nominals[nominal_row.row], owner_ty, member, depth, lexical_generic_params)
+    // `impl Shape.Patched { Patch: Shape.Patch }` names the nested type
+    // `Shape.Patch`. Until a marker's expansion declares it, that name leads
+    // back to this lookup, so the second visit answers that there is none.
+    visit: "{graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.id.id}.{member}"
+    if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(graph.interner)) }
+    if type_delta[0].projecting.contains(visit) {
+        type_delta[0].projecting.push(visit)
+        return ProjectionLookup.Missing
+    }
+    at: type_delta[0].projecting.len()
+    type_delta[0].projecting.push(visit.move())
+    found: sema_projection_lookup_concrete_nominal(^type_delta, graph, caller, graph.modules[nominal_row.module_index].nominals[nominal_row.row], owner_ty, member, depth, lexical_generic_params)
+    if type_delta[0].projecting.len() == at + 1 {
+        _: type_delta[0].projecting.pop()
+        return found
+    }
+    // A second visit lay below this one: no type on that circle has a value.
+    // One that began further out still has to hear of it.
+    ^outer: [String]{}
+    loop type_delta[0].projecting.len() > at + 1 {
+        met: type_delta[0].projecting.pop() ?? break
+        if met != type_delta[0].projecting[at] { outer.push(met) }
+    }
+    _: type_delta[0].projecting.pop()
+    loop { type_delta[0].projecting.push(outer.pop() ?? break) }
+    ProjectionLookup.Missing
 }
 
 shared3: module {

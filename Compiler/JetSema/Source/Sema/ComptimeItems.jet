@@ -449,14 +449,29 @@ comptime_close_methods: fn(type_delta: ^[foundation.InternerDelta], graph: share
 // `__Decoding.read<Target, Parser>` reads through Parser's source methods),
 // and no call fact records them, so a compile-time closure queues the
 // argument's implementation of each bound like a callee. A function's,
-// static method's and method's type arguments all do.
+// static method's and method's type arguments all do, and so do those of the
+// type a method belongs to (`doc.edit(…)` on a `History<Shape>` calls
+// Shape's `swap`). A place inside a `Slots` (`shapes[id].x`) asks the store
+// for the ID, also by no call fact.
 comptime_bound_methods: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, tree: foundation.Tree, module_identity: names_mod.ModuleID) -> [{module_identity: names_mod.ModuleID, key: String}] {
     ^found: [{module_identity: names_mod.ModuleID, key: String}]{}
+    ^owners: [U32:Bool]{}
+    ^slots: false
     loop node_row in 0..<tree.nodes.len() {
         node: body_mod.node_at(tree, node_row)
         if node.kind == .Call(callee, type_args, _) { comptime_bound_args_add(^type_delta, graph, graph.decls.rows[callee.row].symbol, type_args, module_identity, ^found) }
-        if node.kind == .StaticCall(_, _, method, type_args, _) { comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found) }
-        if node.kind == .MethodCall(_, method, type_args, _) { comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found) }
+        if node.kind == .StaticCall(_, owner_type, method, type_args, _) {
+            comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found)
+            comptime_owner_bounds_add(^type_delta, graph, owner_type, module_identity, ^owners, ^found)
+        }
+        if node.kind == .MethodCall(receiver, method, type_args, _) {
+            comptime_bound_args_add(^type_delta, graph, method.symbol, type_args, module_identity, ^found)
+            if foundation.expr_type_id(tree.expr_types, receiver) == .Val(owner_type) { comptime_owner_bounds_add(^type_delta, graph, owner_type, module_identity, ^owners, ^found) }
+        }
+        if node.kind == .PoolSlot(_, _, _, _, _, _) && !slots {
+            slots = true
+            comptime_slots_probe_add(graph, ^found)
+        }
         if node.kind == .HostCall(call) && call == .EffectCall(_, _, _, provider, method, _, _) { comptime_effect_provider_add(graph, provider, method, ^found) }
     }
     loop stmt_row in 0..<tree.stmts.len() {
@@ -523,6 +538,47 @@ comptime_bound_args_add: fn(type_delta: ^[foundation.InternerDelta], graph: shar
         }
         .ImplMethod(declaring, owner, index) -> comptime_bound_params_add(^type_delta, graph, graph.modules[declaring].impls[owner].methods[index].declaration.type_params, type_args, module_identity, ^found)
         .Foreign(_, _) -> {}
+    }
+}
+
+// The methods the type arguments of `owner_type`, a generic type whose method
+// is called, reach through the bounds of that type's parameters, added to
+// `found`; `seen` holds the types already done.
+comptime_owner_bounds_add: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner_type: foundation.TypeID, module_identity: names_mod.ModuleID, seen: ^[U32:Bool], found: ^[{module_identity: names_mod.ModuleID, key: String}]) {
+    if foundation.type_is_none(owner_type) || seen.has_key(owner_type.id) { return }
+    seen[owner_type.id] = true
+    owner: shared3.expr_unwrap_tag(graph.interner, type_delta, owner_type)
+    if foundation.types_view(graph.interner, type_delta, owner) == .Apply(_, args) {
+        row: shared3.type_resolve_nominal_row(^type_delta, graph, owner, module_identity) ?? return
+        params: graph.modules[row.module_index].nominals[row.row].generic_params
+        loop (position, arg) in args {
+            if position >= params.len() { break }
+            loop bound in params[position].bounds {
+                if type_constraints.parse_type_constraint(bound) != None { skip }
+                comptime_trait_methods_add(^type_delta, graph, arg, bound, module_identity, ^found)
+                parts: bound.split(".").to_list()
+                trait_name: parts[parts.len() - 1]
+                if owned_traits.owned_trait_codec(trait_name) {
+                    comptime_codec_methods_add(^type_delta, graph, arg, module_identity, trait_name == "Encode", trait_name == "Decode", ^found)
+                }
+            }
+        }
+    }
+}
+
+// Core's `Slots.has` and `Slots.owns_id`, which lowering calls before it
+// touches a place inside a store (slots_probe), added to `found`.
+comptime_slots_probe_add: fn(graph: shared3.RegistrationGraph, found: ^[{module_identity: names_mod.ModuleID, key: String}]) {
+    lineage: "{names_mod.MODULE_CORE_PREFIX}core.collections.lineage"
+    owner: types.symbol_key_text(types.SymbolKind.Type, lineage, "", "Slots")
+    has: types.symbol_key_text(types.SymbolKind.Function, lineage, owner, "has")
+    owns: types.symbol_key_text(types.SymbolKind.Function, lineage, owner, "owns_id")
+    loop reference in shared3.registration_nominal_rows_named(graph, "Slots") {
+        declaring: graph.modules[reference.module_index]
+        loop own in declaring.nominals[reference.row].methods {
+            own_key: types.symbol_table_key(graph.symbols, own.symbol.id)
+            if own_key == has || own_key == owns { found.push({module_identity: declaring.module_identity, key: own_key}) }
+        }
     }
 }
 

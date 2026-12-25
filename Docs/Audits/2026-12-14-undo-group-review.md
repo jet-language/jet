@@ -232,3 +232,35 @@ This mechanism: **CONDITIONAL PASS**. Conditions:
 - **G1**: `#Transact` must begin an STM whenever its body makes any call that may edit Shared, not only on a lexical touch (Assignments.jet:390-428, 578-628, 791-836; BuildTransact.jet:26-63). Proof: a Shared write through a helper rolls back on O0, O1, O2 and web.
 - **G2**: the E0746 transaction wall does not reach through pass-through closure parameters (Checks.jet:1886, 1918-1931, 11924-11935).
 - **G3**: D-ASSOC-PROJECTION1 has no build criterion that I could find. `Tests/UI/bound_projection_has_no_spelling.*` still refuses `S.Item`.
+
+## 6. As built, 2026-12-24
+
+The ratified ballot kept this mechanism. The build differs from §3 in these points; none is easier than what §5.3 asks.
+
+- **How a group ends.** A group is a label and one state (open, done, aborted) that every history it touched reads at its next operation. There is no token registry and no list of touched histories: ending a group touches no history, so a panic or a cancel needs only the one write of its `#Defer(.Err)`.
+- **Lock order (R7).** A history holds its own lock while it asks a group's state, and it asks with a read that never waits; a state being written counts as open. A group writes its state without holding any other lock. So no two locks are ever waited for at once, and no cycle is possible.
+- **Names.** The trait every `#Patchable` type implements is `Patched { Patch, swap }`. `#Undo(inverse)` on foreign functions is now `#Compensate(inverse)`, so the two meanings share no word.
+- **`apply`** is a copy with the patch swapped in: one writer of a patch's fields (R2).
+- **Attack: two histories of one type in one group.** Each history keeps its own marks, so each gets its own step (case `undo_steps_on_every_tier`).
+- **Attack: an outside change while a group is open.** It is refused, so taking the group back never overwrites it (A24; case `undo_groups_across_tasks`).
+
+Compiler causes found and fixed on the way, each with its own case: a type whose field is `T.Patch` lost its copy and crossing facts and the failure type of a block that captured it; a `Slots<T>` that only generic code names stopped the build; a wrapped block that can't fail was refused; an associated type that names itself overflowed the compiler's stack; compile-time code could not call a bound's method from a generic type's method.
+
+### 6.1 Where each condition of §5.1 stands
+
+- **G3** is built (D-ASSOC-PROJECTION1) and **B1** is ratified (D-UNDO-GROUP1).
+- **R1–R13** did not become criteria of their own; each is part of a criterion the card already has, and is proven here:
+
+| Row | Criterion | Proof |
+|---|---|---|
+| R1, R3 | c2 | `core.undo` is generic over `T: Patched` alone; golden `Examples/Types/UndoGroups` |
+| R2 | c2 | case `patch_swap_on_every_tier`; the Patchable golden is unchanged |
+| R4, R5 | c3 | cases `undo_steps_on_every_tier`, `undo_groups_across_tasks`, `undo_nested_groups_end_every_way` |
+| R6, R8, R9 | c2 | case `undo_steps_on_every_tier` |
+| R7 | c1 | "Lock order" above |
+| R10, R12 | c4 | the example's golden, its web case, the comptime half of `undo_steps_on_every_tier`; spec, reference, grammars |
+| R11 | c1 | `ReflectedInspector` and the ui battery use `History` |
+| R13 | c3 | case `undo_groups_across_tasks` |
+
+- **G1 and G2** are older faults of `#Transact`, not of this mechanism, and were not on the board when this review first said so. G1 belongs to the open criterion that a `Shared` write inside `#Transact` rolls back on every exit; G2 to the one rule for execution contexts, whose diagnostic names the call path to an uncovered effect.
+- **Registry.** `#UndoGroup` is a marker declared by a Core library, as `#Retry` is, so its word stands in `Compiler/Prelude/Intrinsics.rows` and its meaning in the syntax dictionary; `Compiler/JetFoundation/Data/Syntax/` lists only words the language itself owns.

@@ -1,0 +1,82 @@
+// Undo groups across tasks: a panic and a cancel take a group's changes back,
+// a group of one task keeps others out of its history, and tasks started inside
+// a group add to its step.
+use {
+    core.undo.[History]
+    time: core.time
+}
+
+#Patchable
+Shape: struct {
+    x: Int,
+    name: String,
+}
+
+shapes: fn(doc: History<Shape>, ids: [ID<Shape>]) -> String {
+    [loop id in ids { if doc.get(id) == .Val(s) { "{s.name}{s.x}" } else { "-" } }].join(" ")
+}
+
+steps: fn(doc: History<Shape>) -> String { "{doc.undo_label() ?? "none"}/{doc.redo_label() ?? "none"}" }
+
+lift: fn(flag: Shared<Bool>) {
+    ^guard: flag.guard_edit()
+    guard.value = true
+}
+
+wait_for: fn(flag: Shared<Bool>) {
+    loop !up(flag) { time.sleep(1ms) }
+}
+
+up: fn(flag: Shared<Bool>) -> Bool {
+    guard: flag.guard_read()
+    guard.value
+}
+
+run: fn() {
+    doc: History<Shape>.new(limit: 100)
+    a: doc.add(Shape{x: 0, name: "a"}) ?? panic("held")
+    b: doc.add(Shape{x: 5, name: "b"}) ?? panic("held")
+    ids: [a, b]
+
+    // While another task's group holds the history, no change from outside
+    // gets in, so taking that group back could never overwrite one.
+    started: Shared{false}
+    go: Shared{false}
+    held: #Task {
+        #UndoGroup("Held") {
+            doc.edit(a, Shape.Patch{x: 50})
+            lift(started)
+            wait_for(go)
+            doc.edit(a, Shape.Patch{x: 51})
+        }
+    }
+    wait_for(started)
+    print("outside: edit {doc.edit(b, Shape.Patch{x: 60})}, undo {doc.undo()}, add {doc.add(Shape{x: 1, name: "c"}) != None}")
+    second: #UndoGroup("Second") { doc.edit(b, Shape.Patch{x: 61}) }
+    print("a second group: {second}")
+    lift(go)
+    _: held.join() !! false
+    print("after it: {shapes(doc, ids)} {steps(doc)}, edit {doc.edit(b, Shape.Patch{x: 62})}")
+    doc.undo()
+    doc.undo()
+    print("two steps back: {shapes(doc, ids)}")
+
+    // Tasks inside a group belong to it.
+    #UndoGroup("With tasks") {
+        one: #Task { doc.edit(a, Shape.Patch{x: 70}) }
+        two: #Task { doc.edit(b, Shape.Patch{x: 71}) }
+        _: one.join() !! false
+        _: two.join() !! false
+    }
+    made: shapes(doc, ids)
+    doc.undo()
+    print("tasks in one step: {made}, back {shapes(doc, ids)}")
+
+    panicking: #Task { #UndoGroup("Panics") { doc.edit(a, Shape.Patch{x: 99}); if doc.has(a) { panic("stop") }; 0 } }
+    print("panic: {panicking.join() == .Err(_)} {shapes(doc, ids)} {steps(doc)}")
+
+    slow: #Task { #UndoGroup("Slow") { doc.edit(a, Shape.Patch{x: 98}); time.sleep(20s); 0 } }
+    loop doc.get(a)?.x != Val(98) { time.sleep(1ms) }
+    slow.cancel()
+    print("cancel: {slow.join() == .Err(_)} {shapes(doc, ids)} {steps(doc)}")
+}

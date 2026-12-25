@@ -1,0 +1,81 @@
+// A struct whose field is `T.Unit` crosses into a closure, a wrapped block and a
+// task like one whose field is spelled out, and the block's failure keeps its
+// type. A wrapped block that can't fail gives its plain value.
+#Error
+Far: struct { dx: Int }
+
+far: fn(dx: Int) Far! { if dx > 9 { Err(Far{dx: dx}) } else { Ok() } }
+
+Guarded: struct {
+    label: String,
+
+    impl Marker {
+        sites: [.Block, .Expression],
+        wrap: fn<R, F>(self, call: #Once fn() -> R F!) -> R F! {
+            print("{self.label}:")
+            call()!
+        }
+    }
+}
+
+Scaled: trait {
+    Unit: type,
+    scale: fn(self, by: Unit) -> Int,
+}
+
+Meters: struct { x: Int }
+
+impl Meters.Scaled {
+    Unit: Int,
+    scale: fn(self, by: Int) -> Int { self.x * by }
+}
+
+Bench: struct<T: Scaled> {
+    value: T,
+    last: T.Unit?,
+
+    result: fn(self) -> Int { if self.last == .Val(by) { self.value.scale(by) } else { 0 } }
+}
+
+apply: fn<R, F>(call: #Once fn() -> R F!) -> R F! { call()! }
+
+through_marker: fn(bench: Bench<Meters>, dx: Int) -> Int Far! {
+    #Guarded("block") {
+        far(dx)!
+        bench.result() + dx
+    }
+}
+
+through_call: fn(bench: Bench<Meters>, dx: Int) -> Int Far! {
+    apply(fn() {
+        far(dx)!
+        bench.result() + dx
+    })!
+}
+
+through_value: fn(bench: Bench<Meters>, dx: Int) -> Int Far! {
+    held: fn() {
+        far(dx)!
+        bench.result() + dx
+    }
+    held()!
+}
+
+told: fn(result: Int Far!) -> String {
+    if result == {
+        .Ok(n) -> "{n}"
+        .Err(far) -> "too far by {far.dx - 9}"
+    }
+}
+
+run: fn() {
+    bench: Bench<Meters>{value: Meters{x: 4}, last: Val(3)}
+    print("{told(through_marker(bench, 1))} {told(through_marker(bench, 12))}")
+    print("{told(through_call(bench, 1))} {told(through_call(bench, 12))}")
+    print("{told(through_value(bench, 1))} {told(through_value(bench, 12))}")
+    task: #Task { bench.result() }
+    print(task.join() !! -1)
+    #Guarded("no failure") { print(bench.result()) }
+    twice: #Guarded("value") bench.result() * 2
+    print(twice)
+}
