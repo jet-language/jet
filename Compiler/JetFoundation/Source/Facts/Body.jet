@@ -1601,6 +1601,26 @@ Tree: struct {
     symbols: SymbolLocalKeys{SymbolLocalKeys{bytes: [U8]{}, ends: [Int]{0}, hashes: [Int]{names.NAME_EMPTY_HASH}, slots: [Int]{}, mask: 0}},
     // The templates that replaced calls of this body, by position.
     templates: [TemplateSpan]{[TemplateSpan]{}},
+    // The initializers, as written, of the locals that hold a value computed
+    // while compiling (computed_initializer). Only the checks of what the
+    // program wrote read them; nothing lowers them.
+    computed: [ComputedInitializer]{[ComputedInitializer]{}},
+}
+
+// The checked initializer of the local named at `binding`, in a tree of its
+// own that needs nothing of the body around it: the symbol keys, templates and
+// computed locals its nodes name are in it.
+ComputedInitializer: struct {
+    binding: Span,
+    root: Int,
+    tree: Tree,
+}
+
+// The row of `tree.computed` for the local named at `binding`; None when the
+// body holds its initializer itself.
+computed_initializer: fn(tree: Tree, binding: Span) -> Int? {
+    loop (index, row) in tree.computed { if row.binding == binding { return Val(index) } }
+    None
 }
 
 // Code a marker's `lower` template wrote is in no source file, so it takes
@@ -1776,6 +1796,7 @@ tree_remap_types: fn(tree: ^Tree, remap: InternerRemap) {
     if remap.types.len() == 0 && remap.names.len() == 0 {
         return
     }
+    loop i in 0..<tree.computed.len() { tree_remap_types(^tree.computed[i].tree, remap) }
     if remap.types.len() > 0 {
         mark: remap.marks.types
         loop i in 0..<tree.expr_types.len() {

@@ -1523,6 +1523,9 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         // Computed while compiling when it can be (Comptime/LocalValues.jet).
         ^computed: comptime_local_value(^type_delta, tables, symbol.name, binding.name_span, binding.init, init, fact_start, reference_start, node_start, program, environment, ^check)
         if computed.value != None {
+            // What the program wrote stays with the body: a rule about what
+            // code may do holds for this call, whoever runs it.
+            if !names_mod.module_is_core(environment.module_identity) { binding_keep_written(init, binding.name_span, span, program, ^check.context) }
             init = replace(^computed.value, None) ?? return None
             // A call spans only its name, so the statement of a landed
             // value runs through the last name its initializer reads:
@@ -1539,6 +1542,25 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     }
     given: if moves_init { copy_site_move_read(program.registration_graph.interner, type_delta, ^^init) } else { init.move() }
     Val(TStmt.Let{local: local.move(), let_ty: let_ty, init: given, span: span})
+}
+
+// Keeps `init`, the checked initializer of the local named at `name`, beside
+// the body (foundation.ComputedInitializer); `span` is its statement's code.
+binding_keep_written: fn(init: TExpr, name: foundation.Span, span: foundation.Span, program: ProgramTables, context: ^CheckContext) {
+    ^written: publish_expression(init, program, ^context)
+    ^tree: written.tree.move()
+    // The templates inside the statement, and those the statement lies in.
+    loop template in context.arena.tree.templates {
+        inside: foundation.template_within(context.arena.tree.templates, span, template.call)
+        if inside || foundation.template_within(context.arena.tree.templates, foundation.Span{start: template.start, end: template.end}, span) { tree.templates.push(template) }
+    }
+    // The locals of its lambdas were kept last; they go with it.
+    loop {
+        last: context.arena.tree.computed.len() - 1
+        if last < 0 || !foundation.template_within(context.arena.tree.templates, span, context.arena.tree.computed[last].binding) { break }
+        tree.computed.push(context.arena.tree.computed.pop() ?? break)
+    }
+    context.arena.tree.computed.push(foundation.ComputedInitializer{binding: name, root: written.root, tree: tree})
 }
 
 stmt_module_uses_core_mem: fn(program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {

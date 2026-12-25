@@ -247,6 +247,18 @@ comptime_unheard: fn(pending: ^[shared3.ComptimeBodySource]) {
     }
 }
 
+// Leaves out the locals a build computes by itself: a program that already
+// has an error never runs, and `jet check` judges it without them.
+comptime_unasked: fn(pending: ^[shared3.ComptimeBodySource]) {
+    ^held: foundation.compiler_take_rows<shared3.ComptimeBodySource>(^pending)
+    held.reverse()
+    loop held.len() > 0 {
+        source: held.pop() ?? break
+        if source.local_value && !source.local_binding && source.rule == None { skip }
+        pending.push(source)
+    }
+}
+
 comptime_body_stage: fn(
     stage: shared3.ComptimeDeclarationStage,
     graph: ^^shared3.GraphResult,
@@ -338,6 +350,7 @@ comptime_body_pass: fn(
     ^pending: pending_comptime_body_sources(current_graph.modules, values)
     pending.extend(current_graph.instance_sources.copy())
     if request.eval_config.native == None { comptime_unheard(^pending) }
+    if shared4.has_errors2(current_graph.diagnostics) { comptime_unasked(^pending) }
     shared4.trace_step_end(request.trace_sink, "comptime.body.pending", pending.len())
     if request.trace_sink == .Val(sink) {
         sink.progress("counters.comptime.bodies_pending", pending.len(), -1)
@@ -1268,6 +1281,12 @@ land_body_comptime: fn(
     // Only a recheck can change declarations, and it ends this wave.
     // An error already reported explains a value that never arrives.
     body_failed: loop checked in bodies.modules { if shared3.local_values_blocked(checked.diagnostics) { break true } } ?? false
+    // A read of a value elsewhere can still discharge an E0518.
+    ^program_failed: shared3.local_values_blocked(registration.diagnostics)
+    loop checked in bodies.modules {
+        if program_failed { break }
+        program_failed = loop diagnostic in checked.diagnostics { if diagnostic.code != "E0518" && shared3.local_values_blocked_by(diagnostic) { break true } } ?? false
+    }
     ^body_types: 0
     ^body_impls: 0
     loop checked in bodies.modules {
@@ -1279,6 +1298,7 @@ land_body_comptime: fn(
         if pending_rows.len() == 0 { break }
         ^pending: comptime_body_sources_at(bodies.modules, pending_rows)
         if request.eval_config.native == None { comptime_unheard(^pending) }
+        if program_failed { comptime_unasked(^pending) }
         if pending.len() == 0 { break }
         ^again: false
         loop source in pending {

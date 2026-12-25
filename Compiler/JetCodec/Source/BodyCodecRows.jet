@@ -541,6 +541,13 @@ priv body_codec_tag_prefix: fn<T>(bytes: [U8], input: ^shared.BodyCodecIn, count
     shared.body_codec_put_int(^out, template.start)
     shared.body_codec_put_int(^out, template.end)
     shared.put_span(^out, template.call)
+    ^written: body.tree_new()
+    written.node_base = 3
+    computed: foundation.ComputedInitializer{binding: span, root: 7, tree: written}
+    shared.body_codec_put_count(^out, 1)
+    shared.put_span(^out, computed.binding)
+    shared.body_codec_put_int(^out, computed.root)
+    shared.body_codec_put_bodytree(^out, computed.tree)
 
     ^input: shared.BodyCodecIn{at: 0, end: out.bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}}
     tree: shared.body_codec_get_bodytree(out.bytes, ^input)
@@ -549,6 +556,8 @@ priv body_codec_tag_prefix: fn<T>(bytes: [U8], input: ^shared.BodyCodecIn, count
     assert_eq(tree.node_base, 11)
     assert_eq(tree.stmt_base, 20)
     assert_eq(tree.templates, [foundation.TemplateSpan]{template})
+    assert_eq(tree.computed.len(), 1)
+    assert(tree.computed[0] == computed)
     loop (row, node) in nodes { assert(body.node_at(tree, row) == node) }
     loop (row, stmt) in stmts { assert(body.stmt2(tree, 20 + row) == stmt) }
     ^again: body_codec_out()
@@ -1079,6 +1088,12 @@ body_codec_put_bodytree: fn(out: ^BodyCodecOut, value: foundation.Tree) {
         body_codec_put_int(^out, template.end)
         put_span(^out, template.call)
     }
+    body_codec_put_count(^out, value.computed.len())
+    loop written in value.computed {
+        put_span(^out, written.binding)
+        body_codec_put_int(^out, written.root)
+        body_codec_put_bodytree(^out, written.tree)
+    }
 }
 
 body_codec_get_bodytree: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.Tree {
@@ -1098,6 +1113,13 @@ body_codec_get_bodytree: fn(bytes: [U8], input: ^BodyCodecIn) -> foundation.Tree
         start: body_codec_get_int(bytes, ^input)
         end: body_codec_get_int(bytes, ^input)
         tree.templates.push(foundation.TemplateSpan{start: start, end: end, call: get_span(bytes, ^input)})
+    }
+    computed: body_codec_get_count(bytes, ^input, 4)
+    loop _ in 0..<computed {
+        if input.failed { break }
+        binding: get_span(bytes, ^input)
+        root: body_codec_get_int(bytes, ^input)
+        tree.computed.push(foundation.ComputedInitializer{binding: binding, root: root, tree: body_codec_get_bodytree(bytes, ^input)})
     }
     tree
 }
