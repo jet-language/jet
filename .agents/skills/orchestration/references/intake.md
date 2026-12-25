@@ -371,12 +371,9 @@ against the previous cycle. Each new row names its candidate submissions, and
 their result files get it.
 
 A batch that is joined, built and tested already lands through the same loop
-in two steps. `cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE` judges the
-finished commit with its compiler and results against those of `dev`
-(`Tools/Agent/LandReady.jet` says how the folders look), writes the same cycle
-folder and stops. The results hold the landing page with what checking costs
-beside `dev`'s compiler; more than 5 % dearer stands in its first line. `cycle
-land ID COMMIT WHO` is the owner's or the
-orchestrator's word: it judges everything again, moves `dev` by a fast-forward
-and reads it back. A finding that is let through stands by name in
-`accepted.tsv`, with who and why.
+in two steps. `cycle ready COMMIT EVIDENCE REMOTE` asks the landing gate about
+the finished commit, shows its answer and stops. The gate is the program
+`$JET_LANDING_GATE` names; it says how the folder EVIDENCE looks, and it alone
+judges. `cycle land ID COMMIT WHO` is the owner's or the orchestrator's word: it
+pushes, the same gate decides as the checkout's pre-push hook, and the tool
+reads `dev` back. Without the gate, or without that hook, nothing lands.

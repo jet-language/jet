@@ -10,7 +10,7 @@
 //   jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR
 //   jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR
 //   jet Tools/Agent/Land.jet cycle [--once]
-//   jet Tools/Agent/Land.jet cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE
+//   jet Tools/Agent/Land.jet cycle ready COMMIT EVIDENCE REMOTE
 //   jet Tools/Agent/Land.jet cycle land ID COMMIT WHO
 //   jet Tools/Agent/Land.jet batch LIST
 //   jet Tools/Agent/Land.jet publish latest | base COMMIT | jetpack COMMIT
@@ -143,15 +143,12 @@
 // $JET_RUN_ROOT/lander.stop exists; `--once` runs at most one cycle and
 // exits with its code (5: the landed tip's suite could not run).
 //
-// `cycle ready` takes a batch that is joined, built and tested already: the
-// checkout's HEAD COMMIT, its compiler JET_DIR (jet, jet-runtime, COMMIT), its
-// RESULTS and those of dev's compiler, BEFORE (Tools/Agent/LandReady.jet says
-// how the folders look). It refuses a row that is red and was not on dev, one
-// without a result, a guard that finds more than on dev, a red gate or proof,
-// a compiler or results of another source, private data anywhere in what would
-// be published, and a commit that does not follow REMOTE's dev. Then it stops:
-// nothing has moved. `cycle land ID COMMIT WHO` is the word to land: it judges
-// all of it once more, moves dev by a fast-forward and reads it back.
+// `cycle ready` takes a COMMIT that is joined, built and tested already, asks
+// the landing gate ($JET_LANDING_GATE) about it with the folder EVIDENCE, shows
+// the answer and stops: nothing has moved. `cycle land ID COMMIT WHO` is the
+// word to land: it pushes COMMIT to REMOTE's dev, where the gate, as the
+// pre-push hook, decides, and reads dev back. Tools/Agent/LandReady.jet holds
+// both; neither has a rule of its own, and without the gate nothing lands.
 //
 // `batch` lands the jobs of LIST (`LANE<TAB>MSG<TAB>PATCH[<TAB>NAME]` lines,
 // absolute paths) on $JET_DEV_WORKTREE under $JET_RUN_ROOT/commit.lock with
@@ -352,7 +349,7 @@ run: fn() {
 }
 
 usage: fn() -[Exec, IO]> Never {
-    process.fail(64, "usage: jet Tools/Agent/Land.jet land [--scratch-copy DIR] PATCH MSG [PATCH MSG]...\n       jet Tools/Agent/Land.jet queue LANE BASE...\n       jet Tools/Agent/Land.jet census [FILE]...\n       jet Tools/Agent/Land.jet precommit [--census] FILE...\n       jet Tools/Agent/Land.jet ratchets\n       jet Tools/Agent/Land.jet receipt identity TREE\n       jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR\n       jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR\n       jet Tools/Agent/Land.jet cycle [--once]\n       jet Tools/Agent/Land.jet cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE\n       jet Tools/Agent/Land.jet cycle land ID COMMIT WHO\n       jet Tools/Agent/Land.jet batch LIST\n       jet Tools/Agent/Land.jet publish latest | base COMMIT | golden-worker | golden-run | jetpack COMMIT\n       jet Tools/Agent/Land.jet release-train SHA | --run")
+    process.fail(64, "usage: jet Tools/Agent/Land.jet land [--scratch-copy DIR] PATCH MSG [PATCH MSG]...\n       jet Tools/Agent/Land.jet queue LANE BASE...\n       jet Tools/Agent/Land.jet census [FILE]...\n       jet Tools/Agent/Land.jet precommit [--census] FILE...\n       jet Tools/Agent/Land.jet ratchets\n       jet Tools/Agent/Land.jet receipt identity TREE\n       jet Tools/Agent/Land.jet receipt check LAUNCHER TREE SEED_DIR\n       jet Tools/Agent/Land.jet receipt commit LAUNCHER REPO COMMIT SEED_DIR\n       jet Tools/Agent/Land.jet cycle [--once]\n       jet Tools/Agent/Land.jet cycle ready COMMIT EVIDENCE REMOTE\n       jet Tools/Agent/Land.jet cycle land ID COMMIT WHO\n       jet Tools/Agent/Land.jet batch LIST\n       jet Tools/Agent/Land.jet publish latest | base COMMIT | golden-worker | golden-run | jetpack COMMIT\n       jet Tools/Agent/Land.jet release-train SHA | --run")
 }
 
 // --- processes --------------------------------------------------------------
@@ -4011,18 +4008,19 @@ cycle_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     }
 }
 
-// `cycle ready COMMIT JET_DIR RESULTS BEFORE REMOTE` and `cycle land ID COMMIT
-// WHO` (Tools/Agent/LandReady.jet), logged as every cycle is.
+// `cycle ready COMMIT EVIDENCE REMOTE` and `cycle land ID COMMIT WHO`
+// (Tools/Agent/LandReady.jet), logged as every cycle is.
 finished_main: fn(args: [String]) -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
     rest: args[1..<args.len()]
-    if rest.len() != (if args[0] == "ready" { 5 } else { 3 }) { usage() }
+    if rest.len() != 3 { usage() }
     worktree: dev_worktree()
     if worktree == "" {
         term.eprint("cycle: no dev worktree (set JET_DEV_WORKTREE or run in the checkout)")
         return 2
     }
     cycles: "{run_root()}/cycles"
-    code: if args[0] == "ready" { handed.ready(worktree, cycles, CYCLE_PROFILES, rest) } else { handed.land(worktree, cycles, CYCLE_PROFILES, rest) }
+    judged_by: root("JET_LANDING_GATE", "")
+    code: if args[0] == "ready" { handed.ready(worktree, cycles, judged_by, jet_binary(), rest) } else { handed.land(worktree, cycles, judged_by, rest) }
     note("{run_root()}/lander.log", "cycle {args.join(" ")} rc={code}")
     code
 }

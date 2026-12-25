@@ -1,0 +1,122 @@
+# `jet Tools/Agent/Land.jet cycle ready` shows what the landing gate says about a
+# finished commit, and `cycle land` pushes it past the same gate, run as the
+# pre-push hook. The tool judges nothing itself: what the gate holds back stays
+# out, what it lets through with a warning lands, and with no gate, or a hook
+# that does not run it, nothing is pushed. The tool is built once & run by each step.
+requires: tool:bash
+requires: tool:git
+mkdir: run
+mkdir: config
+mkdir: Tools/Agent
+write: setup.sh = "#!/usr/bin/env bash\nset -euo pipefail\ngit init --quiet --bare remote.git\ngit init --quiet repo\nexport GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'\ng() { git -C repo -c user.email=test@jet.test -c user.name=Jet -c commit.gpgsign=false \"$@\"; }\nmkdir -p repo/Tools/Agent\nprintf '// stand-in\\n' > repo/Tools/Agent/LaneCheck.jet\ng add .\ng commit --quiet -m base\ng push --quiet ../remote.git HEAD:refs/heads/dev\nfor n in red warned; do printf '%s\\n' $n > repo/$n; g add .; g commit --quiet -m $n; g rev-parse HEAD > $n.sha; g reset --quiet --hard HEAD~1; done\nmkdir -p evidence/$(cat red.sha) evidence/$(cat warned.sha)\nprintf 'NO: newly red: a.jet\\n' > evidence/$(cat red.sha)/answer\nprintf 'WARNING: not run: b.jet\\n' > evidence/$(cat warned.sha)/answer\n"
+write: gate.sh = "#!/usr/bin/env bash\n# A stand-in gate: `judge` answers from the folder it is given, `hook` from the pushed commit's.\njudge() { cat \"$1/answer\" >&2 || return 1; ! grep -q '^NO:' \"$1/answer\"; }\nif [ \"$1\" = judge ]; then judge \"$5\"; exit; fi\nhere=$(cd \"$(dirname \"$0\")\" && pwd)\nwhile read -r _ sha _ _; do judge \"$here/evidence/$sha\" || exit 1; done\n"
+write: hook.sh = "#!/usr/bin/env bash\n# Puts the gate in place as the hook; \"off\" leaves only its name in a comment.\nset -euo pipefail\nh=repo/.git/hooks/pre-push\nmkdir -p repo/.git/hooks\ncase \"${1:-on}\" in\n  on) printf '#!/bin/sh\\nexec bash %s/gate.sh hook\\n' \"$PWD\" > $h; chmod +x $h ;;\n  off) printf '#!/bin/sh\\n# bash %s/gate.sh hook\\n' \"$PWD\" > $h; chmod +x $h ;;\n  asleep) printf '#!/bin/sh\\nexec bash %s/gate.sh hook\\n' \"$PWD\" > $h; chmod -x $h ;;\nesac\n"
+write: land.sh = "#!/usr/bin/env bash\n# land.sh TOOL CASE: `ready`, then `land` whatever `ready` said, so the hook has to decide by itself.\ntool=$1 sha=$(cat $2.sha)\nrm -rf run/cycles\n\"$tool\" cycle ready \"$sha\" \"$PWD/evidence/$sha\" \"$PWD/remote.git\"\necho \"ready rc=$?\"\n[ -d run/cycles ] && mv run/cycles/* run/cycles/one\n\"$tool\" cycle land one \"${3:-$sha}\" Lead\necho \"land rc=$?\"\necho \"dev: $(git -C remote.git log -1 --format=%s dev)\"\n"
+step: bash setup.sh
+exit: 0
+step: jet build -O0 --output-dir {work}/bin {root}/Tools/Agent/Land.jet
+exit: 0
+step: cp {root}/Tools/Agent/roots.env Tools/Agent/roots.env # the tool looks for it above its own folder
+exit: 0
+step: bash land.sh bin/Land warned
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "REFUSED JET_LANDING_GATE is unset; set it to the landing gate's command" # no gate, and what to set
+stdout: ~ "ready rc=1" # held back
+stdout: ~ "dev: base" # nothing moved
+step: bash land.sh bin/Land warned
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=bash gone.sh
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "REFUSED JET_LANDING_GATE names no program that is there: bash gone.sh" # a gate that is gone
+step: bash hook.sh off
+exit: 0
+step: bash land.sh bin/Land warned
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=bash {work}/gate.sh
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "ready rc=0" # the gate itself says yes
+stdout: ~ "does not run" # the hook names the gate only in a comment
+stdout: ~ "land rc=1" # so nothing is pushed
+stdout: ~ "dev: base" # nothing moved
+step: bash hook.sh asleep
+exit: 0
+step: bash land.sh bin/Land warned
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=bash {work}/gate.sh
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "ready rc=0" # the gate itself says yes
+stdout: ~ "does not run" # git skips a hook that is not executable
+stdout: ~ "land rc=1" # so nothing is pushed
+stdout: ~ "dev: base" # nothing moved
+step: bash hook.sh on
+exit: 0
+step: bash land.sh bin/Land red
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=bash {work}/gate.sh
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "NO: newly red: a.jet" # the gate's own words
+stdout: ~ "ready rc=1" # the tool says what the gate says
+stdout: ~ "land rc=6" # the hook stops the push
+stdout: ~ "dev: base" # nothing moved
+step: bash land.sh bin/Land warned HEAD
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=bash {work}/gate.sh
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "REFUSED the word names HEAD" # the word names the commit itself
+stdout: ~ "dev: base" # nothing moved
+step: bash land.sh bin/Land warned
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=bash {work}/gate.sh
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "WARNING: not run: b.jet" # shown
+stdout: ~ "ready rc=0" # a warning holds nothing back
+stdout: ~ "land rc=0" # nor does it for the hook
+stdout: ~ "dev: warned" # landed
+step: bash land.sh bin/Land red
+env: JET_DEV_WORKTREE={work}/repo
+env: JET_RUN_ROOT={work}/run
+env: XDG_CONFIG_HOME={work}/config
+env: JET_LANDING_GATE=bash {work}/gate.sh
+env: GIT_CONFIG_GLOBAL=/dev/null
+env: GIT_CONFIG_NOSYSTEM=1
+timeout: 120s
+exit: 0
+stdout: ~ "land rc=6" # git takes no commit that does not follow dev
+stdout: ~ "dev: warned" # nothing moved
