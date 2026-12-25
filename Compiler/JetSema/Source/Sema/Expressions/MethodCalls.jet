@@ -15,7 +15,9 @@ use {
 // declare itself through its canonical Iter: `source.m(…)` checks as `m` on
 // the `Iter<Item>` that `source` moves into and that pulls with its `next`
 // (BodyHandleOp.IteratorIter), so a user source shares the built-in Iter
-// adapters and terminals, with no second implementation of either.
+// adapters and terminals, with no second implementation of either. Core also
+// spells the Iter itself, `source.__iter()`, to return one of its own cursors
+// as an `Iter<Item>`; anywhere else that name is an undeclared method.
 expr_try_iterator_iter_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, method: String, method_span: foundation.Span, owner_type_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
     unhandled: shared3.MethodSpecialCheck{handled: false, value: None}
     own: shared3.iterator_facts(^type_delta, program, environment, receiver_value.ty) ?? return unhandled
@@ -23,7 +25,8 @@ expr_try_iterator_iter_method: fn(type_delta: ^[foundation.InternerDelta], table
     if shared3.expr_declares_own_method(^type_delta, program, environment, check, receiver_value.ty, method) { return unhandled }
     graph: program.registration_graph
     iter_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{own.item.copy()}})
-    if collections.sema_collection_method_contract(graph.interner, type_delta, iter_ty, method) == None && !shared3.expression_zip_family_name(method) { return unhandled }
+    erases: method == "__iter" && args.len() == 0 && names.module_is_core(environment.module_identity)
+    if !erases && collections.sema_collection_method_contract(graph.interner, type_delta, iter_ty, method) == None && !shared3.expression_zip_family_name(method) { return unhandled }
     if own.error != foundation.TYPE_ID_NEVER {
         check.diagnostics.push(shared3.error2("E0311", method_span, "`.{method}()` needs an Iterator whose `next` cannot fail, but `{shared3.type_show(graph.interner, type_delta, receiver_value.ty)}` fails with `{shared3.type_show(graph.interner, type_delta, own.error)}`", "an Iter adapter pulls one item at a time and has no rail for a pull that fails", "loop over it with `loop item in source`, which passes each failure up, or declare `{method}` on the type"))
         shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
@@ -36,6 +39,7 @@ expr_try_iterator_iter_method: fn(type_delta: ^[foundation.InternerDelta], table
         return shared3.MethodSpecialCheck{handled: true, value: None}
     }
     source: shared3.tree_node(graph.interner, type_delta, iter_ty, shared3.TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: foundation.HandleOp.IteratorIter{next: own.next_key.copy()}, args: [shared3.TExpr]{}}, receiver_span)
+    if erases { return shared3.MethodSpecialCheck{handled: true, value: shared3.expr_expected(^type_delta, source, expected, environment, program, ^check.diagnostics)} }
     // The receiver was checked and moved above; the Iter method sees a
     // generated stand-in, so no route reads or moves it a second time.
     stand_in: views.ast_add_expr_unit(^check.tables_own, receiver_span, foundation.AST_NODE_GENERATED)

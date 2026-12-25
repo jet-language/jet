@@ -677,10 +677,14 @@ iterator_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     storage: shared3.temp2(m, ^b, pointer_row)
     shared3.emit2(^b.f, shared3.Op2.StackAddress, storage, width, 8, -1, b.line)
     shared3.store_at(^m, p, ^b, storage, 0, value)
-    positional: bounded == 0 || bounded == 1
-    replayable: bounded >= 2 && bounded <= 4
-    transparent: bounded == 5
-    counted: if bounded < 0 { counted_extent(^m, p, cursor_row) } else { None }
+    // A cursor of Core that keeps its place in other fields lends none: it
+    // is pulled like any source, without an extent or a replay.
+    placed: if bounded < 0 { "" } else if bounded < 2 { "offset" } else if bounded < 5 { "state" } else { "source" }
+    lends: if placed != "" && shared3.member_of_row(^m, p, cursor_row, placed) == None { -1 } else { bounded }
+    positional: lends == 0 || lends == 1
+    replayable: lends >= 2 && lends <= 4
+    transparent: lends == 5
+    counted: if lends < 0 { counted_extent(^m, p, cursor_row) } else { None }
     lends_count: counted != None
     adapter: cursor_adapter(^m, ^b, storage, next_helper, release_helper, width, positional || replayable || transparent || lends_count)
     // A positional cursor lends its upstream handle and position to replay and
@@ -704,7 +708,7 @@ iterator_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
         state_member: shared3.member_of_row(^m, p, cursor_row, "state") ?? return shared3.fail_slot(^b, span, "missing replay cursor field state")
         if state_member.boxed || m.types[state_member.ty].size != 8 { return shared3.fail_slot(^b, span, "non-word replay cursor field state") }
         upstream_word: shared3.load_word(p, ^m, ^b, storage, source_member.offset)
-        length_flag: shared3.word_const(^m, ^b, if bounded == 4 { 1 } else { 0 })
+        length_flag: shared3.word_const(^m, ^b, if lends == 4 { 1 } else { 0 })
         state_offset: shared3.word_const(^m, ^b, state_member.offset)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 32, upstream_word, b.line)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, adapter, 40, length_flag, b.line)
@@ -729,7 +733,7 @@ iterator_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     // Bit 4 marks inline storage; low bits select the positional extent
     // contract; bit 8 marks a counted extent; bit 16 marks a replayable
     // non-positional cursor; bit 32 marks a non-replayable transparent extent.
-    mode: if positional { 6 + bounded } else if replayable { 21 } else if transparent { 37 } else if lends_count { 13 } else { 5 }
+    mode: if positional { 6 + lends } else if replayable { 21 } else if transparent { 37 } else if lends_count { 13 } else { 5 }
     owned: shared3.word_const(^m, ^b, mode)
     shared3.runtime3(^m, ^b, "jet_rt_native_iter_iterator_source", [Int]{adapter, owned, meta}, iter_row)
 }
