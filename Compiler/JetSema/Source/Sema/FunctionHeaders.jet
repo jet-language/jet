@@ -366,39 +366,43 @@ function_header_lint_prelude_shadow: fn(function: foundation.Func, name: String,
     diagnostics.push(lint2("L0510", function.name_span, what, why, "Rename `{name}` and its calls to a name the prelude does not open."))
 }
 
-// The `api` group's declaration rules on a public function or method, judged
-// under sema_public_api_lint_exempt (APILints.jet holds every rule).
-function_header_lint_api: fn(function: foundation.Func, is_method: Bool, tables: foundation.ASTTables, own: foundation.ASTTables, environment: ScopeEnvironment, program: ProgramTables, diagnostics: ^[foundation.Diagnostic]) {
-    if !function.is_pub || function.compiler_generated {
-        return
+// The `api` group's lints of the module at `module_index`: none where
+// public_api_lint_exempt_at says so (APILints.jet holds every rule). The
+// caller asks only when the compile requests the group (api_lint_requested).
+function_header_lint_api: fn(graph: RegistrationGraph, module_index: Int) -> [foundation.Diagnostic] {
+    ^diagnostics: [foundation.Diagnostic]{}
+    if public_api_lint_exempt_at(graph, module_index) { return diagnostics }
+    loop row in api_lints.api_lint_file(graph.modules[module_index].program, graph.modules[module_index].source) {
+        function_header_lint_api_row(graph.interner.names, row, ^diagnostics)
     }
-    graph: program.registration_graph
-    module_index: scope_caller_index(environment, graph) ?? return
-    found: api_lints.api_lint_findings(tables, own, graph.modules[module_index].program.items, graph.modules[module_index].source, function)
-    if found.count() == 0 || public_api_lint_exempt(environment, program) { return }
-    noun: if is_method { "method" } else { "function" }
-    name: inline_member_source_name(program_name_text(program, function.name))
+    diagnostics
+}
+
+function_header_lint_api_row: fn(ast_names: names_mod.NameTable, row: api_lints.APILintRow, diagnostics: ^[foundation.Diagnostic]) {
+    found: row.findings
+    noun: if row.method { "method" } else { "function" }
+    name: inline_member_source_name(names_mod.ast_name_text(ast_names, row.name))
     if found.constant_sibling == .Val(callee) {
-        worker_name: names_mod.ast_name_text(graph.interner.names, callee)
-        diagnostics.push(lint2("L2402", function.name_span, "Public {noun} `{name}` only passes its parameters and constants to private `{worker_name}`", "A wrapper over a hidden worker seals off every variant it does not spell, so a caller past its case has no documented route", "Make `{worker_name}` public and documented, give it each constant as a label-only option with that default, and fold `{name}` into it"))
+        worker_name: names_mod.ast_name_text(ast_names, callee)
+        diagnostics.push(lint2("L2402", row.span, "Public {noun} `{name}` only passes its parameters and constants to private `{worker_name}`", "A wrapper over a hidden worker seals off every variant it does not spell, so a caller past its case has no documented route", "Make `{worker_name}` public and documented, give it each constant as a label-only option with that default, and fold `{name}` into it"))
     }
     if found.long_positional {
-        diagnostics.push(lint2("L2403", function.name_span, "Public {noun} `{name}` takes {api_lints.api_lint_positional_count(function)} required parameters by position", "Past four positional arguments a reader of a call cannot tell which argument is which", "Move the options after `*` so callers write them by label, or give them defaults"))
+        diagnostics.push(lint2("L2403", row.span, "Public {noun} `{name}` takes {row.positional} required parameters by position", "Past four positional arguments a reader of a call cannot tell which argument is which", "Move the options after `*` so callers write them by label, or give them defaults"))
     }
     if found.string_policy == .Val(policy) {
-        text: names_mod.ast_name_text(graph.interner.names, policy)
-        diagnostics.push(lint2("L2405", function.name_span, "Public {noun} `{name}` picks what to do by the text in `{text}`", "A misspelled text compiles and only fails, or is ignored, when the program runs, and no tool can list the texts that work", "Declare an enum with one case for each text and give `{text}` that type"))
+        text: names_mod.ast_name_text(ast_names, policy)
+        diagnostics.push(lint2("L2405", row.span, "Public {noun} `{name}` picks what to do by the text in `{text}`", "A misspelled text compiles and only fails, or is ignored, when the program runs, and no tool can list the texts that work", "Declare an enum with one case for each text and give `{text}` that type"))
     }
     if found.list_literal_param == .Val(list) {
-        text: names_mod.ast_name_text(graph.interner.names, list)
-        diagnostics.push(lint2("L2406", function.name_span, "Public {noun} `{name}` takes the list `{text}`, and every call here writes that list in place", "Callers pass a run of values, so the list's brackets say nothing and hide that the function takes any number of them", "Write the parameter as `{text}: ...T`; a caller that holds a list passes `...list`"))
+        text: names_mod.ast_name_text(ast_names, list)
+        diagnostics.push(lint2("L2406", row.span, "Public {noun} `{name}` takes the list `{text}`, and every call here writes that list in place", "Callers pass a run of values, so the list's brackets say nothing and hide that the function takes any number of them", "Write the parameter as `{text}: ...T`; a caller that holds a list passes `...list`"))
     }
     if found.identical_twin == .Val(twin) {
-        text: names_mod.ast_name_text(graph.interner.names, twin)
-        diagnostics.push(lint2("L2407", function.name_span, "Public {noun} `{name}` does exactly what `{text}` does", "Two names for one function make a reader look for a difference that is not there", "Delete `{name}` and call `{text}`"))
+        text: names_mod.ast_name_text(ast_names, twin)
+        diagnostics.push(lint2("L2407", row.span, "Public {noun} `{name}` does exactly what `{text}` does", "Two names for one function make a reader look for a difference that is not there", "Delete `{name}` and call `{text}`"))
     }
     if found.copy_setter {
-        diagnostics.push(lint2("L2408", function.name_span, "Public {noun} `{name}` only copies its value and sets fields of the copy", "A setter for each field copies the whole value on every call and hides that the fields are plain data", "Delete `{name}`, give the fields defaults, and let callers write the fields they want when they build the value"))
+        diagnostics.push(lint2("L2408", row.span, "Public {noun} `{name}` only copies its value and sets fields of the copy", "A setter for each field copies the whole value on every call and hides that the fields are plain data", "Delete `{name}`, give the fields defaults, and let callers write the fields they want when they build the value"))
     }
 }
 
@@ -408,8 +412,11 @@ function_header_lint_api: fn(function: foundation.Func, is_method: Bool, tables:
 // whose path names a test file) have no outside callers, nor has a private
 // part of a Core module, so no public-API lint judges their functions.
 public_api_lint_exempt: fn(environment: ScopeEnvironment, program: ProgramTables) -> Bool {
-    graph: program.registration_graph
-    module_index: scope_caller_index(environment, graph) ?? return false
+    module_index: scope_caller_index(environment, program.registration_graph) ?? return false
+    public_api_lint_exempt_at(program.registration_graph, module_index)
+}
+
+public_api_lint_exempt_at: fn(graph: RegistrationGraph, module_index: Int) -> Bool {
     if api_lints.api_lint_private_part(graph.modules[module_index].module_name) { return true }
     ^has_tests: false
     loop item in graph.modules[module_index].program.items {

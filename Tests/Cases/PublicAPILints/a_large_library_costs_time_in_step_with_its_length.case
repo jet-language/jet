@@ -1,0 +1,19 @@
+# The `api` lint group reads a file once: 20,000 public functions are judged
+# in seconds, a planted second name, constant wrapper and list written in
+# place among them. `jet check` never runs the group, so it says nothing of
+# them and pays nothing for them.
+env: NO_COLOR=1
+write: make.jet = "use core.files\n\nrun: fn() {\n    ^rows: [String]{}\n    loop index in 10000..<30000 { rows.push(\"part_{index}: fn(n: Int) -> Int {{ n * {index} }}\") }\n    rows.push(\"twin_part: fn(n: Int) -> Int {{ n * 12345 }}\")\n    rows.push(\"priv worker: fn(n: Int, by: Int) -> Int {{ n * by }}\")\n    rows.push(\"worker_two: fn(n: Int) -> Int {{ worker(n, 2) }}\")\n    rows.push(\"sum_list: fn(values: [Int]) -> Int {{ values.len() }}\")\n    rows.push(\"priv sum_two: fn() -> Int {{ sum_list([1, 2]) }}\")\n    files.write(\"large.jet\", \"{rows.join(\"\\n\")}\\n\") !! panic(\"write large.jet\")\n}\n"
+step: jet run make.jet
+exit: 0
+step: jet lint --api large.jet
+limit: time=60
+exit: 1
+stderr: ~ "Public function `twin_part` does exactly what `part_12345` does" # the planted second name, L2407
+stderr: ~ "Public function `worker_two` only passes its parameters and constants to private `worker`" # the planted wrapper, L2402
+stderr: ~ "Public function `sum_list` takes the list `values`" # the planted list, L2406
+stderr: ~ "3 API review warnings found" # and nothing else in the file
+step: jet check large.jet
+limit: time=60
+exit: 0
+stdout+stderr: !~ "twin_part" # a check does not run the group

@@ -3,6 +3,7 @@ use {
     textparse: core.text.parse
     trail_runtime: jet.runtime.sys
     shared3: jet_sema.shared3
+    api_lints: jet_foundation.api_lints
     authority: jet_foundation.authority
     parser: jet_parser.shared
     eval: jet_eval.shared
@@ -10669,7 +10670,8 @@ tidy_pass_b_threads: fn(functions: [foundation.FnBody], bodies: [Int?], decls: t
 }
 
 // Runs the three post-check lint passes (L2511, L0305, L0306) in
-// parallel across `threads`, and filters `#Allow` only across modules that
+// parallel across `threads`, the `api` group over each module when the
+// compile requests one of its lints (APILints.jet), and filters `#Allow` only across modules that
 // produced a lint.
 run_tidy_lints: fn(load: shared4.LoadResult, checked_functions: [foundation.FnBody], registration_graph: shared3.RegistrationGraph, collect_cost: Bool, threads: threads_mod.CompilerThreads, trace_sink: trace_mod.CompilerTraceSink?) -> [foundation.Diagnostic] Err! {
     shared4.trace_step_begin(trace_sink, "driver.tidy")
@@ -10726,6 +10728,14 @@ run_tidy_lints: fn(load: shared4.LoadResult, checked_functions: [foundation.FnBo
     }
     loop lint in shared4.hits_to_lints(load, checked_functions, float_hits) {
         tidy.push(lint)
+    }
+    if api_lints.api_lint_requested(registration_graph.build_facts.requested_lints) {
+        loop module_index in 0..<registration_graph.modules.len() {
+            loop lint in shared3.function_header_lint_api(registration_graph, module_index) {
+                located: shared4.attach_registration_source_location(lint, registration_graph, registration_graph.modules[module_index].module_identity)
+                if !shared3.core_lint_dropped(located, own_check: registration_graph.core_own_check) { tidy.push(located) }
+            }
+        }
     }
     ^allowances: [shared3.LintAllowance]{}
     if tidy.len() > 0 {

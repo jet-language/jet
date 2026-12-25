@@ -48,18 +48,110 @@ APILintFindings: struct {
     }
 }
 
-// Every rule of the group on the public function `function` of the file
-// whose items are `items` and whose text is `source`. The checker reports
-// these and a guard that ratchets a library counts them.
-api_lint_findings: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], source: String, function: common.Func) -> APILintFindings {
-    APILintFindings{
-        constant_sibling: api_lint_constant_sibling(tables, own, items, function),
-        long_positional: api_lint_long_positional(function),
-        string_policy: api_lint_string_policy(tables, own, function),
-        list_literal_param: api_lint_list_literal_param(tables, own, items, function),
-        identical_twin: api_lint_identical_twin(tables, own, items, source, function),
-        copy_setter: api_lint_copy_setter(tables, own, function),
+// One public function or method of a file with what the group finds in it;
+// `positional` is api_lint_positional_count's answer.
+APILintRow: struct {
+    name: names.Name,
+    span: common.Span,
+    method: Bool,
+    positional: Int,
+    findings: APILintFindings,
+}
+
+// The name `jet lint` asks for the whole group by, beside each lint's own.
+API_LINT_GROUP: "api"
+
+// Whether one of the lints `requested` of a compile is of the group. No build
+// and no `jet check` shows the group, so neither runs it.
+api_lint_requested: fn(requested: [String]) -> Bool {
+    if requested.is_empty() { return false }
+    if requested.contains(API_LINT_GROUP) { return true }
+    loop row in common.DIAGNOSTIC_ROWS {
+        if row.lint_name == .Val(lint) && requested.contains(lint) && api_lint_code(row.code) { return true }
     }
+    false
+}
+
+// What the rules ask of the file around a function, gathered in one pass over
+// its items and calls: judging a file takes time in step with its length.
+APILintFile: struct {
+    // Each top-level function's name, and whether its first declaration is
+    // public.
+    functions: [Int:Bool],
+    // The top-level functions whose last positional parameter is a list
+    // (bytes aside), each with how many calls write that list in place, or
+    // -1 once one does not.
+    lists: [Int:Int],
+    // What a public top-level function reads from the end of its name on, and
+    // the first one that reads so.
+    texts: [String:APILintTwin],
+}
+
+APILintTwin: struct {
+    name: names.Name,
+    start: Int,
+}
+
+// The rows of `program`, parsed from `source`, that hold a finding. The
+// checker reports these and a guard that ratchets a library counts them.
+api_lint_file: fn(program: common.Program, source: String) -> [APILintRow] {
+    bytes: source.bytes()
+    ^functions: [Int:Bool]{}
+    ^last_lists: [Int:Int]{}
+    ^texts: [String:APILintTwin]{}
+    loop item in program.items {
+        if item == .Func(function) {
+            id: Int{function.name.id}
+            if functions.get(id) == None { functions[id] = function.is_pub }
+            if api_lint_last_list(function) == .Val(last) { last_lists[id] = last }
+            api_lint_text_add(bytes, function, ^texts)
+        }
+    }
+    ^lists: [Int:Int]{}
+    loop call in program.tables.calls {
+        id: Int{call.name.id}
+        last: last_lists.get(id) ?? skip
+        written: lists.get(id) ?? 0
+        if written < 0 { skip }
+        ^in_place: last < call.args.len() && !call.args[last].spread && call.args[last].label == None
+        if in_place {
+            kind: common.ast_over_expr_kind(program.tables, program.tables, call.args[last].expr)
+            in_place = kind == .ListLit || kind == .TypedLit
+        }
+        lists[id] = if in_place { written + 1 } else { -1 }
+    }
+    file: APILintFile{functions: functions.move(), lists: lists.move(), texts: texts.move()}
+    ^rows: [APILintRow]{}
+    none: [String:APILintTwin]{}
+    loop item in program.items {
+        if item == .Func(function) { api_lint_judge(program.tables, file, none, bytes, function, false, ^rows) }
+        if item == .Struct(value) { api_lint_methods(program.tables, file, bytes, value.methods, ^rows) }
+        if item == .Enum(value) { api_lint_methods(program.tables, file, bytes, value.methods, ^rows) }
+        if item == .Impl(value) && value.trait_name == names.name_empty() { api_lint_methods(program.tables, file, bytes, value.methods, ^rows) }
+    }
+    rows
+}
+
+// The methods of one type, which may also repeat each other.
+api_lint_methods: fn(tables: common.ASTTables, file: APILintFile, bytes: [U8], methods: [common.Func], rows: ^[APILintRow]) {
+    ^beside: [String:APILintTwin]{}
+    loop method in methods { api_lint_text_add(bytes, method, ^beside) }
+    loop method in methods { api_lint_judge(tables, file, beside, bytes, method, true, ^rows) }
+}
+
+// Every rule of the group on `function`, whose type's methods read `beside`.
+api_lint_judge: fn(tables: common.ASTTables, file: APILintFile, beside: [String:APILintTwin], bytes: [U8], function: common.Func, method: Bool, rows: ^[APILintRow]) {
+    if !function.is_pub || function.compiler_generated { return }
+    findings: APILintFindings{
+        constant_sibling: api_lint_constant_sibling(tables, tables, file, function),
+        long_positional: api_lint_long_positional(function),
+        string_policy: api_lint_string_policy(tables, tables, function),
+        list_literal_param: if method { None } else { api_lint_list_literal_param(file, function) },
+        identical_twin: api_lint_identical_twin(tables, tables, file, beside, bytes, function),
+        copy_setter: api_lint_copy_setter(tables, tables, function),
+    }
+    if findings.count() == 0 { return }
+    rows.push(APILintRow{name: names.Name{id: function.name.id}, span: function.name_span, method: method, positional: api_lint_positional_count(function), findings: findings})
 }
 
 // The parameters of `function` past its receiver that a caller must pass
@@ -81,18 +173,18 @@ api_lint_long_positional: fn(function: common.Func) -> Bool {
     api_lint_positional_count(function) > API_LINT_POSITIONAL_LIMIT
 }
 
-// The private function of `items` that `function`'s whole body calls when it
+// The private function of the file that `function`'s whole body calls when it
 // passes that worker only its own parameters and at least one constant
 // (L2402): a variant sealed behind a wrapper, where the worker should be the
 // documented primitive and each constant one of its options. None otherwise.
-api_lint_constant_sibling: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], function: common.Func) -> names.Name? {
+api_lint_constant_sibling: fn(tables: common.ASTTables, own: common.ASTTables, file: APILintFile, function: common.Func) -> names.Name? {
     if function.body.len() != 1 { return None }
     statement: function.body[0]
     if common.ast_over_stmt_kind(tables, own, statement) != .Expr { return None }
     value: common.ast_over_stmt_expr(tables, own, statement).expr
     if common.ast_over_expr_kind(tables, own, value) != .Call { return None }
     call: common.ast_over_expr_call(tables, own, value).call
-    if call.name == function.name || !api_lint_private_function(items, call.name) { return None }
+    if call.name == function.name || file.functions.get(Int{call.name.id}) != Val(false) { return None }
     ^constants: 0
     loop arg in call.args {
         if arg.spread { return None }
@@ -106,14 +198,6 @@ api_lint_constant_sibling: fn(tables: common.ASTTables, own: common.ASTTables, i
     }
     if constants == 0 { return None }
     Val(call.name.copy())
-}
-
-// Whether `items` declares a private top-level function called `name`.
-api_lint_private_function: fn(items: [common.Item], name: names.Name) -> Bool {
-    loop item in items {
-        if item == .Func(declared) && declared.name == name { return !declared.is_pub }
-    }
-    false
 }
 
 // Whether `name` is one of `function`'s parameters.
@@ -193,12 +277,9 @@ api_lint_reads: fn(tables: common.ASTTables, own: common.ASTTables, node: common
     common.ast_over_expr_kind(tables, own, node) == .Ident && common.ast_over_expr_ident(tables, own, node).name == name
 }
 
-// The last positional parameter of the top-level `function` when it is a list
-// (bytes aside) and each of the file's own calls, tests and examples among
-// them, writes that list in place (L2406): callers pass a run of values, so
-// the parameter is variadic. A function the file never calls says nothing
-// about its callers.
-api_lint_list_literal_param: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], function: common.Func) -> names.Name? {
+// The row of `function`'s last positional parameter when it is a list (bytes
+// aside) it only reads, or None.
+api_lint_last_list: fn(function: common.Func) -> Int? {
     ^last: -1
     loop (index, param) in function.params {
         if param.name == names.NAME_SELF { return None }
@@ -207,67 +288,58 @@ api_lint_list_literal_param: fn(tables: common.ASTTables, own: common.ASTTables,
     if last < 0 || function.params[last].variadic || function.params[last].convention != .Read { return None }
     if function.params[last].ty == .List(element) {
         if element == .IntN(false, 8) { return None }
-    } else {
-        return None
+        return Val(last)
     }
-    ^written: 0
-    loop call in tables.calls {
-        if call.name != function.name { skip }
-        if last >= call.args.len() || call.args[last].spread || call.args[last].label != None { return None }
-        kind: common.ast_over_expr_kind(tables, own, call.args[last].expr)
-        if kind != .ListLit && kind != .TypedLit { return None }
-        written += 1
-    }
-    if written == 0 || !api_lint_top_level(items, function) { return None }
-    api_lint_named(function.params[last].name)
+    None
 }
 
-// Whether `function` is one of the file's top-level functions.
-api_lint_top_level: fn(items: [common.Item], function: common.Func) -> Bool {
-    loop item in items {
-        if item == .Func(declared) && declared.name_span.start == function.name_span.start { return true }
-    }
-    false
+// The last positional parameter of the top-level `function` when it is a list
+// (bytes aside) and each of the file's own calls, tests and examples among
+// them, writes that list in place (L2406): callers pass a run of values, so
+// the parameter is variadic. A function the file never calls says nothing
+// about its callers.
+api_lint_list_literal_param: fn(file: APILintFile, function: common.Func) -> names.Name? {
+    last: api_lint_last_list(function) ?? return None
+    if (file.lists.get(Int{function.name.id}) ?? 0) <= 0 { return None }
+    api_lint_named(function.params[last].name)
 }
 
 // The public function `function` is a second name for (L2407): one declared
 // before it beside it with the same parameters, result and body, or one its
 // whole body calls with its own parameters in order. A function that takes
 // nothing is a named constant, never a twin.
-api_lint_identical_twin: fn(tables: common.ASTTables, own: common.ASTTables, items: [common.Item], source: String, function: common.Func) -> names.Name? {
-    if function.params.is_empty() || function.body.is_empty() { return None }
-    forwarded: api_lint_forwarded(tables, own, function)
-    loop item in items {
-        if item == .Func(declared) {
-            if api_lint_twin(source, declared, function) || (declared.is_pub && forwarded == Val(declared.name)) { return api_lint_named(declared.name) }
-        }
-        if item == .Struct(value) && api_lint_twin_method(source, value.methods, function) == .Val(twin) { return Val(twin) }
-        if item == .Enum(value) && api_lint_twin_method(source, value.methods, function) == .Val(twin) { return Val(twin) }
-        if item == .Impl(value) && value.trait_name == names.name_empty() && api_lint_twin_method(source, value.methods, function) == .Val(twin) { return Val(twin) }
-    }
-    None
+api_lint_identical_twin: fn(tables: common.ASTTables, own: common.ASTTables, file: APILintFile, beside: [String:APILintTwin], bytes: [U8], function: common.Func) -> names.Name? {
+    text: api_lint_text(bytes, function) ?? return None
+    if api_lint_twin(file.texts, text, function) == .Val(twin) { return Val(twin) }
+    if api_lint_twin(beside, text, function) == .Val(twin) { return Val(twin) }
+    forwarded: api_lint_forwarded(tables, own, function) ?? return None
+    if file.functions.get(Int{forwarded.id}) != Val(true) { return None }
+    Val(forwarded)
 }
 
-// The method of `methods` that `function`, itself one of them, repeats.
-api_lint_twin_method: fn(source: String, methods: [common.Func], function: common.Func) -> names.Name? {
-    if !methods.any(fn(method) { method.name_span.start == function.name_span.start }) { return None }
-    loop method in methods {
-        if api_lint_twin(source, method, function) { return api_lint_named(method.name) }
-    }
-    None
+// The function of `texts` that stands before `function` and reads the same
+// `text` under another name.
+api_lint_twin: fn(texts: [String:APILintTwin], text: String, function: common.Func) -> names.Name? {
+    first: texts.get(text) ?? return None
+    if first.start >= function.name_span.start || first.name == function.name { return None }
+    api_lint_named(first.name)
 }
 
-// Whether the public `first` stands before `second` and reads the same from
-// the end of its name on. The lengths differ for nearly every pair, so the
-// text is read only when they agree.
-api_lint_twin: fn(source: String, first: common.Func, second: common.Func) -> Bool {
-    length: second.span.end - second.name_span.end
-    if !first.is_pub || first.name_span.start >= second.name_span.start || first.span.end - first.name_span.end != length || first.name == second.name {
-        return false
+// What the public `function` reads from the end of its name on; None for one
+// that is never a twin.
+api_lint_text: fn(bytes: [U8], function: common.Func) -> String? {
+    if !function.is_pub || function.params.is_empty() || function.body.is_empty() || function.span.end > bytes.len() || function.name_span.end >= function.span.end { return None }
+    Val(String.from_bytes_lossy(bytes[function.name_span.end..<function.span.end].copy()))
+}
+
+// Adds `function` to `texts`, where the first of those that read the same
+// stays.
+api_lint_text_add: fn(bytes: [U8], function: common.Func, texts: ^[String:APILintTwin]) {
+    text: api_lint_text(bytes, function) ?? return
+    if texts.get(text) == .Val(first) {
+        if first.start <= function.name_span.start { return }
     }
-    bytes: source.bytes()
-    if second.span.end > bytes.len() { return false }
-    bytes[first.name_span.end..<first.span.end] == bytes[second.name_span.end..<second.span.end]
+    texts[text] = APILintTwin{name: names.Name{id: function.name.id}, start: function.name_span.start}
 }
 
 // The function `function`'s whole body calls with exactly its own parameters
