@@ -45,10 +45,8 @@ TraceMount: struct {
 
 TraceState: struct {
     recorder: input_recorder.Recorder,
-    // The command's own program, its links followed.
-    program: String,
-    // The programs the caller answers for, their links followed: `program`,
-    // and the compiler and package manager the command works with.
+    // The programs the caller answers for, their links followed: first the
+    // command's own, then the compiler and package manager the command works with.
     tools: [String],
     // The programs, or files that may be one, a tool wrote.
     built: [String:Bool]{[String:Bool]{}},
@@ -128,12 +126,10 @@ trace_command: fn(path: ^^String, argv: [String], env: ^^[String], root: ^^Strin
     ports: trace_ports()
     caches: trace_caches(env)
     recorder: input_recorder.recorder_start(path, argv, env)
-    program: trace_files.canonicalize(path) !! path
-    ^known: [String]{program.copy()}
+    ^known: [String]{trace_files.canonicalize(path) !! path}
     loop tool in tools { known.push(trace_files.canonicalize(tool) !! skip) }
     ^state: TraceState{
         recorder: recorder,
-        program: program,
         tools: known,
         own: own,
         root: root,
@@ -406,7 +402,7 @@ trace_list: fn(state: ^TraceState, call: input_recorder.RecorderCall, descriptor
 // Whether the thread is the command itself, still running the program it
 // started as: neither a process it started nor a program it became.
 trace_runner: fn(state: TraceState, thread: Int) -> Bool {
-    trace_status(thread, "Tgid:") == state.recorder.pid && trace_link("/proc/{thread}/exe") == state.program
+    trace_status(thread, "Tgid:") == state.recorder.pid && trace_link("/proc/{thread}/exe") == state.tools[0]
 }
 
 // The name of a thread's program, for a reason.
@@ -477,9 +473,10 @@ trace_built: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: Str
 // Whether the command built the program at `path`, or the caller answers for
 // it. Any other may read the clock and draw random numbers unseen.
 trace_known: fn(state: ^TraceState, path: String) -> Bool {
-    found: trace_files.canonicalize(path) !! path.copy()
-    if state.tools.contains(found) || (state.built.get(found) ?? false) { return true }
-    trace_refuse(^state, "it started {found}, a program it didn't build")
+    if trace_files.canonicalize(path) == .Ok(found) {
+        if state.tools.contains(found) || (state.built.get(found) ?? false) { return true }
+    }
+    trace_refuse(^state, "it started {path}, a program it didn't build")
     false
 }
 
