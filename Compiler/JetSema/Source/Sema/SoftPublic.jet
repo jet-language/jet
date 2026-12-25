@@ -206,14 +206,26 @@ check_soft_public_signature: fn(ast_names: names.NameTable, function: foundation
     }
 }
 
-// The soft-public candidate a use site writes, with its byte offset in the
-// source: the last identifier of the span (`n._title` gives `_title`) when it
-// starts with `_`, as every soft-public name does. A span over a whole call
+// The soft-public candidate a use site writes: a written name that starts
+// with `_`, as every soft-public name does.
+written_leaf: fn(raw: [U8], span: foundation.Span) -> {start: Int, name: String}? {
+    written: shared3.written_name(raw, span) ?? return None
+    if !written.name.starts_with("_") { return None }
+    Val(written)
+}
+
+word_byte3: fn(byte: U8) -> Bool {
+    byte == 95 || (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+shared3: module {
+// The name a use site writes, with its byte offset in the source: the last
+// identifier of the span (`n.title` gives `title`). A span over a whole call
 // names the identifier just before the argument list that its last `)`
 // closes (type arguments skipped). A written name is a whole token of the
 // source, so a span that cuts an identifier is no use site of this text (a
 // span another source owns) and names nothing.
-written_leaf: fn(raw: [U8], span: foundation.Span) -> {start: Int, name: String}? {
+written_name: fn(raw: [U8], span: foundation.Span) -> {start: Int, name: String}? {
     if span.start < 0 || span.end > raw.len() || span.start >= span.end { return None }
     ^end: span.end
     loop end > span.start && (raw[end - 1] == 32 || raw[end - 1] == 10) { end -= 1 }
@@ -244,7 +256,7 @@ written_leaf: fn(raw: [U8], span: foundation.Span) -> {start: Int, name: String}
     }
     ^start: end
     loop start > span.start && word_byte3(raw[start - 1]) { start -= 1 }
-    if start == end || raw[start] != 95 { return None }
+    if start == end { return None }
     if (start > 0 && word_byte3(raw[start - 1])) || (end < raw.len() && word_byte3(raw[end])) {
         return None
     }
@@ -252,11 +264,6 @@ written_leaf: fn(raw: [U8], span: foundation.Span) -> {start: Int, name: String}
     Val({start: start, name: name})
 }
 
-word_byte3: fn(byte: U8) -> Bool {
-    byte == 95 || (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
-}
-
-shared3: module {
 // A public `_name` is soft-public: a use outside its declaring module is
 // allowed with one warning per occurrence (L0601), on the spelling the use
 // site writes, so a re-export under a plain name does not warn and one

@@ -684,6 +684,62 @@ prelude_import_diagnostic: fn(source: String, local: String, span: foundation.Sp
 }
 
 shared3: module {
+// Whether the code of `source` writes the identifier `name` on its own.
+name_is_written: fn(source: String, name: String) -> Bool {
+    ^found: [foundation.Span]{}
+    scan_ident_spans(source, foundation.Span{start: 0, end: source.count_bytes()}, name, ^found)
+    found.len() > 0
+}
+
+// The rows of the module in `graph` that declares symbol `id` and of the symbol in it.
+declared_at: fn(graph: RegistrationGraph, id: foundation.SymbolID) -> {home: Int, at: Int}? {
+    loop (home, row) in graph.modules {
+        loop (at, symbol) in row.symbols {
+            if symbol.id == id { return Val({home: home, at: at}) }
+        }
+    }
+    None
+}
+
+// The edits that write `rewrite.method` where the checked `modules` use the
+// declaration `rewrite.symbol` under its own name: each resolved reference
+// and call, and each import that lists it. False, for no fix at all, when
+// another package uses it, or when a file that does writes the new name for
+// something else.
+rename_edits: fn(graph: RegistrationGraph, modules: [GraphModuleResult], rewrite: diagnostic_mod.CallRewrite, edits: ^[foundation.TextEdit]) -> Bool {
+    declared: declared_at(graph, rewrite.symbol) ?? return false
+    owner: graph.modules[declared.home].module_identity
+    package: graph.modules[declared.home].package_identity
+    name: "{graph.modules[declared.home].symbols[declared.at].name}"
+    loop checked in modules {
+        if names_mod.module_is_core(checked.module_identity) { skip }
+        row: graph.modules[registration_module_index2(graph, checked.module_identity) ?? return false]
+        ^spans: [loop reference in checked.name_references if reference.symbol.id == rewrite.symbol { reference.span.copy() }]
+        loop call in checked.call_facts {
+            if call.callee == Val(rewrite.symbol) { spans.push(call.span.copy()) }
+        }
+        loop import in row.imports {
+            if import.target_module_identity == owner { spans.extend(import.declaration.item_spans.copy()) }
+        }
+        // The declaring file's plain uses have their edits already.
+        ^edited: [foundation.Span]{}
+        if row.module_identity == owner { scan_ident_spans(row.source, foundation.Span{start: 0, end: row.source.count_bytes()}, name, ^edited) }
+        ^used: false
+        loop span in spans {
+            written: written_name(row.source_bytes, span) ?? skip
+            if written.name != name { skip }
+            used = true
+            if edited.any(fn(kept) { kept.start == written.start }) { skip }
+            edit: source_edit_at(row.source_segments, foundation.TextEdit{span: foundation.Span{start: written.start, end: written.start + name.count_bytes()}, new_text: rewrite.method.copy()}) ?? return false
+            if !edits.any(fn(kept) { kept.span == edit.span && kept.path == edit.path }) { edits.push(edit) }
+        }
+        if !used { skip }
+        if row.package_identity != package { return false }
+        if row.module_identity != owner && name_is_written(row.source, rewrite.method) { return false }
+    }
+    true
+}
+
 name_membership_index: fn(names: [String]) -> names_mod.NameTable {
     ^table: names_mod.name_table_sized(names.len() * 2 + 2)
     loop name in names { ^_: names_mod.name_intern(^table, name) }

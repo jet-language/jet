@@ -610,16 +610,18 @@ migration2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTa
 }
 
 // Completes each fix that rewrites `==` and `!=` sites
-// (Diagnostic.fix_calls) once every module in `modules` is checked: each
-// site that resolved to the rewritten method becomes a call of the new one,
-// in the file it is written in. A call sema can't rewrite, such as a direct
+// (Diagnostic.fix_calls), or renames a declaration other files use (L3406,
+// rename_edits), once every module in `modules` is checked: each site that
+// resolved to the rewritten method becomes a call of the new one, in the
+// file it is written in. A call sema can't rewrite, such as a direct
 // call of the method or one in generated source, drops the whole fix, so no
 // call keeps an answer the fix would change.
 complete_call_rewrites: fn(graph: RegistrationGraph, modules: [GraphModuleResult], diagnostics: ^[foundation.Diagnostic]) {
     loop index in 0..<diagnostics.len() {
         rewrite: diagnostics[index].fix_calls ?? skip
         ^edits: [foundation.TextEdit]{}
-        if call_rewrite_edits(graph, modules, rewrite, ^edits) {
+        whole: if diagnostics[index].code == "L3406" { rename_edits(graph, modules, rewrite, ^edits) } else { call_rewrite_edits(graph, modules, rewrite, ^edits) }
+        if whole {
             diagnostics[index].fix_edits.extend(^^edits)
             diagnostics[index].fix_calls = None
         } else { diagnostics[index] = diagnostic.without_fix(diagnostics[index].copy()) }

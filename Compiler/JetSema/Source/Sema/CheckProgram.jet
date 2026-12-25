@@ -5,8 +5,11 @@ use naming: core.text.naming
 use casing: jet_foundation.casing
 use {
     body_remap: jet_foundation.body_remap
+    diagnostic_mod: jet_foundation.diagnostic
     foundation: jet_foundation.common
+    name_wins
     names: jet_foundation.names
+    spellings: jet_foundation.spellings
     test_artifacts: jet_foundation.test_artifacts
     threads_mod: jet_foundation.threads
     trace: jet_foundation.trace
@@ -306,7 +309,7 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
     shared3.check_soft_public_uses(program, module_index_value, generated_references, generated_calls, ^module_result)
     shared3.check_module_value_consumers(program, module_index_value, generated_references, ^module_result)
     shared3.check_module2(environment, program, module_index_value, ^module_result)
-    check_module_prefixes(program.registration_graph.interner.names, program.registration_graph.modules[module_index_value], ^module_result.diagnostics)
+    check_module_prefixes(program.registration_graph, module_index_value, ^module_result.diagnostics)
     shared3.check_module(environment, program, module_index_value, ^module_result)
     if trace_sink == .Val(sink) {
         sink.progress("counters.{counter_phase}.items_scanned", run.items_scanned, -1)
@@ -317,20 +320,29 @@ check_registration_module_tail: fn(type_delta: ^[foundation.InternerDelta], tabl
     module_result.move()
 }
 
-// Compare whole words, preferring the longest qualifier. A public rename
-// can collide in an importing file, so this lint never attaches an edit.
+// Compare whole words, preferring the longest qualifier. A public name meets
+// its package, module and file names; a private one never leaves the package,
+// so it meets the package's name only. The fix renames the declaration and
+// its uses where the shorter name is free: those in this file here, those in
+// the package's other files once every module is checked (rename_edits).
+// `jet fix` checks the edited files and takes back a rename that breaks one.
 // Each finding is placed in its own file: one with no file counts as the
 // entry package's, and would fail a build over a dependency's names.
-check_module_prefixes: fn(ast_names: names.NameTable, row: shared3.RegistrationModule, diagnostics: ^[foundation.Diagnostic]) {
+check_module_prefixes: fn(graph: shared3.RegistrationGraph, module_index_value: Int, diagnostics: ^[foundation.Diagnostic]) {
+    ast_names: graph.interner.names
+    row: graph.modules[module_index_value]
     if names.module_is_core(row.module_identity) { return }
     start: diagnostics.len()
     package_name: naming.snake(row.package.name)
-    ^owners: [String]{casing.file_module_name(row.source_file), naming.snake(row.module_name), package_name.copy()}
+    ^package_owners: [String]{package_name.copy()}
+    if package_name.starts_with("jet_") { package_owners.push(package_name.slice(4, package_name.len())) }
+    ^owners: package_owners.copy()
+    owners.push(casing.file_module_name(row.source_file))
+    owners.push(naming.snake(row.module_name))
     if row.declared_module != "" {
         parts: row.declared_module.split(".").to_list()
         owners.push(naming.snake(parts[parts.len() - 1]))
     }
-    if package_name.starts_with("jet_") { owners.push(package_name.slice(4, package_name.len())) }
     loop item in row.program.items {
         name: shared3.registration_root_name(ast_names, item)
         if name == "" || name.starts_with("_") { skip }
@@ -340,18 +352,31 @@ check_module_prefixes: fn(ast_names: names.NameTable, row: shared3.RegistrationM
             if function.compiler_generated || function.inline_foreign != None || shared3.function_is_guest_import(ast_names, row.program.tables, function) || shared3.function_is_guest_export(ast_names, row.program.tables, function) { skip }
         }
         position: shared3.registration_symbol_position(row, name, names.name_text_hash(name)) ?? skip
-        if row.symbols[position].visibility < 2 || row.symbols[position].kind == .Foreign { skip }
+        if row.symbols[position].kind == .Foreign { skip }
+        public: row.symbols[position].visibility >= 2
         normalized: naming.snake(name)
         ^owner: ""
         loop candidate in owners {
+            if !public && !package_owners.contains(candidate) { skip }
             if candidate.len() > owner.len() && normalized.starts_with("{candidate}_") { owner = candidate.copy() }
         }
         if owner == "" { skip }
-        words: naming.words(name)
-        count: naming.words(owner).len()
-        if count >= words.len() { skip }
-        shorter: words.slice(count, words.len()).join(if name.contains("_") { "_" } else { "" })
-        diagnostics.push(shared3.lint2("L3406", span, "Public name `{name}` repeats `{owner}`", "The package or module qualifier already identifies this export.", "Consider `{shorter}` if available, or choose a distinct shorter name and update callers."))
+        shorter: casing.name_without_owner(name, owner) ?? skip
+        finding: shared3.lint2("L3406", span, "Name `{name}` repeats `{owner}`", "The package or module it lives in already says `{owner}`.", "Rename it to `{shorter}`, or to another name without `{owner}` if that one is taken, and update its uses.")
+        if (shorter.bytes()[0] >= 48 && shorter.bytes()[0] <= 57) || spellings.KEYWORD_NAMES.contains(shorter) || shared3.name_is_written(row.source, shorter) {
+            diagnostics.push(finding)
+            skip
+        }
+        ^uses: [foundation.Span]{}
+        name_wins.scan_ident_spans(row.source, foundation.Span{start: 0, end: row.source.count_bytes()}, name, ^uses)
+        ^renamed: name_wins.with_edits(finding, span, uses, name, shorter)
+        loop (index, other) in graph.modules {
+            if index != module_index_value && !names.module_is_core(other.module_identity) && other.source.contains(name) {
+                renamed.fix_calls = Val(diagnostic_mod.CallRewrite{symbol: row.symbols[position].id, method: shorter})
+                break
+            }
+        }
+        diagnostics.push(renamed)
     }
     shared3.attach_diagnostic_source_locations(^diagnostics, start, row.source_segments)
 }

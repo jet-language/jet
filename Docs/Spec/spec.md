@@ -5490,9 +5490,12 @@ member is **E0611**, and importing an item from a module that is not in scope is
 **E0610**.
 
 Keep public exports short: `jet_cli.man_page`, not `jet_cli.jet_cli_man_page`.
-Repeating the package or module prefix on a public top-level name is a Tidy
-lint (**L3406**), not a request for a wildcard import. Foreign ABI names are
-exempt. Check for collisions and update callers when shortening a name.
+A public top-level name that repeats its package, module or file, or a private
+one that repeats its package, is a tidy error (**L3406**), not a request for a
+wildcard import. Foreign ABI names are exempt. `jet fix` renames the name and
+its uses in every file of the package, unless a file that uses it writes the
+shorter name for something else, or another package in the check uses it; those
+are renamed by hand, with their callers.
 
 Declarations are public by default. `priv`
 is the only hiding form: a `priv` declaration at the top level of a package is

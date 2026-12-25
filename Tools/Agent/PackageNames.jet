@@ -1,0 +1,318 @@
+#!/usr/bin/env jet
+// Drops a compiler package's own name from the names it declares:
+// `sema_scope_rows` in JetSema becomes `scope_rows`, `JetDriverRuleRoots` in
+// JetDriver becomes `RuleRoots`. The word split is the compiler's own
+// (name_without_owner), so it finds the names L3406 reports.
+//
+// A rename replaces the whole word everywhere under ROOTS: code, comments, and
+// text that names a declaration (`list_view_count(… "LEXER_HEADS" …)`). A name
+// whose shorter form is a keyword, or already a word of a file that uses it,
+// is never guessed: it is reported and left until `--as OLD=NEW` says what it
+// becomes. A second run finds nothing left to do.
+//
+// Usage (from the repository root):
+//   jet run -A Tools/Agent/PackageNames.jet --tree [--write] [--map FILE] [--as OLD=NEW]...
+//       lists the names; --write renames them, --map saves the OLD<tab>NEW rows
+//   jet run -A Tools/Agent/PackageNames.jet --patch PATCH --map FILE
+//       rewrites a queued patch with the saved rows, to fit the renamed tree
+package: {
+    name: "package_names"
+    version: "0.0.1"
+    deps: { jet_foundation: ../../Compiler/JetFoundation }
+}
+
+use {
+    casing: jet_foundation.casing
+    spellings: jet_foundation.spellings
+    files: core.files
+    process: core.process
+}
+
+COMPILER: "Compiler"
+
+// Every tree that spells a compiler declaration.
+ROOTS: [String]{"Compiler", "Tools/Agent", "Tools/CI", "Tests/Guards", "Docs/Spec"}
+
+SUFFIXES: [String]{".jet", ".md", ".tsv", ".json"}
+
+// The runtime ships its declarations as linker symbols, and the compiler
+// writes calls to them by name; L3406 exempts Core.
+EXEMPT: [String]{"JetRuntime"}
+
+#Error
+NamesError: struct {
+    message: String,
+}
+
+Source: struct {
+    path: String,
+    text: String,
+    words: [String:Bool],
+}
+
+Rename: struct {
+    from: String,
+    to: String,
+    // Why the rename is not made, or "".
+    left: String,
+}
+
+is_word: fn(byte: U8) -> Bool {
+    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95
+}
+
+// The end of the word that starts at `at`.
+word_end: fn(bytes: [U8], at: Int) -> Int {
+    ^end: at
+    loop end < bytes.len() && is_word(bytes[end]) { end += 1 }
+    end
+}
+
+cut: fn(bytes: [U8], from: Int, to: Int) -> String {
+    String.from_bytes(bytes.slice(from, to)) !! panic("a cut at a word's edge is UTF-8")
+}
+
+words_of: fn(text: String) -> [String:Bool] {
+    ^words: [String:Bool]{}
+    bytes: text.bytes()
+    ^at: 0
+    loop at < bytes.len() {
+        end: word_end(bytes, at)
+        if end > at { words[cut(bytes, at, end)] = true }
+        at = if end > at { end } else { at + 1 }
+    }
+    words
+}
+
+// `text` with each whole word that `renames` maps replaced.
+renamed: fn(text: String, renames: [String:String]) -> String {
+    ^out: [String]{}
+    bytes: text.bytes()
+    ^from: 0
+    ^at: 0
+    loop at < bytes.len() {
+        end: word_end(bytes, at)
+        if end == at {
+            at += 1
+            skip
+        }
+        if renames.get(cut(bytes, at, end)) == .Val(to) {
+            out.push(cut(bytes, from, at))
+            out.push(to)
+            from = end
+        }
+        at = end
+    }
+    out.push(cut(bytes, from, bytes.len()))
+    out.join("")
+}
+
+// The names `text` declares at the start of a line: `name: …`, `priv name: …`.
+// A `use` row (`alias: package.module`) stands indented, so it is none.
+declared: fn(text: String) -> [String] {
+    ^names: [String]{}
+    loop line in text.split("\n") {
+        row: line.removeprefix("priv ")
+        end: word_end(row.bytes(), 0)
+        name: cut(row.bytes(), 0, end)
+        if name != "" && row.starts_with("{name}: ") { names.push(name) }
+    }
+    names
+}
+
+shorter: fn(name: String, package: String) -> String? {
+    if name.starts_with("_") { return None }
+    stem: casing.sema_casing_canonical(package, .Snake)
+    if casing.name_without_owner(name, stem) == .Val(short) { return Val(short) }
+    casing.name_without_owner(name, stem.removeprefix("jet_"))
+}
+
+package_of: fn(path: String) -> String {
+    parts: path.split("/").to_list()
+    if parts.len() > 2 && parts[0] == COMPILER && parts[1].starts_with("Jet") && !EXEMPT.contains(parts[1]) { return parts[1].copy() }
+    ""
+}
+
+plan: fn(sources: [Source], chosen: [String:String]) -> [Rename] {
+    ^rows: [Rename]{}
+    ^owners: [String:String]{}
+    ^targets: [String:Int]{}
+    loop source in sources {
+        package: package_of(source.path)
+        if package == "" || !source.path.ends_with(".jet") { skip }
+        loop name in declared(source.text) {
+            if owners.has_key(name) { skip }
+            to: chosen.get(name) ?? shorter(name, package) ?? skip
+            owners[name] = package.copy()
+            targets["{package}/{to}"] = (targets.get("{package}/{to}") ?? 0) + 1
+            rows.push(Rename{from: name, to: to, left: ""})
+        }
+    }
+    loop at in 0..<rows.len() {
+        row: rows[at].copy()
+        first: row.to.bytes()[0]
+        rows[at].left = if {
+            first >= 48 && first <= 57 -> "`{row.to}` starts with a digit"
+            spellings.KEYWORD_NAMES.contains(row.to) -> "`{row.to}` is a keyword"
+            (targets.get("{owners[row.from]}/{row.to}") ?? 0) > 1 -> "two names of {owners[row.from]} become `{row.to}`"
+            else -> taken_in(sources, row)
+        }
+    }
+    rows
+}
+
+// The file that uses both names of `row`, as the reason to leave it, or "".
+taken_in: fn(sources: [Source], row: Rename) -> String {
+    loop source in sources {
+        if source.words.has_key(row.from) && source.words.has_key(row.to) { return "`{row.to}` is already a word of {source.path}" }
+    }
+    ""
+}
+
+read_sources: fn(root: String) -[FS]> [Source] NamesError! {
+    ^sources: [Source]{}
+    loop directory in ROOTS { read_directory(root, directory, ^sources)! }
+    Ok(sources)
+}
+
+read_directory: fn(root: String, directory: String, sources: ^[Source]) -[FS]> NamesError! {
+    entries: files.list_dir(files.join(root, directory)) !! return Err(NamesError{message: "cannot list {directory}: {err:Debug}"})
+    loop entry in entries {
+        path: files.join(directory, entry.name)
+        if entry.name.starts_with(".") || path == "Tools/Agent/PackageNames.jet" { skip }
+        if entry.is_dir {
+            read_directory(root, path, ^sources)!
+            skip
+        }
+        if !SUFFIXES.any(fn(suffix) { entry.name.ends_with(suffix) }) { skip }
+        text: files.read(files.join(root, path)) !! return Err(NamesError{message: "cannot read {path}: {err:Debug}"})
+        sources.push(Source{path: path, words: words_of(text), text: text})
+    }
+}
+
+save: fn(path: String, text: String) -[FS]> NamesError! {
+    files.write(path, text) !! return Err(NamesError{message: "cannot write {path}: {err:Debug}"})
+}
+
+// The rows `texts` spell as OLD`at`NEW.
+pairs: fn(texts: [String], at: String) -> [String:String] NamesError! {
+    ^rows: [String:String]{}
+    loop text in texts {
+        parts: text.split(at).to_list()
+        if parts.len() != 2 || parts[0] == "" || parts[1] == "" { return Err(NamesError{message: "`{text}` is not OLD{at}NEW"}) }
+        rows[parts[0]] = parts[1].copy()
+    }
+    Ok(rows)
+}
+
+rename_tree: fn(root: String, write: Bool, map: String, chosen: [String:String]) -[FS]> String NamesError! {
+    sources: read_sources(root)!
+    rows: plan(sources, chosen)
+    ^renames: [String:String]{}
+    ^lines: [String]{}
+    ^left: 0
+    loop row in rows {
+        if row.left == "" { renames[row.from] = row.to.copy() } else {
+            left += 1
+            lines.push("left: {row.from}: {row.left}; give it a name with --as {row.from}=NAME")
+        }
+    }
+    if map != "" { save(map, rows.filter(fn(row) { row.left == "" }).map(fn(row) { "{row.from}\t{row.to}\n" }).join(""))! }
+    ^changed: 0
+    loop source in sources {
+        text: renamed(source.text, renames)
+        if text == source.text { skip }
+        changed += 1
+        if write { save(files.join(root, source.path), text)! }
+    }
+    lines.push("{renames.len()} names {if write { "lost" } else { "would lose" }} their package's name in {changed} files; {left} left")
+    Ok(lines.join("\n"))
+}
+
+rename_patch: fn(patch: String, map: String) -[FS]> String NamesError! {
+    rows: files.read(map) !! return Err(NamesError{message: "cannot read {map}: {err:Debug}"})
+    renames: pairs(rows.split("\n").to_list().filter(fn(line) { line != "" }), "\t")!
+    text: files.read(patch) !! return Err(NamesError{message: "cannot read {patch}: {err:Debug}"})
+    save(patch, renamed(text, renames))!
+    Ok("{patch} uses the names of {map}")
+}
+
+command: fn(args: [String]) -[FS]> String NamesError! {
+    ^write: false
+    ^tree: false
+    ^patch: ""
+    ^map: ""
+    ^chosen: [String]{}
+    ^at: 0
+    loop at < args.len() {
+        word: args[at].copy()
+        next: args.get(at + 1) ?? ""
+        if word == {
+            "--tree" -> { tree = true }
+            "--write" -> { write = true }
+            "--patch" | "--map" | "--as" -> {
+                if next == "" { return Err(NamesError{message: "`{word}` needs a value"}) }
+                if word == {
+                    "--patch" -> { patch = next }
+                    "--map" -> { map = next }
+                    else -> { chosen.push(next) }
+                }
+                at += 1
+            }
+            else -> return Err(NamesError{message: "unknown argument `{word}`"})
+        }
+        at += 1
+    }
+    if tree == (patch != "") || (patch != "" && map == "") { return Err(NamesError{message: "give --tree, or --patch PATCH with --map FILE"}) }
+    if patch != "" { return Ok(rename_patch(patch, map)!) }
+    Ok(rename_tree(".", write, map, pairs(chosen, "=")!)!)
+}
+
+run: fn() {
+    print(command(process.args()) !! process.fail(1, err.message))
+}
+
+put: fn(root: String, path: String, text: String) {
+    files.create_dir_all(files.join(root, path.rpartition("/").head)) !! panic("{err:Debug}")
+    files.write(files.join(root, path), text) !! panic("{err:Debug}")
+}
+
+fixture: fn() -> String {
+    root: files.tmpdir("package-names") !! panic("{err:Debug}")
+    loop directory in ROOTS { files.create_dir_all(files.join(root, directory)) !! panic("{err:Debug}") }
+    put(root, "Compiler/JetSema/Source/Rows.jet", "use sema_text: jet_foundation.text\n// sema_rows counts.\npriv sema_rows: fn(row: SemaRow) -> Int {{ sema_rows_all(row) }}\nsema_rows_all: fn(row: SemaRow) -> Int {{ 1 }}\nSemaRow: struct {{ sema_field: Int }}\nsema_if: 1\njet_sema_total: 2\nlocal: fn() -> Int {{ jet_sema_total + total }}\nsemantic: 3\n")
+    put(root, "Compiler/JetRuntime/Source/Fault.jet", "runtime_fault: 1\n")
+    put(root, "Compiler/JetIR/Source/Use.jet", "ir_user: fn() {{ rows.sema_rows_all(\"sema_rows_all\") }}\n")
+    root
+}
+
+#Test("a name loses its package's words in every use, and a clash is left with its reason") {
+    root: fixture()
+    said: rename_tree(root, true, files.join(root, "map.tsv"), [String:String]{}) !! panic(err.message)
+    assert(said.contains("left: sema_if: `if` is a keyword"), said)
+    assert(said.contains("left: jet_sema_total: `total` is already a word of Compiler/JetSema/Source/Rows.jet"), said)
+    assert(said.ends_with("4 names lost their package's name in 2 files; 2 left"), said)
+    assert_eq(files.read(files.join(root, "Compiler/JetSema/Source/Rows.jet")) !! panic("{err:Debug}"), "use sema_text: jet_foundation.text\n// rows counts.\npriv rows: fn(row: Row) -> Int {{ rows_all(row) }}\nrows_all: fn(row: Row) -> Int {{ 1 }}\nRow: struct {{ sema_field: Int }}\nsema_if: 1\njet_sema_total: 2\nlocal: fn() -> Int {{ jet_sema_total + total }}\nsemantic: 3\n")
+    assert_eq(files.read(files.join(root, "Compiler/JetIR/Source/Use.jet")) !! panic("{err:Debug}"), "user: fn() {{ rows.rows_all(\"rows_all\") }}\n")
+    files.remove_all(root) !! panic("{err:Debug}")
+}
+
+#Test("chosen names settle clashes, and a second run finds nothing") {
+    root: fixture()
+    chosen: [String:String]{"sema_if": "branch", "jet_sema_total": "sum"}
+    first: rename_tree(root, true, "", chosen) !! panic(err.message)
+    assert(first.ends_with("; 0 left"), first)
+    assert_eq(rename_tree(root, true, "", [String:String]{}) !! panic(err.message), "0 names lost their package's name in 0 files; 0 left")
+    files.remove_all(root) !! panic("{err:Debug}")
+}
+
+#Test("a queued patch takes the saved names") {
+    root: fixture()
+    map: files.join(root, "map.tsv")
+    _: rename_tree(root, false, map, [String:String]{}) !! panic(err.message)
+    patch: files.join(root, "queued.patch")
+    put(root, "queued.patch", "-    sema_rows(row)\n+    sema_rows_all(row) + sema_rowsy\n")
+    _: rename_patch(patch, map) !! panic(err.message)
+    assert_eq(files.read(patch) !! panic("{err:Debug}"), "-    rows(row)\n+    rows_all(row) + sema_rowsy\n")
+    files.remove_all(root) !! panic("{err:Debug}")
+}
