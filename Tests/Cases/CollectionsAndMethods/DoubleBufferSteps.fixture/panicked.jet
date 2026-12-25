@@ -1,23 +1,33 @@
 use core.collections.[DoubleBuffer]
 
+Part: struct {
+    id: Int,
+    impl Close {
+        close: fn(^^self) { print("close {self.id}") }
+    }
+}
+
 // A rule that panics ends the step; the current state is the one before it.
+// Every part ever made is closed once: the old state's, the half-written
+// step's and the last state's.
 run: fn() {
-    cells: Shared<DoubleBuffer<Int>>{DoubleBuffer<Int>.new([1, 2, 3])}
+    cells: Shared<DoubleBuffer<Part>>{DoubleBuffer<Part>.new([Part]{{id: 1}, {id: 2}, {id: 3}})}
     #Task(.Group) {
         job: #Task {
             ^held: cells.guard_edit()
+            held.value.step(fn(old, i) { Part{id: old[i].id * 10} })
             held.value.step(fn(old, i) {
-                if i == 1 {
+                if i == 2 {
                     panic("no")
                 } else {
-                    old[i] * 10
+                    Part{id: old[i].id + 1000}
                 }
             })
         }
         if job.join() == .Err(_) { print("stopped") }
     }
     ^held: cells.guard_edit()
-    print(held.value.now())
-    held.value.step(fn(old, i) { old[i] + 1 })
-    print(held.value.now())
+    print("after {held.value.now()[0].id} {held.value.now()[2].id}")
+    held.value.step(fn(old, i) { Part{id: old[i].id + 1} })
+    print("next {held.value.now()[0].id} {held.value.now()[2].id}")
 }
