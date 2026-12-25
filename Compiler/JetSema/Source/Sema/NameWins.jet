@@ -701,6 +701,17 @@ declared_at: fn(graph: RegistrationGraph, id: foundation.SymbolID) -> {home: Int
     None
 }
 
+// Whether `span` in the module `row` writes `name`; its edit to `renamed` joins
+// `edits`, unless `edited` or `edits` holds the place. None: no file takes the edit.
+rename_use: fn(row: shared3.RegistrationModule, span: foundation.Span, name: String, renamed: String, edited: [foundation.Span], edits: ^[foundation.TextEdit]) -> Bool? {
+    written: written_name(row.source_bytes, span) ?? return Val(false)
+    if written.name != name { return Val(false) }
+    if edited.any(fn(kept) { kept.start == written.start }) { return Val(true) }
+    edit: source_edit_at(row.source_segments, foundation.TextEdit{span: foundation.Span{start: written.start, end: written.start + name.count_bytes()}, new_text: "{renamed}"}) ?? return None
+    if !edits.any(fn(kept) { kept.span == edit.span && kept.path == edit.path }) { edits.push(edit) }
+    Val(true)
+}
+
 // The edits that write `rewrite.method` where the checked `modules` use the
 // declaration `rewrite.symbol` under its own name: each resolved reference
 // and call, and each import that lists it. False, for no fix at all, when
@@ -714,24 +725,21 @@ rename_edits: fn(graph: RegistrationGraph, modules: [GraphModuleResult], rewrite
     loop checked in modules {
         if names_mod.module_is_core(checked.module_identity) { skip }
         row: graph.modules[registration_module_index2(graph, checked.module_identity) ?? return false]
-        ^spans: [loop reference in checked.name_references if reference.symbol.id == rewrite.symbol { reference.span.copy() }]
-        loop call in checked.call_facts {
-            if call.callee == Val(rewrite.symbol) { spans.push(call.span.copy()) }
-        }
-        loop import in row.imports {
-            if import.target_module_identity == owner { spans.extend(import.declaration.item_spans.copy()) }
-        }
         // The declaring file's plain uses have their edits already.
         ^edited: [foundation.Span]{}
         if row.module_identity == owner { scan_ident_spans(row.source, foundation.Span{start: 0, end: row.source.count_bytes()}, name, ^edited) }
         ^used: false
-        loop span in spans {
-            written: written_name(row.source_bytes, span) ?? skip
-            if written.name != name { skip }
-            used = true
-            if edited.any(fn(kept) { kept.start == written.start }) { skip }
-            edit: source_edit_at(row.source_segments, foundation.TextEdit{span: foundation.Span{start: written.start, end: written.start + name.count_bytes()}, new_text: rewrite.method.copy()}) ?? return false
-            if !edits.any(fn(kept) { kept.span == edit.span && kept.path == edit.path }) { edits.push(edit) }
+        loop reference in checked.name_references {
+            if reference.symbol.id == rewrite.symbol && (rename_use(row, reference.span, name, rewrite.method, edited, ^edits) ?? return false) { used = true }
+        }
+        loop call in checked.call_facts {
+            if call.callee == Val(rewrite.symbol) && (rename_use(row, call.span, name, rewrite.method, edited, ^edits) ?? return false) { used = true }
+        }
+        loop import in row.imports {
+            if import.target_module_identity != owner { skip }
+            loop span in import.declaration.item_spans {
+                if (rename_use(row, span, name, rewrite.method, edited, ^edits) ?? return false) { used = true }
+            }
         }
         if !used { skip }
         if row.package_identity != package { return false }
