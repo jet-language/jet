@@ -42,14 +42,14 @@ expression_todo: fn(type_delta: [foundation.InternerDelta], type_table: foundati
 
 // Shared spellings can be borrowed for the whole recursive check. Only a
 // generated name in the mutable overlay needs an owned spelling.
-priv sema_expression_named_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, base: foundation.ExprNode, member: names_mod.Name, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv expression_named_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, base: foundation.ExprNode, member: names_mod.Name, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     if shared3.name_shared(check.context, member) {
         return shared3.expression_field(^type_delta, tables, expr, base, program.registration_graph.interner.names.texts[Int{member.id}], span, expected, program, environment, ^check)
     }
     shared3.expression_field(^type_delta, tables, expr, base, shared3.name_text2(program, check.context, member), span, expected, program, environment, ^check)
 }
 
-priv sema_expression_named_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: names_mod.Name, span: foundation.Span, owner_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv expression_named_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, method: names_mod.Name, span: foundation.Span, owner_args: [foundation.TypeID], type_args: [foundation.TypeID], args: [foundation.CallArg], expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     if shared3.name_shared(check.context, method) {
         return expr_check_method_call_expr(^type_delta, tables, receiver, program.registration_graph.interner.names.texts[Int{method.id}], span, owner_args, type_args, args, expected, program, environment, ^check)
     }
@@ -58,7 +58,7 @@ priv sema_expression_named_method: fn(type_delta: ^[foundation.InternerDelta], t
 
 // The overlay must not stay borrowed while a recursive check appends to
 // it. Snapshot just the argument rows into a detached worker buffer.
-priv sema_expression_method_args: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, context: ^shared3.CheckContext) -> [foundation.CallArg] {
+priv expression_method_args: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, context: ^shared3.CheckContext) -> [foundation.CallArg] {
     view: foundation.ast_over_expr_method_call(tables, own, expr)
     if view.args.len() == 0 { return [foundation.CallArg]{} }
     ^rows: context.call_buffers.pop() ?? [foundation.CallArg]{}
@@ -148,9 +148,9 @@ check_expression_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             method_span: foundation.ast_over_expr_method_call(tables, check.tables_own, expr).method_span
             owner_type_args: [loop arg in foundation.ast_over_expr_method_call(tables, check.tables_own, expr).owner_type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, arg) }]
             type_args: [loop arg in foundation.ast_over_expr_method_call(tables, check.tables_own, expr).type_args { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, arg) }]
-            args: sema_expression_method_args(tables, check.tables_own, expr, ^check.context)
+            args: expression_method_args(tables, check.tables_own, expr, ^check.context)
             hole: check.scopes.hole_header != None
-            checked: sema_expression_named_method(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
+            checked: expression_named_method(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
             shared3.call_recycle_args(^check.context, ^^args)
             if hole { shared3.expr_hole_header_call(tables, check.tables_own, expr, checked, environment, program, check.scopes, check.state, ^check.context, ^check.diagnostics) } else { checked }
         }
@@ -180,7 +180,7 @@ check_expression_inner: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             base: field_view.base
             member: field_view.member
             span: field_view.span
-            sema_expression_named_field(^type_delta, tables, expr, base, member, span, expected, program, environment, ^check)
+            expression_named_field(^type_delta, tables, expr, base, member, span, expected, program, environment, ^check)
         }
         .Place -> {
             place_view: foundation.ast_over_expr_place(tables, check.tables_own, expr)
@@ -435,7 +435,7 @@ check_expression_cold: fn(type_delta: ^[foundation.InternerDelta], tables: found
             base: field_view.base
             member: field_view.member
             span: field_view.span
-            sema_expression_named_field(^type_delta, tables, expr, base, member, span, expected, program, environment, ^check)
+            expression_named_field(^type_delta, tables, expr, base, member, span, expected, program, environment, ^check)
         }
         .OptField -> {
             opt_field_view: foundation.ast_over_expr_opt_field(tables, check.tables_own, expr)
@@ -631,7 +631,7 @@ check_expression_cold: fn(type_delta: ^[foundation.InternerDelta], tables: found
                 check.diagnostics.push(shared3.error2("E0955", span, "`#Dir` can't read its folder here", "the loader reads a `#Dir` folder beside a program file on disk while the program builds, and this compile read no folder for it", "check or build the file on disk with `jet check`, `jet build` or `jet run`"))
                 return None
             }
-            if tag_value != names_mod.name_empty() && !sema_expr_check_tainted_tag(tag_value, tag_text, span, program, environment, ^check) { return None }
+            if tag_value != names_mod.name_empty() && !expr_check_tainted_tag(tag_value, tag_text, span, program, environment, ^check) { return None }
             shared3.check_expression(^type_delta, tables, value, expected, program, environment, ^check)
         }
         .Copy -> {
@@ -656,7 +656,7 @@ check_expression_cold: fn(type_delta: ^[foundation.InternerDelta], tables: found
     }
 }
 
-priv sema_expr_check_tainted_tag: fn(tag_value: names_mod.Name, tag_text: String, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
+priv expr_check_tainted_tag: fn(tag_value: names_mod.Name, tag_text: String, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
     shared3.expr_check_tainted_tag_at(tag_value, tag_text, span, program, environment, ^check, false)
 }
 
@@ -920,28 +920,28 @@ MAX_SOURCE_NESTING: 256
 
 // Classify while the name is borrowed. The subsequent checks can grow
 // the delta, so neither a reference into it nor an owned spelling is kept.
-priv SemaExpectedName: enum { Other, Window, Predicate, TypeValue, FieldPath, Failure }
+priv ExpectedName: enum { Other, Window, Predicate, TypeValue, FieldPath, Failure }
 
-priv sema_expected_name: fn(text: String, kind: foundation.TypeKind) -> SemaExpectedName {
+priv expected_name: fn(text: String, kind: foundation.TypeKind) -> ExpectedName {
     if kind == foundation.TypeKind.Named {
-        if text == "Type" { return SemaExpectedName.TypeValue }
-        if text == "Err" { return SemaExpectedName.Failure }
+        if text == "Type" { return ExpectedName.TypeValue }
+        if text == "Err" { return ExpectedName.Failure }
     } else {
-        if text == "View" { return SemaExpectedName.Window }
-        if text.ends_with("Predicate") { return SemaExpectedName.Predicate }
-        if text.ends_with("KeyPath") || text.ends_with("FieldPath") { return SemaExpectedName.FieldPath }
+        if text == "View" { return ExpectedName.Window }
+        if text.ends_with("Predicate") { return ExpectedName.Predicate }
+        if text.ends_with("KeyPath") || text.ends_with("FieldPath") { return ExpectedName.FieldPath }
     }
-    SemaExpectedName.Other
+    ExpectedName.Other
 }
 
-priv sema_expression_expected_name: fn(table: foundation.Interner, delta: [foundation.InternerDelta], id: foundation.TypeID, kind: foundation.TypeKind) -> SemaExpectedName {
-    if kind != foundation.TypeKind.Apply && kind != foundation.TypeKind.Named { return SemaExpectedName.Other }
+priv expression_expected_name: fn(table: foundation.Interner, delta: [foundation.InternerDelta], id: foundation.TypeID, kind: foundation.TypeKind) -> ExpectedName {
+    if kind != foundation.TypeKind.Apply && kind != foundation.TypeKind.Named { return ExpectedName.Other }
     name: if delta.len() > 0 { foundation.delta_type_a_name(table, delta[0], id) } else { foundation.type_a_name(table, id) }
     row: Int{name.id}
     if delta.len() > 0 && row >= delta[0].base.names {
-        return sema_expected_name(type_i_ds.types_a_name_text(table, delta, id), kind)
+        return expected_name(type_i_ds.types_a_name_text(table, delta, id), kind)
     }
-    sema_expected_name(table.names.texts[row], kind)
+    expected_name(table.names.texts[row], kind)
 }
 
 check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
@@ -983,9 +983,9 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     }
     // A direct ranged argument to a View slot borrows the same place as a local.
     expected_kind: if foundation.type_is_none(expected) { foundation.TypeKind.Never } else { foundation.types_kind(program.registration_graph.interner, type_delta, expected) }
-    wanted: sema_expression_expected_name(program.registration_graph.interner, type_delta, expected, expected_kind)
+    wanted: expression_expected_name(program.registration_graph.interner, type_delta, expected, expected_kind)
     if expected_kind == foundation.TypeKind.Apply {
-        if wanted == SemaExpectedName.Window {
+        if wanted == ExpectedName.Window {
             if foundation.types_child_count(program.registration_graph.interner, type_delta, expected) == 1 {
                 ranged: if expr_kind == {
                     .Slice | .Index -> true
@@ -1001,13 +1001,13 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     }
     // A leading-dot rule written where a `Predicate<T>` is expected is that
     // predicate (Expressions/PredicateLift.jet).
-    if wanted == SemaExpectedName.Predicate {
+    if wanted == ExpectedName.Predicate {
         lifted: shared3.check10(^type_delta, tables, expr, expected, program, environment, ^check)
         if lifted.handled { return check_expression_recorded(tables, check.tables_own, expr, lifted.value.move(), ^check.context) }
     }
     // A type written where a `Type` is expected is that type's value
     // (Expressions/TypeValues.jet).
-    if wanted == SemaExpectedName.TypeValue {
+    if wanted == ExpectedName.TypeValue {
         if shared3.type_value_expression(^type_delta, tables, expr, expected, program, environment, ^check) == .Val(found) {
             return check_expression_recorded(tables, check.tables_own, expr, shared3.expr_expected(^type_delta, found, expected, environment, program, ^check.diagnostics), ^check.context)
         }
@@ -1015,7 +1015,7 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     // A field selector (`.carrier`, `.address.city`, `.steps[i].title`) where
     // a `KeyPath<T, V>` or `FieldPath<T>` is expected names `T`'s stored field
     // or chain.
-    if wanted == SemaExpectedName.FieldPath {
+    if wanted == ExpectedName.FieldPath {
         field_ref: shared3.field_ref_check(^type_delta, tables, expr, expected, program, environment, ^check)
         if field_ref.handled {
             return check_expression_recorded(tables, check.tables_own, expr, field_ref.value.move(), ^check.context)
@@ -1023,7 +1023,7 @@ check_expression_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     }
     // A failure value where `Err` is expected, or read for a field only `Err`
     // has, passes through its conversion into `Err`.
-    if expr_kind == .Field || (expr_kind == .Ident && (expected_kind == foundation.TypeKind.Tagged || expected_kind == foundation.TypeKind.Option || wanted == SemaExpectedName.Failure)) {
+    if expr_kind == .Field || (expr_kind == .Ident && (expected_kind == foundation.TypeKind.Tagged || expected_kind == foundation.TypeKind.Option || wanted == ExpectedName.Failure)) {
         coerced: shared3.failure_err_coercion(^type_delta, tables, expr, expected, program, environment, ^check)
         if coerced.handled {
             return check_expression_recorded(tables, check.tables_own, expr, coerced.value.move(), ^check.context)

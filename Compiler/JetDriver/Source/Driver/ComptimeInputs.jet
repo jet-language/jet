@@ -72,7 +72,7 @@ ComptimeInputs: struct {
             if builtin == "find" {
                 return comptime_find(self, self.base_dir, named, "", span)!
             }
-            bytes: jet_driver_comptime_read(self, self.base_dir, "", named, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked next to the file doing the embedding)", "check the path — it is relative to the file's own directory", span))
+            bytes: comptime_read(self, self.base_dir, "", named, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked next to the file doing the embedding)", "check the path — it is relative to the file's own directory", span))
             comptime_input_value(builtin, named, bytes, span)!
         }
 
@@ -140,7 +140,7 @@ comptime_asset_input: fn(adapter: ComptimeInputs, builtin: String, shipped: Stri
     }
     root: adapter.asset_roots[at]
     relative: shipped.removeprefix(root.name)
-    bytes: jet_driver_comptime_read(adapter, root.path, "{body.JET_COMPTIME_DIR_PREFIX}{root.name}", relative, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{relative}`", err.message, "check that the file is still in its `#Dir` folder", span))
+    bytes: comptime_read(adapter, root.path, "{body.JET_COMPTIME_DIR_PREFIX}{root.name}", relative, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{relative}`", err.message, "check that the file is still in its `#Dir` folder", span))
     comptime_input_value(builtin, relative, bytes, span)!
 }
 
@@ -180,7 +180,7 @@ comptime_input_record: fn(recorder: Sender<shared4.ComptimeInputRecord>?, base_d
 // admission. Keep the root boundary and namespace in the key. A find still
 // walks its glob, but needn't copy out the bytes of every match. Never hold
 // the snapshot lock across host calls or record sends, or cache failures.
-priv jet_driver_comptime_read: fn(adapter: ComptimeInputs, root: String, prefix: String, path: String, embed: Bool) -[FS.Read, State.Replace]> [U8] shared4.BuildInputError! {
+priv comptime_read: fn(adapter: ComptimeInputs, root: String, prefix: String, path: String, embed: Bool) -[FS.Read, State.Replace]> [U8] shared4.BuildInputError! {
     recording: adapter.log != None || adapter.inc_log != None
     key: "{root.len()}:{root}{prefix.len()}:{prefix}{path}"
     ^digest: ""
@@ -210,11 +210,11 @@ priv jet_driver_comptime_read: fn(adapter: ComptimeInputs, root: String, prefix:
             }
         }
     }
-    if recording { jet_driver_comptime_input_record_both(adapter.log, adapter.inc_log, root, prefix, path, digest) }
+    if recording { comptime_input_record_both(adapter.log, adapter.inc_log, root, prefix, path, digest) }
     bytes
 }
 
-priv jet_driver_comptime_input_record_both: fn(recorder: Sender<shared4.ComptimeInputRecord>?, inc_recorder: Sender<shared4.ComptimeInputRecord>?, base_dir: String, prefix: String, path: String, digest: ^^String) {
+priv comptime_input_record_both: fn(recorder: Sender<shared4.ComptimeInputRecord>?, inc_recorder: Sender<shared4.ComptimeInputRecord>?, base_dir: String, prefix: String, path: String, digest: ^^String) {
     file: if base_dir == "" { "{path}" } else { "{base_dir}/{path}" }
     if recorder == .Val(log) {
         log.send(shared4.ComptimeInputRecord{path: "{prefix}{path}", file: "{file}", sha256: "{digest}"}) !! ()
@@ -260,7 +260,7 @@ comptime_toolchain_input: fn(adapter: ^ComptimeInputs, builtin: String, relative
     if builtin == "find" {
         return comptime_find(adapter, root, relative, body.JET_COMPTIME_TOOLCHAIN_PREFIX, span)!
     }
-    bytes: jet_driver_comptime_read(adapter, root, body.JET_COMPTIME_TOOLCHAIN_PREFIX, relative, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked in the toolchain tree `{root}`)", "check the path — it is relative to the toolchain tree", span))
+    bytes: comptime_read(adapter, root, body.JET_COMPTIME_TOOLCHAIN_PREFIX, relative, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{named}`", "{err.message} (looked in the toolchain tree `{root}`)", "check the path — it is relative to the toolchain tree", span))
     comptime_input_value(builtin, named, bytes, span)!
 }
 
@@ -330,14 +330,14 @@ comptime_find: fn(adapter: ComptimeInputs, base_dir: String, glob: String, prefi
     digest: if adapter.log != None || adapter.inc_log != None { shared4.comptime_members_digest(found) } else { "" }
     ^strings: [foundation.TComptimeValue]{}
     loop relative in found.move() {
-        _: jet_driver_comptime_read(adapter, base_dir, prefix, relative, false) !! return Err(comptime_input_fail("`find` can't open `{prefix}{relative}`", "{err.message} (matched while expanding `{prefix}{glob}`)", "check the glob — it is relative to the directory it walks", span))
+        _: comptime_read(adapter, base_dir, prefix, relative, false) !! return Err(comptime_input_fail("`find` can't open `{prefix}{relative}`", "{err.message} (matched while expanding `{prefix}{glob}`)", "check the glob — it is relative to the directory it walks", span))
         strings.push(foundation.TComptimeValue.String{value: relative})
     }
-    jet_driver_comptime_glob_record_both(adapter.log, adapter.inc_log, base_dir, prefix, glob, digest)
+    comptime_glob_record_both(adapter.log, adapter.inc_log, base_dir, prefix, glob, digest)
     Ok(foundation.TComptimeValue.List{values: strings})
 }
 
-priv jet_driver_comptime_glob_record_both: fn(recorder: Sender<shared4.ComptimeInputRecord>?, inc_recorder: Sender<shared4.ComptimeInputRecord>?, base_dir: String, prefix: String, glob: String, digest: String) {
+priv comptime_glob_record_both: fn(recorder: Sender<shared4.ComptimeInputRecord>?, inc_recorder: Sender<shared4.ComptimeInputRecord>?, base_dir: String, prefix: String, glob: String, digest: String) {
     if recorder == .Val(log) {
         log.send(shared4.ComptimeInputRecord{path: "{prefix}{glob}", file: "{base_dir}/{glob}", sha256: "{digest}", glob: "{glob}"}) !! ()
     }
@@ -369,7 +369,7 @@ comptime_input_expression: fn(expression: body.Expr) -> Bool {
     false
 }
 
-priv jet_driver_comptime_input_literal_path: fn(tree: foundation.Tree, at: Int, builtin: String, path: Int) -> ComptimeLiteralInput? {
+priv comptime_input_literal_path: fn(tree: foundation.Tree, at: Int, builtin: String, path: Int) -> ComptimeLiteralInput? {
     arg: body.node_index(tree, path)
     if tree.nodes[arg].kind == .StrLit(parts) && parts.len() == 1 && parts[0] == .Literal(text) {
         return Val(ComptimeLiteralInput{builtin: builtin.copy(), path: text.copy(), span: tree.nodes[at].span.copy()})
@@ -517,7 +517,7 @@ comptime_literal_input: fn(expression: body.Expr) -> ComptimeLiteralInput? {
     tree: expression.tree
     at: body.node_index(tree, expression.root)
     if body.kind_at(tree, at) == .HostCall(call) && call == .ComptimeInput(builtin, path, None) {
-        return jet_driver_comptime_input_literal_path(tree, at, builtin, path)
+        return comptime_input_literal_path(tree, at, builtin, path)
     }
     None
 }
@@ -529,7 +529,7 @@ comptime_direct_input: fn(program: shared3_mod.ProgramTables, item: shared3_mod.
     tree: item.expression.tree
     at: body.node_index(tree, item.expression.root)
     if body.kind_at(tree, at) == .HostCall(call) && call == .ComptimeInput(builtin, path, None) {
-        if jet_driver_comptime_input_literal_path(tree, at, builtin, path) == .Val(input) { return Val(input) }
+        if comptime_input_literal_path(tree, at, builtin, path) == .Val(input) { return Val(input) }
         if pending || item.calls.len() != 0 || item.reachable_function_keys.len() != 0 || item.module_state_read != None || item.effect_call != None { return None }
         if fold.comptime_fold_landed_in(^rows, program, tree, path, values) == .Val(value) && value == .String(text) {
             return Val(ComptimeLiteralInput{builtin: builtin.copy(), path: text.copy(), span: tree.nodes[at].span.copy()})

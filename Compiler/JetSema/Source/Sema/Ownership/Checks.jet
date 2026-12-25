@@ -352,7 +352,7 @@ ownership_state_restore_path: fn(state: ^shared3.OwnershipState, saved: shared3.
     ownership_drop_defer_reads_from(^state, saved.scope_depth + 1)
 }
 
-priv sema_ownership_fn_flags: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Int {
+priv ownership_fn_flags: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Int {
     if foundation.type_is_none(ty) { return 0 }
     base: shared3.expr_unwrap_tag(type_table, type_delta, ty)
     if foundation.types_kind(type_table, type_delta, base) != foundation.TypeKind.Fn { return 0 }
@@ -615,7 +615,7 @@ ownership_key_declared_from: fn(state: shared3.OwnershipState, id: foundation.Sy
 // Whether any live closure binding (directly or through a chain of closures)
 // captures `carrier_id` and is still read by `statement`, `target_expr`, or a
 // later statement.
-priv sema_ownership_view_captured_by_live_closure: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^shared3.BodyCheck, carrier_id: foundation.SymbolID, statement: foundation.StmtNode?, target_expr: foundation.ExprNode?) -> Bool {
+priv ownership_view_captured_by_live_closure: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^shared3.BodyCheck, carrier_id: foundation.SymbolID, statement: foundation.StmtNode?, target_expr: foundation.ExprNode?) -> Bool {
     if types.symbol_is_none(carrier_id) || check.state.closure_captures.len() == 0 {
         return false
     }
@@ -1286,7 +1286,7 @@ ownership_diag_generic_view_consumed_escape: fn(place: shared3.OwnershipPlace, s
     shared3.error2("E0631", span, "view borrowing `{owner}` cannot escape this scope", "the `^^` parameter `{owner}` moves into this function and is freed when it returns; returning a view-carrying value that borrows `{owner}` would outlive its backing storage", "take `{owner}` as a read or `^` parameter so the caller keeps owning it, or copy the viewed data into an owned value with `.copy()`")
 }
 
-priv sema_ownership_span_is_erased_view_carrier: fn(state: shared3.OwnershipState, span: foundation.Span) -> Bool {
+priv ownership_span_is_erased_view_carrier: fn(state: shared3.OwnershipState, span: foundation.Span) -> Bool {
     if state.erased_view_carrier_spans.get(shared3.ownership_span_key(span)) != None {
         return true
     }
@@ -1309,7 +1309,7 @@ ownership_record_view_return: fn(type_table: foundation.Interner, type_delta: [f
         diagnostics.push(shared3.ownership_diag_view_return_boundary(span))
         return false
     }
-    erased: sema_ownership_span_is_erased_view_carrier(state, span)
+    erased: ownership_span_is_erased_view_carrier(state, span)
     source_path: ownership_view_source_for_place(place, receiver_id, parameter_ids) ?? {
         diagnostics.push(if erased { ownership_diag_generic_view_escape(place, span, output_path.len() > 0) } else { ownership_diag_view_return_owner(place, span, output_path.len() > 0) })
         return false
@@ -2848,7 +2848,7 @@ ownership_mark_implicit_take: fn(type_delta: ^[foundation.InternerDelta], tables
 }
 
 // Unwraps parens around an expression for closure-binding checks.
-priv sema_ownership_unwrap_paren_expr: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
+priv ownership_unwrap_paren_expr: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
     ^current: expr
     loop foundation.ast_over_expr_kind(tables, own, current) == .Paren {
         current = foundation.ast_over_expr_paren(tables, own, current).value
@@ -2860,7 +2860,7 @@ priv sema_ownership_unwrap_paren_expr: fn(tables: foundation.ASTTables, own: fou
 // direct write would: not while a live view or window looks into it, since a
 // push or clear through the capture can move or free the storage under the
 // view.
-priv sema_ownership_check_closure_write_views_into: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: ^foundation.ASTTables, context: ^shared3.CheckContext, state: ^shared3.OwnershipState, scopes: shared3.ScopeTable, written: String, callee_name: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+priv ownership_check_closure_write_views_into: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: ^foundation.ASTTables, context: ^shared3.CheckContext, state: ^shared3.OwnershipState, scopes: shared3.ScopeTable, written: String, callee_name: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
     owner: foundation.ast_add_expr_ident(^own, shared3.check_intern_name(ast_names, ^context, written), span, foundation.AST_NODE_GENERATED)
     shared3.sync_own_names_from_context(^own, context)
     action: "be changed by calling `{callee_name}`"
@@ -2893,13 +2893,13 @@ ownership_diag_stale_capture: fn(lambda: String, name: String, span: foundation.
     shared3.error2("E0204", span, "`{lambda}` reads its own copy of `{name}`, made before `{name}` changed, so this call can't see the change", "a lambda keeps a copy of each name it only reads, made when the lambda is made; a later change to `{name}` never reaches that copy", "make `{lambda}` after the last change to `{name}`, or pass `{name}` to it as a parameter")
 }
 
-priv sema_ownership_expr_is_bare_ident: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+priv ownership_expr_is_bare_ident: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Ident -> true
         .Paren -> {
             paren_view: foundation.ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            sema_ownership_expr_is_bare_ident(tables, own, inner)
+            ownership_expr_is_bare_ident(tables, own, inner)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> false
     }
@@ -3254,7 +3254,7 @@ OwnershipCapturePlace: struct {
 // Resolves an identifier to its binding place from ownership state alone:
 // first by exact reference anchor, falling back to the innermost active
 // declaration with the same name.
-priv sema_ownership_state_place_ident: fn(state: shared3.OwnershipState, name: String, span: foundation.Span, root_name: names_mod.Name{names_mod.name_empty()}) -> shared3.OwnershipPlace? {
+priv ownership_state_place_ident: fn(state: shared3.OwnershipState, name: String, span: foundation.Span, root_name: names_mod.Name{names_mod.name_empty()}) -> shared3.OwnershipPlace? {
     ^ref_index: state.references.len() - 1
     loop ref_index >= 0 {
         ref: state.references[ref_index]
@@ -3288,18 +3288,18 @@ priv sema_ownership_state_place_ident: fn(state: shared3.OwnershipState, name: S
     None
 }
 
-priv sema_ownership_state_place_from_expr_inner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode) -> shared3.OwnershipPlace? {
+priv ownership_state_place_from_expr_inner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode) -> shared3.OwnershipPlace? {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, expr)
-            sema_ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, ident_view.name), ident_view.span, ident_view.name)
+            ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, ident_view.name), ident_view.span, ident_view.name)
         }
-        .Paren -> sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value)
-        .Place -> sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, foundation.ast_over_expr_place(tables, own, expr).value)
-        .Tainted -> sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, foundation.ast_over_expr_tainted(tables, own, expr).value)
+        .Paren -> ownership_state_place_from_expr_inner(ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value)
+        .Place -> ownership_state_place_from_expr_inner(ast_names, tables, own, state, foundation.ast_over_expr_place(tables, own, expr).value)
+        .Tainted -> ownership_state_place_from_expr_inner(ast_names, tables, own, state, foundation.ast_over_expr_tainted(tables, own, expr).value)
         .Field -> {
             field_view: foundation.ast_over_expr_field(tables, own, expr)
-            ^place: sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, field_view.base) ?? return None
+            ^place: ownership_state_place_from_expr_inner(ast_names, tables, own, state, field_view.base) ?? return None
             member: foundation.ast_over_name_text(ast_names, own, field_view.member)
             place.projections.push(".{member}")
             place.typed_projections.push(shared3.OwnershipProjection.Field{name: member, span: field_view.span})
@@ -3307,7 +3307,7 @@ priv sema_ownership_state_place_from_expr_inner: fn(ast_names: names_mod.NameTab
         }
         .OptField -> {
             opt_field_view: foundation.ast_over_expr_opt_field(tables, own, expr)
-            ^place: sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, opt_field_view.base) ?? return None
+            ^place: ownership_state_place_from_expr_inner(ast_names, tables, own, state, opt_field_view.base) ?? return None
             member: foundation.ast_over_name_text(ast_names, own, opt_field_view.member)
             place.projections.push(".{member}")
             place.typed_projections.push(shared3.OwnershipProjection.Field{name: member, span: opt_field_view.span})
@@ -3315,7 +3315,7 @@ priv sema_ownership_state_place_from_expr_inner: fn(ast_names: names_mod.NameTab
         }
         .Index -> {
             index_view: foundation.ast_over_expr_index(tables, own, expr)
-            ^place: sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, index_view.base) ?? return None
+            ^place: ownership_state_place_from_expr_inner(ast_names, tables, own, state, index_view.base) ?? return None
             if foundation.ast_over_expr_kind(tables, own, index_view.index) == .Range {
                 place.projections.push("[..]")
                 bounds: ownership_range_bounds(tables, own, index_view.index, index_view.index, Val(index_view.index))
@@ -3329,7 +3329,7 @@ priv sema_ownership_state_place_from_expr_inner: fn(ast_names: names_mod.NameTab
         }
         .Slice -> {
             slice_view: foundation.ast_over_expr_slice(tables, own, expr)
-            ^place: sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, slice_view.base) ?? return None
+            ^place: ownership_state_place_from_expr_inner(ast_names, tables, own, state, slice_view.base) ?? return None
             place.projections.push("[..]")
             bounds: ownership_range_bounds(tables, own, slice_view.start, slice_view.end, slice_view.range)
             place.typed_projections.push(shared3.OwnershipProjection.Range{start: bounds.start.copy(), end: bounds.end.copy(), span: slice_view.span})
@@ -3337,14 +3337,14 @@ priv sema_ownership_state_place_from_expr_inner: fn(ast_names: names_mod.NameTab
         }
         .Deref -> {
             deref_view: foundation.ast_over_expr_deref(tables, own, expr)
-            ^place: sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, deref_view.value) ?? return None
+            ^place: ownership_state_place_from_expr_inner(ast_names, tables, own, state, deref_view.value) ?? return None
             place.projections.push("*")
             place.typed_projections.push(shared3.OwnershipProjection.Deref{span: deref_view.span})
             Val(place)
         }
         .RawOf -> {
             raw_of_view: foundation.ast_over_expr_raw_of(tables, own, expr)
-            ^place: sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, raw_of_view.value) ?? return None
+            ^place: ownership_state_place_from_expr_inner(ast_names, tables, own, state, raw_of_view.value) ?? return None
             place.projections.push("*")
             place.typed_projections.push(shared3.OwnershipProjection.Deref{span: raw_of_view.span})
             Val(place)
@@ -3354,11 +3354,11 @@ priv sema_ownership_state_place_from_expr_inner: fn(ast_names: names_mod.NameTab
     }
 }
 
-priv sema_ownership_state_places_from_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode) -> [shared3.OwnershipPlace] {
+priv ownership_state_places_from_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode) -> [shared3.OwnershipPlace] {
     if state.views.len() > 0 {
         ^named_path: [String]{}
         if ownership_named_view_root(ast_names, tables, own, expr, ^named_path) == .Val(root_name) {
-            if sema_ownership_state_place_ident(state, root_name, overlay.ast_over_expr_span(tables, own, expr)) == .Val(root_place) {
+            if ownership_state_place_ident(state, root_name, overlay.ast_over_expr_span(tables, own, expr)) == .Val(root_place) {
                 carrier_id: root_place.root_id
                 ^check_idx: state.views.len() - 1
                 loop check_idx >= 0 {
@@ -3390,11 +3390,11 @@ priv sema_ownership_state_places_from_expr: fn(ast_names: names_mod.NameTable, t
             }
         }
     }
-    place: sema_ownership_state_place_from_expr_inner(ast_names, tables, own, state, expr) ?? return [shared3.OwnershipPlace]{}
+    place: ownership_state_place_from_expr_inner(ast_names, tables, own, state, expr) ?? return [shared3.OwnershipPlace]{}
     [shared3.OwnershipPlace]{place}
 }
 
-priv sema_ownership_state_slot_segment_matches: fn(named: String, slot: String) -> Bool {
+priv ownership_state_slot_segment_matches: fn(named: String, slot: String) -> Bool {
     if named == slot { return true }
     dotted_slot: ".{slot}"
     dotted_named: ".{named}"
@@ -3402,18 +3402,18 @@ priv sema_ownership_state_slot_segment_matches: fn(named: String, slot: String) 
     slot == "[]" && named.starts_with("[") && named != "[..]"
 }
 
-priv sema_ownership_state_active_view_facts: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode) -> [shared3.CallReturnViewFact] {
+priv ownership_state_active_view_facts: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode) -> [shared3.CallReturnViewFact] {
     ^result: [shared3.CallReturnViewFact]{}
     if state.views.len() == 0 { return result }
     ^named_path: [String]{}
     root_name: ownership_named_view_root(ast_names, tables, own, expr, ^named_path) ?? return result
-    root_place: sema_ownership_state_place_ident(state, root_name, overlay.ast_over_expr_span(tables, own, expr)) ?? return result
+    root_place: ownership_state_place_ident(state, root_name, overlay.ast_over_expr_span(tables, own, expr)) ?? return result
     loop fact in state.views {
         if !fact.active || fact.carrier_id != root_place.root_id { skip }
         if named_path.len() > fact.output_path.len() { skip }
         ^matched: true
         loop part_index in 0..<named_path.len() {
-            if !sema_ownership_state_slot_segment_matches(named_path[part_index], fact.output_path[part_index]) {
+            if !ownership_state_slot_segment_matches(named_path[part_index], fact.output_path[part_index]) {
                 matched = false
                 break
             }
@@ -3430,46 +3430,46 @@ priv sema_ownership_state_active_view_facts: fn(ast_names: names_mod.NameTable, 
     result
 }
 
-priv SemaOwnershipBranchLocalInit: struct {
+priv OwnershipBranchLocalInit: struct {
     expr: foundation.ExprNode,
     projection: String?{None},
     prefix: [String]{[String]{}},
 }
 
-priv SemaOwnershipBranchLocal: struct {
+priv OwnershipBranchLocal: struct {
     shadowed: Bool{false},
-    inits: [SemaOwnershipBranchLocalInit]{[SemaOwnershipBranchLocalInit]{}},
+    inits: [OwnershipBranchLocalInit]{[OwnershipBranchLocalInit]{}},
 }
 
 // Intern only names used by this walk: a global or overlay Name can be
 // arbitrarily large relative to the number of bindings in a branch.
-priv SemaOwnershipBranchLocals: struct {
+priv OwnershipBranchLocals: struct {
     slots: [U32:Int]{[U32:Int]{}},
     names: [names_mod.Name]{[names_mod.Name]{}},
-    entries: [SemaOwnershipBranchLocal]{[SemaOwnershipBranchLocal]{}},
+    entries: [OwnershipBranchLocal]{[OwnershipBranchLocal]{}},
     populated: Int{0},
     blocked: [Bool]{[Bool]{}},
     shadows: [Int]{[Int]{}},
-    undo: [SemaOwnershipBranchUndo]{[SemaOwnershipBranchUndo]{}},
+    undo: [OwnershipBranchUndo]{[OwnershipBranchUndo]{}},
 }
 
-priv SemaOwnershipBranchUndo: struct {
+priv OwnershipBranchUndo: struct {
     slot: Int,
     appended: Bool,
-    previous: SemaOwnershipBranchLocal{SemaOwnershipBranchLocal{}},
+    previous: OwnershipBranchLocal{OwnershipBranchLocal{}},
 }
 
-priv sema_ownership_branch_slot: fn(locals: ^SemaOwnershipBranchLocals, name: names_mod.Name) -> Int {
+priv ownership_branch_slot: fn(locals: ^OwnershipBranchLocals, name: names_mod.Name) -> Int {
     if locals.slots.get(name.id) == .Val(slot) { return slot }
     slot: locals.entries.len()
     locals.slots[name.id] = slot
     locals.names.push(name)
-    locals.entries.push(SemaOwnershipBranchLocal{})
+    locals.entries.push(OwnershipBranchLocal{})
     locals.blocked.push(false)
     slot
 }
 
-priv sema_ownership_branch_lookup: fn(locals: SemaOwnershipBranchLocals, name: names_mod.Name) -> Int? {
+priv ownership_branch_lookup: fn(locals: OwnershipBranchLocals, name: names_mod.Name) -> Int? {
     slot: locals.slots.get(name.id) ?? return None
     if locals.entries[slot].inits.len() == 0 { return None }
     Val(slot)
@@ -3477,7 +3477,7 @@ priv sema_ownership_branch_lookup: fn(locals: SemaOwnershipBranchLocals, name: n
 
 // Compare synthesized roots against borrowed rows, without interning or
 // materializing spellings for branch keys.
-priv sema_ownership_name_is: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, name: names_mod.Name, root: String) -> Bool {
+priv ownership_name_is: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, name: names_mod.Name, root: String) -> Bool {
     if own.delta_names.len() > 0 && Int{name.id} >= own.delta_name_base {
         local_name: names_mod.Name{id: U32{Int{name.id} - own.delta_name_base + 1}}
         return names_mod.ast_name_is(own.delta_names[0], local_name, root)
@@ -3485,66 +3485,66 @@ priv sema_ownership_name_is: fn(ast_names: names_mod.NameTable, own: foundation.
     names_mod.ast_name_is(ast_names, name, root)
 }
 
-priv sema_ownership_branch_place_slot: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, locals: SemaOwnershipBranchLocals, place: shared3.OwnershipPlace) -> Int? {
-    if place.root_name != names_mod.name_empty() { return sema_ownership_branch_lookup(locals, place.root_name) }
+priv ownership_branch_place_slot: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, locals: OwnershipBranchLocals, place: shared3.OwnershipPlace) -> Int? {
+    if place.root_name != names_mod.name_empty() { return ownership_branch_lookup(locals, place.root_name) }
     loop (slot, name) in locals.names {
-        if locals.entries[slot].inits.len() > 0 && sema_ownership_name_is(ast_names, own, name, place.root) { return Val(slot) }
+        if locals.entries[slot].inits.len() > 0 && ownership_name_is(ast_names, own, name, place.root) { return Val(slot) }
     }
     None
 }
 
 // Temporarily remove just this binding while expanding its initializers.
 // Recursive lookups must not chase the same binding back into itself.
-priv sema_ownership_branch_take: fn(locals: ^SemaOwnershipBranchLocals, slot: Int) -> SemaOwnershipBranchLocal {
-    ^entry: SemaOwnershipBranchLocal{}
+priv ownership_branch_take: fn(locals: ^OwnershipBranchLocals, slot: Int) -> OwnershipBranchLocal {
+    ^entry: OwnershipBranchLocal{}
     swap(^entry, ^locals.entries[slot])
     if entry.inits.len() > 0 { locals.populated -= 1 }
     entry
 }
 
 // Install into a vacant slot after take, including after recursive expansion.
-priv sema_ownership_branch_put: fn(locals: ^SemaOwnershipBranchLocals, slot: Int, entry: ^^SemaOwnershipBranchLocal) {
+priv ownership_branch_put: fn(locals: ^OwnershipBranchLocals, slot: Int, entry: ^^OwnershipBranchLocal) {
     if entry.inits.len() > 0 { locals.populated += 1 }
     locals.entries[slot] = entry.move()
 }
 
-priv sema_ownership_branch_bind: fn(locals: ^SemaOwnershipBranchLocals, name: names_mod.Name, entry: ^^SemaOwnershipBranchLocal) {
-    slot: sema_ownership_branch_slot(^locals, name)
-    previous: sema_ownership_branch_take(^locals, slot)
-    locals.undo.push(SemaOwnershipBranchUndo{slot: slot, appended: false, previous: previous})
-    sema_ownership_branch_put(^locals, slot, ^^entry)
+priv ownership_branch_bind: fn(locals: ^OwnershipBranchLocals, name: names_mod.Name, entry: ^^OwnershipBranchLocal) {
+    slot: ownership_branch_slot(^locals, name)
+    previous: ownership_branch_take(^locals, slot)
+    locals.undo.push(OwnershipBranchUndo{slot: slot, appended: false, previous: previous})
+    ownership_branch_put(^locals, slot, ^^entry)
 }
 
-priv sema_ownership_branch_local_append: fn(locals: ^SemaOwnershipBranchLocals, name: names_mod.Name, init: ^^SemaOwnershipBranchLocalInit) {
-    slot: sema_ownership_branch_slot(^locals, name)
+priv ownership_branch_local_append: fn(locals: ^OwnershipBranchLocals, name: names_mod.Name, init: ^^OwnershipBranchLocalInit) {
+    slot: ownership_branch_slot(^locals, name)
     if locals.blocked[slot] { return }
-    locals.undo.push(SemaOwnershipBranchUndo{slot: slot, appended: true})
+    locals.undo.push(OwnershipBranchUndo{slot: slot, appended: true})
     if locals.entries[slot].inits.len() == 0 { locals.populated += 1 }
     locals.entries[slot].inits.push(^^init)
 }
 
-priv sema_ownership_branch_rewind: fn(locals: ^SemaOwnershipBranchLocals, mark: Int) {
+priv ownership_branch_rewind: fn(locals: ^OwnershipBranchLocals, mark: Int) {
     loop locals.undo.len() > mark {
         change: locals.undo.pop() ?? break
         if change.appended {
             ^_: locals.entries[change.slot].inits.pop()
             if locals.entries[change.slot].inits.len() == 0 { locals.populated -= 1 }
         } else {
-            ^_: sema_ownership_branch_take(^locals, change.slot)
-            sema_ownership_branch_put(^locals, change.slot, change.previous.move())
+            ^_: ownership_branch_take(^locals, change.slot)
+            ownership_branch_put(^locals, change.slot, change.previous.move())
         }
     }
 }
 
 // Nested blocks export writes to existing names but not to shadowing locals.
-priv sema_ownership_branch_block: fn(locals: ^SemaOwnershipBranchLocals, name: names_mod.Name) {
-    slot: sema_ownership_branch_slot(^locals, name)
+priv ownership_branch_block: fn(locals: ^OwnershipBranchLocals, name: names_mod.Name) {
+    slot: ownership_branch_slot(^locals, name)
     if locals.blocked[slot] { return }
     locals.blocked[slot] = true
     locals.shadows.push(slot)
 }
 
-priv sema_ownership_lvalue_base_root_and_prefix: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, base: foundation.ExprNode, prefix: ^[String]) -> names_mod.Name? {
+priv ownership_lvalue_base_root_and_prefix: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, base: foundation.ExprNode, prefix: ^[String]) -> names_mod.Name? {
     ^current: base
     loop {
         if foundation.ast_over_expr_kind(tables, own, current) == {
@@ -3566,29 +3566,29 @@ priv sema_ownership_lvalue_base_root_and_prefix: fn(ast_names: names_mod.NameTab
     None
 }
 
-priv sema_ownership_branch_local_record_assign: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: foundation.LValue, value: foundation.ExprNode, locals: ^SemaOwnershipBranchLocals) {
+priv ownership_branch_local_record_assign: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, target: foundation.LValue, value: foundation.ExprNode, locals: ^OwnershipBranchLocals) {
     if target == {
         .Local(local_name, _) -> {
-            sema_ownership_branch_local_append(^locals, local_name, SemaOwnershipBranchLocalInit{expr: value.copy()})
+            ownership_branch_local_append(^locals, local_name, OwnershipBranchLocalInit{expr: value.copy()})
         }
         .Field(base, member, _) -> {
             ^prefix: [String]{foundation.ast_over_name_text(ast_names, own, member)}
-            if sema_ownership_lvalue_base_root_and_prefix(ast_names, tables, own, base, ^prefix) == .Val(root_name) {
+            if ownership_lvalue_base_root_and_prefix(ast_names, tables, own, base, ^prefix) == .Val(root_name) {
                 prefix.reverse()
-                sema_ownership_branch_local_append(^locals, root_name, SemaOwnershipBranchLocalInit{expr: value.copy(), prefix: prefix})
+                ownership_branch_local_append(^locals, root_name, OwnershipBranchLocalInit{expr: value.copy(), prefix: prefix})
             }
         }
         .Index(base, _, _, _) -> {
             ^prefix: [String]{"[]"}
-            if sema_ownership_lvalue_base_root_and_prefix(ast_names, tables, own, base, ^prefix) == .Val(root_name) {
+            if ownership_lvalue_base_root_and_prefix(ast_names, tables, own, base, ^prefix) == .Val(root_name) {
                 prefix.reverse()
-                sema_ownership_branch_local_append(^locals, root_name, SemaOwnershipBranchLocalInit{expr: value.copy(), prefix: prefix})
+                ownership_branch_local_append(^locals, root_name, OwnershipBranchLocalInit{expr: value.copy(), prefix: prefix})
             }
         }
     }
 }
 
-priv sema_ownership_literal_field_expr: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, member_name: names_mod.Name) -> foundation.ExprNode? {
+priv ownership_literal_field_expr: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, member_name: names_mod.Name) -> foundation.ExprNode? {
     ^current: expr
     loop foundation.ast_over_expr_kind(tables, own, current) == .Paren {
         current = foundation.ast_over_expr_paren(tables, own, current).value
@@ -3618,7 +3618,7 @@ priv sema_ownership_literal_field_expr: fn(tables: foundation.ASTTables, own: fo
     }
 }
 
-priv sema_ownership_literal_element_expr: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, index: Int) -> foundation.ExprNode? {
+priv ownership_literal_element_expr: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, index: Int) -> foundation.ExprNode? {
     ^current: expr
     loop foundation.ast_over_expr_kind(tables, own, current) == .Paren {
         current = foundation.ast_over_expr_paren(tables, own, current).value
@@ -3638,16 +3638,16 @@ priv sema_ownership_literal_element_expr: fn(tables: foundation.ASTTables, own: 
     }
 }
 
-priv sema_ownership_collect_binding_locals: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, binding: foundation.Binding, nested_block: Bool, locals: ^SemaOwnershipBranchLocals) {
+priv ownership_collect_binding_locals: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, binding: foundation.Binding, nested_block: Bool, locals: ^OwnershipBranchLocals) {
     if binding.pattern == {
         .None -> {
             name: binding.name
             if {
                 nested_block -> {
-                    sema_ownership_branch_block(^locals, name)
+                    ownership_branch_block(^locals, name)
                 }
                 else -> {
-                    sema_ownership_branch_bind(^locals, name, SemaOwnershipBranchLocal{shadowed: true, inits: [SemaOwnershipBranchLocalInit]{SemaOwnershipBranchLocalInit{expr: binding.init.copy()}}})
+                    ownership_branch_bind(^locals, name, OwnershipBranchLocal{shadowed: true, inits: [OwnershipBranchLocalInit]{OwnershipBranchLocalInit{expr: binding.init.copy()}}})
                 }
             }
         }
@@ -3659,14 +3659,14 @@ priv sema_ownership_collect_binding_locals: fn(ast_names: names_mod.NameTable, t
                         local_name: if field.rename == .Val(rename) { rename.name } else { member_name }
                         if {
                             nested_block -> {
-                                sema_ownership_branch_block(^locals, local_name)
+                                ownership_branch_block(^locals, local_name)
                             }
                             else -> {
                                 entry_init: if {
-                                    sema_ownership_literal_field_expr(tables, own, binding.init, member_name) == .Val(direct) -> SemaOwnershipBranchLocalInit{expr: direct}
-                                    else -> SemaOwnershipBranchLocalInit{expr: binding.init.copy(), projection: Val(foundation.ast_over_name_text(ast_names, own, member_name))}
+                                    ownership_literal_field_expr(tables, own, binding.init, member_name) == .Val(direct) -> OwnershipBranchLocalInit{expr: direct}
+                                    else -> OwnershipBranchLocalInit{expr: binding.init.copy(), projection: Val(foundation.ast_over_name_text(ast_names, own, member_name))}
                                 }
-                                sema_ownership_branch_bind(^locals, local_name, SemaOwnershipBranchLocal{shadowed: true, inits: [SemaOwnershipBranchLocalInit]{entry_init}})
+                                ownership_branch_bind(^locals, local_name, OwnershipBranchLocal{shadowed: true, inits: [OwnershipBranchLocalInit]{entry_init}})
                             }
                         }
                     }
@@ -3676,14 +3676,14 @@ priv sema_ownership_collect_binding_locals: fn(ast_names: names_mod.NameTable, t
                         local_name: if element.rename == .Val(rename) { rename.name } else { element.name }
                         if {
                             nested_block -> {
-                                sema_ownership_branch_block(^locals, local_name)
+                                ownership_branch_block(^locals, local_name)
                             }
                             else -> {
                                 entry_init: if {
-                                    sema_ownership_literal_element_expr(tables, own, binding.init, elem_index) == .Val(direct) -> SemaOwnershipBranchLocalInit{expr: direct}
-                                    else -> SemaOwnershipBranchLocalInit{expr: binding.init.copy(), projection: Val("[]")}
+                                    ownership_literal_element_expr(tables, own, binding.init, elem_index) == .Val(direct) -> OwnershipBranchLocalInit{expr: direct}
+                                    else -> OwnershipBranchLocalInit{expr: binding.init.copy(), projection: Val("[]")}
                                 }
-                                sema_ownership_branch_bind(^locals, local_name, SemaOwnershipBranchLocal{shadowed: true, inits: [SemaOwnershipBranchLocalInit]{entry_init}})
+                                ownership_branch_bind(^locals, local_name, OwnershipBranchLocal{shadowed: true, inits: [OwnershipBranchLocalInit]{entry_init}})
                             }
                         }
                     }
@@ -3693,10 +3693,10 @@ priv sema_ownership_collect_binding_locals: fn(ast_names: names_mod.NameTable, t
                         local_name: if bound.rename == .Val(rename) { rename.name } else { bound.name }
                         if {
                             nested_block -> {
-                                sema_ownership_branch_block(^locals, local_name)
+                                ownership_branch_block(^locals, local_name)
                             }
                             else -> {
-                                sema_ownership_branch_bind(^locals, local_name, SemaOwnershipBranchLocal{shadowed: true, inits: [SemaOwnershipBranchLocalInit]{SemaOwnershipBranchLocalInit{expr: binding.init.copy()}}})
+                                ownership_branch_bind(^locals, local_name, OwnershipBranchLocal{shadowed: true, inits: [OwnershipBranchLocalInit]{OwnershipBranchLocalInit{expr: binding.init.copy()}}})
                             }
                         }
                     }
@@ -3706,7 +3706,7 @@ priv sema_ownership_collect_binding_locals: fn(ast_names: names_mod.NameTable, t
     }
 }
 
-priv sema_ownership_branch_local_method_mutates: fn(tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, receiver: foundation.ExprNode, method_name: String) -> Bool {
+priv ownership_branch_local_method_mutates: fn(tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, receiver: foundation.ExprNode, method_name: String) -> Bool {
     if state.receiver_accesses.get(shared3.ownership_span_key(overlay.ast_over_expr_span(tables, own, receiver))) == .Val(resolved) {
         return resolved.convention == foundation.AccessConvention.Write
     }
@@ -3716,50 +3716,50 @@ priv sema_ownership_branch_local_method_mutates: fn(tables: foundation.ASTTables
     }
 }
 
-priv sema_ownership_branch_local_record_method_call: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, receiver: foundation.ExprNode, method_name: String, args: [foundation.CallArg], locals: ^SemaOwnershipBranchLocals) {
-    if args.len() == 0 || !sema_ownership_branch_local_method_mutates(tables, own, state, receiver, method_name) { return }
+priv ownership_branch_local_record_method_call: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, receiver: foundation.ExprNode, method_name: String, args: [foundation.CallArg], locals: ^OwnershipBranchLocals) {
+    if args.len() == 0 || !ownership_branch_local_method_mutates(tables, own, state, receiver, method_name) { return }
     ^prefix: [String]{"[]"}
-    if sema_ownership_lvalue_base_root_and_prefix(ast_names, tables, own, receiver, ^prefix) == .Val(root_name) {
+    if ownership_lvalue_base_root_and_prefix(ast_names, tables, own, receiver, ^prefix) == .Val(root_name) {
         prefix.reverse()
         projection: if method_name == "extend" || method_name == "update" || method_name == "splice" { Val("[]") } else { String?{None} }
         loop arg in args {
-            sema_ownership_branch_local_append(^locals, root_name, SemaOwnershipBranchLocalInit{expr: arg.expr.copy(), projection: projection.copy(), prefix: prefix.copy()})
+            ownership_branch_local_append(^locals, root_name, OwnershipBranchLocalInit{expr: arg.expr.copy(), projection: projection.copy(), prefix: prefix.copy()})
         }
     }
 }
 
-priv sema_ownership_collect_branch_locals_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, locals: ^SemaOwnershipBranchLocals) {
+priv ownership_collect_branch_locals_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, locals: ^OwnershipBranchLocals) {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .If -> {
             if_view: foundation.ast_over_expr_if(tables, own, expr)
-            sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(if_view.then_body), true, ^locals)
-            sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, if_view.then_value, ^locals)
-            sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(if_view.else_body), true, ^locals)
-            sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, if_view.else_value, ^locals)
+            ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(if_view.then_body), true, ^locals)
+            ownership_collect_branch_locals_expr(ast_names, tables, own, state, if_view.then_value, ^locals)
+            ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(if_view.else_body), true, ^locals)
+            ownership_collect_branch_locals_expr(ast_names, tables, own, state, if_view.else_value, ^locals)
         }
-        .Paren -> sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value, ^locals)
-        .Try -> sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, foundation.ast_over_expr_try(tables, own, expr).value, ^locals)
+        .Paren -> ownership_collect_branch_locals_expr(ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value, ^locals)
+        .Try -> ownership_collect_branch_locals_expr(ast_names, tables, own, state, foundation.ast_over_expr_try(tables, own, expr).value, ^locals)
         .MethodCall -> {
             method_call_view: foundation.ast_over_expr_method_call(tables, own, expr)
-            sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, method_call_view.receiver, ^locals)
+            ownership_collect_branch_locals_expr(ast_names, tables, own, state, method_call_view.receiver, ^locals)
             args: foundation.ast_view_owned(method_call_view.args)
             loop arg in args {
-                sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, arg.expr, ^locals)
+                ownership_collect_branch_locals_expr(ast_names, tables, own, state, arg.expr, ^locals)
             }
             method_name: foundation.ast_over_name_text(ast_names, own, method_call_view.method)
-            sema_ownership_branch_local_record_method_call(ast_names, tables, own, state, method_call_view.receiver, method_name, args, ^locals)
+            ownership_branch_local_record_method_call(ast_names, tables, own, state, method_call_view.receiver, method_name, args, ^locals)
         }
         .OrFallback -> {
             or_fallback_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
-            sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, or_fallback_view.value, ^locals)
+            ownership_collect_branch_locals_expr(ast_names, tables, own, state, or_fallback_view.value, ^locals)
             if or_fallback_view.fallback == {
                 .Block(body, fallback_value, _) -> {
-                    sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, body, true, ^locals)
+                    ownership_collect_branch_locals_into(ast_names, tables, own, state, body, true, ^locals)
                     if fallback_value != None {
-                        sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, fallback_value, ^locals)
+                        ownership_collect_branch_locals_expr(ast_names, tables, own, state, fallback_value, ^locals)
                     }
                 }
-                .Value(other) -> sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, other, ^locals)
+                .Value(other) -> ownership_collect_branch_locals_expr(ast_names, tables, own, state, other, ^locals)
                 .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
@@ -3767,29 +3767,29 @@ priv sema_ownership_collect_branch_locals_expr: fn(ast_names: names_mod.NameTabl
     }
 }
 
-priv sema_ownership_collect_branch_locals_stmt: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statement: foundation.StmtNode, nested_block: Bool, locals: ^SemaOwnershipBranchLocals) {
+priv ownership_collect_branch_locals_stmt: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statement: foundation.StmtNode, nested_block: Bool, locals: ^OwnershipBranchLocals) {
     if foundation.ast_over_stmt_kind(tables, own, statement) == {
         .Val -> {
             binding: foundation.ast_over_stmt_val(tables, own, statement).binding
-            sema_ownership_collect_binding_locals(ast_names, tables, own, binding, nested_block, ^locals)
+            ownership_collect_binding_locals(ast_names, tables, own, binding, nested_block, ^locals)
         }
         .Assign -> {
             assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
             target: foundation.ast_over_lvalue(tables, own, assign_view.place)
-            sema_ownership_branch_local_record_assign(ast_names, tables, own, target, assign_view.value, ^locals)
+            ownership_branch_local_record_assign(ast_names, tables, own, target, assign_view.value, ^locals)
         }
         .Expr -> {
-            sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, foundation.ast_over_stmt_expr(tables, own, statement).expr, ^locals)
+            ownership_collect_branch_locals_expr(ast_names, tables, own, state, foundation.ast_over_stmt_expr(tables, own, statement).expr, ^locals)
         }
         .Switch -> {
             switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
             arms: foundation.ast_view_owned(switch_view.arms)
             else_body: views.ast_list_owned(switch_view.else_body)
             loop arm in arms {
-                sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, arm.body, true, ^locals)
+                ownership_collect_branch_locals_into(ast_names, tables, own, state, arm.body, true, ^locals)
             }
             if else_body == .Val(otherwise) {
-                sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, otherwise, true, ^locals)
+                ownership_collect_branch_locals_into(ast_names, tables, own, state, otherwise, true, ^locals)
             }
         }
         .ComptimeSwitch -> {
@@ -3797,38 +3797,38 @@ priv sema_ownership_collect_branch_locals_stmt: fn(ast_names: names_mod.NameTabl
             arms: foundation.ast_view_owned(switch_view.arms)
             else_body: views.ast_list_owned(switch_view.else_body)
             loop arm in arms {
-                sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, arm.body, true, ^locals)
+                ownership_collect_branch_locals_into(ast_names, tables, own, state, arm.body, true, ^locals)
             }
             if else_body == .Val(otherwise) {
-                sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, otherwise, true, ^locals)
+                ownership_collect_branch_locals_into(ast_names, tables, own, state, otherwise, true, ^locals)
             }
         }
         .ComptimeIf -> {
             comptime_if_view: foundation.ast_over_stmt_comptime_if(tables, own, statement)
-            sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(comptime_if_view.then_body), true, ^locals)
+            ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(comptime_if_view.then_body), true, ^locals)
             if comptime_if_view.else_body == .Val(otherwise) {
-                sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, otherwise.copy(), true, ^locals)
+                ownership_collect_branch_locals_into(ast_names, tables, own, state, otherwise.copy(), true, ^locals)
             }
         }
-        .Loop -> sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_loop(tables, own, statement).body), true, ^locals)
+        .Loop -> ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_loop(tables, own, statement).body), true, ^locals)
         .Marked -> {
             marked_view: foundation.ast_over_stmt_marked(tables, own, statement)
             if marked_view.kind == .Reactive {} else {
-                sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(marked_view.body), true, ^locals)
+                ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(marked_view.body), true, ^locals)
             }
         }
-        .TaskGroup -> sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_task_group(tables, own, statement).body), true, ^locals)
-        .AuthorityScope -> sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, own, statement).body), true, ^locals)
-        .ScopeMember -> sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_scope_member(tables, own, statement).body), true, ^locals)
-        .ComptimeBlock -> sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_comptime_block(tables, own, statement).body), true, ^locals)
+        .TaskGroup -> ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_task_group(tables, own, statement).body), true, ^locals)
+        .AuthorityScope -> ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, own, statement).body), true, ^locals)
+        .ScopeMember -> ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_scope_member(tables, own, statement).body), true, ^locals)
+        .ComptimeBlock -> ownership_collect_branch_locals_into(ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_comptime_block(tables, own, statement).body), true, ^locals)
         .Emit | .DeferClose | .Return | .Jump | .Defer -> {}
     }
 }
 
-priv sema_ownership_collect_branch_locals_into: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statements: [foundation.StmtNode], nested_block: Bool, locals: ^SemaOwnershipBranchLocals) {
+priv ownership_collect_branch_locals_into: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statements: [foundation.StmtNode], nested_block: Bool, locals: ^OwnershipBranchLocals) {
     shadow_mark: locals.shadows.len()
     loop statement in statements {
-        sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, nested_block, ^locals)
+        ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, nested_block, ^locals)
     }
     loop locals.shadows.len() > shadow_mark {
         slot: locals.shadows.pop() ?? break
@@ -3836,14 +3836,14 @@ priv sema_ownership_collect_branch_locals_into: fn(ast_names: names_mod.NameTabl
     }
 }
 
-priv sema_ownership_collect_branch_locals: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statements: [foundation.StmtNode], locals: ^SemaOwnershipBranchLocals) -> Int {
+priv ownership_collect_branch_locals: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statements: [foundation.StmtNode], locals: ^OwnershipBranchLocals) -> Int {
     mark: locals.undo.len()
-    sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, statements, false, ^locals)
+    ownership_collect_branch_locals_into(ast_names, tables, own, state, statements, false, ^locals)
     mark
 }
 
-priv sema_ownership_branch_local_init_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, bound_init: SemaOwnershipBranchLocalInit, locals: ^SemaOwnershipBranchLocals, depth: Int) -> [shared3.CallReturnViewFact] {
-    ^facts: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, bound_init.expr, true, ^locals, depth: depth)
+priv ownership_branch_local_init_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, bound_init: OwnershipBranchLocalInit, locals: ^OwnershipBranchLocals, depth: Int) -> [shared3.CallReturnViewFact] {
+    ^facts: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, bound_init.expr, true, ^locals, depth: depth)
     if bound_init.projection == .Val(member) {
         facts = ownership_call_view_projected(facts, member)
     }
@@ -3857,34 +3857,34 @@ priv sema_ownership_branch_local_init_views: fn(type_table: foundation.Interner,
     prefixed
 }
 
-priv sema_ownership_state_slice_view_facts: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, base: foundation.ExprNode, locals: ^SemaOwnershipBranchLocals, depth: Int{0}) -> [shared3.CallReturnViewFact] {
+priv ownership_state_slice_view_facts: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, base: foundation.ExprNode, locals: ^OwnershipBranchLocals, depth: Int{0}) -> [shared3.CallReturnViewFact] {
     ^sources: [shared3.CallReturnViewFact]{}
     ^shadowed: false
     if foundation.ast_over_expr_kind(tables, own, base) == .Ident {
         base_name: foundation.ast_over_expr_ident(tables, own, base).name
-        if sema_ownership_branch_lookup(locals, base_name) == .Val(slot) {
-            entry: sema_ownership_branch_take(^locals, slot)
+        if ownership_branch_lookup(locals, base_name) == .Val(slot) {
+            entry: ownership_branch_take(^locals, slot)
             shadowed = entry.shadowed
             loop bound_init in entry.inits {
-                found: sema_ownership_branch_local_init_views(type_table, ^type_delta, ast_names, tables, own, state, bound_init, ^locals, depth)
+                found: ownership_branch_local_init_views(type_table, ^type_delta, ast_names, tables, own, state, bound_init, ^locals, depth)
                 if {
                     found.len() > 0 -> {
                         loop fact in found { sources.push(fact) }
                     }
                     bound_init.projection == None && bound_init.prefix.len() == 0 -> {
-                        loop fact in sema_ownership_state_slice_view_facts(type_table, ^type_delta, ast_names, tables, own, state, bound_init.expr, bound_init.expr, ^locals, depth: depth) {
+                        loop fact in ownership_state_slice_view_facts(type_table, ^type_delta, ast_names, tables, own, state, bound_init.expr, bound_init.expr, ^locals, depth: depth) {
                             sources.push(fact)
                         }
                     }
                 }
             }
-            sema_ownership_branch_put(^locals, slot, ^^entry)
+            ownership_branch_put(^locals, slot, ^^entry)
             if shadowed { return sources }
         }
     }
-    places: sema_ownership_state_places_from_expr(ast_names, tables, own, state, expr)
+    places: ownership_state_places_from_expr(ast_names, tables, own, state, expr)
     if places.len() == 0 {
-        loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, true, ^locals, depth: depth) {
+        loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, true, ^locals, depth: depth) {
             sources.push(fact)
         }
         return sources
@@ -3893,45 +3893,45 @@ priv sema_ownership_state_slice_view_facts: fn(type_table: foundation.Interner, 
     sources
 }
 
-priv sema_ownership_collect_inline_expr_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, locals: ^SemaOwnershipBranchLocals, out: ^[shared3.CallReturnViewFact], depth: Int{0}) {
+priv ownership_collect_inline_expr_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, locals: ^OwnershipBranchLocals, out: ^[shared3.CallReturnViewFact], depth: Int{0}) {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .If -> {
             if_view: foundation.ast_over_expr_if(tables, own, expr)
             then_body: foundation.ast_view_owned(if_view.then_body)
             else_body: foundation.ast_view_owned(if_view.else_body)
-            sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, then_body, ^locals, ^out, false, depth: depth)
-            then_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, then_body, ^locals)
-            sema_ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, if_view.then_value, ^locals, ^out, depth: depth)
-            sema_ownership_branch_rewind(^locals, then_mark)
-            sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, else_body, ^locals, ^out, false, depth: depth)
-            else_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, else_body, ^locals)
-            sema_ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, if_view.else_value, ^locals, ^out, depth: depth)
-            sema_ownership_branch_rewind(^locals, else_mark)
-            sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, expr, ^locals)
+            ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, then_body, ^locals, ^out, false, depth: depth)
+            then_mark: ownership_collect_branch_locals(ast_names, tables, own, state, then_body, ^locals)
+            ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, if_view.then_value, ^locals, ^out, depth: depth)
+            ownership_branch_rewind(^locals, then_mark)
+            ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, else_body, ^locals, ^out, false, depth: depth)
+            else_mark: ownership_collect_branch_locals(ast_names, tables, own, state, else_body, ^locals)
+            ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, if_view.else_value, ^locals, ^out, depth: depth)
+            ownership_branch_rewind(^locals, else_mark)
+            ownership_collect_branch_locals_expr(ast_names, tables, own, state, expr, ^locals)
         }
-        .Paren -> sema_ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value, ^locals, ^out, depth: depth)
-        .MethodCall | .Try -> sema_ownership_collect_branch_locals_expr(ast_names, tables, own, state, expr, ^locals)
+        .Paren -> ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value, ^locals, ^out, depth: depth)
+        .MethodCall | .Try -> ownership_collect_branch_locals_expr(ast_names, tables, own, state, expr, ^locals)
         .OrFallback -> {
             or_fallback_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
-            sema_ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, or_fallback_view.value, ^locals, ^out, depth: depth)
+            ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, or_fallback_view.value, ^locals, ^out, depth: depth)
             if or_fallback_view.fallback == {
                 .Return(returned, _) -> {
                     if returned != None {
-                        loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, returned, true, ^locals, depth: depth) {
+                        loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, returned, true, ^locals, depth: depth) {
                             out.push(fact)
                         }
                     }
                 }
                 .Block(body, fallback_value, _) -> {
-                    sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, body, ^locals, ^out, false, depth: depth)
+                    ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, body, ^locals, ^out, false, depth: depth)
                     if fallback_value != None {
-                        block_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, body, ^locals)
-                        sema_ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, fallback_value, ^locals, ^out, depth: depth)
-                        sema_ownership_branch_rewind(^locals, block_mark)
+                        block_mark: ownership_collect_branch_locals(ast_names, tables, own, state, body, ^locals)
+                        ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, fallback_value, ^locals, ^out, depth: depth)
+                        ownership_branch_rewind(^locals, block_mark)
                     }
-                    sema_ownership_collect_branch_locals_into(ast_names, tables, own, state, body, true, ^locals)
+                    ownership_collect_branch_locals_into(ast_names, tables, own, state, body, true, ^locals)
                 }
-                .Value(other) -> sema_ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, other, ^locals, ^out, depth: depth)
+                .Value(other) -> ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, other, ^locals, ^out, depth: depth)
                 .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
             }
         }
@@ -3939,39 +3939,39 @@ priv sema_ownership_collect_inline_expr_views: fn(type_table: foundation.Interne
     }
 }
 
-priv sema_ownership_collect_inline_stmt_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statements: [foundation.StmtNode], locals: ^SemaOwnershipBranchLocals, out: ^[shared3.CallReturnViewFact], emit_tail: Bool, depth: Int{0}) {
+priv ownership_collect_inline_stmt_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, statements: [foundation.StmtNode], locals: ^OwnershipBranchLocals, out: ^[shared3.CallReturnViewFact], emit_tail: Bool, depth: Int{0}) {
     mark: locals.undo.len()
     last_index: statements.len() - 1
     loop (index, statement) in statements {
         if foundation.ast_over_stmt_kind(tables, own, statement) == {
             .Val -> {
                 binding: foundation.ast_over_stmt_val(tables, own, statement).binding
-                sema_ownership_collect_binding_locals(ast_names, tables, own, binding, false, ^locals)
+                ownership_collect_binding_locals(ast_names, tables, own, binding, false, ^locals)
             }
             .Assign -> {
                 assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
                 target: foundation.ast_over_lvalue(tables, own, assign_view.place)
-                sema_ownership_branch_local_record_assign(ast_names, tables, own, target, assign_view.value, ^locals)
+                ownership_branch_local_record_assign(ast_names, tables, own, target, assign_view.value, ^locals)
             }
             .Jump -> {
                 if foundation.ast_over_stmt_jump(tables, own, statement).value == .Val(value) {
-                    loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth) {
+                    loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth) {
                         out.push(fact)
                     }
                 }
             }
             .Return -> {
                 if foundation.ast_over_stmt_return(tables, own, statement).value == .Val(value) {
-                    loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth) {
+                    loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth) {
                         out.push(fact)
                     }
                 }
             }
             .Expr -> {
                 value: foundation.ast_over_stmt_expr(tables, own, statement).expr
-                sema_ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, value, ^locals, ^out, depth: depth)
+                ownership_collect_inline_expr_views(type_table, ^type_delta, ast_names, tables, own, state, value, ^locals, ^out, depth: depth)
                 if emit_tail && index == last_index {
-                    loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth) {
+                    loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth) {
                         out.push(fact)
                     }
                 }
@@ -3982,12 +3982,12 @@ priv sema_ownership_collect_inline_stmt_views: fn(type_table: foundation.Interne
                 else_body: views.ast_list_owned(switch_view.else_body)
                 arm_tail: emit_tail && index == last_index
                 loop arm in arms {
-                    sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, arm.body, ^locals, ^out, arm_tail, depth: depth)
+                    ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, arm.body, ^locals, ^out, arm_tail, depth: depth)
                 }
                 if else_body == .Val(otherwise) {
-                    sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, otherwise, ^locals, ^out, arm_tail, depth: depth)
+                    ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, otherwise, ^locals, ^out, arm_tail, depth: depth)
                 }
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .ComptimeSwitch -> {
                 switch_view: foundation.ast_over_stmt_comptime_switch(tables, own, statement)
@@ -3995,56 +3995,56 @@ priv sema_ownership_collect_inline_stmt_views: fn(type_table: foundation.Interne
                 else_body: views.ast_list_owned(switch_view.else_body)
                 arm_tail: emit_tail && index == last_index
                 loop arm in arms {
-                    sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, arm.body, ^locals, ^out, arm_tail, depth: depth)
+                    ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, arm.body, ^locals, ^out, arm_tail, depth: depth)
                 }
                 if else_body == .Val(otherwise) {
-                    sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, otherwise, ^locals, ^out, arm_tail, depth: depth)
+                    ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, otherwise, ^locals, ^out, arm_tail, depth: depth)
                 }
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .ComptimeIf -> {
                 comptime_if_view: foundation.ast_over_stmt_comptime_if(tables, own, statement)
                 arm_tail: emit_tail && index == last_index
-                sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(comptime_if_view.then_body), ^locals, ^out, arm_tail, depth: depth)
+                ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(comptime_if_view.then_body), ^locals, ^out, arm_tail, depth: depth)
                 if comptime_if_view.else_body == .Val(otherwise) {
-                    sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, otherwise.copy(), ^locals, ^out, arm_tail, depth: depth)
+                    ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, otherwise.copy(), ^locals, ^out, arm_tail, depth: depth)
                 }
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .Loop -> {
-                sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_loop(tables, own, statement).body), ^locals, ^out, false, depth: depth)
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_loop(tables, own, statement).body), ^locals, ^out, false, depth: depth)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .Marked -> {
                 marked_view: foundation.ast_over_stmt_marked(tables, own, statement)
                 if marked_view.kind == .Reactive {} else {
-                    sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(marked_view.body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
-                    sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                    ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(marked_view.body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
+                    ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
                 }
             }
             .TaskGroup -> {
-                sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_task_group(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_task_group(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .AuthorityScope -> {
-                sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .ScopeMember -> {
-                sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_scope_member(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_scope_member(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .ComptimeBlock -> {
-                sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_comptime_block(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
-                sema_ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
+                ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(foundation.ast_over_stmt_comptime_block(tables, own, statement).body), ^locals, ^out, emit_tail && index == last_index, depth: depth)
+                ownership_collect_branch_locals_stmt(ast_names, tables, own, state, statement, true, ^locals)
             }
             .Emit | .DeferClose | .Defer -> {}
         }
     }
-    sema_ownership_branch_rewind(^locals, mark)
+    ownership_branch_rewind(^locals, mark)
 }
 
-priv sema_ownership_unwrap_optional_view_facts: fn(facts: ^^[shared3.CallReturnViewFact]) -> [shared3.CallReturnViewFact] {
+priv ownership_unwrap_optional_view_facts: fn(facts: ^^[shared3.CallReturnViewFact]) -> [shared3.CallReturnViewFact] {
     ^owned: facts
     owned.reverse()
     ^unwrapped: [shared3.CallReturnViewFact]{}
@@ -4065,7 +4065,7 @@ priv sema_ownership_unwrap_optional_view_facts: fn(facts: ^^[shared3.CallReturnV
     unwrapped
 }
 
-priv sema_ownership_unwrap_optional_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
+priv ownership_unwrap_optional_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
     ^current: expr
     loop {
         if foundation.ast_over_expr_kind(tables, own, current) == {
@@ -4075,7 +4075,7 @@ priv sema_ownership_unwrap_optional_expr: fn(ast_names: names_mod.NameTable, tab
             .Call -> {
                 call: foundation.ast_over_expr_call(tables, own, current).call
                 if call.args.len() == 1 && call.type_args.len() == 0 {
-                    if sema_ownership_name_is(ast_names, own, call.name, "Val") || sema_ownership_name_is(ast_names, own, call.name, "Ok") {
+                    if ownership_name_is(ast_names, own, call.name, "Val") || ownership_name_is(ast_names, own, call.name, "Ok") {
                         current = call.args[0].expr
                         skip
                     }
@@ -4088,7 +4088,7 @@ priv sema_ownership_unwrap_optional_expr: fn(ast_names: names_mod.NameTable, tab
     current
 }
 
-priv sema_ownership_project_facts_step: fn(sources: ^^[shared3.CallReturnViewFact], member: String) -> [shared3.CallReturnViewFact] {
+priv ownership_project_facts_step: fn(sources: ^^[shared3.CallReturnViewFact], member: String) -> [shared3.CallReturnViewFact] {
     dotted: ".{member}"
     ^owned_sources: sources
     owned_sources.reverse()
@@ -4106,7 +4106,7 @@ priv sema_ownership_project_facts_step: fn(sources: ^^[shared3.CallReturnViewFac
     projected
 }
 
-priv sema_ownership_project_facts_by_place: fn(sources: ^^[shared3.CallReturnViewFact], projections: [String]) -> [shared3.CallReturnViewFact] {
+priv ownership_project_facts_by_place: fn(sources: ^^[shared3.CallReturnViewFact], projections: [String]) -> [shared3.CallReturnViewFact] {
     ^current: sources
     loop segment in projections {
         key: if {
@@ -4114,24 +4114,24 @@ priv sema_ownership_project_facts_by_place: fn(sources: ^^[shared3.CallReturnVie
             segment.starts_with("[") -> "[]"
             else -> segment.copy()
         }
-        current = sema_ownership_project_facts_step(current, key)
+        current = ownership_project_facts_step(current, key)
     }
     current
 }
 
-priv sema_ownership_project_facts_by_view_source: fn(sources: ^^[shared3.CallReturnViewFact], projections: [foundation.ViewSourceProjection]) -> [shared3.CallReturnViewFact] {
+priv ownership_project_facts_by_view_source: fn(sources: ^^[shared3.CallReturnViewFact], projections: [foundation.ViewSourceProjection]) -> [shared3.CallReturnViewFact] {
     ^current: sources
     loop projection in projections {
         key: if projection == {
             .Field(member) -> member.copy()
             .Index | .Range -> "[]"
         }
-        current = sema_ownership_project_facts_step(current, key)
+        current = ownership_project_facts_step(current, key)
     }
     current
 }
 
-priv sema_ownership_append_substituted_fact: fn(out: ^[shared3.CallReturnViewFact], base_slot: [String], base_access: foundation.AccessConvention, sub_fact: ^^shared3.CallReturnViewFact) {
+priv ownership_append_substituted_fact: fn(out: ^[shared3.CallReturnViewFact], base_slot: [String], base_access: foundation.AccessConvention, sub_fact: ^^shared3.CallReturnViewFact) {
     ^adjusted: sub_fact
     if base_access == foundation.AccessConvention.Write { adjusted.access = foundation.AccessConvention.Write }
     if base_slot.len() > 0 {
@@ -4141,7 +4141,7 @@ priv sema_ownership_append_substituted_fact: fn(out: ^[shared3.CallReturnViewFac
     out.push(adjusted)
 }
 
-priv sema_ownership_substitute_call_view_facts: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, facts: ^^[shared3.CallReturnViewFact], receiver_opt: foundation.ExprNode?, opt_receiver_name: String?, receiver_facts_opt: [shared3.CallReturnViewFact]?, args: [foundation.CallArg], locals: ^SemaOwnershipBranchLocals, depth: Int) -> [shared3.CallReturnViewFact] {
+priv ownership_substitute_call_view_facts: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, facts: ^^[shared3.CallReturnViewFact], receiver_opt: foundation.ExprNode?, opt_receiver_name: String?, receiver_facts_opt: [shared3.CallReturnViewFact]?, args: [foundation.CallArg], locals: ^OwnershipBranchLocals, depth: Int) -> [shared3.CallReturnViewFact] {
     if facts.len() == 0 { return [shared3.CallReturnViewFact]{} }
     ^needs_work: locals.populated > 0 || opt_receiver_name != None
     if !needs_work {
@@ -4159,18 +4159,18 @@ priv sema_ownership_substitute_call_view_facts: fn(type_table: foundation.Intern
         ^emitted: [shared3.CallReturnViewFact]{}
         loop place in fact.places {
             if opt_receiver_name == .Val(opt_name) && place.root == opt_name {
-                ^projected: if receiver_facts_opt == .Val(rf) { sema_ownership_project_facts_by_place(rf.copy(), place.projections) } else { [shared3.CallReturnViewFact]{} }
+                ^projected: if receiver_facts_opt == .Val(rf) { ownership_project_facts_by_place(rf.copy(), place.projections) } else { [shared3.CallReturnViewFact]{} }
                 if {
                     projected.len() > 0 -> {
                         projected.reverse()
                         loop projected.len() > 0 {
                             sub: projected.pop() ?? break
-                            sema_ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
+                            ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
                         }
                     }
                     receiver_opt == .Val(recv_expr) -> {
-                        unwrapped_recv: sema_ownership_unwrap_optional_expr(ast_names, tables, own, recv_expr)
-                        loop resolved in sema_ownership_state_places_from_expr(ast_names, tables, own, state, unwrapped_recv) {
+                        unwrapped_recv: ownership_unwrap_optional_expr(ast_names, tables, own, recv_expr)
+                        loop resolved in ownership_state_places_from_expr(ast_names, tables, own, state, unwrapped_recv) {
                             ^extended: shared3.ownership_place_snapshot(resolved)
                             loop seg in place.projections { extended.projections.push(seg.copy()) }
                             loop typed_seg in place.typed_projections { extended.typed_projections.push(typed_seg.copy()) }
@@ -4180,27 +4180,27 @@ priv sema_ownership_substitute_call_view_facts: fn(type_table: foundation.Intern
                 }
                 skip
             }
-            if sema_ownership_branch_place_slot(ast_names, own, locals, place) == .Val(slot) {
-                entry: sema_ownership_branch_take(^locals, slot)
+            if ownership_branch_place_slot(ast_names, own, locals, place) == .Val(slot) {
+                entry: ownership_branch_take(^locals, slot)
                 ^sub_facts: [shared3.CallReturnViewFact]{}
                 loop bound_init in entry.inits {
-                    loop sub in sema_ownership_branch_local_init_views(type_table, ^type_delta, ast_names, tables, own, state, bound_init, ^locals, depth) {
+                    loop sub in ownership_branch_local_init_views(type_table, ^type_delta, ast_names, tables, own, state, bound_init, ^locals, depth) {
                         sub_facts.push(sub)
                     }
                 }
-                ^projected: sema_ownership_project_facts_by_place(sub_facts, place.projections)
+                ^projected: ownership_project_facts_by_place(sub_facts, place.projections)
                 if {
                     projected.len() > 0 -> {
                         projected.reverse()
                         loop projected.len() > 0 {
                             sub: projected.pop() ?? break
-                            sema_ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
+                            ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
                         }
                     }
                     else -> {
                         loop bound_init in entry.inits {
                             if bound_init.projection != None || bound_init.prefix.len() > 0 { skip }
-                            loop resolved in sema_ownership_state_places_from_expr(ast_names, tables, own, state, bound_init.expr) {
+                            loop resolved in ownership_state_places_from_expr(ast_names, tables, own, state, bound_init.expr) {
                                 ^extended: shared3.ownership_place_snapshot(resolved)
                                 loop seg in place.projections { extended.projections.push(seg.copy()) }
                                 loop typed_seg in place.typed_projections { extended.typed_projections.push(typed_seg.copy()) }
@@ -4212,7 +4212,7 @@ priv sema_ownership_substitute_call_view_facts: fn(type_table: foundation.Intern
                 if !entry.shadowed {
                     shared3.ownership_append_place_unique(^kept_places, shared3.ownership_place_snapshot(place))
                 }
-                sema_ownership_branch_put(^locals, slot, ^^entry)
+                ownership_branch_put(^locals, slot, ^^entry)
                 skip
             }
             shared3.ownership_append_place_unique(^kept_places, shared3.ownership_place_snapshot(place))
@@ -4223,24 +4223,24 @@ priv sema_ownership_substitute_call_view_facts: fn(type_table: foundation.Intern
                     .Receiver -> {
                         recv_facts: if {
                             receiver_facts_opt == .Val(rf) -> rf.copy()
-                            receiver_opt == .Val(recv_expr) -> sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, recv_expr, true, ^locals, depth: depth)
+                            receiver_opt == .Val(recv_expr) -> ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, recv_expr, true, ^locals, depth: depth)
                             else -> [shared3.CallReturnViewFact]{}
                         }
-                        ^projected: sema_ownership_project_facts_by_view_source(recv_facts, source_path.projections)
+                        ^projected: ownership_project_facts_by_view_source(recv_facts, source_path.projections)
                         projected.reverse()
                         loop projected.len() > 0 {
                             sub: projected.pop() ?? break
-                            sema_ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
+                            ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
                         }
                     }
                     .Parameter(param_index) -> {
                         if param_index < args.len() {
-                            arg_facts: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, args[param_index].expr, true, ^locals, depth: depth)
-                            ^projected: sema_ownership_project_facts_by_view_source(arg_facts, source_path.projections)
+                            arg_facts: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, args[param_index].expr, true, ^locals, depth: depth)
+                            ^projected: ownership_project_facts_by_view_source(arg_facts, source_path.projections)
                             projected.reverse()
                             loop projected.len() > 0 {
                                 sub: projected.pop() ?? break
-                                sema_ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
+                                ownership_append_substituted_fact(^emitted, fact.slot, fact.access, sub)
                             }
                         }
                     }
@@ -4260,7 +4260,7 @@ priv sema_ownership_substitute_call_view_facts: fn(type_table: foundation.Intern
     out
 }
 
-priv sema_ownership_append_unique_lambda: fn(out: ^[foundation.Lambda], lambda: foundation.Lambda) {
+priv ownership_append_unique_lambda: fn(out: ^[foundation.Lambda], lambda: foundation.Lambda) {
     key: shared3.ownership_span_key(lambda.span)
     loop existing in out {
         if shared3.ownership_span_key(existing.span) == key { return }
@@ -4268,37 +4268,37 @@ priv sema_ownership_append_unique_lambda: fn(out: ^[foundation.Lambda], lambda: 
     out.push(lambda.copy())
 }
 
-priv sema_ownership_collect_callee_lambdas: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, locals: ^SemaOwnershipBranchLocals, out: ^[foundation.Lambda]) -> Bool {
+priv ownership_collect_callee_lambdas: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, locals: ^OwnershipBranchLocals, out: ^[foundation.Lambda]) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, expr) == {
-        .Paren -> sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value, ^locals, ^out)
+        .Paren -> ownership_collect_callee_lambdas(ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value, ^locals, ^out)
         .Lambda -> {
-            sema_ownership_append_unique_lambda(^out, foundation.ast_over_expr_lambda(tables, own, expr).lambda)
+            ownership_append_unique_lambda(^out, foundation.ast_over_expr_lambda(tables, own, expr).lambda)
             true
         }
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, expr)
-            sema_ownership_collect_local_lambdas(ast_names, tables, own, state, ident_view.name, ident_view.span, ^locals, ^out)
+            ownership_collect_local_lambdas(ast_names, tables, own, state, ident_view.name, ident_view.span, ^locals, ^out)
         }
         .If -> {
             if_view: foundation.ast_over_expr_if(tables, own, expr)
-            then_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, foundation.ast_view_owned(if_view.then_body), ^locals)
-            then_ok: sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, if_view.then_value, ^locals, ^out)
-            sema_ownership_branch_rewind(^locals, then_mark)
-            else_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, foundation.ast_view_owned(if_view.else_body), ^locals)
-            else_ok: sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, if_view.else_value, ^locals, ^out)
-            sema_ownership_branch_rewind(^locals, else_mark)
+            then_mark: ownership_collect_branch_locals(ast_names, tables, own, state, foundation.ast_view_owned(if_view.then_body), ^locals)
+            then_ok: ownership_collect_callee_lambdas(ast_names, tables, own, state, if_view.then_value, ^locals, ^out)
+            ownership_branch_rewind(^locals, then_mark)
+            else_mark: ownership_collect_branch_locals(ast_names, tables, own, state, foundation.ast_view_owned(if_view.else_body), ^locals)
+            else_ok: ownership_collect_callee_lambdas(ast_names, tables, own, state, if_view.else_value, ^locals, ^out)
+            ownership_branch_rewind(^locals, else_mark)
             then_ok && else_ok
         }
         .OrFallback -> {
             or_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
-            val_ok: sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, or_view.value, ^locals, ^out)
+            val_ok: ownership_collect_callee_lambdas(ast_names, tables, own, state, or_view.value, ^locals, ^out)
             fallback_ok: if or_view.fallback == {
-                .Value(other) -> sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, other, ^locals, ^out)
+                .Value(other) -> ownership_collect_callee_lambdas(ast_names, tables, own, state, other, ^locals, ^out)
                 .Block(body, fallback_value, _) -> {
                     if fallback_value != None {
-                        block_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, body, ^locals)
-                        result: sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, fallback_value, ^locals, ^out)
-                        sema_ownership_branch_rewind(^locals, block_mark)
+                        block_mark: ownership_collect_branch_locals(ast_names, tables, own, state, body, ^locals)
+                        result: ownership_collect_callee_lambdas(ast_names, tables, own, state, fallback_value, ^locals, ^out)
+                        ownership_branch_rewind(^locals, block_mark)
                         result
                     } else { true }
                 }
@@ -4310,46 +4310,46 @@ priv sema_ownership_collect_callee_lambdas: fn(ast_names: names_mod.NameTable, t
     }
 }
 
-priv sema_ownership_collect_local_lambdas: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, callee_name: names_mod.Name, callee_span: foundation.Span, locals: ^SemaOwnershipBranchLocals, out: ^[foundation.Lambda]) -> Bool {
-    if sema_ownership_branch_lookup(locals, callee_name) == .Val(slot) {
-        entry: sema_ownership_branch_take(^locals, slot)
+priv ownership_collect_local_lambdas: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, callee_name: names_mod.Name, callee_span: foundation.Span, locals: ^OwnershipBranchLocals, out: ^[foundation.Lambda]) -> Bool {
+    if ownership_branch_lookup(locals, callee_name) == .Val(slot) {
+        entry: ownership_branch_take(^locals, slot)
         ^resolved: entry.inits.len() > 0
         loop bound_init in entry.inits {
             if {
                 bound_init.projection == None && bound_init.prefix.len() == 0 -> {
-                    if !sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, bound_init.expr, ^locals, ^out) {
+                    if !ownership_collect_callee_lambdas(ast_names, tables, own, state, bound_init.expr, ^locals, ^out) {
                         resolved = false
                     }
                 }
                 else -> resolved = false
             }
         }
-        sema_ownership_branch_put(^locals, slot, ^^entry)
+        ownership_branch_put(^locals, slot, ^^entry)
         if locals.entries[slot].shadowed { return resolved }
     }
     if state.closure_bodies.len() == 0 { return false }
-    place: sema_ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, callee_name), callee_span) ?? return false
+    place: ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, callee_name), callee_span) ?? return false
     ^found_body: false
     loop body in state.closure_bodies {
         if body.id == place.root_id {
-            sema_ownership_append_unique_lambda(^out, body.lambda)
+            ownership_append_unique_lambda(^out, body.lambda)
             found_body = true
         }
     }
     found_body
 }
 
-priv sema_ownership_is_collection_element_getter: fn(method_name: String) -> Bool {
+priv ownership_is_collection_element_getter: fn(method_name: String) -> Bool {
     if method_name == {
         "get" | "first" | "last" | "pop" | "pop_front" | "pop_back" | "remove" | "peek" -> true
         else -> false
     }
 }
 
-priv sema_ownership_collect_opaque_call_arg_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, args: [foundation.CallArg], locals: ^SemaOwnershipBranchLocals, out: ^[shared3.CallReturnViewFact], depth: Int) {
+priv ownership_collect_opaque_call_arg_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, args: [foundation.CallArg], locals: ^OwnershipBranchLocals, out: ^[shared3.CallReturnViewFact], depth: Int) {
     if depth > 8 { return }
     loop arg in args {
-        loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, arg.expr, true, ^locals, depth: depth + 1, allow_opaque: true) {
+        loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, arg.expr, true, ^locals, depth: depth + 1, allow_opaque: true) {
             if fact.slot.len() > 0 {
                 out.push(shared3.CallReturnViewFact{slot: [String]{}, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: fact.span.copy()})
             }
@@ -4358,30 +4358,30 @@ priv sema_ownership_collect_opaque_call_arg_views: fn(type_table: foundation.Int
     }
 }
 
-priv sema_ownership_eval_lambda_call_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, inline: foundation.Lambda, args: [foundation.CallArg], locals: ^SemaOwnershipBranchLocals, depth: Int) -> [shared3.CallReturnViewFact] {
+priv ownership_eval_lambda_call_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, inline: foundation.Lambda, args: [foundation.CallArg], locals: ^OwnershipBranchLocals, depth: Int) -> [shared3.CallReturnViewFact] {
     if depth > 8 { return [shared3.CallReturnViewFact]{} }
     mark: locals.undo.len()
     loop (param_index, param) in inline.params {
         param_name: param.name
         if {
             param_index < args.len() -> {
-                sema_ownership_branch_bind(^locals, param_name, SemaOwnershipBranchLocal{shadowed: true, inits: [SemaOwnershipBranchLocalInit]{SemaOwnershipBranchLocalInit{expr: args[param_index].expr.copy()}}})
+                ownership_branch_bind(^locals, param_name, OwnershipBranchLocal{shadowed: true, inits: [OwnershipBranchLocalInit]{OwnershipBranchLocalInit{expr: args[param_index].expr.copy()}}})
             }
             else -> {
-                sema_ownership_branch_bind(^locals, param_name, SemaOwnershipBranchLocal{})
+                ownership_branch_bind(^locals, param_name, OwnershipBranchLocal{})
             }
         }
     }
     ^inline_sources: [shared3.CallReturnViewFact]{}
     if inline.body == {
-        .Expr(body_expr) -> inline_sources = sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, body_expr, true, ^locals, depth: depth + 1)
-        .Block(body_stmts) -> sema_ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, body_stmts, ^locals, ^inline_sources, true, depth: depth + 1)
+        .Expr(body_expr) -> inline_sources = ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, body_expr, true, ^locals, depth: depth + 1)
+        .Block(body_stmts) -> ownership_collect_inline_stmt_views(type_table, ^type_delta, ast_names, tables, own, state, body_stmts, ^locals, ^inline_sources, true, depth: depth + 1)
     }
-    sema_ownership_branch_rewind(^locals, mark)
+    ownership_branch_rewind(^locals, mark)
     inline_sources
 }
 
-priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, nested: Bool, locals: ^SemaOwnershipBranchLocals, depth: Int{0}, allow_opaque: Bool{true}, opt_chain_receiver: Bool{false}) -> [shared3.CallReturnViewFact] {
+priv ownership_call_result_views_inner: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, nested: Bool, locals: ^OwnershipBranchLocals, depth: Int{0}, allow_opaque: Bool{true}, opt_chain_receiver: Bool{false}) -> [shared3.CallReturnViewFact] {
     none: [shared3.CallReturnViewFact]{}
     if depth > 8 { return none }
     if foundation.ast_over_expr_kind(tables, own, expr) == {
@@ -4393,23 +4393,23 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
                 found = state.call_views.get(shared3.ownership_span_key(shared3.expr_local_call_span(tables, own, call))) ?? none
             }
             had_found: found.len() > 0
-            ^sources: sema_ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, None, None, None, call.args, ^locals, depth)
+            ^sources: ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, None, None, None, call.args, ^locals, depth)
             if sources.len() == 0 && call.args.len() == 1 && call.type_args.len() == 0 {
                 if {
-                    sema_ownership_name_is(ast_names, own, call.name, "Val") || sema_ownership_name_is(ast_names, own, call.name, "Ok") -> return sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, call.args[0].expr, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
-                    sema_ownership_name_is(ast_names, own, call.name, "Err") -> return shared3.stmt_failure_rail_facts(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, call.args[0].expr, true, ^locals, depth: depth, allow_opaque: allow_opaque))
+                    ownership_name_is(ast_names, own, call.name, "Val") || ownership_name_is(ast_names, own, call.name, "Ok") -> return ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, call.args[0].expr, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+                    ownership_name_is(ast_names, own, call.name, "Err") -> return shared3.stmt_failure_rail_facts(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, call.args[0].expr, true, ^locals, depth: depth, allow_opaque: allow_opaque))
                     else -> {}
                 }
             }
             ^lambdas: [foundation.Lambda]{}
-            resolved_all: sema_ownership_collect_local_lambdas(ast_names, tables, own, state, call.name, call.name_span, ^locals, ^lambdas)
+            resolved_all: ownership_collect_local_lambdas(ast_names, tables, own, state, call.name, call.name_span, ^locals, ^lambdas)
             loop inline in lambdas {
-                loop fact in sema_ownership_eval_lambda_call_views(type_table, ^type_delta, ast_names, tables, own, state, inline, call.args, ^locals, depth) {
+                loop fact in ownership_eval_lambda_call_views(type_table, ^type_delta, ast_names, tables, own, state, inline, call.args, ^locals, depth) {
                     sources.push(fact)
                 }
             }
-            if !resolved_all && !had_found && allow_opaque && (sema_ownership_branch_lookup(locals, call.name) != None || sema_ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, call.name), call.name_span) != None) {
-                sema_ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, call.args, ^locals, ^sources, depth)
+            if !resolved_all && !had_found && allow_opaque && (ownership_branch_lookup(locals, call.name) != None || ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, call.name), call.name_span) != None) {
+                ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, call.args, ^locals, ^sources, depth)
             }
             sources
         }
@@ -4418,24 +4418,24 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             method_span: method_call_view.method_span
             found: state.call_views.get(shared3.ownership_span_key(method_span)) ?? none
             if found.len() > 0 {
-                return sema_ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, Val(method_call_view.receiver), None, None, foundation.ast_view_owned(method_call_view.args), ^locals, depth)
+                return ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, Val(method_call_view.receiver), None, None, foundation.ast_view_owned(method_call_view.args), ^locals, depth)
             }
             method_name: foundation.ast_over_name_text(ast_names, own, method_call_view.method)
             if nested && method_name == "move" && method_call_view.args.len() == 0 && method_call_view.type_args.len() == 0 {
-                return sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+                return ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
             }
-            if sema_ownership_is_collection_element_getter(method_name) {
-                recv_facts: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque)
+            if ownership_is_collection_element_getter(method_name) {
+                recv_facts: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque)
                 projected: ownership_call_view_projected(recv_facts, "[]")
                 if projected.len() > 0 { return projected }
             }
             if allow_opaque && method_call_view.args.len() > 0 && state.receiver_accesses.get(shared3.ownership_span_key(overlay.ast_over_expr_span(tables, own, method_call_view.receiver))) == None {
                 ^field_call_sources: [shared3.CallReturnViewFact]{}
-                sema_ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(method_call_view.args), ^locals, ^field_call_sources, depth)
+                ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(method_call_view.args), ^locals, ^field_call_sources, depth)
                 if field_call_sources.len() > 0 { return field_call_sources }
             }
             if opt_chain_receiver {
-                return sema_ownership_unwrap_optional_view_facts(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: true))
+                return ownership_unwrap_optional_view_facts(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: true))
             }
             none
         }
@@ -4443,16 +4443,16 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             opt_method_call_view: foundation.ast_over_expr_opt_method_call(tables, own, expr)
             method_span: opt_method_call_view.method_span
             found: state.call_views.get(shared3.ownership_span_key(method_span)) ?? none
-            receiver_facts: sema_ownership_unwrap_optional_view_facts(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, opt_method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: true))
+            receiver_facts: ownership_unwrap_optional_view_facts(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, opt_method_call_view.receiver, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: true))
             if found.len() > 0 {
                 opt_receiver_name: "__jet_optional_receiver_{method_span.start}"
-                return sema_ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, Val(opt_method_call_view.receiver), Val(opt_receiver_name), Val(receiver_facts), foundation.ast_view_owned(opt_method_call_view.args), ^locals, depth)
+                return ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, Val(opt_method_call_view.receiver), Val(opt_receiver_name), Val(receiver_facts), foundation.ast_view_owned(opt_method_call_view.args), ^locals, depth)
             }
             method_name: foundation.ast_over_name_text(ast_names, own, opt_method_call_view.method)
             if nested && method_name == "move" && opt_method_call_view.args.len() == 0 && opt_method_call_view.type_args.len() == 0 {
                 return receiver_facts
             }
-            if sema_ownership_is_collection_element_getter(method_name) {
+            if ownership_is_collection_element_getter(method_name) {
                 projected: ownership_call_view_projected(receiver_facts.copy(), "[]")
                 if projected.len() > 0 { return projected }
             }
@@ -4461,7 +4461,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             }
             if opt_chain_receiver && opt_method_call_view.args.len() > 0 {
                 ^opt_arg_sources: [shared3.CallReturnViewFact]{}
-                sema_ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(opt_method_call_view.args), ^locals, ^opt_arg_sources, depth)
+                ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, foundation.ast_view_owned(opt_method_call_view.args), ^locals, ^opt_arg_sources, depth)
                 if opt_arg_sources.len() > 0 { return opt_arg_sources }
             }
             none
@@ -4471,75 +4471,75 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             span: call_value_view.span
             args: foundation.ast_view_owned(call_value_view.args)
             found: state.call_views.get(shared3.ownership_span_key(span)) ?? none
-            ^sources: sema_ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, None, None, None, args, ^locals, depth)
+            ^sources: ownership_substitute_call_view_facts(type_table, ^type_delta, ast_names, tables, own, state, found, None, None, None, args, ^locals, depth)
             ^lambdas: [foundation.Lambda]{}
-            resolved_all: sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, call_value_view.callee, ^locals, ^lambdas)
+            resolved_all: ownership_collect_callee_lambdas(ast_names, tables, own, state, call_value_view.callee, ^locals, ^lambdas)
             loop inline in lambdas {
-                loop fact in sema_ownership_eval_lambda_call_views(type_table, ^type_delta, ast_names, tables, own, state, inline, args, ^locals, depth) {
+                loop fact in ownership_eval_lambda_call_views(type_table, ^type_delta, ast_names, tables, own, state, inline, args, ^locals, depth) {
                     sources.push(fact)
                 }
             }
             if !resolved_all && allow_opaque {
-                sema_ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, args, ^locals, ^sources, depth)
+                ownership_collect_opaque_call_arg_views(type_table, ^type_delta, ast_names, tables, own, state, args, ^locals, ^sources, depth)
             }
             sources
         }
         .Paren -> {
             paren_view: foundation.ast_over_expr_paren(tables, own, expr)
             value: paren_view.value
-            sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, nested, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+            ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, nested, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
         }
         .Pipe -> {
             pipe_view: foundation.ast_over_expr_pipe(tables, own, expr)
             head: pipe_view.head
             steps: foundation.ast_view_owned(pipe_view.steps)
             if steps.len() == 0 {
-                return sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, head, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+                return ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, head, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
             }
             mark: locals.undo.len()
             ^previous: head
             loop step in steps {
                 step_name: step.name
                 if !(foundation.ast_over_expr_kind(tables, own, previous) == .Ident && foundation.ast_over_expr_ident(tables, own, previous).name == step_name) {
-                    sema_ownership_branch_bind(^locals, step_name, SemaOwnershipBranchLocal{shadowed: true, inits: [SemaOwnershipBranchLocalInit]{SemaOwnershipBranchLocalInit{expr: previous.copy()}}})
+                    ownership_branch_bind(^locals, step_name, OwnershipBranchLocal{shadowed: true, inits: [OwnershipBranchLocalInit]{OwnershipBranchLocalInit{expr: previous.copy()}}})
                 }
                 previous = step.value
             }
             last_step: steps[steps.len() - 1]
-            result: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, last_step.value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
-            sema_ownership_branch_rewind(^locals, mark)
+            result: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, last_step.value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+            ownership_branch_rewind(^locals, mark)
             result
         }
         // `value!` keeps its success value: no view its error value holds.
         .Try -> {
             try_view: foundation.ast_over_expr_try(tables, own, expr)
             value: try_view.value
-            shared3.stmt_success_rail_facts(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver))
+            shared3.stmt_success_rail_facts(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver))
         }
         .Present -> {
             present_view: foundation.ast_over_expr_present(tables, own, expr)
             value: present_view.value
-            sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+            ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
         }
         .Ok -> {
             ok_view: foundation.ast_over_expr_ok(tables, own, expr)
             value: ok_view.value
-            sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+            ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
         }
         .Err -> {
             err_view: foundation.ast_over_expr_err(tables, own, expr)
             value: err_view.value
-            shared3.stmt_failure_rail_facts(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque))
+            shared3.stmt_failure_rail_facts(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque))
         }
         .Tainted -> {
             tainted_view: foundation.ast_over_expr_tainted(tables, own, expr)
             value: tainted_view.value
-            sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, nested, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+            ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, nested, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
         }
         .Copy -> {
             copy_view: foundation.ast_over_expr_copy(tables, own, expr)
             value: copy_view.value
-            sources: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque)
+            sources: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque)
             ^plain: sources.len() > 0
             loop fact in sources {
                 if fact.slot.len() > 0 || fact.access != foundation.AccessConvention.Read { plain = false }
@@ -4552,28 +4552,28 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             then_value: if_view.then_value
             else_body: foundation.ast_view_owned(if_view.else_body)
             else_value: if_view.else_value
-            then_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, then_body, ^locals)
-            ^sources: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, then_value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
-            sema_ownership_branch_rewind(^locals, then_mark)
-            else_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, else_body, ^locals)
-            loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, else_value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver) { sources.push(fact) }
-            sema_ownership_branch_rewind(^locals, else_mark)
+            then_mark: ownership_collect_branch_locals(ast_names, tables, own, state, then_body, ^locals)
+            ^sources: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, then_value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver)
+            ownership_branch_rewind(^locals, then_mark)
+            else_mark: ownership_collect_branch_locals(ast_names, tables, own, state, else_body, ^locals)
+            loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, else_value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver) { sources.push(fact) }
+            ownership_branch_rewind(^locals, else_mark)
             sources
         }
         .OrFallback -> {
             or_fallback_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
             value: or_fallback_view.value
             fallback: or_fallback_view.fallback
-            ^sources: shared3.stmt_success_rail_facts(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver))
+            ^sources: shared3.stmt_success_rail_facts(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver))
             if fallback == {
                 .Value(other) -> {
-                    loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, other, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver) { sources.push(fact) }
+                    loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, other, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver) { sources.push(fact) }
                 }
                 .Block(body, fallback_value, _) -> {
                     if fallback_value != None {
-                        block_mark: sema_ownership_collect_branch_locals(ast_names, tables, own, state, body, ^locals)
-                        loop fact in sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, fallback_value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver) { sources.push(fact) }
-                        sema_ownership_branch_rewind(^locals, block_mark)
+                        block_mark: ownership_collect_branch_locals(ast_names, tables, own, state, body, ^locals)
+                        loop fact in ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, fallback_value, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: opt_chain_receiver) { sources.push(fact) }
+                        ownership_branch_rewind(^locals, block_mark)
                     }
                 }
                 .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
@@ -4585,7 +4585,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             elements: list_lit_view.elements
             ^sources: [shared3.CallReturnViewFact]{}
             loop element in elements {
-                ^found: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, element, true, ^locals, depth: depth)
+                ^found: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, element, true, ^locals, depth: depth)
                 found.reverse()
                 loop found.len() > 0 {
                     fact: found.pop() ?? break
@@ -4599,13 +4599,13 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             entries: map_lit_view.entries
             ^sources: [shared3.CallReturnViewFact]{}
             loop entry in entries {
-                ^found_key: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.key, true, ^locals, depth: depth)
+                ^found_key: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.key, true, ^locals, depth: depth)
                 found_key.reverse()
                 loop found_key.len() > 0 {
                     fact: found_key.pop() ?? break
                     sources.push(ownership_call_view_prefixed(fact, [String]{"[]"}))
                 }
-                ^found_val: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.value, true, ^locals, depth: depth)
+                ^found_val: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.value, true, ^locals, depth: depth)
                 found_val.reverse()
                 loop found_val.len() > 0 {
                     fact: found_val.pop() ?? break
@@ -4619,7 +4619,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             fields: tuple_lit_view.fields
             ^sources: [shared3.CallReturnViewFact]{}
             loop field in fields {
-                ^found: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, field.value, true, ^locals, depth: depth)
+                ^found: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, field.value, true, ^locals, depth: depth)
                 found.reverse()
                 loop found.len() > 0 {
                     fact: found.pop() ?? break
@@ -4633,7 +4633,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             fields: struct_lit_view.fields
             ^sources: [shared3.CallReturnViewFact]{}
             loop field in fields {
-                ^found: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, field.value, true, ^locals, depth: depth)
+                ^found: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, field.value, true, ^locals, depth: depth)
                 found.reverse()
                 loop found.len() > 0 {
                     fact: found.pop() ?? break
@@ -4649,7 +4649,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
             if body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        ^found: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, field.value, true, ^locals, depth: depth)
+                        ^found: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, field.value, true, ^locals, depth: depth)
                         found.reverse()
                         loop found.len() > 0 {
                             fact: found.pop() ?? break
@@ -4659,7 +4659,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
                 }
                 .Elements(elements) -> {
                     loop element in elements {
-                        ^found: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, element, true, ^locals, depth: depth)
+                        ^found: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, element, true, ^locals, depth: depth)
                         found.reverse()
                         loop found.len() > 0 {
                             fact: found.pop() ?? break
@@ -4669,13 +4669,13 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        ^found_key: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.key, true, ^locals, depth: depth)
+                        ^found_key: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.key, true, ^locals, depth: depth)
                         found_key.reverse()
                         loop found_key.len() > 0 {
                             fact: found_key.pop() ?? break
                             sources.push(ownership_call_view_prefixed(fact, [String]{"[]"}))
                         }
-                        ^found_val: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.value, true, ^locals, depth: depth)
+                        ^found_val: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, entry.value, true, ^locals, depth: depth)
                         found_val.reverse()
                         loop found_val.len() > 0 {
                             fact: found_val.pop() ?? break
@@ -4684,7 +4684,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
                     }
                 }
                 .Value(value) -> {
-                    return sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth)
+                    return ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth)
                 }
                 .ByteText(_) | .Empty -> {}
             }
@@ -4704,7 +4704,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
                     .Positional(positional) -> positional
                     .Named(_, named) -> named
                 }
-                ^found: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth)
+                ^found: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, value, true, ^locals, depth: depth)
                 found.reverse()
                 loop found.len() > 0 {
                     fact: found.pop() ?? break
@@ -4716,7 +4716,7 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
         .Place -> {
             if !nested { return none }
             place_view: foundation.ast_over_expr_place(tables, own, expr)
-            ^sources: sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, place_view.value, true, ^locals, depth: depth)
+            ^sources: ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, place_view.value, true, ^locals, depth: depth)
             if place_view.access == foundation.PlaceAccess.Write {
                 loop index in 0..<sources.len() {
                     sources[index].access = foundation.AccessConvention.Write
@@ -4727,55 +4727,55 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
         .Slice -> {
             if !nested { return none }
             slice_view: foundation.ast_over_expr_slice(tables, own, expr)
-            sema_ownership_state_slice_view_facts(type_table, ^type_delta, ast_names, tables, own, state, expr, slice_view.base, ^locals, depth: depth)
+            ownership_state_slice_view_facts(type_table, ^type_delta, ast_names, tables, own, state, expr, slice_view.base, ^locals, depth: depth)
         }
         .Index -> {
             index_view: foundation.ast_over_expr_index(tables, own, expr)
             base: index_view.base
             if nested && foundation.ast_over_expr_kind(tables, own, index_view.index) == .Range {
-                return sema_ownership_state_slice_view_facts(type_table, ^type_delta, ast_names, tables, own, state, expr, base, ^locals, depth: depth)
+                return ownership_state_slice_view_facts(type_table, ^type_delta, ast_names, tables, own, state, expr, base, ^locals, depth: depth)
             }
-            projected: ownership_call_view_projected(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, nested, ^locals, depth: depth), "[]")
+            projected: ownership_call_view_projected(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, nested, ^locals, depth: depth), "[]")
             if projected.len() > 0 || !nested { return projected }
-            sema_ownership_state_active_view_facts(ast_names, tables, own, state, expr)
+            ownership_state_active_view_facts(ast_names, tables, own, state, expr)
         }
         .Field -> {
             field_view: foundation.ast_over_expr_field(tables, own, expr)
             base: field_view.base
             member_name: foundation.ast_over_name_text(ast_names, own, field_view.member)
-            projected: ownership_call_view_projected(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, nested, ^locals, depth: depth), member_name)
+            projected: ownership_call_view_projected(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, nested, ^locals, depth: depth), member_name)
             if projected.len() > 0 || !nested { return projected }
-            sema_ownership_state_active_view_facts(ast_names, tables, own, state, expr)
+            ownership_state_active_view_facts(ast_names, tables, own, state, expr)
         }
         .OptField -> {
             opt_field_view: foundation.ast_over_expr_opt_field(tables, own, expr)
             base: opt_field_view.base
             member_name: foundation.ast_over_name_text(ast_names, own, opt_field_view.member)
-            unwrapped: sema_ownership_unwrap_optional_view_facts(sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: true))
+            unwrapped: ownership_unwrap_optional_view_facts(ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, base, true, ^locals, depth: depth, allow_opaque: allow_opaque, opt_chain_receiver: true))
             projected: ownership_call_view_projected(unwrapped, member_name)
             if projected.len() > 0 { return projected }
-            sema_ownership_state_active_view_facts(ast_names, tables, own, state, expr)
+            ownership_state_active_view_facts(ast_names, tables, own, state, expr)
         }
         .Ident -> {
             if !nested { return none }
             name: foundation.ast_over_expr_ident(tables, own, expr).name
-            if sema_ownership_branch_lookup(locals, name) == .Val(slot) {
-                entry: sema_ownership_branch_take(^locals, slot)
+            if ownership_branch_lookup(locals, name) == .Val(slot) {
+                entry: ownership_branch_take(^locals, slot)
                 ^sources: [shared3.CallReturnViewFact]{}
                 loop bound_init in entry.inits {
-                    loop fact in sema_ownership_branch_local_init_views(type_table, ^type_delta, ast_names, tables, own, state, bound_init, ^locals, depth) {
+                    loop fact in ownership_branch_local_init_views(type_table, ^type_delta, ast_names, tables, own, state, bound_init, ^locals, depth) {
                         sources.push(fact)
                     }
                 }
                 if !entry.shadowed {
-                    loop fact in sema_ownership_state_active_view_facts(ast_names, tables, own, state, expr) {
+                    loop fact in ownership_state_active_view_facts(ast_names, tables, own, state, expr) {
                         sources.push(fact)
                     }
                 }
-                sema_ownership_branch_put(^locals, slot, ^^entry)
+                ownership_branch_put(^locals, slot, ^^entry)
                 return sources
             }
-            sema_ownership_state_active_view_facts(ast_names, tables, own, state, expr)
+            ownership_state_active_view_facts(ast_names, tables, own, state, expr)
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Range | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Absent | .Todo | .NoElse | .PatternTest | .Lambda | .PtrFromAddr | .ComptimeName | .TypeValue -> none
     }
@@ -4786,14 +4786,14 @@ priv sema_ownership_call_result_views_inner: fn(type_table: foundation.Interner,
 // such as `if` or a struct/enum literal) keeps lent, each with the output slot
 // it fills. A copy of a plain read-only View is an owned value again.
 ownership_call_result_views: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, expr: foundation.ExprNode, allow_opaque: Bool{true}) -> [shared3.CallReturnViewFact] {
-    ^locals: SemaOwnershipBranchLocals{}
-    sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, expr, false, ^locals, allow_opaque: allow_opaque)
+    ^locals: OwnershipBranchLocals{}
+    ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, expr, false, ^locals, allow_opaque: allow_opaque)
 }
 
 // The structural children form a DAG of IDs local to this body. Nominal
 // cycles have already been solved in the program table. Record every child
 // even after a positive: later provenance queries can start at any of them.
-priv sema_ownership_record_view: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, caller: names_mod.ModuleID, cache: ^[U32:Bool], ty: foundation.TypeID) -> Bool {
+priv ownership_record_view: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, caller: names_mod.ModuleID, cache: ^[U32:Bool], ty: foundation.TypeID) -> Bool {
     if foundation.type_is_none(ty) { return false }
     table: program.registration_graph.interner
     kind: foundation.types_kind(table, type_delta, ty)
@@ -4804,12 +4804,12 @@ priv sema_ownership_record_view: fn(type_delta: ^[foundation.InternerDelta], pro
         .Fn | .Apply | .Tuple | .Union -> {
             if kind == foundation.TypeKind.Fn {
                 ret: type_i_ds.types_a_type(table, type_delta, ty)
-                ^_: sema_ownership_record_view(^type_delta, program, caller, ^cache, ret)
+                ^_: ownership_record_view(^type_delta, program, caller, ^cache, ret)
             }
             loop index in 0..<foundation.types_child_count(table, type_delta, ty) {
                 if !foundation.type_child_is_type(kind, index) { skip }
                 child: type_i_ds.types_child_type(table, type_delta, ty, index)
-                if sema_ownership_record_view(^type_delta, program, caller, ^cache, child) && kind != foundation.TypeKind.Fn { holds = true }
+                if ownership_record_view(^type_delta, program, caller, ^cache, child) && kind != foundation.TypeKind.Fn { holds = true }
             }
             if kind == foundation.TypeKind.Apply && !holds {
                 holds = shared3.expr_view_application(table, type_delta, ty) || shared3.expr_program_nominal_view(^type_delta, program, caller, ty)
@@ -4819,11 +4819,11 @@ priv sema_ownership_record_view: fn(type_delta: ^[foundation.InternerDelta], pro
         .Option | .List | .Shared | .Tagged | .FixedList | .Quantity | .Case | .Result | .Map -> {
             if kind != foundation.TypeKind.Case {
                 first: type_i_ds.types_a_type(table, type_delta, ty)
-                holds = sema_ownership_record_view(^type_delta, program, caller, ^cache, first)
+                holds = ownership_record_view(^type_delta, program, caller, ^cache, first)
             }
             if kind == foundation.TypeKind.Case || kind == foundation.TypeKind.Result || kind == foundation.TypeKind.Map {
                 second: type_i_ds.types_b_type(table, type_delta, ty)
-                if sema_ownership_record_view(^type_delta, program, caller, ^cache, second) { holds = true }
+                if ownership_record_view(^type_delta, program, caller, ^cache, second) { holds = true }
             }
         }
         .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure -> {}
@@ -4990,17 +4990,17 @@ ownership_walk_type_is_copy: fn(type_delta: ^[foundation.InternerDelta], program
     false
 }
 
-priv sema_ownership_bound_push: fn(bound: ^shared3.OwnershipBoundNames, name: names_mod.Name) {
+priv ownership_bound_push: fn(bound: ^shared3.OwnershipBoundNames, name: names_mod.Name) {
     if bound.active.get(name.id) == Val(true) { return }
     bound.active[name.id] = true
     bound.stack.push(name)
 }
 
-priv sema_ownership_bound_contains: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, bound: shared3.OwnershipBoundNames, place: shared3.OwnershipPlace) -> Bool {
+priv ownership_bound_contains: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, bound: shared3.OwnershipBoundNames, place: shared3.OwnershipPlace) -> Bool {
     if bound.stack.len() == 0 { return false }
     if place.root_name != names_mod.name_empty() { return bound.active.get(place.root_name.id) == Val(true) }
     loop name in bound.stack {
-        if sema_ownership_name_is(ast_names, own, name, place.root) { return true }
+        if ownership_name_is(ast_names, own, name, place.root) { return true }
     }
     false
 }
@@ -5019,7 +5019,7 @@ ownership_push_evaluated_access: fn(type_table: foundation.Interner, type_delta:
             capture_place = shared3.ownership_place_snapshot(info.place)
             capture_ty = info.ty
         }
-        if sema_ownership_bound_contains(ast_names, own, bound, capture_place) { skip }
+        if ownership_bound_contains(ast_names, own, bound, capture_place) { skip }
         ^merged: false
         loop index in 0..<events.len() {
             if shared3.ownership_place_exact(events[index].place, place) && shared3.ownership_place_exact(events[index].capture_place, capture_place) {
@@ -5037,7 +5037,7 @@ ownership_push_evaluated_access: fn(type_table: foundation.Interner, type_delta:
     }
 }
 
-priv sema_ownership_truncate_bound: fn(bound: ^shared3.OwnershipBoundNames, mark: Int) {
+priv ownership_truncate_bound: fn(bound: ^shared3.OwnershipBoundNames, mark: Int) {
     loop bound.stack.len() > mark {
         name: bound.stack.pop() ?? break
         bound.active[name.id] = false
@@ -5073,7 +5073,7 @@ ownership_collect_lvalue_access: fn(type_delta: ^[foundation.InternerDelta], tab
 // borrowed capture in that call conflicts.
 ownership_collect_lambda_requirement_events: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, lambda: foundation.Lambda, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess]) {
     ^bound: shared3.OwnershipBoundNames{}
-    loop param in lambda.params { sema_ownership_bound_push(^bound, param.name) }
+    loop param in lambda.params { ownership_bound_push(^bound, param.name) }
     ^captured: [shared3.OwnershipEvaluatedAccess]{}
     ^ignored: [shared3.OwnershipNestedCheck]{}
     if lambda.body == {
@@ -5176,39 +5176,39 @@ ownership_walk_inline_loop: fn(tables: foundation.ASTTables, own: foundation.AST
 
 // Walks the value expressions a pattern compares against or looks up with, in
 // source order, without copying them into an intermediate list.
-priv sema_ownership_collect_pattern_accesses: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, pattern: foundation.PatternNode, mode: shared3.OwnershipAccessWalk, bound: ^shared3.OwnershipBoundNames, nested: Bool, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess], checks: ^[shared3.OwnershipNestedCheck]) {
+priv ownership_collect_pattern_accesses: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, pattern: foundation.PatternNode, mode: shared3.OwnershipAccessWalk, bound: ^shared3.OwnershipBoundNames, nested: Bool, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess], checks: ^[shared3.OwnershipNestedCheck]) {
     if foundation.ast_over_pattern_kind(tables, own, pattern) == {
         .Variant -> {
             bindings: foundation.ast_view_owned(foundation.ast_over_pattern_variant(tables, own, pattern).bindings)
             loop slot in bindings {
-                sema_ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
+                ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Present -> {
             present_view: foundation.ast_over_pattern_present(tables, own, pattern)
             inner: present_view.inner
             if inner == .Val(nested_pattern) {
-                sema_ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+                ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Ok -> {
             ok_view: foundation.ast_over_pattern_ok(tables, own, pattern)
             inner: ok_view.inner
             if inner == .Val(nested_pattern) {
-                sema_ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+                ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Err -> {
             err_view: foundation.ast_over_pattern_err(tables, own, pattern)
             inner: err_view.inner
             if inner == .Val(nested_pattern) {
-                sema_ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+                ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Or -> {
             alternatives: foundation.ast_view_owned(foundation.ast_over_pattern_or(tables, own, pattern).alternatives)
             loop alternative in alternatives {
-                sema_ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, alternative, mode, ^bound, nested, scopes, ^events, ^checks)
+                ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, alternative, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Struct -> {
@@ -5219,7 +5219,7 @@ priv sema_ownership_collect_pattern_accesses: fn(type_delta: ^[foundation.Intern
                         shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                     .Nested(_, _, nested_pattern) -> {
-                        sema_ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+                        ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, nested_pattern, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
                     .Bind(_, _, _, _) -> {}
                 }
@@ -5228,30 +5228,30 @@ priv sema_ownership_collect_pattern_accesses: fn(type_delta: ^[foundation.Intern
         .List -> {
             items: foundation.ast_view_owned(foundation.ast_over_pattern_list(tables, own, pattern).items)
             loop slot in items {
-                sema_ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
+                ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, slot, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Map -> {
             entries: foundation.ast_view_owned(foundation.ast_over_pattern_map(tables, own, pattern).entries)
             loop entry in entries {
                 shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, entry.key, mode, ^bound, nested, scopes, ^events, ^checks)
-                sema_ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, entry.slot, mode, ^bound, nested, scopes, ^events, ^checks)
+                ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, entry.slot, mode, ^bound, nested, scopes, ^events, ^checks)
             }
         }
         .Absent | .Range | .StrMatch | .BinMatch -> {}
     }
 }
 
-priv sema_ownership_collect_slot_accesses: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, slot: foundation.PatSlot, mode: shared3.OwnershipAccessWalk, bound: ^shared3.OwnershipBoundNames, nested: Bool, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess], checks: ^[shared3.OwnershipNestedCheck]) {
+priv ownership_collect_slot_accesses: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, slot: foundation.PatSlot, mode: shared3.OwnershipAccessWalk, bound: ^shared3.OwnershipBoundNames, nested: Bool, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess], checks: ^[shared3.OwnershipNestedCheck]) {
     if slot == {
         .Value(value) -> {
             shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Nested(pattern) -> {
-            sema_ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+            ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Named(_, _, inner) -> {
-            sema_ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
+            ownership_collect_slot_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .Wildcard | .Bind(_, _) | .Range(_, _) | .Rest(_) -> {}
     }
@@ -5265,7 +5265,7 @@ ownership_bind_pattern_names: fn(tables: foundation.ASTTables, own: foundation.A
             binding: present_view.binding
             inner: present_view.inner
             if inner == .Val(nested) { ownership_bind_pattern_names(tables, own, nested, ^bound) } else {
-                sema_ownership_bound_push(^bound, binding)
+                ownership_bound_push(^bound, binding)
             }
         }
         .Ok -> {
@@ -5273,7 +5273,7 @@ ownership_bind_pattern_names: fn(tables: foundation.ASTTables, own: foundation.A
             binding: ok_view.binding
             inner: ok_view.inner
             if inner == .Val(nested) { ownership_bind_pattern_names(tables, own, nested, ^bound) } else {
-                sema_ownership_bound_push(^bound, binding)
+                ownership_bound_push(^bound, binding)
             }
         }
         .Err -> {
@@ -5281,7 +5281,7 @@ ownership_bind_pattern_names: fn(tables: foundation.ASTTables, own: foundation.A
             binding: err_view.binding
             inner: err_view.inner
             if inner == .Val(nested) { ownership_bind_pattern_names(tables, own, nested, ^bound) } else {
-                sema_ownership_bound_push(^bound, binding)
+                ownership_bound_push(^bound, binding)
             }
         }
         .Variant -> {
@@ -5294,7 +5294,7 @@ ownership_bind_pattern_names: fn(tables: foundation.ASTTables, own: foundation.A
             fields: struct_view.fields
             loop field in fields {
                 if field == {
-                    .Bind(_, _, local, _) -> { sema_ownership_bound_push(^bound, local) }
+                    .Bind(_, _, local, _) -> { ownership_bound_push(^bound, local) }
                     .Nested(_, _, nested) -> { ownership_bind_pattern_names(tables, own, nested, ^bound) }
                     .Value(_, _, _) -> {}
                 }
@@ -5302,7 +5302,7 @@ ownership_bind_pattern_names: fn(tables: foundation.ASTTables, own: foundation.A
         }
         .List | .Map -> {
             loop name in patterns.pattern_binding_names(tables, own, pattern) {
-                sema_ownership_bound_push(^bound, if name.rename == .Val(rename) { rename.name } else { name.name })
+                ownership_bound_push(^bound, if name.rename == .Val(rename) { rename.name } else { name.name })
             }
         }
         .Or -> {
@@ -5314,14 +5314,14 @@ ownership_bind_pattern_names: fn(tables: foundation.ASTTables, own: foundation.A
             str_match_view: foundation.ast_over_pattern_str_match(tables, own, pattern)
             parts: str_match_view.parts
             loop part in parts {
-                if part == .Hole(name, _, _) { sema_ownership_bound_push(^bound, name) }
+                if part == .Hole(name, _, _) { ownership_bound_push(^bound, name) }
             }
         }
         .BinMatch -> {
             bin_match_view: foundation.ast_over_pattern_bin_match(tables, own, pattern)
             parts: bin_match_view.parts
             loop part in parts {
-                if part == .Hole(name, _, _) { sema_ownership_bound_push(^bound, name) }
+                if part == .Hole(name, _, _) { ownership_bound_push(^bound, name) }
             }
         }
         .Absent | .Range -> {}
@@ -5330,7 +5330,7 @@ ownership_bind_pattern_names: fn(tables: foundation.ASTTables, own: foundation.A
 
 ownership_bind_slot_names: fn(tables: foundation.ASTTables, own: foundation.ASTTables, slot: foundation.PatSlot, bound: ^shared3.OwnershipBoundNames) {
     if slot == {
-        .Bind(name, _) -> { sema_ownership_bound_push(^bound, name) }
+        .Bind(name, _) -> { ownership_bound_push(^bound, name) }
         .Nested(pattern) -> { ownership_bind_pattern_names(tables, own, pattern, ^bound) }
         .Named(_, _, inner) -> ownership_bind_slot_names(tables, own, inner, ^bound)
         .Wildcard | .Range(_, _) | .Rest(_) | .Value(_) -> {}
@@ -5339,11 +5339,11 @@ ownership_bind_slot_names: fn(tables: foundation.ASTTables, own: foundation.ASTT
 
 ownership_collect_evaluated_stmt_accesses: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, body: [foundation.StmtNode], mode: shared3.OwnershipAccessWalk, bound: ^shared3.OwnershipBoundNames, nested: Bool, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess], checks: ^[shared3.OwnershipNestedCheck]) {
     loop statement in body {
-        sema_ownership_collect_evaluated_one_stmt(^type_delta, tables, ^own, program, environment, ^state, statement, mode, ^bound, nested, scopes, ^events, ^checks)
+        ownership_collect_evaluated_one_stmt(^type_delta, tables, ^own, program, environment, ^state, statement, mode, ^bound, nested, scopes, ^events, ^checks)
     }
 }
 
-priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, statement: foundation.StmtNode, mode: shared3.OwnershipAccessWalk, bound: ^shared3.OwnershipBoundNames, nested: Bool, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess], checks: ^[shared3.OwnershipNestedCheck]) {
+priv ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: ^foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, state: ^shared3.OwnershipState, statement: foundation.StmtNode, mode: shared3.OwnershipAccessWalk, bound: ^shared3.OwnershipBoundNames, nested: Bool, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess], checks: ^[shared3.OwnershipNestedCheck]) {
     if foundation.ast_over_stmt_kind(tables, own, statement) == {
         .Expr -> {
             expr_view: foundation.ast_over_stmt_expr(tables, own, statement)
@@ -5371,9 +5371,9 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
             shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, binding.init, mode, ^bound, nested, scopes, ^events, ^checks)
             if binding.pattern == .Val(pattern) {
                 loop name in shared3.stmt_destructure_names(pattern) {
-                    sema_ownership_bound_push(^bound, if name.rename == .Val(rename) { rename.name } else { name.name })
+                    ownership_bound_push(^bound, if name.rename == .Val(rename) { rename.name } else { name.name })
                 }
-            } else { sema_ownership_bound_push(^bound, binding.name) }
+            } else { ownership_bound_push(^bound, binding.name) }
         }
         .Assign -> {
             assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
@@ -5396,13 +5396,13 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
                 .Forever -> {
                     mark: bound.stack.len()
                     ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
-                    sema_ownership_truncate_bound(^bound, mark)
+                    ownership_truncate_bound(^bound, mark)
                 }
                 .While(condition) -> {
                     shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
                     mark: bound.stack.len()
                     ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
-                    sema_ownership_truncate_bound(^bound, mark)
+                    ownership_truncate_bound(^bound, mark)
                 }
                 .For(var, _, var2, kind, _) -> {
                     if kind == {
@@ -5421,21 +5421,21 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
                         }
                     }
                     mark: bound.stack.len()
-                    sema_ownership_bound_push(^bound, var)
-                    if var2 == .Val(second) { sema_ownership_bound_push(^bound, second.name) }
+                    ownership_bound_push(^bound, var)
+                    if var2 == .Val(second) { ownership_bound_push(^bound, second.name) }
                     ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
-                    sema_ownership_truncate_bound(^bound, mark)
+                    ownership_truncate_bound(^bound, mark)
                 }
                 .Counted(init, condition, step) -> {
                     shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, init.init, mode, ^bound, nested, scopes, ^events, ^checks)
                     loop_mark: bound.stack.len()
-                    sema_ownership_bound_push(^bound, init.name)
+                    ownership_bound_push(^bound, init.name)
                     shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, condition, mode, ^bound, nested, scopes, ^events, ^checks)
                     ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, loop_body, mode, ^bound, nested, scopes, ^events, ^checks)
                     if step == .Val(step_stmt) {
-                        sema_ownership_collect_evaluated_one_stmt(^type_delta, tables, ^own, program, environment, ^state, step_stmt, mode, ^bound, nested, scopes, ^events, ^checks)
+                        ownership_collect_evaluated_one_stmt(^type_delta, tables, ^own, program, environment, ^state, step_stmt, mode, ^bound, nested, scopes, ^events, ^checks)
                     }
-                    sema_ownership_truncate_bound(^bound, loop_mark)
+                    ownership_truncate_bound(^bound, loop_mark)
                 }
             }
         }
@@ -5445,7 +5445,7 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
             else_body: views.ast_list_owned(foundation.ast_over_stmt_switch(tables, own, statement).else_body)
             shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, subject, mode, ^bound, nested, scopes, ^events, ^checks)
             switch_mark: bound.stack.len()
-            sema_ownership_bound_push(^bound, expressions.INTERNAL_TABLE_SUBJECT)
+            ownership_bound_push(^bound, expressions.INTERNAL_TABLE_SUBJECT)
             loop arm in arms {
                 shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, arm.cond, mode, ^bound, nested, scopes, ^events, ^checks)
                 arm_mark: bound.stack.len()
@@ -5455,13 +5455,13 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
                     ownership_bind_pattern_names(tables, own, pattern, ^bound)
                 }
                 ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, arm.body, mode, ^bound, nested, scopes, ^events, ^checks)
-                sema_ownership_truncate_bound(^bound, arm_mark)
+                ownership_truncate_bound(^bound, arm_mark)
             }
-            sema_ownership_truncate_bound(^bound, switch_mark)
+            ownership_truncate_bound(^bound, switch_mark)
             if else_body == .Val(otherwise) {
                 else_mark: bound.stack.len()
                 ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, otherwise, mode, ^bound, nested, scopes, ^events, ^checks)
-                sema_ownership_truncate_bound(^bound, else_mark)
+                ownership_truncate_bound(^bound, else_mark)
             }
         }
         .Marked -> {
@@ -5473,14 +5473,14 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
                     if !shared3.switched_erased(foundation.ast_over_name_text(program.registration_graph.interner.names, own, marker.name)) {
                         mark: bound.stack.len()
                         ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
-                        sema_ownership_truncate_bound(^bound, mark)
+                        ownership_truncate_bound(^bound, mark)
                     }
                 }
                 .Reactive -> {
                     mark: bound.stack.len()
                     ^captures: [shared3.OwnershipEvaluatedAccess]{}
                     ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, shared3.OwnershipAccessWalk.CaptureRequirements, ^bound, false, scopes, ^captures, ^checks)
-                    sema_ownership_truncate_bound(^bound, mark)
+                    ownership_truncate_bound(^bound, mark)
                     // Reactive registration clones every free capture: body writes
                     // run later against the clones, so construction reads each
                     // source root now.
@@ -5516,12 +5516,12 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
                     }
                     mark: bound.stack.len()
                     ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
-                    sema_ownership_truncate_bound(^bound, mark)
+                    ownership_truncate_bound(^bound, mark)
                 }
                 .Unsafe(_, _) | .Impure(_, _) | .Shield | .Region(_, _) | .Policy(_) | .Layout(_, _) | .Transact(_) | .AssumeDet(_, _) | .Live -> {
                     mark: bound.stack.len()
                     ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
-                    sema_ownership_truncate_bound(^bound, mark)
+                    ownership_truncate_bound(^bound, mark)
                 }
             }
         }
@@ -5529,19 +5529,19 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
             inner: foundation.ast_view_owned(foundation.ast_over_stmt_defer(tables, own, statement).body)
             mark: bound.stack.len()
             ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_truncate_bound(^bound, mark)
+            ownership_truncate_bound(^bound, mark)
         }
         .TaskGroup -> {
             inner: foundation.ast_view_owned(foundation.ast_over_stmt_task_group(tables, own, statement).body)
             mark: bound.stack.len()
             ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_truncate_bound(^bound, mark)
+            ownership_truncate_bound(^bound, mark)
         }
         .AuthorityScope -> {
             inner: foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, own, statement).body)
             mark: bound.stack.len()
             ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_truncate_bound(^bound, mark)
+            ownership_truncate_bound(^bound, mark)
         }
         .ScopeMember -> {
             member_args: foundation.ast_view_owned(foundation.ast_over_stmt_scope_member(tables, own, statement).args)
@@ -5549,7 +5549,7 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[foundation.Inte
             ownership_collect_evaluated_list(^type_delta, tables, ^own, program, environment, ^state, member_args, mode, ^bound, nested, scopes, ^events, ^checks)
             mark: bound.stack.len()
             ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, inner, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_truncate_bound(^bound, mark)
+            ownership_truncate_bound(^bound, mark)
         }
         // Comptime forms erase before runtime evaluation.
         .ComptimeIf | .ComptimeSwitch | .ComptimeBlock -> {}
@@ -5798,7 +5798,7 @@ ownership_check_argument_captures: fn(type_delta: ^[foundation.InternerDelta], t
     ^checks: [shared3.OwnershipNestedCheck]{}
     ^bound: shared3.OwnershipBoundNames{}
     shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, arg.expr, shared3.OwnershipAccessWalk.ConstructCaptures, ^bound, true, scopes, ^events, ^checks)
-    sema_ownership_collect_forwarded_writer_events(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes, ^events)
+    ownership_collect_forwarded_writer_events(program.registration_graph.interner.names, tables, own, ^state, arg.expr, scopes, ^events)
     ^accepted: shared3.ownership_check_nested_accesses(accesses, checks, known, ^diagnostics)
     loop event in events {
         // Every construction capture holds against a reserved `^` argument:
@@ -5823,9 +5823,9 @@ ownership_check_argument_captures: fn(type_delta: ^[foundation.InternerDelta], t
 // A writer lambda handed by its bare name is lent to the call, which may run
 // it: each name it captures stays lent through the call, as an inline
 // lambda's does, written where it changes the name.
-priv sema_ownership_collect_forwarded_writer_events: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess]) {
-    unwrapped: sema_ownership_unwrap_paren_expr(tables, own, expr)
-    if !sema_ownership_expr_is_bare_ident(tables, own, unwrapped) { return }
+priv ownership_collect_forwarded_writer_events: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess]) {
+    unwrapped: ownership_unwrap_paren_expr(tables, own, expr)
+    if !ownership_expr_is_bare_ident(tables, own, unwrapped) { return }
     binding: shared3.ownership_binding_for_expr(ast_names, tables, own, ^state, unwrapped, scopes) ?? return
     write_names: shared3.ownership_closure_write_names(state, binding.symbol.id)
     if write_names.len() == 0 { return }
@@ -7274,12 +7274,12 @@ ownership_type_args: fn(table: foundation.Interner, delta: [foundation.InternerD
 }
 
 type_id_is_once_fn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    sema_ownership_fn_flags(type_table, type_delta, ty) % 2 == 1
+    ownership_fn_flags(type_table, type_delta, ty) % 2 == 1
 }
 
 type_id_is_unique_fn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     // A function that is also once is not classified as unique.
-    sema_ownership_fn_flags(type_table, type_delta, ty) == 2
+    ownership_fn_flags(type_table, type_delta, ty) == 2
 }
 
 // Plain data the representation alone proves (sema_copy_copyable_scalar, and
@@ -7492,7 +7492,7 @@ ownership_release_dead_views: fn(type_table: foundation.Interner, type_delta: ^[
         fact: check.state.views[index]
         if !fact.active || fact.lexical { skip }
         reader: if types.symbol_is_none(fact.holder_id) { fact.carrier_id } else { fact.holder_id }
-        if ownership_holder_is_viewed(check.state, fact.holder_id) || ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, check.tables_own, statement, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(reader), ^check) || sema_ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, reader, Val(statement), None) {
+        if ownership_holder_is_viewed(check.state, fact.holder_id) || ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, check.tables_own, statement, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(reader), ^check) || ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, reader, Val(statement), None) {
             skip
         }
         ^descendant_live: false
@@ -7537,7 +7537,7 @@ ownership_release_value_only_views: fn(type_table: foundation.Interner, type_del
         fact: check.state.views[index]
         if !fact.active || fact.lexical { skip }
         reader: if types.symbol_is_none(fact.holder_id) { fact.carrier_id } else { fact.holder_id }
-        if ownership_holder_is_viewed(check.state, fact.holder_id) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, check.tables_own, target_expr, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(reader), ^check) || sema_ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, reader, None, Val(target_expr)) {
+        if ownership_holder_is_viewed(check.state, fact.holder_id) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, check.tables_own, target_expr, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(reader), ^check) || ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, reader, None, Val(target_expr)) {
             skip
         }
         ^descendant_live: false
@@ -8390,7 +8390,7 @@ ownership_record_view_returns: fn(type_table: foundation.Interner, type_delta: [
         diagnostics.push(ownership_diag_view_return_boundary(span))
         return false
     }
-    erased: sema_ownership_span_is_erased_view_carrier(state, span)
+    erased: ownership_span_is_erased_view_carrier(state, span)
     loop place in places {
         if ownership_view_source_for_place(place, receiver_id, parameter_ids) == None {
             if {
@@ -9868,7 +9868,7 @@ ownership_check_closure_write_names: fn(type_table: foundation.Interner, type_de
         if check.context.iter_borrowed.contains(written) {
             check.diagnostics.push(collection_changed_in_loop(written, "calling `{callee_name}`, which writes `{written}` through its capture,", callee_span))
         }
-        sema_ownership_check_closure_write_views_into(type_table, ^type_delta, ast_names, tables, ^check.tables_own, ^check.context, ^check.state, check.scopes, written, callee_name, callee_span, ^check.diagnostics)
+        ownership_check_closure_write_views_into(type_table, ^type_delta, ast_names, tables, ^check.tables_own, ^check.context, ^check.state, check.scopes, written, callee_name, callee_span, ^check.diagnostics)
         if check.diagnostics.len() == reported && check.context.iter_borrowed.contains(held_part_row(written)) {
             check.diagnostics.push(ownership_diag_closure_write_part(written, callee_name, callee_span))
         }
@@ -9892,7 +9892,7 @@ ownership_diag_closure_write_part: fn(written: String, callee_name: String, call
 // Checks every captured name a call of the lambda binding `callee` writes:
 // not while a loop reads it, and not while a view looks into it.
 ownership_check_callee_closure_writes: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, callee: foundation.ExprNode, callee_name: String, callee_span: foundation.Span) {
-    unwrapped: sema_ownership_unwrap_paren_expr(tables, check.tables_own, callee)
+    unwrapped: ownership_unwrap_paren_expr(tables, check.tables_own, callee)
     binding: ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, unwrapped, check.scopes) ?? return
     write_names: ownership_closure_write_names(check.state, binding.symbol.id)
     if write_names.len() == 0 { return }
@@ -10027,7 +10027,7 @@ ownership_alias_closure_bodies: fn(state: ^OwnershipState, target_id: foundation
 // since is a use after move at the call, and one that changed since the
 // lambda copied it would be read stale (E0204).
 ownership_check_closure_captures: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, callee: foundation.ExprNode) {
-    unwrapped: sema_ownership_unwrap_paren_expr(tables, check.tables_own, callee)
+    unwrapped: ownership_unwrap_paren_expr(tables, check.tables_own, callee)
     if foundation.ast_over_expr_kind(tables, check.tables_own, unwrapped) == .Ident {
         ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, unwrapped)
         callee_name: ident_view.name
@@ -10055,8 +10055,8 @@ ownership_check_closure_captures: fn(type_table: foundation.Interner, type_delta
 // The writer lambda `expr` names, when it is bound to a local that only calls
 // and calls it is lent to reach (sema_ownership_bind_closure_captures).
 ownership_forwarded_writer: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, expr: foundation.ExprNode) -> OwnershipForwardedWriter? {
-    unwrapped: sema_ownership_unwrap_paren_expr(tables, check.tables_own, expr)
-    if !sema_ownership_expr_is_bare_ident(tables, check.tables_own, unwrapped) { return None }
+    unwrapped: ownership_unwrap_paren_expr(tables, check.tables_own, expr)
+    if !ownership_expr_is_bare_ident(tables, check.tables_own, unwrapped) { return None }
     binding: ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, unwrapped, check.scopes) ?? return None
     ^held: false
     loop captured in check.state.closure_captures {
@@ -10105,7 +10105,7 @@ ownership_call_once_fn: fn(type_table: foundation.Interner, type_delta: [foundat
     if !type_id_is_once_fn(type_table, type_delta, signature) { return true }
     places: ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, callee, check.scopes, check.state)
     if places.len() == 0 { return true }
-    bare: sema_ownership_expr_is_bare_ident(tables, check.tables_own, callee)
+    bare: ownership_expr_is_bare_ident(tables, check.tables_own, callee)
     if !bare {
         if ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, callee, check.scopes) == .Val(root) {
             if ownership_binding_is_borrowed_param(root) {
@@ -10133,7 +10133,7 @@ ownership_call_once_fn: fn(type_table: foundation.Interner, type_delta: [foundat
 ownership_forward_once_fn: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, arg: foundation.ExprNode, ty: foundation.TypeID, callee: String, span: foundation.Span) -> Bool {
     places: ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, arg, check.scopes, check.state)
     if places.len() == 0 { return true }
-    bare: sema_ownership_expr_is_bare_ident(tables, check.tables_own, arg)
+    bare: ownership_expr_is_bare_ident(tables, check.tables_own, arg)
     if !bare {
         if ownership_binding_for_expr(ast_names, tables, check.tables_own, ^check.state, arg, check.scopes) == .Val(root) {
             if ownership_binding_is_borrowed_param(root) {
@@ -10555,13 +10555,13 @@ ownership_note_call_views: fn(state: ^OwnershipState, span: foundation.Span, fac
 // signature) directly or transitively holds a borrowed view, so call-return
 // provenance can check concrete return types without re-walking the graph.
 ownership_note_view_carrier_type: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, state: ^OwnershipState, ty: foundation.TypeID) {
-    ^_: sema_ownership_record_view(^type_delta, program, environment.module_identity, ^state.view_carrier_types, ty)
+    ^_: ownership_record_view(^type_delta, program, environment.module_identity, ^state.view_carrier_types, ty)
 }
 
 ownership_program_holds_view: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, caller: names_mod.ModuleID, ty: foundation.TypeID) -> Bool {
     if foundation.type_is_none(ty) || expr_view_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, ty), ty) { return false }
     ^cache: [U32:Bool]{}
-    sema_ownership_record_view(^type_delta, program, caller, ^cache, ty)
+    ownership_record_view(^type_delta, program, caller, ^cache, ty)
 }
 
 // Whether `ty` is known to hold a borrowed view directly or through containers,
@@ -10593,8 +10593,8 @@ ownership_cached_type_holds_view: fn(type_table: foundation.Interner, type_delta
 // Nested view facts carried by an expression (including direct views, slices,
 // view-carrying locals, composite literals, `if` branches, and calls).
 ownership_call_arg_view_facts: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: OwnershipState, expr: foundation.ExprNode) -> [CallReturnViewFact] {
-    ^locals: SemaOwnershipBranchLocals{}
-    sema_ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, expr, true, ^locals, allow_opaque: true)
+    ^locals: OwnershipBranchLocals{}
+    ownership_call_result_views_inner(type_table, ^type_delta, ast_names, tables, own, state, expr, true, ^locals, allow_opaque: true)
 }
 
 // Evaluates returned-view facts of a local or inline closure call recorded at `span`.
@@ -10602,10 +10602,10 @@ ownership_eval_call_value_views: fn(type_table: foundation.Interner, type_delta:
     ^sources: [CallReturnViewFact]{}
     callee: state.call_value_callees.get(ownership_span_key(span)) ?? return sources
     ^lambdas: [foundation.Lambda]{}
-    ^locals: SemaOwnershipBranchLocals{}
-    ^_: sema_ownership_collect_callee_lambdas(ast_names, tables, own, state, callee, ^locals, ^lambdas)
+    ^locals: OwnershipBranchLocals{}
+    ^_: ownership_collect_callee_lambdas(ast_names, tables, own, state, callee, ^locals, ^lambdas)
     loop inline in lambdas {
-        loop fact in sema_ownership_eval_lambda_call_views(type_table, ^type_delta, ast_names, tables, own, state, inline, args, ^locals, 0) {
+        loop fact in ownership_eval_lambda_call_views(type_table, ^type_delta, ast_names, tables, own, state, inline, args, ^locals, 0) {
             sources.push(fact)
         }
     }
@@ -10641,7 +10641,7 @@ ownership_expr_has_erased_view_carrier: fn(ast_names: names_mod.NameTable, table
         }
         .Ident -> {
             ident_view: foundation.ast_over_expr_ident(tables, own, expr)
-            place: sema_ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, ident_view.name), ident_view.span, ident_view.name) ?? return false
+            place: ownership_state_place_ident(state, foundation.ast_over_name_text(ast_names, own, ident_view.name), ident_view.span, ident_view.name) ?? return false
             state.erased_view_carrier_ids.get(place.root_id.id) != None
         }
         .Paren -> ownership_expr_has_erased_view_carrier(ast_names, tables, own, state, foundation.ast_over_expr_paren(tables, own, expr).value, depth: depth + 1)
@@ -10889,7 +10889,7 @@ ownership_collect_evaluated_expr_accesses: fn(type_delta: ^[foundation.InternerD
     if places.len() > 0 {
         ^unbound: false
         loop place in places {
-            if !sema_ownership_bound_contains(program.registration_graph.interner.names, own, bound, place) { unbound = true }
+            if !ownership_bound_contains(program.registration_graph.interner.names, own, bound, place) { unbound = true }
         }
         if mode != OwnershipAccessWalk.ConstructCaptures && unbound {
             written: if foundation.ast_over_expr_kind(tables, own, expr) == .Place { foundation.ast_over_expr_place(tables, own, expr).access == foundation.PlaceAccess.Write } else { false }
@@ -10976,7 +10976,7 @@ ownership_collect_evaluated_expr_accesses: fn(type_delta: ^[foundation.InternerD
                     .Block(body) -> {
                         mark: bound.stack.len()
                         ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, body, mode, ^bound, nested, scopes, ^events, ^checks)
-                        sema_ownership_truncate_bound(^bound, mark)
+                        ownership_truncate_bound(^bound, mark)
                     }
                 }
                 loop arg in args {
@@ -11185,7 +11185,7 @@ ownership_collect_evaluated_expr_accesses: fn(type_delta: ^[foundation.InternerD
             subject: pattern_test_view.subject
             pattern: pattern_test_view.pattern
             ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, subject, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
+            ownership_collect_pattern_accesses(^type_delta, tables, ^own, program, environment, ^state, pattern, mode, ^bound, nested, scopes, ^events, ^checks)
         }
         .OrFallback -> {
             or_fallback_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
@@ -11224,11 +11224,11 @@ ownership_collect_evaluated_expr_accesses: fn(type_delta: ^[foundation.InternerD
             }
             ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, then_body, mode, ^bound, nested, scopes, ^events, ^checks)
             ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, then_value, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_truncate_bound(^bound, then_mark)
+            ownership_truncate_bound(^bound, then_mark)
             else_mark: bound.stack.len()
             ownership_collect_evaluated_stmt_accesses(^type_delta, tables, ^own, program, environment, ^state, else_body, mode, ^bound, nested, scopes, ^events, ^checks)
             ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, else_value, mode, ^bound, nested, scopes, ^events, ^checks)
-            sema_ownership_truncate_bound(^bound, else_mark)
+            ownership_truncate_bound(^bound, else_mark)
         }
         .PtrFromAddr -> {
             ptr_from_addr_view: foundation.ast_over_expr_ptr_from_addr(tables, own, expr)
@@ -11242,10 +11242,10 @@ ownership_collect_evaluated_expr_accesses: fn(type_delta: ^[foundation.InternerD
             ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, head, mode, ^bound, nested, scopes, ^events, ^checks)
             step_mark: bound.stack.len()
             loop step in steps {
-                sema_ownership_bound_push(^bound, step.name)
+                ownership_bound_push(^bound, step.name)
                 ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, step.value, mode, ^bound, nested, scopes, ^events, ^checks)
             }
-            sema_ownership_truncate_bound(^bound, step_mark)
+            ownership_truncate_bound(^bound, step_mark)
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> {}
     }

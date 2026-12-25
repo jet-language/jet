@@ -192,12 +192,12 @@ stdin_line_panic: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     if shared3.failed2(b) { return false }
     error: shared3.load_at2(m, ^b, out, 0, error_row)
     b.fresh[error] = true
-    ir_line_panic(^m, p, ^b, error, error_ty, span)
+    line_panic(^m, p, ^b, error, error_ty, span)
 }
 
 // Rendering borrows the error, then the panic borrows the message bytes.
 // A stop from either must end the owners just as the fallthrough does.
-priv ir_line_panic: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, error: Int, error_ty: foundation.TypeID, span: foundation.Span) -> Bool {
+priv line_panic: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, error: Int, error_ty: foundation.TypeID, span: foundation.Span) -> Bool {
     error_guard: shared3.guard_until_release(^m, p, ^b, error, span)
     text: shared3.render2(^m, p, ^b, error_ty, error, shared3.Render.Display, span)
     if shared3.failed2(b) || text < 0 {
@@ -549,45 +549,45 @@ cursor_item: fn(m: shared3.Module, b: ^shared3.Builder, slot: Int, row: Int) -> 
     shared3.ir_take_word_at(m, ^b, slot, 0, row)
 }
 
-priv ir_stmts_single_move_local: fn(p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID) -> Bool {
+priv stmts_single_move_local: fn(p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID) -> Bool {
     ^moves: 0
     ^bad: false
-    ir_scan_single_move_stmts(p, b, body, id, ^moves, ^bad)
+    scan_single_move_stmts(p, b, body, id, ^moves, ^bad)
     moves == 1 && !bad
 }
 
-priv ir_scan_single_move_stmts: fn(p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID, moves: ^Int, bad: ^Bool) {
+priv scan_single_move_stmts: fn(p: shared3.Program, b: shared3.Builder, body: [Int], id: foundation.SymbolID, moves: ^Int, bad: ^Bool) {
     loop stmt_id in body {
         if bad { return }
         kind: shared3.body_stmt2(p, b, stmt_id)
         if kind == {
             .Let(_, _, init, _) | .TupleDestructure(_, init, _, _, _) | .StructDestructure(_, init, _, _, _) | .ListDestructure(_, init, _, _, _, _) | .ExprStmt(init, _) | .BreakValue(_, init, _) -> {
-                ir_scan_single_move_expr(p, b, init, id, ^moves, ^bad)
+                scan_single_move_expr(p, b, init, id, ^moves, ^bad)
             }
             .Return(value, _) -> {
-                if value == .Val(expr) { ir_scan_single_move_expr(p, b, expr, id, ^moves, ^bad) }
+                if value == .Val(expr) { scan_single_move_expr(p, b, expr, id, ^moves, ^bad) }
             }
             .Assign(place, _, value, _, _) -> {
                 ^place_children: [Int]{}
                 body_mod.each_place_child(shared3.builder_body(p, b.row)[0].tree, place, fn(^place_children, child: Int) { place_children.push(child) })
-                loop child in place_children { ir_scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
-                ir_scan_single_move_expr(p, b, value, id, ^moves, ^bad)
+                loop child in place_children { scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
+                scan_single_move_expr(p, b, value, id, ^moves, ^bad)
             }
             .If(cond, then_body, else_body, _, _) -> {
                 ^cond_children: [Int]{}
                 body_mod.each_if_cond_child(shared3.builder_body(p, b.row)[0].tree, cond, fn(^cond_children, child: Int) { cond_children.push(child) })
-                loop child in cond_children { ir_scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
+                loop child in cond_children { scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
                 before: moves
                 ^then_moves: before
-                ir_scan_single_move_stmts(p, b, then_body, id, ^then_moves, ^bad)
+                scan_single_move_stmts(p, b, then_body, id, ^then_moves, ^bad)
                 ^else_moves: before
                 if else_body == .Val(else_stmts) {
-                    ir_scan_single_move_stmts(p, b, else_stmts, id, ^else_moves, ^bad)
+                    scan_single_move_stmts(p, b, else_stmts, id, ^else_moves, ^bad)
                 }
                 if then_moves > before || else_moves > before { moves = 1 }
             }
             .Inline(inner, _) | .DebugOnly(inner, _) | .DeepCheck(inner, _) | .Unsafe(_, inner) | .UnsafeBlock(_, inner, _) | .Impure(inner, _) | .Region(inner, _) | .Live(inner, _) | .Shield(inner, _) -> {
-                ir_scan_single_move_stmts(p, b, inner, id, ^moves, ^bad)
+                scan_single_move_stmts(p, b, inner, id, ^moves, ^bad)
             }
             .Break(_, _) | .Continue(_, _) -> {}
             .Contract(_) | .ContractScope(_, _, _, _, _) | .RefutableBind(_, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .MixedSwitch(_, _, _, _, _) | .Reactive(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {
@@ -597,7 +597,7 @@ priv ir_scan_single_move_stmts: fn(p: shared3.Program, b: shared3.Builder, body:
     }
 }
 
-priv ir_scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expression: Int, id: foundation.SymbolID, moves: ^Int, bad: ^Bool) {
+priv scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expression: Int, id: foundation.SymbolID, moves: ^Int, bad: ^Bool) {
     if bad { return }
     node: shared3.body_node2(p, b, expression)
     if node.kind == .Lambda(_) {
@@ -607,7 +607,7 @@ priv ir_scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expres
         return
     }
     if node.kind == .InlineBlock(stmts) {
-        ir_scan_single_move_stmts(p, b, stmts, id, ^moves, ^bad)
+        scan_single_move_stmts(p, b, stmts, id, ^moves, ^bad)
         return
     }
     if node.kind == .Move(inner) {
@@ -629,7 +629,7 @@ priv ir_scan_single_move_expr: fn(p: shared3.Program, b: shared3.Builder, expres
     }
     ^children: [Int]{}
     body_mod.each_expr_child(shared3.builder_body(p, b.row)[0].tree, node, fn(^children, child: Int) { children.push(child) })
-    loop child in children { ir_scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
+    loop child in children { scan_single_move_expr(p, b, child, id, ^moves, ^bad) }
 }
 
 // File, stdin and process streams use the same callback pair and ownership
@@ -883,7 +883,7 @@ iterator_release_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Bu
 
 // Whole cursor items and individual entry fields use the same binding path.
 // Only the binding's name needs to outlive the borrowed local metadata.
-priv ir_lazy_bind_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, local: foundation.TLocal, item: Int, owned: Bool, span: foundation.Span) {
+priv lazy_bind_item: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, local: foundation.TLocal, item: Int, owned: Bool, span: foundation.Span) {
     if item < 0 { return }
     _: shared3.binder_holds(^m, p, ^b, local, item, span)
     shared3.walk_item_named(^m, ^b, item, local)
@@ -934,9 +934,9 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
             if field < 0 { skip }
             owns_field: owned && shared3.has_drop2(m, b, field)
             if part == 0 {
-                ir_lazy_bind_item(^m, p, ^b, variable, field, owns_field, span)
+                lazy_bind_item(^m, p, ^b, variable, field, owns_field, span)
             } else {
-                ir_lazy_bind_item(^m, p, ^b, second, field, owns_field, span)
+                lazy_bind_item(^m, p, ^b, second, field, owns_field, span)
             }
         }
     } else if variable_two == .Val(second) {
@@ -944,9 +944,9 @@ lazy_walk_source: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
         shared3.emit2(^b.f, shared3.Op2.Copy, position, index, -1, -1, b.line)
         _: shared3.binder_holds(^m, p, ^b, variable, position, span)
         b.bindings.push(shared3.Binding{name: variable.name.copy(), slot: position})
-        ir_lazy_bind_item(^m, p, ^b, second, item, owned, span)
+        lazy_bind_item(^m, p, ^b, second, item, owned, span)
     } else {
-        ir_lazy_bind_item(^m, p, ^b, variable, item, owned, span)
+        lazy_bind_item(^m, p, ^b, variable, item, owned, span)
     }
     shared3.loop_check(^m, ^b)
     if countdown >= 0 {
@@ -1342,7 +1342,7 @@ line_next_body: fn(m: ^Module, p: Program, a: ^Builder, handle_ty: foundation.Ty
     emit2(^a.f, Op2.Return, -1, eof, -1, -1, a.line)
     end2(^a.f, a.line)
     error: box_take(^m, p, ^a, result, 8, error_row)
-    if !ir_line_panic(^m, p, ^a, error, error_ty, span) { return }
+    if !line_panic(^m, p, ^a, error, error_ty, span) { return }
     stopped: word_const(^m, ^a, -1)
     _: emit2(^a.f, Op2.Return, -1, stopped, -1, -1, a.line)
 }
@@ -1903,7 +1903,7 @@ list_walk_takes: fn(m: ^Module, p: Program, b: ^Builder, collection_ty: foundati
         variable_two == .Val(second) -> second.symbol_id ?? return false
         else -> variable.symbol_id ?? return false
     }
-    ir_stmts_single_move_local(p, b, body, item_id)
+    stmts_single_move_local(p, b, body, item_id)
 }
 
 // The walk of a List whose items it takes over (ir_list_walk_takes): the

@@ -1414,7 +1414,7 @@ run_job: fn(job: shared5.Job, finish: Bool{true}) -> verbs_mod.VerbOutput Err! {
     ^output: verbs_mod.VerbOutput{stdout: "", stderr: "", exit_code: verbs_mod.EXIT_OK2}
     semantic: job.action == "rights" || job.action == "preview" || job.action == "impact" || job.action == "shapes" || job.action == "exports" || job.action == "expand" || job.action == "web-graph" || job.action == "routes" || job.action == "explain-effects" || job.action == "explain-derivation"
     mode: if semantic { shared4.CompileMode.Doc } else { shared4.CompileMode.Program }
-    settled_projection: jet_cli_inspect_settled_projection(job)
+    settled_projection: inspect_settled_projection(job)
     watch: cli_time.start()
     compiled: shared5.compile_entry(job.file, job.color, job.threads, mode, None, None, target_machine: job.target_machine, settled_projection: settled_projection, doc_core_on_demand: job.action == "explain-effects")!
     if compiled == {
@@ -1456,8 +1456,8 @@ run_job: fn(job: shared5.Job, finish: Bool{true}) -> verbs_mod.VerbOutput Err! {
                 job.action == "expand" -> {
                     output = expand_report(job, result, diagnostics.len(), watch.elapsed_millis())
                 }
-                job.action == "web-graph" -> output = jet_cli_inspect_web_report(result, job.json)
-                job.action == "routes" -> output = jet_cli_inspect_routes_report(result, job.json)
+                job.action == "web-graph" -> output = inspect_web_report(result, job.json)
+                job.action == "routes" -> output = inspect_routes_report(result, job.json)
                 job.action == "explain-derivation" -> {
                     output = shared5.explain_derivation_report(result, job.subject ?? "", job.color, job.json)
                 }
@@ -1647,7 +1647,7 @@ expand_lens_facts: fn(selection: String, index: types.SemIndex, result: shared4.
         "inline" -> shared5.inline2(result.doc_modules, json)
         "effects" -> shared5.effects2(index)
         "derive" -> shared5.derive(index, result.doc_modules)
-        "web" -> jet_cli_inspect_expand_web(result, json)
+        "web" -> inspect_expand_web(result, json)
         "templates" -> shared5.templates2(result.doc_modules)
         "callable-signature" -> shared5.callable2(index, result.doc_modules)
         "memory" -> shared5.expand_memory(result.doc_modules, result.doc_memory_facts, index)
@@ -1788,7 +1788,7 @@ impact_walk: fn(calls: [types.SemCall], symbol: String, depth_limit: Int, upstre
 
 // ---- Settled web-graph, routes, and web expand adapters (`Core/App/Routing.jet`) ---
 
-priv jet_cli_inspect_settled_projection: fn(job: shared5.Job) -> shared4.SettledProjection? {
+priv inspect_settled_projection: fn(job: shared5.Job) -> shared4.SettledProjection? {
     if job.action == "web-graph" {
         return Val(shared4.SettledProjection{
             module_name: "__core_app_routing",
@@ -1816,7 +1816,7 @@ priv jet_cli_inspect_settled_projection: fn(job: shared5.Job) -> shared4.Settled
     None
 }
 
-priv jet_cli_inspect_web_report: fn(result: shared4.CompileResult, json: Bool) -> verbs_mod.VerbOutput {
+priv inspect_web_report: fn(result: shared4.CompileResult, json: Bool) -> verbs_mod.VerbOutput {
     if result.projection_output == .Val(stdout) {
         return verbs_mod.VerbOutput{stdout: "{stdout}", stderr: "", exit_code: verbs_mod.EXIT_OK2}
     }
@@ -1826,12 +1826,12 @@ priv jet_cli_inspect_web_report: fn(result: shared4.CompileResult, json: Bool) -
     verbs_mod.VerbOutput{stdout: "(none)\n", stderr: "", exit_code: verbs_mod.EXIT_OK2}
 }
 
-priv jet_cli_inspect_web_relative: fn(base: String, path: String) -> String {
+priv inspect_web_relative: fn(base: String, path: String) -> String {
     if base != "" && path.starts_with("{base}/") { return path.slice(base.len() + 1, path.len()) }
     "{path}"
 }
 
-priv jet_cli_inspect_web_row_module: fn(modules: [shared4.DocModule], file: String) -> Int? {
+priv inspect_web_row_module: fn(modules: [shared4.DocModule], file: String) -> Int? {
     loop (index, doc_module) in modules {
         if doc_module.path == file || doc_module.physical_path == file || doc_module.path.ends_with("/{file}") || doc_module.physical_path.ends_with("/{file}") {
             return Val(index)
@@ -1840,12 +1840,12 @@ priv jet_cli_inspect_web_row_module: fn(modules: [shared4.DocModule], file: Stri
     None
 }
 
-priv jet_cli_inspect_web_row_path: fn(modules: [shared4.DocModule], file: String) -> String {
-    index: jet_cli_inspect_web_row_module(modules, file) ?? return "{file}"
+priv inspect_web_row_path: fn(modules: [shared4.DocModule], file: String) -> String {
+    index: inspect_web_row_module(modules, file) ?? return "{file}"
     "{modules[index].path}"
 }
 
-priv jet_cli_inspect_web_page_offset: fn(names: names_mod.NameTable, items: [foundation.Item]) -> Int? {
+priv inspect_web_page_offset: fn(names: names_mod.NameTable, items: [foundation.Item]) -> Int? {
     loop item in items {
         if item == {
             .Func(function) -> {
@@ -1853,7 +1853,7 @@ priv jet_cli_inspect_web_page_offset: fn(names: names_mod.NameTable, items: [fou
             }
             .Module(module_value) -> {
                 if items_mod.ast_module_is_code(module_value) && module_value.body == .Val(body) {
-                    if jet_cli_inspect_web_page_offset(names, body) == .Val(found) { return Val(found) }
+                    if inspect_web_page_offset(names, body) == .Val(found) { return Val(found) }
                 }
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
@@ -1862,18 +1862,18 @@ priv jet_cli_inspect_web_page_offset: fn(names: names_mod.NameTable, items: [fou
     None
 }
 
-priv jet_cli_inspect_web_row_line: fn(modules: [shared4.DocModule], file: String, offset: Int, is_convention: Bool) -> Int {
-    index: jet_cli_inspect_web_row_module(modules, file) ?? return 1
+priv inspect_web_row_line: fn(modules: [shared4.DocModule], file: String, offset: Int, is_convention: Bool) -> Int {
+    index: inspect_web_row_module(modules, file) ?? return 1
     ^start: offset
     if is_convention {
-        if jet_cli_inspect_web_page_offset(modules[index].ast_names, modules[index].items) == .Val(found) {
+        if inspect_web_page_offset(modules[index].ast_names, modules[index].items) == .Val(found) {
             start = found
         }
     }
     render.diagnostic_line_at(modules[index].source, start)
 }
 
-priv jet_cli_inspect_routes_report: fn(result: shared4.CompileResult, json: Bool) -> verbs_mod.VerbOutput {
+priv inspect_routes_report: fn(result: shared4.CompileResult, json: Bool) -> verbs_mod.VerbOutput {
     raw: result.projection_output.copy() ?? ""
     parsed: status_read.status_value_parse(raw) !! status_mod.Value2.Null
     has_graph: status_read.status_boolean(status_read.status_get(parsed, "has_graph")) ?? false
@@ -1900,8 +1900,8 @@ priv jet_cli_inspect_routes_report: fn(result: shared4.CompileResult, json: Bool
         start: status_read.status_integer(status_read.status_get(row, "start")) ?? 0
         is_convention: status_read.status_boolean(status_read.status_get(row, "is_convention")) ?? false
         file: if row_file == "" { "{entry}" } else { row_file }
-        site: jet_cli_inspect_web_relative(base, jet_cli_inspect_web_row_path(result.doc_modules, file))
-        line: jet_cli_inspect_web_row_line(result.doc_modules, file, start, is_convention)
+        site: inspect_web_relative(base, inspect_web_row_path(result.doc_modules, file))
+        line: inspect_web_row_line(result.doc_modules, file, start, is_convention)
         verbs.push(verb)
         addresses.push(address)
         targets.push(target)
@@ -1921,7 +1921,7 @@ priv jet_cli_inspect_routes_report: fn(result: shared4.CompileResult, json: Bool
             )
         }]
         return verbs_mod.VerbOutput{
-            stdout: "{status_mod.render10("inspect.routes", true, [status_mod.Field2]{status_mod.field4("entry", status_mod.text10(jet_cli_inspect_web_relative(base, entry))), status_mod.field4("routes", status_mod.array3(rendered))})}\n",
+            stdout: "{status_mod.render10("inspect.routes", true, [status_mod.Field2]{status_mod.field4("entry", status_mod.text10(inspect_web_relative(base, entry))), status_mod.field4("routes", status_mod.array3(rendered))})}\n",
             stderr: "",
             exit_code: verbs_mod.EXIT_OK2,
         }
@@ -1936,14 +1936,14 @@ priv jet_cli_inspect_routes_report: fn(result: shared4.CompileResult, json: Bool
         if targets[index].len() > target_width { target_width = targets[index].len() }
         if forms[index].len() > form_width { form_width = forms[index].len() }
     }
-    ^out: "Route Table — {jet_cli_inspect_web_relative(base, entry)}\n"
+    ^out: "Route Table — {inspect_web_relative(base, entry)}\n"
     loop index in 0..<verbs.len() {
         out = "{out}  {shared5.pad2(verbs[index], verb_width)}  {shared5.pad2(addresses[index], address_width)}  {shared5.pad2(targets[index], target_width)}  {shared5.pad2(forms[index], form_width)}  {sites[index]}\n"
     }
     verbs_mod.VerbOutput{stdout: out, stderr: "", exit_code: verbs_mod.EXIT_OK2}
 }
 
-priv jet_cli_inspect_web_located: fn(name: String, value: status_mod.Value2, start: Int, end: Int, entry: String, source: String?) -> [status_mod.Field2] {
+priv inspect_web_located: fn(name: String, value: status_mod.Value2, start: Int, end: Int, entry: String, source: String?) -> [status_mod.Field2] {
     span: foundation.Span{start: start, end: end}
     ^fields: [status_mod.Field2]{
         status_mod.field4(name, value),
@@ -1957,7 +1957,7 @@ priv jet_cli_inspect_web_located: fn(name: String, value: status_mod.Value2, sta
     fields
 }
 
-priv jet_cli_inspect_expand_web: fn(result: shared4.CompileResult, json: Bool) -> [shared5.Fact2] {
+priv inspect_expand_web: fn(result: shared4.CompileResult, json: Bool) -> [shared5.Fact2] {
     raw: result.projection_output ?? return [shared5.Fact2]{}
     parsed: status_read.status_value_parse(raw) !! return [shared5.Fact2]{}
     has_graph: status_read.status_boolean(status_read.status_get(parsed, "has_graph")) ?? false
@@ -1981,7 +1981,7 @@ priv jet_cli_inspect_expand_web: fn(result: shared4.CompileResult, json: Bool) -
         prov: status_read.status_string(status_read.status_get(item, "provenance")) ?? ""
         start: status_read.status_integer(status_read.status_get(item, "start")) ?? 0
         end: status_read.status_integer(status_read.status_get(item, "end")) ?? 0
-        loop field in jet_cli_inspect_web_located("provenance", status_mod.text10(prov), start, end, entry, source) {
+        loop field in inspect_web_located("provenance", status_mod.text10(prov), start, end, entry, source) {
             fields.push(field)
         }
         status_mod.object3(fields)
@@ -1996,7 +1996,7 @@ priv jet_cli_inspect_expand_web: fn(result: shared4.CompileResult, json: Bool) -
         prov: status_read.status_string(status_read.status_get(item, "provenance")) ?? ""
         start: status_read.status_integer(status_read.status_get(item, "start")) ?? 0
         end: status_read.status_integer(status_read.status_get(item, "end")) ?? 0
-        loop field in jet_cli_inspect_web_located("provenance", status_mod.text10(prov), start, end, entry, source) {
+        loop field in inspect_web_located("provenance", status_mod.text10(prov), start, end, entry, source) {
             fields.push(field)
         }
         status_mod.object3(fields)
@@ -2012,7 +2012,7 @@ priv jet_cli_inspect_expand_web: fn(result: shared4.CompileResult, json: Bool) -
         prov: status_read.status_string(status_read.status_get(item, "provenance")) ?? ""
         start: status_read.status_integer(status_read.status_get(item, "start")) ?? 0
         end: status_read.status_integer(status_read.status_get(item, "end")) ?? 0
-        loop field in jet_cli_inspect_web_located("provenance", status_mod.text10(prov), start, end, entry, source) {
+        loop field in inspect_web_located("provenance", status_mod.text10(prov), start, end, entry, source) {
             fields.push(field)
         }
         status_mod.object3(fields)
@@ -2022,7 +2022,7 @@ priv jet_cli_inspect_expand_web: fn(result: shared4.CompileResult, json: Bool) -
         root_name: status_read.status_string(status_read.status_get(item, "root")) ?? ""
         start: status_read.status_integer(status_read.status_get(item, "start")) ?? 0
         end: status_read.status_integer(status_read.status_get(item, "end")) ?? 0
-        status_mod.object3(jet_cli_inspect_web_located("root", status_mod.text10(root_name), start, end, entry, source))
+        status_mod.object3(inspect_web_located("root", status_mod.text10(root_name), start, end, entry, source))
     }]
     policy: status_read.status_get(parsed, "policy") ?? status_mod.object3([status_mod.Field2]{})
     images: status_read.status_get(parsed, "images") ?? status_mod.array3([status_mod.Value2]{})

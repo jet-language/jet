@@ -29,7 +29,7 @@ comptime_rule_slices: fn(source: shared3.ComptimeItemSource, entry: Int, functio
     }
 }
 
-priv sema_comptime_rule_reflect: fn(graph: shared3.RegistrationGraph, delta: ^[foundation.InternerDelta], cache: ^shared3.RuleTargetCache, job: shared3.ComptimeRuleTarget, declaration: foundation.Func) -> foundation.TComptimeValue {
+priv comptime_rule_reflect: fn(graph: shared3.RegistrationGraph, delta: ^[foundation.InternerDelta], cache: ^shared3.RuleTargetCache, job: shared3.ComptimeRuleTarget, declaration: foundation.Func) -> foundation.TComptimeValue {
     m: job.module_row
     row: graph.modules[m]
     ^markers: [foundation.TComptimeValue]{}
@@ -572,7 +572,7 @@ weight2: fn(source: shared3.ComptimeItemSource) -> Int {
 // neither does a source of a wave whose checks admit
 // one thread. With it, such a wave's checks are made too, on the calling
 // thread, so a small program starts no thread for them: the run's prefetch
-// walks from the checks the prechecks make (jet_driver_comptime_prefetch), so
+// walks from the checks the prechecks make (comptime_prefetch), so
 // a pass of small items, as a body pass of local values, still has its
 // closures' functions checked ahead. The result has one row per source. The
 // calling thread, which waits for the checking threads, builds the run's
@@ -663,12 +663,12 @@ ComptimeBases: struct {
     refreshed: Int{0},
 }
 
-priv sema_comptime_base_find: fn(bases: Shared<ComptimeBases>, row: Int) -> ComptimeBase? {
+priv comptime_base_find: fn(bases: Shared<ComptimeBases>, row: Int) -> ComptimeBase? {
     guard: bases.guard_read()
     guard.value.modules.get(row)
 }
 
-priv sema_comptime_base_changed: fn(graph: shared3.RegistrationGraph, row: Int, slot: shared3.ComptimeModuleScope, version: Int) -> Bool {
+priv comptime_base_changed: fn(graph: shared3.RegistrationGraph, row: Int, slot: shared3.ComptimeModuleScope, version: Int) -> Bool {
     if slot.version == version && version >= 0 { return false }
     loop waiting in slot.constants {
         if waiting.source == {
@@ -686,14 +686,14 @@ priv sema_comptime_base_changed: fn(graph: shared3.RegistrationGraph, row: Int, 
     false
 }
 
-priv sema_comptime_base: fn(program: shared3.ProgramTables, module_identity: names.ModuleID, version: Int, bases: Shared<ComptimeBases>) -> ComptimeBase? {
+priv comptime_base: fn(program: shared3.ProgramTables, module_identity: names.ModuleID, version: Int, bases: Shared<ComptimeBases>) -> ComptimeBase? {
     graph: program.registration_graph
     if graph.mode == .Snapshot { return None }
     row: shared3.registration_module_index2(graph, module_identity) ?? return None
     ^slot: comptime_scope_unapplied(module_identity)
-    if sema_comptime_base_find(bases, row) == .Val(base) {
+    if comptime_base_find(bases, row) == .Val(base) {
         template: base.light.guard_read()
-        if !sema_comptime_base_changed(graph, row, template.value, version) {
+        if !comptime_base_changed(graph, row, template.value, version) {
             return Val(base.copy())
         }
         // Only a waiting symbol becoming typed invalidates the snapshot.
@@ -729,7 +729,7 @@ priv sema_comptime_base: fn(program: shared3.ProgramTables, module_identity: nam
 enter_one: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, version: Int, offset: Int, bases: Shared<ComptimeBases>) -> PrecheckEntered {
     ^entered_environment: environment.copy()
     body_values: shared3.comptime_body_values_dsl_view(entered_environment.comptime_body_publication)
-    if shared3.scope_environment_enter_comptime_module(^entered_environment, program, module_identity, body_values) && sema_comptime_base(program, module_identity, version, bases) == .Val(base) {
+    if shared3.scope_environment_enter_comptime_module(^entered_environment, program, module_identity, body_values) && comptime_base(program, module_identity, version, bases) == .Val(base) {
         scope_items: program.registration_graph.modules[entered_environment.module_row].program.items.len()
         entered_environment.module_scope = Val(base.table.copy())
         template: base.light.guard_read()
@@ -1050,7 +1050,7 @@ ComptimeFunctionJob: struct {
 }
 
 // A comptime run's on-demand function checks (sema_check_comptime_function),
-// made ahead of a pass's closures (jet_driver_comptime_prefetch), or of one
+// made ahead of a pass's closures (comptime_prefetch), or of one
 // breadth-first level of a closure (jet_driver_comptime_closure_prefetch), on
 // the compiler threads as one walk. The driver queues functions
 // (sema_comptime_walk_push) on their modules' job channels while the threads
@@ -1183,7 +1183,7 @@ comptime_walk_admit: fn(threads: threads_mod.CompilerThreads, program: shared3.P
     ^count: 0
     ^work: 0
     loop job in jobs {
-        if held && sema_comptime_module_loads(program, job.module_identity) { skip }
+        if held && comptime_module_loads(program, job.module_identity) { skip }
         if grows { return threads_mod.compiler_threads_admit(threads, threads.cores, threads.cores, 1, scratch, 0) }
         count += 1
         work += comptime_function_weight(program, job.function_key)
@@ -1236,13 +1236,13 @@ comptime_walk_inputs: fn(environment: shared3.ScopeEnvironment, program: ^shared
     ComptimeWalkInputs{shared: Shared{ComptimeWalkInputsData{bases: bases.copy(), environment: environment.copy(), program: walk_program.move(), available: available.copy(), values: fallback.move(), memory_plan: plan, services: shared3.host_services(host_hooks)}}}
 }
 
-priv sema_comptime_walk_inputs_swap_program: fn(data: ^ComptimeWalkInputsData, program: ^shared3.ProgramTables) {
+priv comptime_walk_inputs_swap_program: fn(data: ^ComptimeWalkInputsData, program: ^shared3.ProgramTables) {
     ^td: [foundation.InternerDelta]{}
     data.program = replace(^program, shared3.program_tables_snapshot(^td))
     data.program.registration_graph.counting = false
 }
 
-priv sema_comptime_walk_inputs_restore_program: fn(data: ^ComptimeWalkInputsData, program: ^shared3.ProgramTables, counting: Bool) {
+priv comptime_walk_inputs_restore_program: fn(data: ^ComptimeWalkInputsData, program: ^shared3.ProgramTables, counting: Bool) {
     ^td: [foundation.InternerDelta]{}
     ^restored: replace(^data.program, shared3.program_tables_snapshot(^td))
     restored.registration_graph.counting = counting
@@ -1254,13 +1254,13 @@ priv sema_comptime_walk_inputs_restore_program: fn(data: ^ComptimeWalkInputsData
 // sema_comptime_walk_program_return moves it back once the walk joins.
 comptime_walk_program_lend: fn(inputs: ComptimeWalkInputs, program: ^shared3.ProgramTables) {
     ^guard: inputs.shared.guard_edit()
-    sema_comptime_walk_inputs_swap_program(^guard.value, ^program)
+    comptime_walk_inputs_swap_program(^guard.value, ^program)
 }
 
 // Return both loans once the tasks have joined, restoring lookup counting.
 comptime_walk_program_return: fn(inputs: ComptimeWalkInputs, program: ^shared3.ProgramTables, memory_plan: ^[shared3.Plan], counting: Bool) {
     ^guard: inputs.shared.guard_edit()
-    sema_comptime_walk_inputs_restore_program(^guard.value, ^program, counting)
+    comptime_walk_inputs_restore_program(^guard.value, ^program, counting)
     memory_plan = replace(^guard.value.memory_plan, [shared3.Plan]{})
 }
 
@@ -1403,7 +1403,7 @@ comptime_walk_module_run: fn(inputs: ComptimeWalkInputs, slot: Int, module_ident
     ^entered: ComptimeBase?{None}
     #Context(thread_demand: Val(shared3.thread_demand_new())) {
         guard: inputs.shared.guard_read()
-        entered = sema_comptime_base(guard.value.program, module_identity, version, guard.value.bases)
+        entered = comptime_base(guard.value.program, module_identity, version, guard.value.bases)
     }
     base: entered.move() ?? {
         loop {
@@ -1440,7 +1440,7 @@ comptime_walk_watched: fn(inputs: ComptimeWalkInputs, scope: Shared<shared3.Comp
     }
 }
 
-priv sema_comptime_walk_thread_init: fn(inputs: ComptimeWalkInputs, scope: Shared<shared3.ComptimeModuleScope>, table: Shared<shared3.ScopeTable>) -> {environment: shared3.ScopeEnvironment, scopes: shared3.ComptimeScopes} {
+priv comptime_walk_thread_init: fn(inputs: ComptimeWalkInputs, scope: Shared<shared3.ComptimeModuleScope>, table: Shared<shared3.ScopeTable>) -> {environment: shared3.ScopeEnvironment, scopes: shared3.ComptimeScopes} {
     inputs_guard: inputs.shared.guard_read()
     scope_guard: scope.guard_read()
     ^environment: inputs_guard.value.environment.copy()
@@ -1456,7 +1456,7 @@ priv sema_comptime_walk_thread_init: fn(inputs: ComptimeWalkInputs, scope: Share
     {environment: environment.move(), scopes: scopes.move()}
 }
 
-priv sema_comptime_walk_check_one: fn(inputs: ComptimeWalkInputs, environment: ^shared3.ScopeEnvironment, comptime_scopes: ^shared3.ComptimeScopes, job: ComptimeFunctionJob) -> shared3.ComptimeFunctionResult? {
+priv comptime_walk_check_one: fn(inputs: ComptimeWalkInputs, environment: ^shared3.ScopeEnvironment, comptime_scopes: ^shared3.ComptimeScopes, job: ComptimeFunctionJob) -> shared3.ComptimeFunctionResult? {
     inputs_guard: inputs.shared.guard_read()
     comptime_function_precheck_one(^environment, inputs_guard.value.program, ^comptime_scopes, inputs_guard.value.available, inputs_guard.value.memory_plan[0], inputs_guard.value.values, job)
 }
@@ -1471,12 +1471,12 @@ priv sema_comptime_walk_check_one: fn(inputs: ComptimeWalkInputs, environment: ^
 // precheck's module environment holds it.
 comptime_walk_checks: fn(inputs: ComptimeWalkInputs, scope: Shared<shared3.ComptimeModuleScope>, table: Shared<shared3.ScopeTable>, slot: Int, claims: Receiver<ComptimeFunctionJob>, answers: Sender<ComptimeWalkAnswer>) Err! {
     #Context(thread_demand: Val(shared3.thread_demand_new())) {
-        init: sema_comptime_walk_thread_init(inputs, scope, table)
+        init: comptime_walk_thread_init(inputs, scope, table)
         ^environment: init.environment.move()
         ^comptime_scopes: init.scopes.move()
         loop {
             job: claims.receive() !! break
-            check: sema_comptime_walk_check_one(inputs, ^environment, ^comptime_scopes, job)
+            check: comptime_walk_check_one(inputs, ^environment, ^comptime_scopes, job)
             comptime_walk_answer(answers, ComptimeWalkAnswer{slot: slot, job: job, check: check, entered: true, failure: None})!
         }
     }
@@ -1536,7 +1536,7 @@ comptime_walk_busy: fn(walk: ComptimeWalk) -> Bool {
 // one. A thread's failure stops the driver with it. The walk holds a sender
 // of its answers itself, so a receive ends without an answer only when the
 // driver is canceled.
-priv sema_comptime_walk_record_answer: fn(walk: ^ComptimeWalk, answer: ^^ComptimeWalkAnswer, taken: ^[ComptimeWalkDone]) {
+priv comptime_walk_record_answer: fn(walk: ^ComptimeWalk, answer: ^^ComptimeWalkAnswer, taken: ^[ComptimeWalkDone]) {
     row: answer.move()
     if row.failure == .Val(failure) { threads_mod.compiler_threads_failed(failure) }
     walk.outstanding -= 1
@@ -1562,13 +1562,13 @@ priv sema_comptime_walk_record_answer: fn(walk: ^ComptimeWalk, answer: ^^Comptim
 comptime_walk_take: fn(walk: ^ComptimeWalk) -> [ComptimeWalkDone] {
     ^taken: [ComptimeWalkDone]{}
     first: walk.answers.receive() !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
-    sema_comptime_walk_record_answer(^walk, ^^first, ^taken)
+    comptime_walk_record_answer(^walk, ^^first, ^taken)
     // Drain ready answers together so the driver can group the next
     // frontier by module before assigning workers.
     ^drained: 1
     loop drained < 64 && walk.outstanding > 0 {
         next: walk.answers.try_receive() ?? break
-        sema_comptime_walk_record_answer(^walk, ^^next, ^taken)
+        comptime_walk_record_answer(^walk, ^^next, ^taken)
         drained += 1
     }
     taken
@@ -1587,7 +1587,7 @@ comptime_walk_push: fn(walk: ^ComptimeWalk, program: shared3.ProgramTables, vers
         if at < walk.module_slots.len() {
             slot: walk.module_slots[at]
             if slot >= 0 {
-                sema_comptime_walk_enqueue(^walk, slot, jobs[0])
+                comptime_walk_enqueue(^walk, slot, jobs[0])
                 return
             }
         }
@@ -1675,12 +1675,12 @@ comptime_walk_push: fn(walk: ^ComptimeWalk, program: shared3.ProgramTables, vers
         slot: slots[group]
         if slot >= first_new { walk.waiting.push(slot) }
         loop member in threads_mod.compiler_threads_heaviest_first(member_weights[group]) {
-            sema_comptime_walk_enqueue(^walk, slot, jobs[members[group][member]])
+            comptime_walk_enqueue(^walk, slot, jobs[members[group][member]])
         }
     }
 }
 
-priv sema_comptime_walk_enqueue: fn(walk: ^ComptimeWalk, slot: Int, job: ComptimeFunctionJob) {
+priv comptime_walk_enqueue: fn(walk: ^ComptimeWalk, slot: Int, job: ComptimeFunctionJob) {
     // The walk holds a receiver for every open module channel.
     walk.senders[slot].send(ComptimeFunctionJob{module_identity: job.module_identity, function_key: job.function_key.copy()}) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
     walk.pending[slot] = walk.pending[slot] + 1
@@ -1695,10 +1695,10 @@ priv sema_comptime_walk_enqueue: fn(walk: ^ComptimeWalk, slot: Int, job: Comptim
 // core_bodies_held is set only for a finalization's body passes, not for a
 // comptime run.
 comptime_function_loads: fn(walk: ComptimeWalk, program: shared3.ProgramTables, module_identity: names.ModuleID) -> Bool {
-    walk.core_held && sema_comptime_module_loads(program, module_identity)
+    walk.core_held && comptime_module_loads(program, module_identity)
 }
 
-priv sema_comptime_module_loads: fn(program: shared3.ProgramTables, module_identity: names.ModuleID) -> Bool {
+priv comptime_module_loads: fn(program: shared3.ProgramTables, module_identity: names.ModuleID) -> Bool {
     graph: program.registration_graph
     if shared3.registration_module_index2(graph, module_identity) == .Val(at) {
         return shared3.core_body_module(graph.modules[at])
@@ -1847,9 +1847,9 @@ comptime_rule_targets: fn(graph: RegistrationGraph, index: ^ComptimeRuleIndex, c
 comptime_rule_function: fn(graph: RegistrationGraph, delta: ^[foundation.InternerDelta], cache: ^RuleTargetCache, job: ComptimeRuleTarget) -> foundation.TComptimeValue {
     row: graph.modules[job.module_row]
     if job.owner < 0 {
-        return sema_comptime_rule_reflect(graph, ^delta, ^cache, job, row.functions[job.function].declaration)
+        return comptime_rule_reflect(graph, ^delta, ^cache, job, row.functions[job.function].declaration)
     }
-    sema_comptime_rule_reflect(graph, ^delta, ^cache, job, row.nominals[job.owner].methods[job.function].declaration)
+    comptime_rule_reflect(graph, ^delta, ^cache, job, row.nominals[job.owner].methods[job.function].declaration)
 }
 
 // The value each constant landed with, by its symbol's id, first row

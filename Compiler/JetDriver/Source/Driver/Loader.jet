@@ -54,7 +54,7 @@ program_has_inline_module: fn(ast_names: names.NameTable, program: foundation.Pr
 // True when a Core module declares any trait with a default method body, which
 // `sema_trait_impls_foreign` reads from `prepared_inputs` when a user type
 // implements that trait. Only these defaults need a body on an image hit.
-priv jet_driver_core_has_trait_defaults: fn(items: [foundation.Item]) -> Bool {
+priv core_has_trait_defaults: fn(items: [foundation.Item]) -> Bool {
     loop item in items {
         if item == .Trait(definition) {
             loop method in definition.methods {
@@ -70,7 +70,7 @@ priv jet_driver_core_has_trait_defaults: fn(items: [foundation.Item]) -> Bool {
 // exact `text_hash`, zero unfollowed reach deps); none for a compile that
 // checks every Core body (Identity.jet `core_image_mounts`). Keep only trait
 // defaults for the pre-registration lookup by `sema_trait_impls_foreign`.
-priv jet_driver_load_jci_skip: fn(
+priv load_jci_skip: fn(
     request: shared4.CompileRequest,
     reach: shared4.Reach,
     modules: [shared4.LoadedModule],
@@ -150,7 +150,7 @@ priv jet_driver_load_jci_skip: fn(
             if shared4.core_capture(source_units, generated, modules[loaded].source_unit_index) == .Val(at) {
                 if generated[at].source != "" && entry.text_hash == shared3.core_jci_text_hash(generated[at].source.bytes()) {
                     if request.host_hooks.core_jci == .Val(file) && entry.offset >= file.head.header_end_offset && entry.size > 0 && entry.offset <= file.head.total_size - entry.size {
-                        if jet_driver_core_has_trait_defaults(modules[loaded].program.items) { defaults += 1 }
+                        if core_has_trait_defaults(modules[loaded].program.items) { defaults += 1 }
                         flags[loaded] = true
                         skip
                     }
@@ -172,7 +172,7 @@ priv jet_driver_load_jci_skip: fn(
 
 // The provenance reader needs only the source index and package binding.
 // Never slice the loaded modules: that would copy the parsed programs.
-priv jet_driver_source_file_part: fn(snapshot: shared4.AuthorizedSourceSnapshot, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile], start: Int, end: Int, final_part: Bool) -> shared4.SourceFileCollection {
+priv source_file_part: fn(snapshot: shared4.AuthorizedSourceSnapshot, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile], start: Int, end: Int, final_part: Bool) -> shared4.SourceFileCollection {
     ^needed: [String:Bool]{}
     ^headers: [shared4.LoadedModule]{}
     headers.try_reserve(end - start) !! ()
@@ -203,20 +203,20 @@ priv jet_driver_source_file_part: fn(snapshot: shared4.AuthorizedSourceSnapshot,
     shared4.collect_source_files(snapshot, units, headers, local)
 }
 
-priv jet_driver_source_file_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile], bounds: [Int], part: Int, parts: ^[shared4.SourceFileCollection]) {
+priv source_file_parts: fn(snapshot: shared4.AuthorizedSourceSnapshot, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile], bounds: [Int], part: Int, parts: ^[shared4.SourceFileCollection]) {
     start: bounds[part]
     if part + 2 == bounds.len() {
-        parts.push(jet_driver_source_file_part(snapshot, units, modules, generated, start, modules.len(), true))
+        parts.push(source_file_part(snapshot, units, modules, generated, start, modules.len(), true))
         return
     }
     load_source_tasks: #Task(.Group) {
-        head: #Task jet_driver_source_file_part(snapshot, units, modules, generated, start, bounds[part + 1], false)
-        jet_driver_source_file_parts(snapshot, units, modules, generated, bounds, part + 1, ^parts)
+        head: #Task source_file_part(snapshot, units, modules, generated, start, bounds[part + 1], false)
+        source_file_parts(snapshot, units, modules, generated, bounds, part + 1, ^parts)
         parts.push(threads.compiler_threads_joined(head))
     }
 }
 
-priv jet_driver_load_source_files: fn(request: shared4.CompileRequest, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile]) -> shared4.SourceFileCollection {
+priv load_source_files: fn(request: shared4.CompileRequest, units: [shared4.SourceUnit], modules: [shared4.LoadedModule], generated: [source_file.SourceFile]) -> shared4.SourceFileCollection {
     ^weights: [Int]{}
     ^total: 0
     loop loaded in modules {
@@ -238,7 +238,7 @@ priv jet_driver_load_source_files: fn(request: shared4.CompileRequest, units: [s
     if workers <= 1 { return shared4.collect_source_files(request.authorized_sources, units, modules, generated) }
     bounds: threads.compiler_threads_partition(weights, workers)
     ^parts: [shared4.SourceFileCollection]{}
-    jet_driver_source_file_parts(request.authorized_sources, units, modules, generated, bounds, 0, ^parts)
+    source_file_parts(request.authorized_sources, units, modules, generated, bounds, 0, ^parts)
     ^files: [source_file.SourceFile]{}
     ^paths: names.name_table()
     ^rows: [Int]{-1}
@@ -1385,7 +1385,7 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     // reach stripping; only pre-registration trait defaults need bodies.
     trace_step_begin(request.trace_sink, "load.jci")
     jci_skip: if has_errors2(diagnostics) { [Bool]{} } else {
-        jet_driver_load_jci_skip(request, reach, modules, source_units, generated_records, resolved_imports, table)
+        load_jci_skip(request, reach, modules, source_units, generated_records, resolved_imports, table)
     }
     trace_step_end(request.trace_sink, "load.jci", reach.units.len())
     trace_step_begin(request.trace_sink, "load.held")
@@ -1481,7 +1481,7 @@ load_reach: fn(request: CompileRequest, use_driven: Bool) -> LoadResult Err! {
     trace_step_end(request.trace_sink, "load.order", modules.len())
     trace_step_begin(request.trace_sink, "load.provenance")
     fill_line_starts(request, ^source_units)
-    provenance: jet_driver_load_source_files(request, source_units, modules, generated_records)
+    provenance: load_source_files(request, source_units, modules, generated_records)
     loop diagnostic in provenance.diagnostics { diagnostics.push(diagnostic) }
     if !provenance.complete {
         failed_stage = set_failed_stage(failed_stage, Stage.Collect)

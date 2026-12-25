@@ -1660,7 +1660,7 @@ build_sbom: fn(file: String, name: String, source: String, binary: String, color
 
 // SHA-256 is already part of the compile receipt. Only canonicalization
 // needs the filesystem; retain read order even for repeated paths.
-priv jet_cli_build_lock_rows: fn(physical: String, read: [shared4.ComptimeInputRecord], lo: Int, hi: Int, workers: Int) -[FS]> [shared5_mod.ComptimeInput] {
+priv build_lock_rows: fn(physical: String, read: [shared4.ComptimeInputRecord], lo: Int, hi: Int, workers: Int) -[FS]> [shared5_mod.ComptimeInput] {
     if workers <= 1 {
         if lo == 0 && hi == read.len() { return shared5.comptime_lock_rows(physical, read) }
         return shared5.comptime_lock_rows(physical, read[lo..<hi])
@@ -1669,15 +1669,15 @@ priv jet_cli_build_lock_rows: fn(physical: String, read: [shared4.ComptimeInputR
     mid: lo + (hi - lo) * left /% workers
     ^rows: [shared5_mod.ComptimeInput]{}
     project: #Task(.Group) {
-        first: #Task jet_cli_build_lock_rows(physical, read, lo, mid, left)
-        rest: jet_cli_build_lock_rows(physical, read, mid, hi, workers - left)
+        first: #Task build_lock_rows(physical, read, lo, mid, left)
+        rest: build_lock_rows(physical, read, mid, hi, workers - left)
         rows = threads_mod.compiler_threads_joined(first)
         rows.extend(rest)
     }
     rows
 }
 
-priv jet_cli_build_lock_inputs: fn(file: String, result: shared4.CompileResult, color: Bool) -[FS, Env, Exec, Time, State]> verbs.VerbOutput {
+priv build_lock_inputs: fn(file: String, result: shared4.CompileResult, color: Bool) -[FS, Env, Exec, Time, State]> verbs.VerbOutput {
     recorded: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
     root: shared5.manifest_root(shared5.parent2(file) ?? ".") ?? return recorded
     if result.trace_sink == .Val(sink) { sink.begin("cli.lock.load", "", -1, -1) }
@@ -1691,7 +1691,7 @@ priv jet_cli_build_lock_inputs: fn(file: String, result: shared4.CompileResult, 
     inputs: if n == 0 { [shared5_mod.ComptimeInput]{} } else {
         physical: cli_files.realpath(root) !! root
         workers: threads_mod.compiler_threads_admit(result.compiler_threads, n, n, 64, 65536, n * 128)
-        jet_cli_build_lock_rows(physical, result.comptime_inputs, 0, n, workers)
+        build_lock_rows(physical, result.comptime_inputs, 0, n, workers)
     }
     if result.trace_sink == .Val(sink) { sink.end("cli.lock.project", inputs.len()) }
     if lock == None && inputs.len() == 0 { return recorded }
@@ -6577,7 +6577,7 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
         if result.trace_sink == .Val(sink) { sink.begin("cli.lock", "", -1, -1) }
         rows: if options.locked { verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2} } else { lock_effect_rows(file, result, snapshot, false, color, use_json) }
         if result.trace_sink == .Val(sink) { sink.begin("cli.lock.inputs", "", -1, -1) }
-        read_inputs: if options.locked || rows.exit_code != verbs.EXIT_OK2 { verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2} } else { jet_cli_build_lock_inputs(file, result, color) }
+        read_inputs: if options.locked || rows.exit_code != verbs.EXIT_OK2 { verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2} } else { build_lock_inputs(file, result, color) }
         if result.trace_sink == .Val(sink) { sink.end("cli.lock.inputs", result.comptime_inputs.len()) }
         if result.trace_sink == .Val(sink) { sink.end("cli.lock", -1) }
         if rows.exit_code != verbs.EXIT_OK2 { return rows }

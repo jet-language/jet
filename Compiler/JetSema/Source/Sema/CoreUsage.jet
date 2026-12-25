@@ -1716,50 +1716,50 @@ core_sorted_set_add: fn(values: ^[String], seen: ^names.NameTable, value: String
     core_string_insert_sorted(^values, value)
 }
 
-priv SemaCoreUnion: struct {
+priv CoreUnion: struct {
     used: names.NameTable{names.name_table()},
     spans: names.NameTable{names.name_table()},
     callbacks: names.NameTable{names.name_table()},
     rows: shared3.CoreCollected{shared3.core_collected_empty()},
 }
 
-priv sema_core_union_new: fn(seen: ^names.NameTable, text: String) -> Bool {
+priv core_union_new: fn(seen: ^names.NameTable, text: String) -> Bool {
     known: names.name_count(seen)
     ^_: names.name_intern(^seen, text)
     names.name_count(seen) != known
 }
 
-priv sema_core_union_add: fn(result: ^SemaCoreUnion, used: [String], spans: [Span2], callbacks: [String]) {
+priv core_union_add: fn(result: ^CoreUnion, used: [String], spans: [Span2], callbacks: [String]) {
     loop usage in used {
-        if sema_core_union_new(^result.used, usage) { result.rows.used.push(usage.copy()) }
+        if core_union_new(^result.used, usage) { result.rows.used.push(usage.copy()) }
     }
     loop row in spans {
-        if sema_core_union_new(^result.spans, row.usage) { result.rows.spans.push(row.copy()) }
+        if core_union_new(^result.spans, row.usage) { result.rows.spans.push(row.copy()) }
     }
     loop key in callbacks {
-        if sema_core_union_new(^result.callbacks, key) { result.rows.callbacks.push(key.copy()) }
+        if core_union_new(^result.callbacks, key) { result.rows.callbacks.push(key.copy()) }
     }
 }
 
-priv sema_core_union_range: fn(modules: [shared3.CoreModuleUsageResult], first: Int, last: Int) -> shared3.CoreCollected {
-    ^result: SemaCoreUnion{}
+priv core_union_range: fn(modules: [shared3.CoreModuleUsageResult], first: Int, last: Int) -> shared3.CoreCollected {
+    ^result: CoreUnion{}
     loop index in first..<last {
         row: modules[index]
-        sema_core_union_add(^result, row.used_core, row.usage_spans, row.ffi_callback_keys)
+        core_union_add(^result, row.used_core, row.usage_spans, row.ffi_callback_keys)
     }
     result.rows.move()
 }
 
-priv sema_core_union_parts: fn(modules: [shared3.CoreModuleUsageResult], bounds: [Int], part: Int, ranges: ^[shared3.CoreCollected]) {
+priv core_union_parts: fn(modules: [shared3.CoreModuleUsageResult], bounds: [Int], part: Int, ranges: ^[shared3.CoreCollected]) {
     first: bounds[part]
     last: bounds[part + 1]
     if part + 2 == bounds.len() {
-        ranges.push(sema_core_union_range(modules, first, last))
+        ranges.push(core_union_range(modules, first, last))
         return
     }
     sema_core_union_threads: #Task(.Group) {
-        head: #Task sema_core_union_range(modules, first, last)
-        sema_core_union_parts(modules, bounds, part + 1, ^ranges)
+        head: #Task core_union_range(modules, first, last)
+        core_union_parts(modules, bounds, part + 1, ^ranges)
         ranges.push(threads.compiler_threads_joined(head))
     }
 }
@@ -2069,11 +2069,11 @@ core_registration_imports_into: fn(ast_names: names.NameTable, registration_modu
 // each set once after union; the module rows themselves stay in place.
 core_combine_module_usage: fn(modules: ^^[CoreModuleUsageResult], bounds: [Int]) -> Result2 {
     ^ranges: [CoreCollected]{}
-    sema_core_union_parts(modules, bounds, 0, ^ranges)
-    ^result: SemaCoreUnion{}
+    core_union_parts(modules, bounds, 0, ^ranges)
+    ^result: CoreUnion{}
     loop ranges.len() > 0 {
         rows: ranges.pop() ?? break
-        sema_core_union_add(^result, rows.used, rows.spans, rows.callbacks)
+        core_union_add(^result, rows.used, rows.spans, rows.callbacks)
     }
     result.rows.used.sort_by(fn(left: String, right: String) { left <=> right })
     result.rows.callbacks.sort_by(fn(left: String, right: String) { left <=> right })

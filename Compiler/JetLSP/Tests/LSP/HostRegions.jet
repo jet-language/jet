@@ -18,73 +18,73 @@ use {
     source_documents: jet_driver.source_documents
 }
 
-LSP_HOST_ONE_REGION_URI: "file:///w/panel.html"
+HOST_ONE_REGION_URI: "file:///w/panel.html"
 
-LSP_HOST_ONE_REGION_TEXT: "🙂\n<script lang=\"jet\">\nrun: fn() {{print(1)}}\n</script>\n"
+HOST_ONE_REGION_TEXT: "🙂\n<script lang=\"jet\">\nrun: fn() {{print(1)}}\n</script>\n"
 
-LSP_HOST_TWO_REGION_URI: "file:///w/page.html"
+HOST_TWO_REGION_URI: "file:///w/page.html"
 
-LSP_HOST_TWO_REGION_TEXT: "🙂\n<script lang=\"jet\">\nscale_val: fn() -> Int {{\n    3\n}}\n</script>\n<p>middle</p>\n<script lang=\"jet\">\nuse_val: fn() -> Int {{\n    scale_val() + 1\n}}\n</script>\n"
+HOST_TWO_REGION_TEXT: "🙂\n<script lang=\"jet\">\nscale_val: fn() -> Int {{\n    3\n}}\n</script>\n<p>middle</p>\n<script lang=\"jet\">\nuse_val: fn() -> Int {{\n    scale_val() + 1\n}}\n</script>\n"
 
 #Test("host document extracts the UTF-8 25..46 / UTF-16 23..44 Jet region") {
-    doc: lsp.extract_host_document("/w/panel.html", 1, LSP_HOST_ONE_REGION_TEXT, "html") ?? panic("expected embedded region")
+    doc: lsp.extract_host_document("/w/panel.html", 1, HOST_ONE_REGION_TEXT, "html") ?? panic("expected embedded region")
     assert_eq(source_documents.source_document_problem(doc), None)
     span: source_documents.host_span(doc, foundation.Span{start: 0, end: 21}) ?? panic("region maps to host")
     assert_eq(span.start, 25)
     assert_eq(span.end, 46)
-    assert_eq(source_documents.utf16_offset(LSP_HOST_ONE_REGION_TEXT, span.start), 23)
-    assert_eq(source_documents.utf16_offset(LSP_HOST_ONE_REGION_TEXT, span.end), 44)
+    assert_eq(source_documents.utf16_offset(HOST_ONE_REGION_TEXT, span.start), 23)
+    assert_eq(source_documents.utf16_offset(HOST_ONE_REGION_TEXT, span.end), 44)
     // Plain HTML without Jet regions is still ignored.
     assert_eq(lsp.extract_host_document("/w/plain.html", 1, "<p>🙂</p>", "html"), None)
 }
 
 #Test("host document with two Jet regions maps hover, definition, rename, and diagnostics after incremental edits") {
-    ^server: fixture.lsp_test_server()
-    open: fixture.lsp_test_json("{{\"textDocument\":{{\"uri\":\"{LSP_HOST_TWO_REGION_URI}\",\"languageId\":\"html\",\"version\":1,\"text\":{json.quote2(LSP_HOST_TWO_REGION_TEXT)}}}}}")
-    assert_eq(lsp.update_document(^server.diagnostic_state, Val(open), is_open: true), Val(LSP_HOST_TWO_REGION_URI))
-    fixture.lsp_test_publish(^server, LSP_HOST_TWO_REGION_URI)
+    ^server: fixture.test_server()
+    open: fixture.test_json("{{\"textDocument\":{{\"uri\":\"{HOST_TWO_REGION_URI}\",\"languageId\":\"html\",\"version\":1,\"text\":{json.quote2(HOST_TWO_REGION_TEXT)}}}}}")
+    assert_eq(lsp.update_document(^server.diagnostic_state, Val(open), is_open: true), Val(HOST_TWO_REGION_URI))
+    fixture.test_publish(^server, HOST_TWO_REGION_URI)
 
     // Cursor in host text outside Jet regions (on the emoji / `<p>middle</p>`) returns null.
-    assert_eq(fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(LSP_HOST_TWO_REGION_URI, 0, 0)), .Null)
-    assert_eq(fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(LSP_HOST_TWO_REGION_URI, 6, 3)), .Null)
+    assert_eq(fixture.test_result(^server, "textDocument/hover", fixture.test_at(HOST_TWO_REGION_URI, 0, 0)), .Null)
+    assert_eq(fixture.test_result(^server, "textDocument/hover", fixture.test_at(HOST_TWO_REGION_URI, 6, 3)), .Null)
 
     // Hover on `scale_val` call in region 2 (host line 9, col 6) returns signature & host range on line 9.
-    hover: fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(LSP_HOST_TWO_REGION_URI, 9, 6))
-    assert(fixture.lsp_test_text(fixture.lsp_test_field(hover, "contents"), "value").contains("scale_val: fn() -> Int"), "hover resolves across regions")
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(hover, "range")), "9:4-9:13")
+    hover: fixture.test_result(^server, "textDocument/hover", fixture.test_at(HOST_TWO_REGION_URI, 9, 6))
+    assert(fixture.test_text(fixture.test_field(hover, "contents"), "value").contains("scale_val: fn() -> Int"), "hover resolves across regions")
+    assert_eq(fixture.test_range(fixture.test_field(hover, "range")), "9:4-9:13")
 
     // Go-to-definition from region 2 jumps to region 1 (host line 2, cols 0..9) under the host URI.
-    def_loc: fixture.lsp_test_result(^server, "textDocument/definition", fixture.lsp_test_at(LSP_HOST_TWO_REGION_URI, 9, 6))
-    assert_eq(fixture.lsp_test_text(def_loc, "uri"), LSP_HOST_TWO_REGION_URI)
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(def_loc, "range")), "2:0-2:9")
+    def_loc: fixture.test_result(^server, "textDocument/definition", fixture.test_at(HOST_TWO_REGION_URI, 9, 6))
+    assert_eq(fixture.test_text(def_loc, "uri"), HOST_TWO_REGION_URI)
+    assert_eq(fixture.test_range(fixture.test_field(def_loc, "range")), "2:0-2:9")
 
     // Rename from region 2 produces host-mapped edits in both region 1 (line 2) and region 2 (line 9).
-    rename: fixture.lsp_test_result(^server, "textDocument/rename", "{{{fixture.lsp_test_text_document(LSP_HOST_TWO_REGION_URI)},\"position\":{{\"line\":9,\"character\":6}},\"newName\":\"factor\"}}")
-    changes: fixture.lsp_test_field(rename, "changes")
-    edits: fixture.lsp_test_rows(fixture.lsp_test_field(changes, LSP_HOST_TWO_REGION_URI))
+    rename: fixture.test_result(^server, "textDocument/rename", "{{{fixture.test_text_document(HOST_TWO_REGION_URI)},\"position\":{{\"line\":9,\"character\":6}},\"newName\":\"factor\"}}")
+    changes: fixture.test_field(rename, "changes")
+    edits: fixture.test_rows(fixture.test_field(changes, HOST_TWO_REGION_URI))
     assert_eq(edits.len(), 2)
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(edits[0], "range")), "2:0-2:9")
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(edits[1], "range")), "9:4-9:13")
+    assert_eq(fixture.test_range(fixture.test_field(edits[0], "range")), "2:0-2:9")
+    assert_eq(fixture.test_range(fixture.test_field(edits[1], "range")), "9:4-9:13")
 
     // Stale version didChange is refused without mutating the document.
-    assert_eq(documents.lsp_test_change(^server.diagnostic_state, LSP_HOST_TWO_REGION_URI, 1, "[{{\"text\":\"broken\"}}]"), None)
-    assert_eq((server.diagnostic_state.docs.get(LSP_HOST_TWO_REGION_URI) ?? panic("open")).version, 1)
+    assert_eq(documents.test_change(^server.diagnostic_state, HOST_TWO_REGION_URI, 1, "[{{\"text\":\"broken\"}}]"), None)
+    assert_eq((server.diagnostic_state.docs.get(HOST_TWO_REGION_URI) ?? panic("open")).version, 1)
 
     // Incremental edit inside region 2 introduces broken syntax `scale_val(` on host line 9;
     // diagnostics map back to host line 9 (not Jet line offsets).
     break_edit: "[{{\"range\":{{\"start\":{{\"line\":9,\"character\":13}},\"end\":{{\"line\":9,\"character\":19}}}},\"text\":\"(\"}}]"
-    assert_eq(documents.lsp_test_change(^server.diagnostic_state, LSP_HOST_TWO_REGION_URI, 2, break_edit), Val(LSP_HOST_TWO_REGION_URI))
-    doc: server.diagnostic_state.docs.get(LSP_HOST_TWO_REGION_URI) ?? panic("open")
+    assert_eq(documents.test_change(^server.diagnostic_state, HOST_TWO_REGION_URI, 2, break_edit), Val(HOST_TWO_REGION_URI))
+    doc: server.diagnostic_state.docs.get(HOST_TWO_REGION_URI) ?? panic("open")
     checked: server.check(doc)
     assert(checked.diagnostics.len() > 0, "broken incremental edit produces parse diagnostics")
     ^targets: [String:Bool]{}
-    groups: diagnostics_mod.diagnostic_groups(server.diagnostic_state, LSP_HOST_TWO_REGION_URI, checked, ^targets)
-    msg: fixture.lsp_test_json(diagnostics_mod.document_group_json(server.diagnostic_state, LSP_HOST_TWO_REGION_URI, checked, groups[LSP_HOST_TWO_REGION_URI]))
-    params: fixture.lsp_test_field(msg, "params")
-    assert_eq(fixture.lsp_test_int(params, "version"), 2)
-    diags: fixture.lsp_test_rows(fixture.lsp_test_field(params, "diagnostics"))
+    groups: diagnostics_mod.diagnostic_groups(server.diagnostic_state, HOST_TWO_REGION_URI, checked, ^targets)
+    msg: fixture.test_json(diagnostics_mod.document_group_json(server.diagnostic_state, HOST_TWO_REGION_URI, checked, groups[HOST_TWO_REGION_URI]))
+    params: fixture.test_field(msg, "params")
+    assert_eq(fixture.test_int(params, "version"), 2)
+    diags: fixture.test_rows(fixture.test_field(params, "diagnostics"))
     assert(diags.len() > 0, "host publication carries mapped diagnostics")
-    start_line: fixture.lsp_test_int(fixture.lsp_test_field(fixture.lsp_test_field(diags[0], "range"), "start"), "line")
+    start_line: fixture.test_int(fixture.test_field(fixture.test_field(diags[0], "range"), "start"), "line")
     assert(start_line >= 8 && start_line <= 10, "diagnostic maps into host region 2 (line {start_line}), not Jet line offsets")
     assert(lsp.member2(params, "uri") != None, "publication names host URI")
 }
@@ -102,10 +102,10 @@ LSP_HOST_TWO_REGION_TEXT: "🙂\n<script lang=\"jet\">\nscale_val: fn() -> Int {
 }
 
 #Test("host document maps placed origin to host version and skips virtual corelib URIs") {
-    ^server: fixture.lsp_test_server()
-    open: fixture.lsp_test_json("{{\"textDocument\":{{\"uri\":\"{LSP_HOST_TWO_REGION_URI}\",\"languageId\":\"html\",\"version\":3,\"text\":{json.quote2(LSP_HOST_TWO_REGION_TEXT)}}}}}")
-    assert_eq(lsp.update_document(^server.diagnostic_state, Val(open), is_open: true), Val(LSP_HOST_TWO_REGION_URI))
-    doc: server.diagnostic_state.docs.get(LSP_HOST_TWO_REGION_URI) ?? panic("open host doc")
+    ^server: fixture.test_server()
+    open: fixture.test_json("{{\"textDocument\":{{\"uri\":\"{HOST_TWO_REGION_URI}\",\"languageId\":\"html\",\"version\":3,\"text\":{json.quote2(HOST_TWO_REGION_TEXT)}}}}}")
+    assert_eq(lsp.update_document(^server.diagnostic_state, Val(open), is_open: true), Val(HOST_TWO_REGION_URI))
+    doc: server.diagnostic_state.docs.get(HOST_TWO_REGION_URI) ?? panic("open host doc")
     host_doc: doc.host_doc ?? panic("extracted host doc")
     jet_at: host_doc.source.find("scale_val() + 1") ?? panic("expected region 2 call in projected Jet source")
     ^host_diag: diagnostics.diagnostic_from_registry("E0109", Val(foundation.Span{start: jet_at, end: jet_at + 9}), "bad op", "why", "fix")
@@ -115,13 +115,13 @@ LSP_HOST_TWO_REGION_TEXT: "🙂\n<script lang=\"jet\">\nscale_val: fn() -> Int {
     mapped: lsp.doc_map_diagnostics(host_doc, [foundation.Diagnostic]{host_diag, core_diag})
     checked: check.Checked{diagnostics: mapped, modules: [shared4.DocModule]{}, index: None, symbols: [semindex.SemSymbol]{}}
     ^targets: [String:Bool]{}
-    groups: diagnostics_mod.diagnostic_groups(server.diagnostic_state, LSP_HOST_TWO_REGION_URI, checked, ^targets)
+    groups: diagnostics_mod.diagnostic_groups(server.diagnostic_state, HOST_TWO_REGION_URI, checked, ^targets)
     assert_eq(groups.len(), 1)
-    assert(groups.has_key(LSP_HOST_TWO_REGION_URI), "only the host URI is published, never virtual <corelib> URIs")
-    msg: fixture.lsp_test_json(diagnostics_mod.document_group_json(server.diagnostic_state, LSP_HOST_TWO_REGION_URI, checked, groups[LSP_HOST_TWO_REGION_URI]))
-    params: fixture.lsp_test_field(msg, "params")
-    assert_eq(fixture.lsp_test_int(params, "version"), 3)
-    diags: fixture.lsp_test_rows(fixture.lsp_test_field(params, "diagnostics"))
+    assert(groups.has_key(HOST_TWO_REGION_URI), "only the host URI is published, never virtual <corelib> URIs")
+    msg: fixture.test_json(diagnostics_mod.document_group_json(server.diagnostic_state, HOST_TWO_REGION_URI, checked, groups[HOST_TWO_REGION_URI]))
+    params: fixture.test_field(msg, "params")
+    assert_eq(fixture.test_int(params, "version"), 3)
+    diags: fixture.test_rows(fixture.test_field(params, "diagnostics"))
     assert_eq(diags.len(), 1)
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(diags[0], "range")), "9:4-9:13")
+    assert_eq(fixture.test_range(fixture.test_field(diags[0], "range")), "9:4-9:13")
 }

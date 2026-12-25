@@ -37,11 +37,11 @@ SETTLED_ROUND_KEY: "settled.__round"
 
 // The prepared local value instructing sema_comptime_declare_prepared_locals to
 // bind the local as a zero-copy ConstRef to `JET_DRIVER_SETTLED_ROUND_KEY`.
-priv jet_driver_settled_round_ref: fn() -> foundation.TComptimeValue {
+priv settled_round_ref: fn() -> foundation.TComptimeValue {
     foundation.TComptimeValue.String{value: "{comptime_items.COMPTIME_PREPARED_CONST_PREFIX}{SETTLED_ROUND_KEY}"}
 }
 
-priv jet_driver_settled_records_chunk: fn(chunk: ^^[foundation.TComptimeValue], dropped: foundation.InternerRemap) -> [foundation.TComptimeValue] {
+priv settled_records_chunk: fn(chunk: ^^[foundation.TComptimeValue], dropped: foundation.InternerRemap) -> [foundation.TComptimeValue] {
     ^rows: chunk.move()
     has_remap: dropped.types.len() > 0
     loop index in 0..<rows.len() {
@@ -51,16 +51,16 @@ priv jet_driver_settled_records_chunk: fn(chunk: ^^[foundation.TComptimeValue], 
     rows
 }
 
-priv jet_driver_settled_records_parts: fn(parts: ^[[foundation.TComptimeValue]], dropped: foundation.InternerRemap, done: ^[[foundation.TComptimeValue]]) {
+priv settled_records_parts: fn(parts: ^[[foundation.TComptimeValue]], dropped: foundation.InternerRemap, done: ^[[foundation.TComptimeValue]]) {
     if parts.len() == 0 { return }
     part: parts.pop() ?? return
     if parts.len() == 0 {
-        done.push(jet_driver_settled_records_chunk(^^part, dropped))
+        done.push(settled_records_chunk(^^part, dropped))
         return
     }
     settled_records_threads: #Task(.Group) {
-        head: #Task jet_driver_settled_records_chunk(^^part, dropped)
-        jet_driver_settled_records_parts(^parts, dropped, ^done)
+        head: #Task settled_records_chunk(^^part, dropped)
+        settled_records_parts(^parts, dropped, ^done)
         done.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -97,7 +97,7 @@ settled_records: fn(listed: ^foundation.TComptimeValue, reflected: ^[foundation.
         }
         parts.reverse()
         ^done: [[foundation.TComptimeValue]]{}
-        jet_driver_settled_records_parts(^parts, dropped, ^done)
+        settled_records_parts(^parts, dropped, ^done)
         // `done` holds chunks in reverse order (last popped chunk pushed first);
         // popping from `done` restores exact forward chunk order.
         loop done.len() > 0 {
@@ -217,7 +217,7 @@ SettledWritten: struct {
     web: Bool{false},
 }
 
-priv jet_driver_note_written: fn(name: String, written: ^[String]) {
+priv note_written: fn(name: String, written: ^[String]) {
     leaf: name.rpartition(".").tail.to_lower()
     if !written.contains(leaf) { written.push(leaf) }
 }
@@ -226,7 +226,7 @@ priv jet_driver_note_written: fn(name: String, written: ^[String]) {
 // reads the same modules and recorded calls as the round (settled_round),
 // which holds the root package alone: a marker or call of a dependency is
 // not in it, so no hook could report one.
-priv jet_driver_settled_written: fn(registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> SettledWritten {
+priv settled_written: fn(registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> SettledWritten {
     ^written: SettledWritten{web: shared3.active2(registration)}
     names: registration.interner.names
     loop registration_module in registration.modules {
@@ -242,7 +242,7 @@ priv jet_driver_settled_written: fn(registration: shared3.RegistrationGraph, che
         loop implementation in registration_module.impls {
             loop method in implementation.methods { expand_source.expand_marker_uses(names, method.declaration.markers, ^markers) }
         }
-        loop marker in markers { jet_driver_note_written(marker.name, ^written.markers) }
+        loop marker in markers { note_written(marker.name, ^written.markers) }
     }
     loop checked_module in checked.modules {
         row: shared3.registration_module_index2(registration, checked_module.module_identity) ?? skip
@@ -250,10 +250,10 @@ priv jet_driver_settled_written: fn(registration: shared3.RegistrationGraph, che
         loop recorded in checked_module.recorded_calls {
             if recorded.call == .Struct(_, fields) {
                 loop field in fields {
-                    if field.name == "callee" && field.value == .String(callee) { jet_driver_note_written(callee, ^written.calls) }
+                    if field.name == "callee" && field.value == .String(callee) { note_written(callee, ^written.calls) }
                     if field.name == "name" && field.value == .Struct(_, parts) {
                         loop part in parts {
-                            if part.name == "text" && part.value == .String(text) { jet_driver_note_written(text, ^written.calls) }
+                            if part.name == "text" && part.value == .String(text) { note_written(text, ^written.calls) }
                         }
                     }
                 }
@@ -265,7 +265,7 @@ priv jet_driver_settled_written: fn(registration: shared3.RegistrationGraph, che
 
 // Whether `written` holds something Core's settled hook `hook` judges
 // (SETTLED_TRIGGERS).
-priv jet_driver_settled_woken: fn(hook: String, written: SettledWritten) -> Bool {
+priv settled_woken: fn(hook: String, written: SettledWritten) -> Bool {
     loop row in SETTLED_TRIGGERS {
         if row.hook != hook { skip }
         if row.web && written.web { return true }
@@ -284,15 +284,15 @@ priv jet_driver_settled_woken: fn(hook: String, written: SettledWritten) -> Bool
     nothing: SettledWritten{}
     ^asleep: 0
     loop row in SETTLED_TRIGGERS {
-        if !jet_driver_settled_woken(row.hook, nothing) { asleep += 1 }
-        loop name in row.markers { assert(jet_driver_settled_woken(row.hook, SettledWritten{markers: [String]{name.to_lower()}}), "{row.hook}: {name}") }
-        loop name in row.calls { assert(jet_driver_settled_woken(row.hook, SettledWritten{calls: [String]{name.to_lower()}}), "{row.hook}: {name}") }
-        assert_eq(jet_driver_settled_woken(row.hook, SettledWritten{web: true}), row.hook == "app_validate_settled")
+        if !settled_woken(row.hook, nothing) { asleep += 1 }
+        loop name in row.markers { assert(settled_woken(row.hook, SettledWritten{markers: [String]{name.to_lower()}}), "{row.hook}: {name}") }
+        loop name in row.calls { assert(settled_woken(row.hook, SettledWritten{calls: [String]{name.to_lower()}}), "{row.hook}: {name}") }
+        assert_eq(settled_woken(row.hook, SettledWritten{web: true}), row.hook == "app_validate_settled")
     }
     assert_eq(asleep, SETTLED_TRIGGERS.len())
-    assert(jet_driver_settled_woken("a_hook_core_adds_later", nothing))
+    assert(settled_woken("a_hook_core_adds_later", nothing))
     ^names: [String]{}
-    loop spelled in ([String]{"Job", "App.Job", "method:app.App.screen", "core.compute.gradient"}) { jet_driver_note_written(spelled, ^names) }
+    loop spelled in ([String]{"Job", "App.Job", "method:app.App.screen", "core.compute.gradient"}) { note_written(spelled, ^names) }
     assert_eq(names, [String]{"job", "screen", "gradient"})
 }
 
@@ -303,10 +303,10 @@ priv jet_driver_settled_woken: fn(hook: String, written: SettledWritten) -> Bool
 settled_used_hooks: fn(hooks: ^^[SettledHook], registration: shared3.RegistrationGraph, checked: shared3.GraphResult) -> [SettledHook] {
     kept: hooks.move()
     if kept.len() == 0 || registration.build_facts.package_markers.len() > 0 { return kept }
-    written: jet_driver_settled_written(registration, checked)
+    written: settled_written(registration, checked)
     ^needed: [SettledHook]{}
     loop hook in kept.move() {
-        if names_mod.module_is_core(hook.module_identity) && !jet_driver_settled_woken(hook.name, written) { skip }
+        if names_mod.module_is_core(hook.module_identity) && !settled_woken(hook.name, written) { skip }
         needed.push(hook)
     }
     needed
@@ -571,7 +571,7 @@ settled_hooks: fn(
             dependencies: [String]{SETTLED_ROUND_KEY},
             dsl: [shared3.DSLEvaluation]{},
             prepared: [shared3.ComptimePreparedLocal]{
-                shared3.ComptimePreparedLocal{name: SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: jet_driver_settled_round_ref(), span: hook.span.copy()},
+                shared3.ComptimePreparedLocal{name: SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: settled_round_ref(), span: hook.span.copy()},
             },
         })
     }
@@ -778,7 +778,7 @@ settled_projection: fn(
             dependencies: [String]{SETTLED_ROUND_KEY},
             dsl: [shared3.DSLEvaluation]{},
             prepared: [shared3.ComptimePreparedLocal]{
-                shared3.ComptimePreparedLocal{name: SETTLED_ROUND_LOCAL, ty: foundation.TypeID{id: target_round.id}, value: jet_driver_settled_round_ref(), span: foundation.Span{start: target_span.start, end: target_span.end}},
+                shared3.ComptimePreparedLocal{name: SETTLED_ROUND_LOCAL, ty: foundation.TypeID{id: target_round.id}, value: settled_round_ref(), span: foundation.Span{start: target_span.start, end: target_span.end}},
                 shared3.ComptimePreparedLocal{name: SETTLED_MODE_LOCAL, ty: foundation.TypeID{id: target_mode.id}, value: foundation.TComptimeValue.String{value: "{projection.mode}"}, span: foundation.Span{start: target_span.start, end: target_span.end}},
             },
         },

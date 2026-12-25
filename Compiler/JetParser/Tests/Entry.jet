@@ -7,7 +7,7 @@ use {
 }
 
 #Test("generic_module_params_parse_uniformly_regardless_of_casing") {
-    result: support.parser_test_result("Weird: module<Item: Token, N: Int, k: Hash, m, multi: [Hash, Eq]> {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String, 32, String, Int, String>")
+    result: support.test_result("Weird: module<Item: Token, N: Int, k: Hash, m, multi: [Hash, Eq]> {{ ready: fn() -> Bool {{ return true }} }}\nUse: Weird<String, 32, String, Int, String>")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     program: result.program
     program.items[0] == .Module(def) ?? panic("template")
@@ -60,7 +60,7 @@ use {
 }
 
 #Test("generic_module_value_slots_parse_closed_identifier_led_expressions") {
-    result: support.parser_test_result("retry: module<count: Int> {{ ready: fn() -> Bool {{ return true }} }}\na: retry<limit + 1>\nb: retry<compute()>")
+    result: support.test_result("retry: module<count: Int> {{ ready: fn() -> Bool {{ return true }} }}\na: retry<limit + 1>\nb: retry<compute()>")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     loop index in 1..<result.program.items.len() {
         item: result.program.items[index]
@@ -77,7 +77,7 @@ use {
 
 // A build fact `#build.settings.name` is a value argument, never a type.
 #Test("generic_module_value_slots_take_build_facts") {
-    result: support.parser_test_result("cache: module<K, capacity: Int> {{ size: fn() -> Int {{ return capacity }} }}\ntuned: cache<Int, #build.settings.cache_slots>")
+    result: support.test_result("cache: module<K, capacity: Int> {{ size: fn() -> Int {{ return capacity }} }}\ntuned: cache<Int, #build.settings.cache_slots>")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     result.program.items[1] == .Module(alias) ?? panic("alias")
     assert(items.ast_module_is_instance(alias))
@@ -97,12 +97,12 @@ use {
 
 // An instance is `name: template<args>`; `= template<…>` declares nothing.
 #Test("generic_module_equals_alias_is_rejected") {
-    result: support.parser_test_result("cache: module<K, capacity: Int> {{ size: fn() -> Int {{ return capacity }} }}\nold: module = cache<Int, 64>")
+    result: support.test_result("cache: module<K, capacity: Int> {{ size: fn() -> Int {{ return capacity }} }}\nold: module = cache<Int, 64>")
     assert(!result.diagnostics.is_empty(), "equals alias spelling")
 }
 
 #Test("generic_module_retains_symbolic_fixed_length_and_nested_modules") {
-    result: support.parser_test_result("buffer: module<T, capacity: Int> {{ Data: struct {{ items: [T#capacity] }} stats: module {{ size: fn() -> Int {{ return capacity }} }} }}")
+    result: support.test_result("buffer: module<T, capacity: Int> {{ Data: struct {{ items: [T#capacity] }} stats: module {{ size: fn() -> Int {{ return capacity }} }} }}")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     result.program.items[0] == .Module(def) ?? panic("template")
     body: def.body ?? panic("template body")
@@ -127,13 +127,13 @@ use {
 }
 
 #Test("retired_shared_prefix_is_an_ordinary_parse_error") {
-    result: support.parser_test_result("run: fn() {{ value: shared 1 }}\n")
+    result: support.test_result("run: fn() {{ value: shared 1 }}\n")
     assert(!result.diagnostics.is_empty(), "`shared 1` must not parse as a shared cell")
 }
 
 #Test("script_statements_survive_items_and_formatter") {
     source: "print(\"first\")\nhelper: fn() {{}}\nprint(\"last\")\n"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "script should parse: {result.diagnostics:Debug}")
     program: result.program
     tables: program.tables
@@ -148,7 +148,7 @@ use {
         if item == .Func(function) && names_mod.ast_name_text(result.names, function.name) == "helper" { found = true }
     }
     assert(found)
-    formatted: support.parser_test_format(source)
+    formatted: support.test_format(source)
     assert(formatted.contains("print(\"first\")"), formatted)
     assert(formatted.contains("print(\"last\")"), formatted)
     assert(!formatted.contains("run: fn"), "formatter must keep script syntax: {formatted}")
@@ -163,7 +163,7 @@ use {
         "pick: fn(value: Int String!) -> String {{\n    if value == {{\n        .Ok(ok) -> ok,\n        .Err(error) -> error,\n    }}\n}}\n",
     ]
     loop source in sources {
-        result: support.parser_test_result(source)
+        result: support.test_result(source)
         assert(result.diagnostics.is_empty(), "compact table should parse: {result.diagnostics:Debug}")
         tables: result.program.tables
         result.program.items[0] == .Func(function) ?? panic("function")
@@ -190,10 +190,10 @@ use {
         "pick: fn(value: Int String!) -> Int {{ if value == {{ .Ok(ok) -> if ok == {{ 0 -> 1, else -> ok }}, .Err(_) -> 0 }} }}\n",
     ]
     loop source in sources {
-        result: support.parser_test_result(source)
+        result: support.test_result(source)
         assert(result.diagnostics.is_empty(), "{source}: {result.diagnostics:Debug}")
     }
-    statement: support.parser_test_result("run: fn(value: Int String!) {{\n    if value == {{ .Ok(ok) -> print(ok), .Err(error) -> print(error) }}\n}}\n")
+    statement: support.test_result("run: fn(value: Int String!) {{\n    if value == {{ .Ok(ok) -> print(ok), .Err(error) -> print(error) }}\n}}\n")
     statement.program.items[0] == .Func(function) ?? panic("function")
     if foundation.ast_stmt_kind(statement.program.tables, function.body[0]) != .Switch { panic("statement table") }
     stmt_switch: foundation.ast_stmt_switch(statement.program.tables, function.body[0])
@@ -207,39 +207,39 @@ use {
         "pick: fn(k: Int) -> Int {{ if k == {{ , 0 -> 1, else -> k }} }}\n",
     ]
     loop source in sources {
-        result: support.parser_test_result(source)
+        result: support.test_result(source)
         assert(!result.diagnostics.is_empty(), "{source} must not parse")
     }
 }
 
 #Test("compact_tables_keep_their_authored_line_shape_in_the_formatter") {
     one_line: "pick: fn(value: Int String!) -> String {{\n    if value == {{ .Ok(ok) -> ok, .Err(error) -> error }}\n}}\n"
-    assert_eq(support.parser_test_format(one_line), one_line)
+    assert_eq(support.test_format(one_line), one_line)
     trailing: "pick: fn(value: Int String!) -> String {{\n    if value == {{ .Ok(ok) -> ok, .Err(error) -> error, }}\n}}\n"
-    assert_eq(support.parser_test_format(trailing), one_line)
+    assert_eq(support.test_format(trailing), one_line)
     statement: "run: fn(value: Int String!) {{\n    if value == {{ .Ok(ok) -> print(ok), .Err(error) -> print(error) }}\n}}\n"
-    assert_eq(support.parser_test_format(statement), statement)
+    assert_eq(support.test_format(statement), statement)
     guard: "run: fn(flag: Bool) {{\n    if {{ flag -> print(1), else -> print(2) }}\n}}\n"
-    assert_eq(support.parser_test_format(guard), guard)
+    assert_eq(support.test_format(guard), guard)
     expanded: "pick: fn(value: Int String!) -> String {{\n    if value == {{\n        .Ok(ok) -> ok\n        .Err(error) -> error\n    }}\n}}\n"
-    assert_eq(support.parser_test_format(expanded), expanded)
+    assert_eq(support.test_format(expanded), expanded)
     with_commas: "pick: fn(value: Int String!) -> String {{\n    if value == {{\n        .Ok(ok) -> ok,\n        .Err(error) -> error,\n    }}\n}}\n"
-    assert_eq(support.parser_test_format(with_commas), expanded)
-    commented: support.parser_test_format("pick: fn(value: Int String!) -> String {{\n    if value == {{ .Ok(ok) -> ok, /* failure */ .Err(error) -> error }}\n}}\n")
+    assert_eq(support.test_format(with_commas), expanded)
+    commented: support.test_format("pick: fn(value: Int String!) -> String {{\n    if value == {{ .Ok(ok) -> ok, /* failure */ .Err(error) -> error }}\n}}\n")
     assert(!commented.contains("-> ok, "), commented)
-    wide: support.parser_test_format("pick: fn(value: Int String!) -> String {{\n    if value == {{ .Ok(ok) -> \"a long success text for this one table\", .Err(error) -> \"and a long failure text\" }}\n}}\n")
+    wide: support.test_format("pick: fn(value: Int String!) -> String {{\n    if value == {{ .Ok(ok) -> \"a long success text for this one table\", .Err(error) -> \"and a long failure text\" }}\n}}\n")
     assert(wide.contains("\n        .Ok(ok) -> "), wide)
 }
 
 #Test("result_neighboring_postfix_and_branch_forms_keep_their_meanings") {
     source: "\noptional: fn() -> Success? {{ None }}\nfallible: fn() Err! {{ Err(\"bad\") }}\nresult: fn() -> Success? Err! {{ Ok(1) }}\nrun: fn(value: Int Err!, optional: String) {{\n    propagated: value\n    noted: value!(\"context\")\n    chained: optional?.len\n    negated: !true\n    if value == {{\n        .Ok(ok) -> print(ok)\n        .Err(error) -> print(error)\n    }}\n    fallback: value !! 0\n}}\n"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "neighboring Result syntax should keep its meanings: {result.diagnostics:Debug}")
 }
 
 #Test("result_one_sided_pattern_checks_and_fallbacks_parse") {
     source: "\nrun: fn(value: Int Err!, maybe: Int?) {{\n    if value == .Ok(ok) {{ print(ok) }}\n    if value == .Err(error) {{ print(error) }}\n    fallback: maybe ?? 0\n    value == .Ok(other) ?? return\n}}\n"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "one-sided Result checks should parse: {result.diagnostics:Debug}")
     tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("function")
@@ -315,7 +315,7 @@ use {
 // arm, not a chain on the arm above.
 #Test("module_arms_on_later_lines_start_new_arms") {
     source: "\nrun: fn(item: Point | geo.Point) {{\n    if item == {{\n        .Point(p) -> print(p)\n        .geo.Point(q) -> print(q)\n    }}\n}}\n"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "a module arm on a later line should start an arm: {result.diagnostics:Debug}")
     result.program.items[0] == .Func(function) ?? panic("function")
     if foundation.ast_stmt_kind(result.program.tables, function.body[0]) != .Switch { panic("arm table") }
@@ -330,7 +330,7 @@ use {
 // arm above.
 #Test("union_arms_spell_type_arguments") {
     source: "\nrun: fn(item: Box<Int> | geo.Pair<Int, [String]> | geo.Point) {{\n    if item == {{\n        .Box<Int>(b) -> print(b)\n        .geo.Pair<Int, [String]>(p) -> print(p)\n        .geo.Point(q) -> print(q)\n    }}\n}}\n"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "type arguments in arms should parse: {result.diagnostics:Debug}")
     tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("function")
@@ -345,7 +345,7 @@ use {
         }
     }
     assert(names == ["Box<Int>", "geo.Pair<Int, [String]>", "geo.Point"], "{names:Debug}")
-    formatted: support.parser_test_format(source)
+    formatted: support.test_format(source)
     assert(formatted.contains("\n        .geo.Pair<Int, [String]>(p) -> "), formatted)
 }
 
@@ -353,7 +353,7 @@ use {
 // case patterns, in a statement table and in a value table.
 #Test("underscore_case_arms_are_patterns") {
     source: "\nK: enum {{\n    Kept,\n    _Held,\n}}\n\nrun: fn(k: K) {{\n    if k == {{\n        .Kept -> print(1)\n        ._Held -> print(2)\n    }}\n    n: if k == {{\n        ._Held -> 2\n        .Kept -> 1\n    }}\n    print(n)\n}}\n"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "underscore case arms should parse: {result.diagnostics:Debug}")
     tables: result.program.tables
     result.program.items[1] == .Func(function) ?? panic("function")
@@ -381,7 +381,7 @@ use {
         "run: fn(value: Int String!) Err! {{\n    value ? ok -> print(ok)\n    ! error -> print(error)\n}}\n",
     ]
     loop source in sources {
-        result: support.parser_test_result(source)
+        result: support.test_result(source)
         assert(!result.diagnostics.is_empty(), "{source} must not parse")
         loop diagnostic in result.diagnostics {
             assert(!diagnostic.what.contains("Result handler"), "no handler teaching: {diagnostic.what}")
@@ -391,7 +391,7 @@ use {
 
 #Test("memory floor words are not scoped policies") {
     loop source in ["#Policy(no_alloc)\nrun: fn() {{}}\n", "#Policy(zero_rc)\nrun: fn() {{}}\n"] {
-        result: support.parser_test_result(source)
+        result: support.test_result(source)
         ^found: false
         loop diagnostic in result.diagnostics {
             if diagnostic.code == "E0355" && diagnostic.fix.contains("`!Mem.*` effect denials") {
@@ -403,7 +403,7 @@ use {
 }
 
 #Test("a site-bound rule named as a policy points at its own site") {
-    result: support.parser_test_result("#Policy(Raw)\nrun: fn() {{}}\n")
+    result: support.test_result("#Policy(Raw)\nrun: fn() {{}}\n")
     ^found: false
     loop diagnostic in result.diagnostics {
         if diagnostic.code == "E0355" && diagnostic.why.contains("policy scope cannot widen them") && diagnostic.fix.contains("`#Raw` at its sound site") {
@@ -422,7 +422,7 @@ use {
         ] {
             source: testcase.source
             typed_array: testcase.typed_array
-            result: support.parser_test_result(source)
+            result: support.test_result(source)
             assert(result.diagnostics.is_empty(), "complete comptime value: {result.diagnostics:Debug}")
             assert(result.program.items.len() == 1, "{source:Debug}")
             tables: result.program.tables
@@ -464,7 +464,7 @@ use {
 }
 
 #Test("a byte text body keeps each run of byte escapes as one part") {
-    result: support.parser_test_result("TABLE: [U8]{{\"\\x4A\\x00\\xFFab\\x07\"}}")
+    result: support.test_result("TABLE: [U8]{{\"\\x4A\\x00\\xFFab\\x07\"}}")
     assert(result.diagnostics.is_empty(), "{result.diagnostics:Debug}")
     result.program.items[0] == .Const(def) ?? panic("expected a constant")
     if foundation.ast_expr_kind(result.program.tables, def.value) != .TypedLit { panic("expected a typed literal") }
@@ -479,7 +479,7 @@ use {
 
 #Test("comptime_eof_termination_keeps_newline_item_boundaries") {
     source: "FIRST: CoreModuleExportNames{{ name: \"first\" }}\nSECOND: 2"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "newline separates comptime declarations: {result.diagnostics:Debug}")
     assert(result.program.items.len() == 2, "{source:Debug}")
     assert(
@@ -498,7 +498,7 @@ use {
 
 #Test("comptime_eof_termination_still_rejects_incomplete_initializers") {
     source: "CORE_MODULE_EXPORTS: [CoreModuleExportNames]{{ CoreModuleExportNames{{ name: \"core\" }}"
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(!result.diagnostics.is_empty(), "incomplete comptime initializer must fail")
     ^found: false
     loop diagnostic in result.diagnostics {
@@ -511,8 +511,8 @@ use {
 
 #Test("comptime_eof_termination_still_rejects_unseparated_declarations") {
     source: "FIRST: CoreModuleExportNames{{ name: \"first\" }} SECOND: 2"
-    second_start: support.parser_test_find(source, "SECOND")
-    result: support.parser_test_result(source)
+    second_start: support.test_find(source, "SECOND")
+    result: support.test_result(source)
     assert(!result.diagnostics.is_empty(), "unseparated comptime declarations must fail")
     ^found: false
     loop diagnostic in result.diagnostics {
@@ -524,12 +524,12 @@ use {
 }
 
 #Test("separated_le_and_gt_still_reject_as_an_invalid_expression") {
-    result: support.parser_test_result("run: fn() {{ return a <= > b }}")
+    result: support.test_result("run: fn() {{ return a <= > b }}")
     assert(!result.diagnostics.is_empty())
 }
 
 #Test("yielding_loop_keeps_numeric_stride_after_source") {
-    result: support.parser_test_result("run: fn() {{\n    values: [loop i in 0..10, 2 {{ i }}]\n}}\n")
+    result: support.test_result("run: fn() {{\n    values: [loop i in 0..10, 2 {{ i }}]\n}}\n")
     assert(result.diagnostics.is_empty(), "genuine stride should parse: {result.diagnostics:Debug}")
     ^found: false
     tables: result.program.tables
@@ -566,12 +566,12 @@ use {
 }
 
 #Test("source_loops_use_in_for_bindings_and_keep_stride_comma") {
-    result: support.parser_test_result("\nrun: fn() {{\n    loop x in xs {{ print(x) }}\n    loop (key, value) in map {{ print(key, value) }}\n    loop n in 0..10, 2 {{ print(n) }}\n    filtered: [loop x in xs if x > 0 {{ x }}]\n}}\n")
+    result: support.test_result("\nrun: fn() {{\n    loop x in xs {{ print(x) }}\n    loop (key, value) in map {{ print(key, value) }}\n    loop n in 0..10, 2 {{ print(n) }}\n    filtered: [loop x in xs if x > 0 {{ x }}]\n}}\n")
     assert(result.diagnostics.is_empty(), "canonical source-loop forms should parse: {result.diagnostics:Debug}")
 }
 
 #Test("in_is_reserved_for_source_loops") {
-    result: support.parser_test_result("in: fn() {{}}\n")
+    result: support.test_result("in: fn() {{}}\n")
     assert(!result.diagnostics.is_empty(), "`in` must not be an identifier")
     ^found: false
     loop diagnostic in result.diagnostics {
@@ -584,26 +584,26 @@ use {
 
 #Test("typed_literal_bodies_keep_raw_backslashes") {
     src: "run: fn() {{\n    digits: Pattern{{\"\\d+\"}}\n    text: \"a\\nb\"\n    loc: Pattern{{\"https://x/{{name}}\"}}\n}}\n"
-    once: support.parser_test_format(src)
+    once: support.test_format(src)
     assert(once.contains("Pattern{{\"\\d+\"}}"), "formatter decoded a typed-literal slash:\n{once}")
     assert(once.contains("\"a\\nb\""), "formatter lost the plain-string newline escape:\n{once}")
     assert(once.contains("{{name}}"), "formatter dropped a typed-literal hole:\n{once}")
-    twice: support.parser_test_format(once)
+    twice: support.test_format(once)
     assert(once == twice, "typed-literal formatting must be idempotent")
 }
 
 #Test("numeric_literals_keep_ratified_spelling") {
     src: "run: fn() {{\npopulation: 8_100_000_000\nred: 0xFF\nperms: 0o755\nflags: 0b1010\navogadro: 6.022e23\n}}\n"
-    once: support.parser_test_format(src)
+    once: support.test_format(src)
     loop literal in ["8_100_000_000", "0xFF", "0o755", "0b1010", "6.022e23"] {
         assert(once.contains(literal), "formatter rewrote ratified literal `{literal}`:\n{once}")
     }
-    twice: support.parser_test_format(once)
+    twice: support.test_format(once)
     assert(once == twice, "numeric literal formatting must be idempotent")
 }
 
 parse_complete: fn(source: String) {
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "complete dispatch program should parse: {result.diagnostics:Debug}")
 }
 
@@ -625,7 +625,7 @@ parse_complete: fn(source: String) {
         "\nConn: enum {{\n    Active(Int),\n    Reconnecting(Int),\n    Closed,\n}}\n\ntrailing_pipe: fn(c: Conn) -> String {{\n    if c == {{\n        .Closed -> render_closed()\n        .Active(id) | -> render_live(id)\n        else -> \"unknown\"\n    }}\n}}\n",
         "\nConn: enum {{\n    Active(Int),\n    Reconnecting(Int),\n    Closed,\n}}\n\nsplit_guard: fn(c: Conn) -> String {{\n    if c == {{\n        .Closed -> render_closed()\n        .Active(id) | .Reconnecting(id)\n            && id > 0\n            -> render_live(id)\n        else -> \"unknown\"\n    }}\n}}\n",
     ] {
-        result: support.parser_test_result(source)
+        result: support.test_result(source)
         assert(!result.diagnostics.is_empty(), "malformed dispatch head must be rejected")
     }
 }
@@ -636,7 +636,7 @@ run: fn(addr: Int) {
     a: mem.Ptr<Int>.from_addr(addr)
     b: core.mem.Ptr<U8>.from_addr(addr)
 }`
-    result: support.parser_test_result(source)
+    result: support.test_result(source)
     assert(result.diagnostics.is_empty(), "Ptr<T>.from_addr should parse cleanly: {result.diagnostics:Debug}")
     tables: result.program.tables
     result.program.items[0] == .Func(function) ?? panic("expected run function")

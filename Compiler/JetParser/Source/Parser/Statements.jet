@@ -340,7 +340,7 @@ parse_tail_if: fn(state: ^shared.State) -> foundation.StmtNode {
     views.ast_add_stmt_expr(^state.ast[0], reparsed.expr.move())
 }
 
-priv parser_marker_rule_ahead: fn(state: ^shared.State, offset: Int) -> applied_rules.TAppliedRule? {
+priv marker_rule_ahead: fn(state: ^shared.State, offset: Int) -> applied_rules.TAppliedRule? {
     if shared.kind_at(^state, offset) != lexer.TOKEN_HASH || shared.kind_at(^state, offset + 1) != lexer.TOKEN_IDENT { return None }
     hash: shared.lookahead(^state, offset)
     word: shared.lookahead(^state, offset + 1)
@@ -353,7 +353,7 @@ priv parser_marker_rule_ahead: fn(state: ^shared.State, offset: Int) -> applied_
 // or value block. Unregistered (user/Core) markers may; registered Prelude
 // markers must declare `.Expression`, or `.Block` with non-sealed jumps (a
 // sealed body, such as `#Defer` or `#Reactive`, yields no value).
-priv parser_marker_can_produce_value: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
+priv marker_can_produce_value: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
     rule: resolved.copy() ?? return true
     if rule.sites.contains("Expression") { return true }
     rule.sites.contains("Block") && rule.jumps != "Sealed"
@@ -361,7 +361,7 @@ priv parser_marker_can_produce_value: fn(resolved: applied_rules.TAppliedRule?) 
 
 // Whether the resolved declaration is a statement-and-block policy marker
 // (`.Statement` and `.Block` with non-sealed jumps: `#Policy`, `#Runtime`).
-priv parser_marker_is_statement_policy: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
+priv marker_is_statement_policy: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
     rule: resolved.copy() ?? return false
     rule.sites.contains("Statement") && rule.sites.contains("Block") && rule.jumps != "Sealed"
 }
@@ -370,7 +370,7 @@ priv parser_marker_is_statement_policy: fn(resolved: applied_rules.TAppliedRule?
 // `.Block` (for example `#Allow`), so chaining before another `#` marker
 // attaches at `RuleSite.Statement` while `{ ... }` still parses as a block for
 // sema's site-legality refusal.
-priv parser_marker_is_statement_only: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
+priv marker_is_statement_only: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
     rule: resolved.copy() ?? return false
     rule.sites.contains("Statement") && !rule.sites.contains("Block")
 }
@@ -380,7 +380,7 @@ priv parser_marker_is_statement_only: fn(resolved: applied_rules.TAppliedRule?) 
 // Unregistered (user/Core) markers may (e.g. `#Retry(...) step()!`); registered
 // Prelude markers only when their registry sites include `.Expression` and not
 // `.Statement` (e.g. `#Raw("...") touch(addr)`).
-priv parser_marker_may_attach_expression: fn(resolved: applied_rules.TAppliedRule?, next: Int) -> Bool {
+priv marker_may_attach_expression: fn(resolved: applied_rules.TAppliedRule?, next: Int) -> Bool {
     if !shared.starts_expression(next) && next != lexer.TOKEN_KW_FN { return false }
     rule: resolved.copy() ?? return true
     rule.sites.contains("Expression") && !rule.sites.contains("Statement")
@@ -399,8 +399,8 @@ parse_tail_marker: fn(state: ^shared.State) -> foundation.StmtNode {
         return shared.parse_statement(^state)
     }
     if shared.kind_at(^state, 1) == lexer.TOKEN_IDENT {
-        resolved: parser_marker_rule_ahead(^state, 0)
-        if !parser_marker_can_produce_value(resolved) || shared.marker_lowering(^state, 0, resolved) == .TaskGroup {
+        resolved: marker_rule_ahead(^state, 0)
+        if !marker_can_produce_value(resolved) || shared.marker_lowering(^state, 0, resolved) == .TaskGroup {
             return shared.parse_statement(^state)
         }
     }
@@ -2254,7 +2254,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
         if shared.current_kind(^state) == lexer.TOKEN_HASH {
             second_hash: shared.current2(^state)
             second: shared.lookahead(^state, 1)
-            if shared.marker_is_build_switch(parser_marker_rule_ahead(^state, 0)) {
+            if shared.marker_is_build_switch(marker_rule_ahead(^state, 0)) {
                 shared.add_error_code(^state, "E0344", foundation.Span{start: second_hash.span.start, end: second.span.end}, "only one switch attribute can be written on a statement", "`#Off` and `#On` markers each control whether the same statement emits code", "keep one marker: `#Off <statement>`, `#Off(.Release) <statement>` or `#On(.Deep) <statement>`")
             }
         }
@@ -2268,7 +2268,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
     }
     // `#Policy(...) stmt` and `#Runtime(...) stmt` govern one non-brace
     // statement as a one-statement block policy at the Statement site.
-    if parser_marker_is_statement_policy(resolved) {
+    if marker_is_statement_policy(resolved) {
         ^policy_ahead: 0
         loop shared.kind_at(^state, policy_ahead) == lexer.TOKEN_SEMI { policy_ahead += 1 }
         if shared.kind_at(^state, policy_ahead) != lexer.TOKEN_LBRACE {
@@ -2323,7 +2323,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
     // statements when followed on the same line by a bare expression. All
     // other non-brace statement markers attach at `RuleSite.Statement`.
     if next_kind != lexer.TOKEN_LBRACE && next_kind != lexer.TOKEN_HASH && next_kind != lexer.TOKEN_RBRACE && next_kind != lexer.TOKEN_EOF {
-        if !negated && decl_offset == 0 && state.diagnostics.len() == expr_start_diags && parser_marker_may_attach_expression(resolved, next_kind) {
+        if !negated && decl_offset == 0 && state.diagnostics.len() == expr_start_diags && marker_may_attach_expression(resolved, next_kind) {
             after_marker_pos: state.position
             after_marker_blocks: state.block_spans.len()
             after_marker_else_arms: state.else_arms.len()
@@ -2389,7 +2389,7 @@ parse_marked_statement: fn(state: ^shared.State) -> foundation.StmtNode {
                     return views.ast_add_stmt_val(^state.ast[0], marked)
                 }
             }
-            if parser_marker_is_statement_only(resolved) {
+            if marker_is_statement_only(resolved) {
                 state.callable_tail_depth = saved_tail_depth
                 state.callable_tail_value = saved_tail_value
                 state.statement_rules.push(foundation.AppliedRuleApplication{marker: marker, target: Val(foundation.Span{start: inner_start.start, end: shared.previous_end2(state)}), site: Val(items.RuleSite.Statement)})
@@ -2866,7 +2866,7 @@ marker_lowering: fn(state: ^State, offset: Int, resolved: applied_rules.TApplied
     if block {
         if !rule.sites.contains("Block") { return MarkerLowering.Ordinary }
     } else {
-        if !parser_marker_may_attach_expression(resolved, next) { return MarkerLowering.Ordinary }
+        if !marker_may_attach_expression(resolved, next) { return MarkerLowering.Ordinary }
         if (next == lexer.TOKEN_IDENT && kind_at(^state, end + 1) == lexer.TOKEN_COLON) || changeable_name_ahead(^state, end) { return MarkerLowering.Ordinary }
     }
     // As with the other value projections, identify the lowering by the
@@ -2882,7 +2882,7 @@ marker_lowering: fn(state: ^State, offset: Int, resolved: applied_rules.TApplied
 }
 
 marker_lowering_ahead: fn(state: ^State, offset: Int) -> MarkerLowering {
-    resolved: parser_marker_rule_ahead(^state, offset)
+    resolved: marker_rule_ahead(^state, offset)
     marker_lowering(^state, offset, resolved)
 }
 

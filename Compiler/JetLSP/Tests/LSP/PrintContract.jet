@@ -17,11 +17,11 @@ use {
     tool_stages: jet_driver.tool_stages
 }
 
-LSP_PRINT_URI: "file:///w/main.jet"
+PRINT_URI: "file:///w/main.jet"
 
 // `print` is at line 3, characters 4-9; `term.print`'s `print` is at line 4,
 // characters 9-14.
-LSP_PRINT_SOURCE: `use core.term
+PRINT_SOURCE: `use core.term
 
 run: fn() {
     print(1, "two")
@@ -29,73 +29,73 @@ run: fn() {
 }
 `
 
-LSP_PRINT_CORE_TERM: `/// Writes the text and a newline to standard output.
+PRINT_CORE_TERM: `/// Writes the text and a newline to standard output.
 print: fn(text: String) -[IO, Time.Wait]> {}
 `
 
-LSPPrintChecker: struct {
+PrintChecker: struct {
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
-            plain: fixture.LSPFixtureChecker{}
+            plain: fixture.FixtureChecker{}
             ^checked: plain.check(entry, overlays)
             if declared_mod.imports2(checked.modules, "core.term") {
-                checked.declared = declared_mod.declared2("core.term", LSP_PRINT_CORE_TERM)
+                checked.declared = declared_mod.declared2("core.term", PRINT_CORE_TERM)
             }
             checked
         }
 
         stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
-            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+            fixture.FixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
         sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
-            fixture.LSPFixtureChecker{}.sources(root)
+            fixture.FixtureChecker{}.sources(root)
         }
     }
 }
 
-lsp_print_server: fn(text: String) -> lsp.Server {
-    ^server: lsp.server2(LSPPrintChecker{})
-    fixture.lsp_test_open(^server, LSP_PRINT_URI, text)
+print_server: fn(text: String) -> lsp.Server {
+    ^server: lsp.server2(PrintChecker{})
+    fixture.test_open(^server, PRINT_URI, text)
     server
 }
 
-lsp_print_hover: fn(server: ^lsp.Server, line: Int, character: Int) -> String {
-    hover: fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(LSP_PRINT_URI, line, character))
-    fixture.lsp_test_text(fixture.lsp_test_field(hover, "contents"), "value")
+print_hover: fn(server: ^lsp.Server, line: Int, character: Int) -> String {
+    hover: fixture.test_result(^server, "textDocument/hover", fixture.test_at(PRINT_URI, line, character))
+    fixture.test_text(fixture.test_field(hover, "contents"), "value")
 }
 
 // The signature's label, then each parameter's label, then the active
 // parameter's index.
-lsp_print_signature: fn(server: ^lsp.Server, line: Int, character: Int) -> [String] {
-    help: fixture.lsp_test_result(^server, "textDocument/signatureHelp", fixture.lsp_test_at(LSP_PRINT_URI, line, character))
-    signature: fixture.lsp_test_rows(fixture.lsp_test_field(help, "signatures"))[0].copy()
-    ^shown: [String]{fixture.lsp_test_text(signature, "label")}
-    loop parameter in fixture.lsp_test_rows(fixture.lsp_test_field(signature, "parameters")) {
-        shown.push(fixture.lsp_test_text(parameter, "label"))
+print_signature: fn(server: ^lsp.Server, line: Int, character: Int) -> [String] {
+    help: fixture.test_result(^server, "textDocument/signatureHelp", fixture.test_at(PRINT_URI, line, character))
+    signature: fixture.test_rows(fixture.test_field(help, "signatures"))[0].copy()
+    ^shown: [String]{fixture.test_text(signature, "label")}
+    loop parameter in fixture.test_rows(fixture.test_field(signature, "parameters")) {
+        shown.push(fixture.test_text(parameter, "label"))
     }
-    shown.push("{fixture.lsp_test_int(help, "activeParameter")}")
+    shown.push("{fixture.test_int(help, "activeParameter")}")
     shown
 }
 
 #Test("hover and signature help on print show the declared contract") {
-    ^server: lsp_print_server(LSP_PRINT_SOURCE)
-    ambient: lsp_print_hover(^server, 3, 5)
+    ^server: print_server(PRINT_SOURCE)
+    ambient: print_hover(^server, 3, 5)
     assert(ambient.contains("print: fn(values: ...Display)"), "the ambient print takes Display values")
     assert(ambient.contains("A call names at least one value."), "and at least one of them")
     assert(ambient.contains("Declared in `prelude` as `print`."), "the ambient print is the prelude's")
-    term: lsp_print_hover(^server, 4, 10)
+    term: print_hover(^server, 4, 10)
     assert(term.contains("print: fn(text: String)"), "`term.print` takes one String")
     assert(term.contains("Declared in `core.term` as `core.term.print`."), "`term.print` is Core's")
     assert(!term.contains("Display"), "and never the ambient contract")
     // In the second argument of the ambient call, the variadic parameter is
     // still the active one.
-    variadic: lsp_print_signature(^server, 3, 14)
+    variadic: print_signature(^server, 3, 14)
     assert(variadic[0].contains("print: fn(values: ...Display)"), "the ambient signature")
     assert_eq(variadic.len(), 3)
     assert_eq(variadic[1], "values: ...Display")
     assert_eq(variadic[2], "0")
-    single: lsp_print_signature(^server, 4, 16)
+    single: print_signature(^server, 4, 16)
     assert(single[0].contains("print: fn(text: String)"), "the Core signature")
     assert_eq(single.len(), 3)
     assert_eq(single[1], "text: String")
@@ -103,22 +103,22 @@ lsp_print_signature: fn(server: ^lsp.Server, line: Int, character: Int) -> [Stri
 }
 
 #Test("a print the source declares hovers as that declaration") {
-    ^server: lsp_print_server("print: fn(text: String) {{}}\n\nrun: fn() {{\n    print(\"x\")\n}}\n")
-    local: lsp_print_hover(^server, 3, 5)
+    ^server: print_server("print: fn(text: String) {{}}\n\nrun: fn() {{\n    print(\"x\")\n}}\n")
+    local: print_hover(^server, 3, 5)
     assert(local.contains("print: fn(text: String)"), "the source's own print")
     assert(!local.contains("Declared in"), "never the ambient one")
 }
 
 #Test("a print imported from core.term by name hovers as Core's") {
-    ^server: lsp_print_server("use core.term.[print]\n\nrun: fn() {{\n    print(\"x\")\n}}\n")
-    imported: lsp_print_hover(^server, 3, 5)
+    ^server: print_server("use core.term.[print]\n\nrun: fn() {{\n    print(\"x\")\n}}\n")
+    imported: print_hover(^server, 3, 5)
     assert(imported.contains("print: fn(text: String)"), "the Core contract")
     assert(imported.contains("Declared in `core.term` as `core.term.print`."), "Core's declaration")
 }
 
 // The declaration the index's call record names for the call whose name
 // starts at `start`.
-lsp_print_call_declaration: fn(calls: [types.SemCall], start: Int) -> String {
+print_call_declaration: fn(calls: [types.SemCall], start: Int) -> String {
     loop call in calls {
         if call.span.start == start { return call.declaration.copy() ?? "none" }
     }
@@ -126,21 +126,21 @@ lsp_print_call_declaration: fn(calls: [types.SemCall], start: Int) -> String {
 }
 
 #Test("print_hover_signature_call_record_agree") {
-    ^server: lsp_print_server(LSP_PRINT_SOURCE)
-    checked: LSPPrintChecker{}.check("/w/main.jet", [source_documents.SourceDocument]{source_documents.SourceDocument{path: "/w/main.jet", source: LSP_PRINT_SOURCE}})
+    ^server: print_server(PRINT_SOURCE)
+    checked: PrintChecker{}.check("/w/main.jet", [source_documents.SourceDocument]{source_documents.SourceDocument{path: "/w/main.jet", source: PRINT_SOURCE}})
     index: checked.index ?? panic("the fixture check builds an index")
     // `print` starts at byte 31, `term.print`'s `print` at byte 56.
     ambient: declared_mod.ambient_print()
-    assert_eq(lsp_print_call_declaration(index.calls, 31), ambient.def.identity)
+    assert_eq(print_call_declaration(index.calls, 31), ambient.def.identity)
     ^core: ""
     loop declared in checked.declared {
         if declared.def.qualified_name == "core.term.print" { core = "{declared.def.identity}" }
     }
     assert_eq(core, "declared:core.term.print")
-    assert_eq(lsp_print_call_declaration(index.calls, 56), core)
+    assert_eq(print_call_declaration(index.calls, 56), core)
     // Hover and signature help show the contract of the same two declarations.
-    assert(lsp_print_hover(^server, 3, 5).contains("Declared in `{ambient.def.module_path}` as `{ambient.def.qualified_name}`."), "hover names the ambient print the call record names")
-    assert(lsp_print_signature(^server, 3, 14)[0].contains(ambient.symbol.signature), "signature help shows its declared contract")
-    assert(lsp_print_hover(^server, 4, 10).contains("Declared in `core.term` as `core.term.print`."), "hover names the Core print the call record names")
-    assert_eq(lsp_print_signature(^server, 4, 16)[1], "text: String")
+    assert(print_hover(^server, 3, 5).contains("Declared in `{ambient.def.module_path}` as `{ambient.def.qualified_name}`."), "hover names the ambient print the call record names")
+    assert(print_signature(^server, 3, 14)[0].contains(ambient.symbol.signature), "signature help shows its declared contract")
+    assert(print_hover(^server, 4, 10).contains("Declared in `core.term` as `core.term.print`."), "hover names the Core print the call record names")
+    assert_eq(print_signature(^server, 4, 16)[1], "text: String")
 }

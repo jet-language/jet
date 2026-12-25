@@ -20,11 +20,11 @@ use {
     walk: jet_foundation.walk
 }
 
-priv sema_stmt_numeric_slot_widens: fn(table: foundation.Interner, delta: [foundation.InternerDelta], value: shared3.TExpr, required: foundation.TypeID) -> Bool {
+priv stmt_numeric_slot_widens: fn(table: foundation.Interner, delta: [foundation.InternerDelta], value: shared3.TExpr, required: foundation.TypeID) -> Bool {
     shared3.expr_is_numeric(table, delta, value.ty) && shared3.stmt_compound_widens(table, delta, value, required)
 }
 
-priv sema_stmt_widen_numeric_slot: fn(table: foundation.Interner, delta: [foundation.InternerDelta], value: shared3.TExpr, required: foundation.TypeID, environment: shared3.ScopeEnvironment, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
+priv stmt_widen_numeric_slot: fn(table: foundation.Interner, delta: [foundation.InternerDelta], value: shared3.TExpr, required: foundation.TypeID, environment: shared3.ScopeEnvironment, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
     line: shared3.shared_source_line_at(environment.source_segments, value.span) ?? 0
     shared3.expr_numeric_literal_conversion(table, delta, value, required, value.span, line, ^diagnostics)
 }
@@ -812,7 +812,7 @@ stmt_is_dyn_index: fn(operation: foundation.HandleOp) -> Bool {
     }
 }
 
-priv sema_stmt_dyn_index_site: fn(tree: foundation.Tree, index: Int) -> String? {
+priv stmt_dyn_index_site: fn(tree: foundation.Tree, index: Int) -> String? {
     if index >= tree.node_base && body_mod.kind_at(tree, index - tree.node_base) == .HandleMethod(_, operation, _) {
         if operation == .DynIndexKey(site, _) { return Val(site.copy()) }
         if operation == .DynIndexAt(site, _) { return Val(site.copy()) }
@@ -822,9 +822,9 @@ priv sema_stmt_dyn_index_site: fn(tree: foundation.Tree, index: Int) -> String? 
 
 // Keep just the argument rows, in root-to-leaf order. The runtime setter
 // walks the original root place and never materializes intermediate Dyn copies.
-priv sema_stmt_dyn_path_root: fn(tree: foundation.Tree, index: Int, keys: ^[Bool], steps: ^[Int]) -> Int {
+priv stmt_dyn_path_root: fn(tree: foundation.Tree, index: Int, keys: ^[Bool], steps: ^[Int]) -> Int {
     if body_mod.kind_at(tree, index - tree.node_base) == .HandleMethod(receiver, operation, args) && stmt_is_dyn_index(operation) {
-        root: sema_stmt_dyn_path_root(tree, receiver, ^keys, ^steps)
+        root: stmt_dyn_path_root(tree, receiver, ^keys, ^steps)
         keys.push(operation == .DynIndexKey(_, _))
         steps.push(args[0])
         return root
@@ -930,12 +930,12 @@ stmt_swizzle_path: fn(ast_names: names.NameTable, tables: foundation.ASTTables, 
 
 // Inspect one child without rebuilding the expression tree. The child row
 // already carries its adopted source identity and type.
-priv sema_stmt_place_row: fn(tree: foundation.Tree, index: Int) -> shared3.TExpr {
+priv stmt_place_row: fn(tree: foundation.Tree, index: Int) -> shared3.TExpr {
     row: index - tree.node_base
     shared3.TExpr{ty: tree.expr_types[row].ty, id: tree.nodes[row].id, span: tree.nodes[row].span, kind: .Flat{index: index}}
 }
 
-priv sema_stmt_index_base_type: fn(tree: foundation.Tree, place: shared3.TExpr) -> foundation.TypeID? {
+priv stmt_index_base_type: fn(tree: foundation.Tree, place: shared3.TExpr) -> foundation.TypeID? {
     if place.kind == .Index(base, _, _, _, _, _) { return Val(base.ty) }
     if place.kind == .Flat(index) && body_mod.kind_at(tree, index - tree.node_base) == .Index(base, _, _, _, _, _) {
         return Val(tree.expr_types[base - tree.node_base].ty)
@@ -948,17 +948,17 @@ priv sema_stmt_index_base_type: fn(tree: foundation.Tree, place: shared3.TExpr) 
 // with `values: ViewMut<Int>`, or `pinned.hops += 1` with `pinned: Pin<Node>`,
 // needs no write marker on the carrier.
 stmt_place_writes_through_view: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, place: shared3.TExpr) -> Bool {
-    if place.kind == .Index(base, _, _, _, _, _) { return sema_stmt_view_base(type_table, type_delta, tree, base) }
-    if place.kind == .Field(base, _) { return sema_stmt_view_base(type_table, type_delta, tree, base) }
+    if place.kind == .Index(base, _, _, _, _, _) { return stmt_view_base(type_table, type_delta, tree, base) }
+    if place.kind == .Field(base, _) { return stmt_view_base(type_table, type_delta, tree, base) }
     if place.kind == .Flat(index) {
         kind: body_mod.kind_at(tree, index - tree.node_base)
-        if kind == .Index(base, _, _, _, _, _) { return sema_stmt_view_base(type_table, type_delta, tree, sema_stmt_place_row(tree, base)) }
-        if kind == .Field(base, _) { return sema_stmt_view_base(type_table, type_delta, tree, sema_stmt_place_row(tree, base)) }
+        if kind == .Index(base, _, _, _, _, _) { return stmt_view_base(type_table, type_delta, tree, stmt_place_row(tree, base)) }
+        if kind == .Field(base, _) { return stmt_view_base(type_table, type_delta, tree, stmt_place_row(tree, base)) }
     }
     false
 }
 
-priv sema_stmt_view_base: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, base: shared3.TExpr) -> Bool {
+priv stmt_view_base: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, base: shared3.TExpr) -> Bool {
     if !foundation.type_is_none(shared3.pin_target(type_table, type_delta, base.ty)) { return true }
     if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, base.ty)) == .Apply(name, _) && name == "ViewMut" { return true }
     stmt_place_writes_through_view(type_table, type_delta, tree, base)
@@ -971,8 +971,8 @@ stmt_place_writes_through_raw_ptr: fn(type_table: foundation.Interner, type_delt
     if place.kind == .Field(base, _) { return stmt_place_writes_through_raw_ptr(type_table, type_delta, tree, base) }
     pointer_ty: if place.kind == .Flat(index) {
         kind: body_mod.kind_at(tree, index - tree.node_base)
-        if kind == .Index(base, _, _, _, _, _) { return stmt_place_writes_through_raw_ptr(type_table, type_delta, tree, sema_stmt_place_row(tree, base)) }
-        if kind == .Field(base, _) { return stmt_place_writes_through_raw_ptr(type_table, type_delta, tree, sema_stmt_place_row(tree, base)) }
+        if kind == .Index(base, _, _, _, _, _) { return stmt_place_writes_through_raw_ptr(type_table, type_delta, tree, stmt_place_row(tree, base)) }
+        if kind == .Field(base, _) { return stmt_place_writes_through_raw_ptr(type_table, type_delta, tree, stmt_place_row(tree, base)) }
         if kind == .Deref(pointer) { tree.expr_types[pointer - tree.node_base].ty } else { return false }
     } else if place.kind == .Deref(pointer) { pointer.ty } else { return false }
     if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, pointer_ty)) == .Apply(name, args) {
@@ -981,7 +981,7 @@ stmt_place_writes_through_raw_ptr: fn(type_table: foundation.Interner, type_delt
     false
 }
 
-priv sema_stmt_record_place_module_storage_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, target: foundation.LValue, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+priv stmt_record_place_module_storage_write: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, target: foundation.LValue, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
     if target == {
         .Field(base, _, _) -> shared3.scope_record_lent_write(^type_delta, tables, base, span, program, environment, ^check)
         .Index(base, _, _, _) -> shared3.scope_record_lent_write(^type_delta, tables, base, span, program, environment, ^check)
@@ -999,7 +999,7 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
     place_row: if place.kind == .Flat(index) { index } else if place.kind == .HandleMethod(_, operation, _) && stmt_is_dyn_index(operation) {
         shared3.arena_adopt(program.registration_graph.interner, ^check.context, place)
     } else { -1 }
-    if sema_stmt_dyn_index_site(check.context.arena.tree, place_row) == .Val(site) {
+    if stmt_dyn_index_site(check.context.arena.tree, place_row) == .Val(site) {
         if op != None {
             check.diagnostics.push(shared3.error2("E0184", place.span, "compound assignment can't target a Dyn path", "a compound update reads the path before it writes", "write the Dyn path assignment explicitly"))
             return stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 12")
@@ -1007,7 +1007,7 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         ^keys: [Bool]{}
         ^steps: [Int]{}
         span: place.span
-        root: sema_stmt_dyn_path_root(check.context.arena.tree, place_row, ^keys, ^steps)
+        root: stmt_dyn_path_root(check.context.arena.tree, place_row, ^keys, ^steps)
         _df_1778_2: shared3.type2(program.registration_graph.interner, ^type_delta)
         checked: shared3.check_expression(^type_delta, tables, expr, _df_1778_2, program, environment, ^check) ?? return stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 8")
         if shared3.copy_site_check_assignment(^type_delta, tables, expr, program, environment, ^check) {
@@ -1023,7 +1023,7 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         set: foundation.HandleOp.DynSetPath{keys: keys, site: site, location: shared3.expression_panic_location(environment, program, check.scopes, span)}
         value: shared3.node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_UNIT, foundation.NodeKind.HandleMethod{receiver: root, operation: set, args: steps.move()}, span)
         dyn_span: foundation.Span{start: span.start, end: overlay.ast_over_expr_span(tables, check.tables_own, expr).end}
-        sema_stmt_record_place_module_storage_write(^type_delta, tables, target, dyn_span, program, environment, ^check)
+        stmt_record_place_module_storage_write(^type_delta, tables, target, dyn_span, program, environment, ^check)
         return Val(shared3.TStmt.ExprStmt{value: value, span: dyn_span})
     }
     // E0362: a compound operator hook on a field below a nested owner has no
@@ -1035,7 +1035,7 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
             return stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 13")
         }
     }
-    if target == .Index(index_base, _, index_span, _) && sema_stmt_index_base_type(check.context.arena.tree, place) == .Val(base_ty) {
+    if target == .Index(index_base, _, index_span, _) && stmt_index_base_type(check.context.arena.tree, place) == .Val(base_ty) {
         if shared3.columnar_list_element(^type_delta, program, environment, check, base_ty) == .Val(element) {
             check.diagnostics.push(shared3.error2("E1108", index_span, "writing through `[ ]` isn't supported on a columnar list `{shared3.type_show(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, base_ty))}` yet", "`#Layout(columnar)` lists support reading in v1 (indexing, field access, `len`, `is_empty`, `push`, iteration); index-write is deferred", "drop `#Layout(columnar)` from `{element}` to assign through `[ ]`, or rebuild the list with `push`"))
             return stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "place_assignment exit 14")
@@ -1169,7 +1169,7 @@ stmt_check_place_assignment: fn(type_delta: ^[foundation.InternerDelta], tables:
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> {}
     }
     if !stmt_place_writes_through_raw_ptr(program.registration_graph.interner, type_delta, check.context.arena.tree, place) {
-        sema_stmt_record_place_module_storage_write(^type_delta, tables, target, assign_span, program, environment, ^check)
+        stmt_record_place_module_storage_write(^type_delta, tables, target, assign_span, program, environment, ^check)
     }
     given: shared3.copy_site_hand_over(type_delta, tables, expr, ^^checked, moves_value, program, check)
     Val(shared3.TStmt.Assign{place: shared3.TPlace.Expr{value: place}, op: tree_op, value: given, line: line, span: assign_span})
@@ -1310,15 +1310,15 @@ stmt_field_write_mismatch: fn(type_delta: ^[foundation.InternerDelta], tables: f
     }
 }
 
-priv sema_stmt_pure_row: fn(tree: foundation.Tree, index: Int) -> Bool {
+priv stmt_pure_row: fn(tree: foundation.Tree, index: Int) -> Bool {
     kind: body_mod.kind_at(tree, index - tree.node_base)
     if kind == .Local(_) || kind == .IntLit(_, _) || kind == .BoolLit(_) || kind == .ConstRef(_) { return true }
-    if kind == .Field(receiver, _) { return sema_stmt_pure_row(tree, receiver) }
+    if kind == .Field(receiver, _) { return stmt_pure_row(tree, receiver) }
     if kind == .Index(base, key, target, _, checked_call, _) {
-        return checked_call == None && target != .Map && sema_stmt_pure_row(tree, base) && sema_stmt_pure_row(tree, key)
+        return checked_call == None && target != .Map && stmt_pure_row(tree, base) && stmt_pure_row(tree, key)
     }
-    if kind == .Binary(_, _, _, lhs, rhs) { return sema_stmt_pure_row(tree, lhs) && sema_stmt_pure_row(tree, rhs) }
-    if kind == .Unary(_, operand) { return sema_stmt_pure_row(tree, operand) }
+    if kind == .Binary(_, _, _, lhs, rhs) { return stmt_pure_row(tree, lhs) && stmt_pure_row(tree, rhs) }
+    if kind == .Unary(_, operand) { return stmt_pure_row(tree, operand) }
     false
 }
 
@@ -1329,8 +1329,8 @@ priv sema_stmt_pure_row: fn(tree: foundation.Tree, index: Int) -> Bool {
     body_mod.push_node(^tree, body_mod.Node{id: foundation.AST_NODE_GENERATED, kind: foundation.NodeKind.IntLit{value: 3, width: None}, span: span})
     body_mod.push_node(^tree, body_mod.Node{id: foundation.AST_NODE_GENERATED, kind: foundation.NodeKind.Unary{op: foundation.TUnaryOp.Neg, operand: 12}, span: span})
     body_mod.push_node(^tree, body_mod.Node{id: foundation.AST_NODE_GENERATED, kind: foundation.NodeKind.Unit, span: span})
-    assert(sema_stmt_pure_row(tree, 13))
-    assert(!sema_stmt_pure_row(tree, 14))
+    assert(stmt_pure_row(tree, 13))
+    assert(!stmt_pure_row(tree, 14))
 }
 
 stmt_compound_nested_hook: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, op: foundation.BinOp, base: foundation.ExprNode, field_ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
@@ -1591,15 +1591,15 @@ stmt_numeric_slot_self_typed: fn(type_delta: ^[foundation.InternerDelta], tables
 // A self-typed value in a numeric slot: widened when its numeric type widens
 // into the slot, else the ordinary expected-type check.
 stmt_numeric_slot_value: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, required: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    if sema_stmt_numeric_slot_widens(program.registration_graph.interner, type_delta, value, required) {
-        return sema_stmt_widen_numeric_slot(program.registration_graph.interner, type_delta, value, required, environment, ^check.diagnostics)
+    if stmt_numeric_slot_widens(program.registration_graph.interner, type_delta, value, required) {
+        return stmt_widen_numeric_slot(program.registration_graph.interner, type_delta, value, required, environment, ^check.diagnostics)
     }
     expr_expected(^type_delta, value, required, environment, program, ^check.diagnostics)
 }
 
 stmt_numeric_slot_value_owned: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr, required: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    if sema_stmt_numeric_slot_widens(program.registration_graph.interner, type_delta, value, required) {
-        return sema_stmt_widen_numeric_slot(program.registration_graph.interner, type_delta, value, required, environment, ^check.diagnostics)
+    if stmt_numeric_slot_widens(program.registration_graph.interner, type_delta, value, required) {
+        return stmt_widen_numeric_slot(program.registration_graph.interner, type_delta, value, required, environment, ^check.diagnostics)
     }
     expr_expected_owned(^type_delta, ^^value, required, environment, program, ^check.diagnostics)
 }
@@ -2233,7 +2233,7 @@ stmt_precise_compound: fn(type_delta: [foundation.InternerDelta], type_table: fo
 stmt_pure_place: fn(place: TExpr, context: CheckContext) -> Bool {
     if place.kind == {
         .Local(_) | .IntLit(_, _) -> return true
-        .Flat(index) -> return sema_stmt_pure_row(context.arena.tree, index)
+        .Flat(index) -> return stmt_pure_row(context.arena.tree, index)
         .Field(receiver, _) -> return stmt_pure_place(receiver, context)
         .Index(base, index, target, _, checked_call, _) -> return checked_call == None && target != .Map && stmt_pure_place(base, context) && stmt_pure_place(index, context)
         .Binary(_, _, _, lhs, rhs) -> return stmt_pure_place(lhs, context) && stmt_pure_place(rhs, context)
@@ -2276,11 +2276,11 @@ stmt_check_refinement_place: fn(type_delta: ^[foundation.InternerDelta], tables:
     if place.kind == .Flat(index) {
         kind: body_mod.kind_at(check.context.arena.tree, index - check.context.arena.tree.node_base)
         if kind == .Field(receiver, field_ref) {
-            base: sema_stmt_place_row(check.context.arena.tree, receiver)
+            base: stmt_place_row(check.context.arena.tree, receiver)
             check_write(^type_delta, tables, base.ty, field_ref.name, op, expr, span, program, environment, ^check)
             stmt_check_refinement_place(^type_delta, tables, base, Val(foundation.BinOp.Add), expr, span, program, environment, ^check)
         } else if kind == .Index(base, _, _, _, _, _) {
-            receiver: sema_stmt_place_row(check.context.arena.tree, base)
+            receiver: stmt_place_row(check.context.arena.tree, base)
             stmt_check_refinement_place(^type_delta, tables, receiver, Val(foundation.BinOp.Add), expr, span, program, environment, ^check)
         }
     } else if place.kind == .Field(receiver, field_ref) {
@@ -2295,7 +2295,7 @@ stmt_check_refinement_place: fn(type_delta: ^[foundation.InternerDelta], tables:
 // then check the same enclosing refinements as a compound assignment.
 stmt_check_lent_place: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: TExpr, expr: foundation.ExprNode, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
     if place.kind == .Flat(index) && body_mod.kind_at(check.context.arena.tree, index - check.context.arena.tree.node_base) == .Borrow(inner, _) {
-        child: sema_stmt_place_row(check.context.arena.tree, inner)
+        child: stmt_place_row(check.context.arena.tree, inner)
         stmt_check_lent_place(^type_delta, tables, child, expr, program, environment, ^check)
     } else if place.kind == .Borrow(inner, _) {
         stmt_check_lent_place(^type_delta, tables, inner, expr, program, environment, ^check)

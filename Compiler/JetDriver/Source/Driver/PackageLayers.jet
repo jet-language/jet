@@ -37,11 +37,11 @@ use {
     tokens_mod: jet_lexer.tokens
 }
 
-priv jet_driver_check_edge_in_layers: fn(owner: shared4.PackageInfo, from_package: shared4.PackageInfo, from_unit: shared4.SourceUnit, to_package: shared4.PackageInfo, to_unit: shared4.SourceUnit, edge: shared3.RegistrationImportEdge, imports: [shared3.RegistrationImportEdge], diagnostics: ^[foundation.Diagnostic], facts: ^[name_facts.StructureFact]) -> Bool {
+priv check_edge_in_layers: fn(owner: shared4.PackageInfo, from_package: shared4.PackageInfo, from_unit: shared4.SourceUnit, to_package: shared4.PackageInfo, to_unit: shared4.SourceUnit, edge: shared3.RegistrationImportEdge, imports: [shared3.RegistrationImportEdge], diagnostics: ^[foundation.Diagnostic], facts: ^[name_facts.StructureFact]) -> Bool {
     if owner.layers.len() == 0 { return false }
-    from_layer_index: jet_driver_package_layer_of(owner, from_package, from_unit)
+    from_layer_index: package_layer_of(owner, from_package, from_unit)
     if from_layer_index < 0 { return false }
-    to_layer_index: jet_driver_package_layer_of(owner, to_package, to_unit)
+    to_layer_index: package_layer_of(owner, to_package, to_unit)
     // Top layer is index 0; pointing to a smaller index points upward.
     if to_layer_index < 0 || to_layer_index >= from_layer_index { return false }
 
@@ -49,7 +49,7 @@ priv jet_driver_check_edge_in_layers: fn(owner: shared4.PackageInfo, from_packag
     to_name: shared4.boundary_module_name(to_package.name, to_unit.relative_path)
     from_layer: owner.layers[from_layer_index].name
     to_layer: owner.layers[to_layer_index].name
-    span: jet_driver_layer_edge_span(edge, imports)
+    span: layer_edge_span(edge, imports)
     refused: shared4_mod.pkg_manifest_diagnostic_from_row(
         "E0646",
         [shared4_mod.ManifestEntry]{
@@ -77,7 +77,7 @@ priv jet_driver_check_edge_in_layers: fn(owner: shared4.PackageInfo, from_packag
 
 // For a synthetic zero-width `.Module` edge paired with `use dep.[names]`,
 // recover the written `.Unqualified` import span covering that offset.
-priv jet_driver_layer_edge_span: fn(edge: shared3.RegistrationImportEdge, imports: [shared3.RegistrationImportEdge]) -> foundation.Span {
+priv layer_edge_span: fn(edge: shared3.RegistrationImportEdge, imports: [shared3.RegistrationImportEdge]) -> foundation.Span {
     span: edge.declaration.span
     if span.end > span.start { return span }
     loop other in imports {
@@ -93,7 +93,7 @@ priv jet_driver_layer_edge_span: fn(edge: shared3.RegistrationImportEdge, import
 }
 
 // The layer that holds a module name, and the listed prefix that placed it.
-priv JetDriverLayerSlot: struct {
+priv LayerSlot: struct {
     // Top-first index in `layers` (0 is highest), or -1 when unlisted.
     layer: Int,
     listed: String,
@@ -101,7 +101,7 @@ priv JetDriverLayerSlot: struct {
 
 // Shared longest-prefix lookup over top-first `layers`: returns the layer
 // index and listed name of the longest entry `candidate` equals or sits under.
-priv jet_driver_layer_lookup: fn(layers: [module_layers.ModuleLayer], candidate: String) -> JetDriverLayerSlot {
+priv layer_lookup: fn(layers: [module_layers.ModuleLayer], candidate: String) -> LayerSlot {
     ^found_layer: -1
     ^found_listed: ""
     ^longest: -1
@@ -109,24 +109,24 @@ priv jet_driver_layer_lookup: fn(layers: [module_layers.ModuleLayer], candidate:
         loop listed in layer.modules {
             size: listed.count_bytes()
             if size <= longest { skip }
-            if jet_driver_layer_name_matches(candidate, listed, size) {
+            if layer_name_matches(candidate, listed, size) {
                 found_layer = layer_index
                 found_listed = "{listed}"
                 longest = size
             }
         }
     }
-    JetDriverLayerSlot{layer: found_layer, listed: found_listed}
+    LayerSlot{layer: found_layer, listed: found_listed}
 }
 
 // Where `owner.layers` places `unit` (belonging to `unit_package`): the top-
 // first layer index of the longest listed name that equals or prefixes the
 // unit's full boundary name, its package-relative module name (when inside
 // `owner`), or its package name; -1 when unlisted.
-priv jet_driver_package_layer_of: fn(owner: shared4.PackageInfo, unit_package: shared4.PackageInfo, unit: shared4.SourceUnit) -> Int {
+priv package_layer_of: fn(owner: shared4.PackageInfo, unit_package: shared4.PackageInfo, unit: shared4.SourceUnit) -> Int {
     full_name: shared4.boundary_module_name(unit_package.name, unit.relative_path)
     same_package: unit_package.identity == owner.identity
-    rel_name: if same_package { jet_driver_layer_relative_name(unit.relative_path) } else { "" }
+    rel_name: if same_package { layer_relative_name(unit.relative_path) } else { "" }
     source_rel: if rel_name.starts_with("Source.") { rel_name.removeprefix("Source.") } else { "" }
     pkg_name: unit_package.name
 
@@ -136,7 +136,7 @@ priv jet_driver_package_layer_of: fn(owner: shared4.PackageInfo, unit_package: s
         loop listed in layer.modules {
             size: listed.count_bytes()
             if size <= longest { skip }
-            matches: jet_driver_layer_name_matches(full_name, listed, size) || (rel_name != "" && jet_driver_layer_name_matches(rel_name, listed, size)) || (source_rel != "" && jet_driver_layer_name_matches(source_rel, listed, size)) || (pkg_name != "" && jet_driver_layer_name_matches(pkg_name, listed, size))
+            matches: layer_name_matches(full_name, listed, size) || (rel_name != "" && layer_name_matches(rel_name, listed, size)) || (source_rel != "" && layer_name_matches(source_rel, listed, size)) || (pkg_name != "" && layer_name_matches(pkg_name, listed, size))
             if matches {
                 found = layer_index
                 longest = size
@@ -146,14 +146,14 @@ priv jet_driver_package_layer_of: fn(owner: shared4.PackageInfo, unit_package: s
     found
 }
 
-priv jet_driver_layer_name_matches: fn(candidate: String, listed: String, size: Int) -> Bool {
+priv layer_name_matches: fn(candidate: String, listed: String, size: Int) -> Bool {
     if !candidate.starts_with(listed) { return false }
     candidate.count_bytes() == size || candidate.starts_with("{listed}.")
 }
 
 // Package-relative dotted module path (`ui/forms.jet` -> `ui.forms`,
 // `ui/module.jet` -> `ui`).
-priv jet_driver_layer_relative_name: fn(relative_path: String) -> String {
+priv layer_relative_name: fn(relative_path: String) -> String {
     ^parts: [String]{}
     loop part in relative_path.split("/") {
         if part == "" || part == "." { skip }
@@ -168,7 +168,7 @@ priv jet_driver_layer_relative_name: fn(relative_path: String) -> String {
 // Dedicated test files are exempt from layer restrictions so tests may verify
 // across layers. Production modules containing inline `#Test` blocks alongside
 // production declarations remain subject to layer rules.
-priv jet_driver_layer_is_test_unit: fn(unit: shared4.SourceUnit, loaded: shared4.LoadedModule) -> Bool {
+priv layer_is_test_unit: fn(unit: shared4.SourceUnit, loaded: shared4.LoadedModule) -> Bool {
     if function_headers.source_names_test_file(unit.relative_path) {
         return true
     }
@@ -185,12 +185,12 @@ priv jet_driver_layer_is_test_unit: fn(unit: shared4.SourceUnit, loaded: shared4
 }
 
 // One Core module reference written in a Core source file, and its span.
-priv JetDriverCoreLayerRef: struct {
+priv CoreLayerRef: struct {
     module_name: String,
     span: foundation.Span,
 }
 
-priv jet_driver_core_part_owner: fn(part_names: [String], part_owners: [String], word: String) -> String? {
+priv core_part_owner: fn(part_names: [String], part_owners: [String], word: String) -> String? {
     loop (index, name) in part_names {
         if name == word { return Val("{part_owners[index]}") }
     }
@@ -200,7 +200,7 @@ priv jet_driver_core_part_owner: fn(part_names: [String], part_owners: [String],
 // The Core module names `tokens` write: each `core.a.b` path (the longest),
 // each path of a `core.[a, b.c]` selection, and each private part mapped to
 // its owner, including names inside string interpolations.
-priv jet_driver_core_layer_refs: fn(tokens: [lexer.Token], tables: lexer.TokenTables, part_names: [String], part_owners: [String], refs: ^[JetDriverCoreLayerRef]) {
+priv core_layer_refs: fn(tokens: [lexer.Token], tables: lexer.TokenTables, part_names: [String], part_owners: [String], refs: ^[CoreLayerRef]) {
     ^index: 0
     loop index < tokens.len() {
         token: tokens[index]
@@ -208,22 +208,22 @@ priv jet_driver_core_layer_refs: fn(tokens: [lexer.Token], tables: lexer.TokenTa
             word: lexer.token_decoded(tables, token)
             if word == "core" && index + 2 < tokens.len() && tokens[index + 1].kind == lexer.TOKEN_DOT {
                 if tokens[index + 2].kind == lexer.TOKEN_IDENT {
-                    index = jet_driver_core_layer_path(tokens, tables, index, "", ^refs)
+                    index = core_layer_path(tokens, tables, index, "", ^refs)
                     skip
                 }
                 if tokens[index + 2].kind == lexer.TOKEN_LBRACKET {
-                    index = jet_driver_core_layer_selection(tokens, tables, index + 3, ^refs)
+                    index = core_layer_selection(tokens, tables, index + 3, ^refs)
                     skip
                 }
             }
-            if jet_driver_core_part_owner(part_names, part_owners, word) == .Val(owner) {
-                refs.push(JetDriverCoreLayerRef{module_name: owner, span: token.span})
+            if core_part_owner(part_names, part_owners, word) == .Val(owner) {
+                refs.push(CoreLayerRef{module_name: owner, span: token.span})
             }
         }
         if token.literal >= 0 {
             loop part in tokens_mod.token_string_parts(tables, token) {
                 if part.kind == lexer.STRING_PART_INTERPOLATION {
-                    jet_driver_core_layer_refs(part.tokens, tables, part_names, part_owners, ^refs)
+                    core_layer_refs(part.tokens, tables, part_names, part_owners, ^refs)
                 }
             }
         }
@@ -231,7 +231,7 @@ priv jet_driver_core_layer_refs: fn(tokens: [lexer.Token], tables: lexer.TokenTa
     }
 }
 
-priv jet_driver_core_layer_path: fn(tokens: [lexer.Token], tables: lexer.TokenTables, start: Int, prefix: String, refs: ^[JetDriverCoreLayerRef]) -> Int {
+priv core_layer_path: fn(tokens: [lexer.Token], tables: lexer.TokenTables, start: Int, prefix: String, refs: ^[CoreLayerRef]) -> Int {
     head: lexer.token_decoded(tables, tokens[start])
     ^path: if prefix == "" { "{head}" } else { "{prefix}.{head}" }
     ^last: start
@@ -239,11 +239,11 @@ priv jet_driver_core_layer_path: fn(tokens: [lexer.Token], tables: lexer.TokenTa
         path = "{path}.{lexer.token_decoded(tables, tokens[last + 2])}"
         last += 2
     }
-    refs.push(JetDriverCoreLayerRef{module_name: path.move(), span: foundation.Span{start: tokens[start].span.start, end: tokens[last].span.end}})
+    refs.push(CoreLayerRef{module_name: path.move(), span: foundation.Span{start: tokens[start].span.start, end: tokens[last].span.end}})
     last + 1
 }
 
-priv jet_driver_core_layer_selection: fn(tokens: [lexer.Token], tables: lexer.TokenTables, start: Int, refs: ^[JetDriverCoreLayerRef]) -> Int {
+priv core_layer_selection: fn(tokens: [lexer.Token], tables: lexer.TokenTables, start: Int, refs: ^[CoreLayerRef]) -> Int {
     ^index: start
     ^depth: 1
     loop index < tokens.len() && depth > 0 {
@@ -252,7 +252,7 @@ priv jet_driver_core_layer_selection: fn(tokens: [lexer.Token], tables: lexer.To
             kind == lexer.TOKEN_LBRACKET -> depth += 1
             kind == lexer.TOKEN_RBRACKET -> depth -= 1
             kind == lexer.TOKEN_IDENT && depth == 1 && tokens[index - 1].kind != lexer.TOKEN_DOT && (index + 1 >= tokens.len() || tokens[index + 1].kind != lexer.TOKEN_COLON) -> {
-                index = jet_driver_core_layer_path(tokens, tables, index, "core", ^refs)
+                index = core_layer_path(tokens, tables, index, "core", ^refs)
                 skip
             }
         }
@@ -338,7 +338,7 @@ check_package_layers: fn(packages: [PackageInfo], source_units: [SourceUnit], mo
             skip
         }
         // Dedicated test files are exempt so tests can exercise across layers.
-        if jet_driver_layer_is_test_unit(from_unit, modules[from_loaded_index]) { skip }
+        if layer_is_test_unit(from_unit, modules[from_loaded_index]) { skip }
 
         from_package: packages[from_unit.root_index]
         to_package: packages[to_unit.root_index]
@@ -348,11 +348,11 @@ check_package_layers: fn(packages: [PackageInfo], source_units: [SourceUnit], mo
         // entry package's `layers:` table (including workspace-inherited layers
         // that govern cross-package dependencies). Stop after reporting once
         // for this edge so one `use` never duplicates E0646.
-        if jet_driver_check_edge_in_layers(from_package, from_package, from_unit, to_package, to_unit, edge, imports, ^diagnostics, ^facts) {
+        if check_edge_in_layers(from_package, from_package, from_unit, to_package, to_unit, edge, imports, ^diagnostics, ^facts) {
             skip
         }
         if from_unit.root_index != 0 && packages.len() > 0 && packages[0].layers.len() > 0 {
-            ^_: jet_driver_check_edge_in_layers(packages[0], from_package, from_unit, to_package, to_unit, edge, imports, ^diagnostics, ^facts)
+            ^_: check_edge_in_layers(packages[0], from_package, from_unit, to_package, to_unit, edge, imports, ^diagnostics, ^facts)
         }
     }
 }
@@ -380,14 +380,14 @@ check_package_core_layers: fn(packages: [PackageInfo], core_sources: [CoreSource
         }
         row: core_sources[unit.file_index]
         from: if row.owner == "" { row.module_name.copy() } else { row.owner.copy() }
-        from_layer: jet_driver_layer_lookup(layers, from).layer
+        from_layer: layer_lookup(layers, from).layer
         if from_layer < 0 { skip }
         text: row.try_source() ?? skip
         lexed: terminators.lex_generated(text.bytes())
-        ^refs: [JetDriverCoreLayerRef]{}
-        jet_driver_core_layer_refs(lexed.tokens, lexed.tables, part_names, part_owners, ^refs)
+        ^refs: [CoreLayerRef]{}
+        core_layer_refs(lexed.tokens, lexed.tables, part_names, part_owners, ^refs)
         loop found in refs {
-            to: jet_driver_layer_lookup(layers, found.module_name)
+            to: layer_lookup(layers, found.module_name)
             // Top layer is index 0; pointing to a smaller index points upward.
             if to.layer < 0 || to.layer >= from_layer { skip }
             from_layer_name: layers[from_layer].name

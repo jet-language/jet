@@ -19,25 +19,25 @@ checked_type_row_in: fn(type_delta: ^[foundation.InternerDelta], environment: sh
     shared3.scope_checked_type_row(environment, program, resolved.target_module_identity, shared3.resolved_name2(graph, resolved))
 }
 
-priv sema_codec_registered_implementation: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, direction: foundation.TSerdeCodec) -> Bool {
+priv codec_registered_implementation: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, direction: foundation.TSerdeCodec) -> Bool {
     graph: program.registration_graph
     // Snapshot: an empty graph holds no impl row to register the codec.
     if graph.mode == .Snapshot { return false }
     wanted: checked_mod.builtin_codec_trait_name(direction)
     if shared3.type_graph_lookup_symbol(^type_delta, graph, module_identity, name) == .Val(resolved) {
-        return sema_codec_trait_impl_rows(graph, resolved.target_module_identity, shared3.resolved_name2(graph, resolved), wanted)
+        return codec_trait_impl_rows(graph, resolved.target_module_identity, shared3.resolved_name2(graph, resolved), wanted)
     }
     leaf: foundation.symbol_key_leaf(name)
     owners: shared3.registration_source_impl_owners(graph, leaf) ?? return false
     loop owner_index in owners {
-        if sema_codec_trait_impl_rows(graph, graph.modules[owner_index].module_identity, leaf, wanted) {
+        if codec_trait_impl_rows(graph, graph.modules[owner_index].module_identity, leaf, wanted) {
             return true
         }
     }
     false
 }
 
-priv sema_codec_trait_impl_rows: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, name: String, wanted: String) -> Bool {
+priv codec_trait_impl_rows: fn(graph: shared3.RegistrationGraph, module_identity: names.ModuleID, name: String, wanted: String) -> Bool {
     loop module_row_index in 0..<graph.modules.len() {
         loop implementation_index in 0..<graph.modules[module_row_index].impls.len() {
             trait_name: graph.modules[module_row_index].impls[implementation_index].trait_name ?? skip
@@ -63,7 +63,7 @@ priv sema_codec_trait_impl_rows: fn(graph: shared3.RegistrationGraph, module_ide
     false
 }
 
-priv sema_codec_generic_bound: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, name: String, direction: foundation.TSerdeCodec) -> Bool {
+priv codec_generic_bound: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, name: String, direction: foundation.TSerdeCodec) -> Bool {
     loop parameter in environment.generic_params {
         if parameter.name != name { skip }
         codec: checked_mod.builtin_codec_trait_name(direction)
@@ -76,15 +76,15 @@ priv sema_codec_generic_bound: fn(environment: shared3.ScopeEnvironment, program
     false
 }
 
-priv sema_codec_field_reaches_wire: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], field: declarations_mod.TField, param: String) -> Bool {
+priv codec_field_reaches_wire: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], field: declarations_mod.TField, param: String) -> Bool {
     !field.skip && shared3.type_mentions_parameter(type_table, type_delta, field.ty, param)
 }
 
-priv sema_codec_definition_reaches_parameter: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], definition: foundation.TTypeDef, param: String) -> Bool {
+priv codec_definition_reaches_parameter: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], definition: foundation.TTypeDef, param: String) -> Bool {
     if definition.kind == {
         .Struct(fields, _) -> {
             loop field in fields {
-                if sema_codec_field_reaches_wire(type_table, type_delta, field, param) { return true }
+                if codec_field_reaches_wire(type_table, type_delta, field, param) { return true }
             }
         }
         .Enum(variants, _) -> {
@@ -95,7 +95,7 @@ priv sema_codec_definition_reaches_parameter: fn(type_table: foundation.Interner
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if sema_codec_field_reaches_wire(type_table, type_delta, field, param) { return true }
+                            if codec_field_reaches_wire(type_table, type_delta, field, param) { return true }
                         }
                     }
                     .Unit -> {}
@@ -108,13 +108,13 @@ priv sema_codec_definition_reaches_parameter: fn(type_table: foundation.Interner
     false
 }
 
-priv sema_codec_apply_head: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, args: [foundation.TypeID], direction: foundation.TSerdeCodec) -> Bool {
+priv codec_apply_head: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, args: [foundation.TypeID], direction: foundation.TSerdeCodec) -> Bool {
     row: checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return false
     if !shared3.codec_trait_implementation(environment, program, program.checked_types[row], direction) { return false }
     if program.checked_types[row].generic_params.len() == 0 { return args.len() == 0 }
     if args.len() != program.checked_types[row].generic_params.len() { return false }
     loop (index, parameter) in program.checked_types[row].generic_params {
-        if sema_codec_definition_reaches_parameter(program.registration_graph.interner, type_delta, program.checked_types[row], parameter.name) && !codec_trait_satisfied_in(^type_delta, environment, program, module_identity, args[index], direction) {
+        if codec_definition_reaches_parameter(program.registration_graph.interner, type_delta, program.checked_types[row], parameter.name) && !codec_trait_satisfied_in(^type_delta, environment, program, module_identity, args[index], direction) {
             return false
         }
     }
@@ -127,7 +127,7 @@ priv sema_codec_apply_head: fn(type_delta: ^[foundation.InternerDelta], environm
 // that name, which answers from its own row, and an incomplete graph that
 // has not shown the impl yet. A snapshot holds no Core impl rows, so it reads
 // the owner rule alone (sema_data_trait_owner).
-priv sema_codec_data_tree: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names.ModuleID, resolved: foundation.TypeID, name: String, direction: foundation.TSerdeCodec) -> Bool? {
+priv codec_data_tree: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names.ModuleID, resolved: foundation.TypeID, name: String, direction: foundation.TSerdeCodec) -> Bool? {
     if !shared3.data_is_dyn_name(name) { return None }
     graph: program.registration_graph
     codec: checked_mod.builtin_codec_trait_name(direction)
@@ -159,12 +159,12 @@ codec_trait_satisfied_in: fn(type_delta: ^[foundation.InternerDelta], environmen
         .Tagged(_, _) | .Case(_, _) -> false
         .Named(_) | .Never -> {
             name: foundation.type_written_head(foundation.types_syntax(program.registration_graph.interner, type_delta, resolved))
-            if sema_codec_data_tree(^type_delta, program, module_identity, resolved, name, direction) == .Val(found) { return found }
-            if sema_codec_generic_bound(environment, program, name, direction) { return true }
-            row: checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return sema_codec_registered_implementation(^type_delta, program, module_identity, name, direction)
+            if codec_data_tree(^type_delta, program, module_identity, resolved, name, direction) == .Val(found) { return found }
+            if codec_generic_bound(environment, program, name, direction) { return true }
+            row: checked_type_row_in(^type_delta, environment, program, module_identity, name) ?? return codec_registered_implementation(^type_delta, program, module_identity, name, direction)
             shared3.codec_trait_implementation(environment, program, program.checked_types[row], direction)
         }
-        .Apply(name, args) -> sema_codec_apply_head(^type_delta, environment, program, module_identity, name, args, direction)
+        .Apply(name, args) -> codec_apply_head(^type_delta, environment, program, module_identity, name, args, direction)
         .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -236,7 +236,7 @@ codec_trait_implementation: fn(environment: ScopeEnvironment, program: ProgramTa
     if !definition.derives.is_empty() && foundation.owned_trait(name) == .Val(trait_row) {
         if trait_row.auto_derive_family == .Val(family) && definition.derives.contains(family) { return true }
     }
-    sema_codec_trait_impl_rows(program.registration_graph, definition.module_identity, definition.name, name)
+    codec_trait_impl_rows(program.registration_graph, definition.module_identity, definition.name, name)
 }
 
 codec_trait_satisfied: fn(type_delta: ^[foundation.InternerDelta], environment: ScopeEnvironment, program: ProgramTables, ty: foundation.TypeID, direction: foundation.TSerdeCodec) -> Bool {

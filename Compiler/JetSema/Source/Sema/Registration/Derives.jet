@@ -63,7 +63,7 @@ derive_layout_selector: fn(ast_names: names_mod.NameTable, tables: foundation.AS
 }
 
 // Index the caller's initial bindings once, then only newly pushed rows.
-priv sema_derive_scope_sync: fn(expansion: ^shared3.DeriveExpansion) {
+priv derive_scope_sync: fn(expansion: ^shared3.DeriveExpansion) {
     loop expansion.scope_links.len() < expansion.scope.len() {
         row: expansion.scope_links.len()
         slot: names_mod.name_index(names_mod.name_intern(^expansion.scope_keys, expansion.scope[row].name))
@@ -73,12 +73,12 @@ priv sema_derive_scope_sync: fn(expansion: ^shared3.DeriveExpansion) {
     }
 }
 
-priv sema_derive_scope_push: fn(expansion: ^shared3.DeriveExpansion, entry: ^^foundation.NamedCtValue) {
+priv derive_scope_push: fn(expansion: ^shared3.DeriveExpansion, entry: ^^foundation.NamedCtValue) {
     expansion.scope.push(^^entry)
-    sema_derive_scope_sync(^expansion)
+    derive_scope_sync(^expansion)
 }
 
-priv sema_derive_scope_restore: fn(expansion: ^shared3.DeriveExpansion, depth: Int) {
+priv derive_scope_restore: fn(expansion: ^shared3.DeriveExpansion, depth: Int) {
     loop expansion.scope.len() > depth {
         if expansion.scope_links.pop() == .Val(link) {
             expansion.scope_heads[link.slot] = link.previous
@@ -91,12 +91,12 @@ priv sema_derive_scope_restore: fn(expansion: ^shared3.DeriveExpansion, depth: I
 // inspect its value.
 derive_scope_index: fn(expansion: shared3.DeriveExpansion, name: String) -> Int? {
     if name.starts_with("$") || derive_splice(name) {
-        return sema_derive_scope_lookup(expansion, derive_bare(name))
+        return derive_scope_lookup(expansion, derive_bare(name))
     }
-    sema_derive_scope_lookup(expansion, name)
+    derive_scope_lookup(expansion, name)
 }
 
-priv sema_derive_scope_lookup: fn(expansion: shared3.DeriveExpansion, key: String) -> Int? {
+priv derive_scope_lookup: fn(expansion: shared3.DeriveExpansion, key: String) -> Int? {
     if expansion.scope_links.len() == expansion.scope.len() {
         return names_mod.name_column_get(expansion.scope_keys, expansion.scope_heads, key)
     }
@@ -110,20 +110,20 @@ priv sema_derive_scope_lookup: fn(expansion: shared3.DeriveExpansion, key: Strin
     None
 }
 
-priv SemaDerivePathEval: struct {
+priv DerivePathEval: struct {
     matched: Bool,
     result: foundation.CtValue?,
 }
 
-priv sema_derive_scope_is_shared_ref: fn(expansion: shared3.DeriveExpansion, name: String) -> Bool {
+priv derive_scope_is_shared_ref: fn(expansion: shared3.DeriveExpansion, name: String) -> Bool {
     if expansion.shared_ref_kind <= 0 || expansion.shared_ref_index < 0 { return false }
     key: derive_bare(name)
     if key != expansion.shared_ref_name { return false }
-    (sema_derive_scope_lookup(expansion, key) ?? -1) < expansion.shared_ref_depth
+    (derive_scope_lookup(expansion, key) ?? -1) < expansion.shared_ref_depth
 }
 
 derive_scope_value: fn(expansion: shared3.DeriveExpansion, name: String) -> foundation.CtValue? {
-    if sema_derive_scope_is_shared_ref(expansion, name) {
+    if derive_scope_is_shared_ref(expansion, name) {
         if expansion.shared_ref_kind == 1 { return Val(expansion.shared_constants[expansion.shared_ref_index].copy()) }
         if expansion.shared_ref_kind == 2 { return Val(expansion.shared_module_structs[expansion.shared_ref_index].copy()) }
     }
@@ -134,7 +134,7 @@ derive_scope_value: fn(expansion: shared3.DeriveExpansion, name: String) -> foun
 // Walks `.Field`/`.Paren`/`.Copy` down to an `.Ident` root, recording field
 // names in leaf-to-root order (so `at = fields.len() - 1` is the outermost
 // field next to the root). Returns None if the base is not a plain scope path.
-priv sema_derive_collect_scope_path: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, fields: ^[String]) -> String? {
+priv derive_collect_scope_path: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expr: foundation.ExprNode, fields: ^[String]) -> String? {
     if foundation.ast_expr_kind(tables, expr) == {
         .Ident -> {
             name: names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, expr).name)
@@ -144,15 +144,15 @@ priv sema_derive_collect_scope_path: fn(ast_names: names_mod.NameTable, tables: 
         .Field -> {
             fv: foundation.ast_expr_field(tables, expr)
             fields.push(names_mod.ast_name_text(ast_names, fv.member))
-            sema_derive_collect_scope_path(ast_names, tables, fv.base, ^fields)
+            derive_collect_scope_path(ast_names, tables, fv.base, ^fields)
         }
-        .Paren -> sema_derive_collect_scope_path(ast_names, tables, foundation.ast_expr_paren(tables, expr).value, ^fields)
-        .Copy -> sema_derive_collect_scope_path(ast_names, tables, foundation.ast_expr_copy(tables, expr).value, ^fields)
+        .Paren -> derive_collect_scope_path(ast_names, tables, foundation.ast_expr_paren(tables, expr).value, ^fields)
+        .Copy -> derive_collect_scope_path(ast_names, tables, foundation.ast_expr_copy(tables, expr).value, ^fields)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> None
     }
 }
 
-priv sema_derive_struct_has_field: fn(value: foundation.CtValue, name: String) -> Bool {
+priv derive_struct_has_field: fn(value: foundation.CtValue, name: String) -> Bool {
     if value == .Struct(_, fields) {
         key: derive_bare(name)
         loop field in fields {
@@ -162,128 +162,128 @@ priv sema_derive_struct_has_field: fn(value: foundation.CtValue, name: String) -
     false
 }
 
-priv sema_derive_walk_field_in_place: fn(expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int) -> SemaDerivePathEval {
-    if at < 0 { return SemaDerivePathEval{matched: true, result: Val(value.copy())} }
+priv derive_walk_field_in_place: fn(expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int) -> DerivePathEval {
+    if at < 0 { return DerivePathEval{matched: true, result: Val(value.copy())} }
     field_name: fields[at]
-    if sema_derive_template_argument_field(value, field_name) { return SemaDerivePathEval{matched: false, result: None} }
+    if derive_template_argument_field(value, field_name) { return DerivePathEval{matched: false, result: None} }
     if field_name.starts_with("$") {
         if at == 0 {
             direct: derive_struct_field(value, field_name)
-            if direct != None { return SemaDerivePathEval{matched: true, result: direct} }
-            return SemaDerivePathEval{matched: true, result: derive_fact_read(value, derive_bare(field_name))}
+            if direct != None { return DerivePathEval{matched: true, result: direct} }
+            return DerivePathEval{matched: true, result: derive_fact_read(value, derive_bare(field_name))}
         }
-        return SemaDerivePathEval{matched: false, result: None}
+        return DerivePathEval{matched: false, result: None}
     }
     if expansion.has_shared_module_lists && value == .Struct(tname, _) && tname == "TypeInfo" {
-        if field_name == "constants" && !sema_derive_struct_has_field(value, "constants") {
-            if at == 0 { return SemaDerivePathEval{matched: true, result: Val(foundation.CtValue.List{values: expansion.shared_constants.copy()})} }
-            return SemaDerivePathEval{matched: false, result: None}
+        if field_name == "constants" && !derive_struct_has_field(value, "constants") {
+            if at == 0 { return DerivePathEval{matched: true, result: Val(foundation.CtValue.List{values: expansion.shared_constants.copy()})} }
+            return DerivePathEval{matched: false, result: None}
         }
-        if field_name == "module_structs" && !sema_derive_struct_has_field(value, "module_structs") {
-            if at == 0 { return SemaDerivePathEval{matched: true, result: Val(foundation.CtValue.List{values: expansion.shared_module_structs.copy()})} }
-            return SemaDerivePathEval{matched: false, result: None}
+        if field_name == "module_structs" && !derive_struct_has_field(value, "module_structs") {
+            if at == 0 { return DerivePathEval{matched: true, result: Val(foundation.CtValue.List{values: expansion.shared_module_structs.copy()})} }
+            return DerivePathEval{matched: false, result: None}
         }
     }
     if value == .Struct(_, sfields) {
         key: derive_bare(field_name)
         loop field in sfields {
             if field.name == key {
-                if at == 0 { return SemaDerivePathEval{matched: true, result: Val(field.value.copy())} }
-                return sema_derive_walk_field_in_place(expansion, field.value, fields, at - 1)
+                if at == 0 { return DerivePathEval{matched: true, result: Val(field.value.copy())} }
+                return derive_walk_field_in_place(expansion, field.value, fields, at - 1)
             }
         }
     }
-    SemaDerivePathEval{matched: true, result: None}
+    DerivePathEval{matched: true, result: None}
 }
 
-priv sema_derive_walk_method_in_place: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int, method: String, args: [foundation.CallArg]) -> SemaDerivePathEval {
+priv derive_walk_method_in_place: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int, method: String, args: [foundation.CallArg]) -> DerivePathEval {
     if at < 0 {
-        return SemaDerivePathEval{matched: true, result: sema_derive_static_method_on(type_table, ^type_delta, ast_names, tables, expansion, value, method, args)}
+        return DerivePathEval{matched: true, result: derive_static_method_on(type_table, ^type_delta, ast_names, tables, expansion, value, method, args)}
     }
     field_name: fields[at]
-    if sema_derive_template_argument_field(value, field_name) { return SemaDerivePathEval{matched: false, result: None} }
-    if field_name.starts_with("$") { return SemaDerivePathEval{matched: false, result: None} }
+    if derive_template_argument_field(value, field_name) { return DerivePathEval{matched: false, result: None} }
+    if field_name.starts_with("$") { return DerivePathEval{matched: false, result: None} }
     if expansion.has_shared_module_lists && at == 0 && value == .Struct(tname, _) && tname == "TypeInfo" {
-        if field_name == "constants" && !sema_derive_struct_has_field(value, "constants") {
+        if field_name == "constants" && !derive_struct_has_field(value, "constants") {
             if method == "len" && args.len() == 0 {
-                return SemaDerivePathEval{matched: true, result: Val(foundation.CtValue.Int{value: expansion.shared_constants.len()})}
+                return DerivePathEval{matched: true, result: Val(foundation.CtValue.Int{value: expansion.shared_constants.len()})}
             }
-            return SemaDerivePathEval{matched: false, result: None}
+            return DerivePathEval{matched: false, result: None}
         }
-        if field_name == "module_structs" && !sema_derive_struct_has_field(value, "module_structs") {
+        if field_name == "module_structs" && !derive_struct_has_field(value, "module_structs") {
             if method == "len" && args.len() == 0 {
-                return SemaDerivePathEval{matched: true, result: Val(foundation.CtValue.Int{value: expansion.shared_module_structs.len()})}
+                return DerivePathEval{matched: true, result: Val(foundation.CtValue.Int{value: expansion.shared_module_structs.len()})}
             }
-            return SemaDerivePathEval{matched: false, result: None}
+            return DerivePathEval{matched: false, result: None}
         }
     }
     if value == .Struct(_, sfields) {
         key: derive_bare(field_name)
         loop field in sfields {
             if field.name == key {
-                return sema_derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, field.value, fields, at - 1, method, args)
+                return derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, field.value, fields, at - 1, method, args)
             }
         }
     }
-    SemaDerivePathEval{matched: true, result: None}
+    DerivePathEval{matched: true, result: None}
 }
 
-priv sema_derive_walk_pattern_in_place: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int, pattern: foundation.PatternNode) -> SemaDerivePathEval {
+priv derive_walk_pattern_in_place: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int, pattern: foundation.PatternNode) -> DerivePathEval {
     if at < 0 {
-        if shared3.derive_splice_marker(expansion, value) { return SemaDerivePathEval{matched: true, result: None} }
-        return SemaDerivePathEval{matched: true, result: sema_derive_static_pattern_test_on(ast_names, tables, value, pattern)}
+        if shared3.derive_splice_marker(expansion, value) { return DerivePathEval{matched: true, result: None} }
+        return DerivePathEval{matched: true, result: derive_static_pattern_test_on(ast_names, tables, value, pattern)}
     }
     field_name: fields[at]
-    if sema_derive_template_argument_field(value, field_name) { return SemaDerivePathEval{matched: false, result: None} }
-    if field_name.starts_with("$") { return SemaDerivePathEval{matched: false, result: None} }
+    if derive_template_argument_field(value, field_name) { return DerivePathEval{matched: false, result: None} }
+    if field_name.starts_with("$") { return DerivePathEval{matched: false, result: None} }
     if value == .Struct(_, sfields) {
         key: derive_bare(field_name)
         loop field in sfields {
             if field.name == key {
-                return sema_derive_walk_pattern_in_place(ast_names, tables, expansion, field.value, fields, at - 1, pattern)
+                return derive_walk_pattern_in_place(ast_names, tables, expansion, field.value, fields, at - 1, pattern)
             }
         }
     }
-    SemaDerivePathEval{matched: false, result: None}
+    DerivePathEval{matched: false, result: None}
 }
 
-priv sema_derive_walk_index_in_place: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int, index: foundation.ExprNode) -> SemaDerivePathEval {
+priv derive_walk_index_in_place: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, value: foundation.CtValue, fields: [String], at: Int, index: foundation.ExprNode) -> DerivePathEval {
     if at < 0 {
         if derive_layout_selector(ast_names, tables, index) == .Val(field) {
-            return SemaDerivePathEval{matched: true, result: derive_named_row(value, "fields", field)}
+            return DerivePathEval{matched: true, result: derive_named_row(value, "fields", field)}
         }
-        position: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, index) ?? return SemaDerivePathEval{matched: true, result: None}
+        position: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, index) ?? return DerivePathEval{matched: true, result: None}
         if value == .List(values) {
             if position == .Int(pos) {
-                if pos >= 0 && pos < values.len() { return SemaDerivePathEval{matched: true, result: Val(values[pos].copy())} }
+                if pos >= 0 && pos < values.len() { return DerivePathEval{matched: true, result: Val(values[pos].copy())} }
             }
         }
         if value == .Bytes(bytes) {
             if position == .Int(pos) {
-                if pos >= 0 && pos < bytes.len() { return SemaDerivePathEval{matched: true, result: Val(foundation.CtValue.Int{value: Int{bytes[pos]}})} }
+                if pos >= 0 && pos < bytes.len() { return DerivePathEval{matched: true, result: Val(foundation.CtValue.Int{value: Int{bytes[pos]}})} }
             }
         }
         if position == .Enum(_, variant, selector_args) {
             if selector_args.len() == 0 {
                 field_row: derive_named_row(value, "fields", variant)
-                if field_row != None { return SemaDerivePathEval{matched: true, result: field_row} }
-                return SemaDerivePathEval{matched: true, result: derive_named_row(value, "cases", variant)}
+                if field_row != None { return DerivePathEval{matched: true, result: field_row} }
+                return DerivePathEval{matched: true, result: derive_named_row(value, "cases", variant)}
             }
         }
-        return SemaDerivePathEval{matched: true, result: None}
+        return DerivePathEval{matched: true, result: None}
     }
     field_name: fields[at]
-    if sema_derive_template_argument_field(value, field_name) { return SemaDerivePathEval{matched: false, result: None} }
-    if field_name.starts_with("$") { return SemaDerivePathEval{matched: false, result: None} }
+    if derive_template_argument_field(value, field_name) { return DerivePathEval{matched: false, result: None} }
+    if field_name.starts_with("$") { return DerivePathEval{matched: false, result: None} }
     if value == .Struct(_, sfields) {
         key: derive_bare(field_name)
         loop field in sfields {
             if field.name == key {
-                return sema_derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, field.value, fields, at - 1, index)
+                return derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, field.value, fields, at - 1, index)
             }
         }
     }
-    SemaDerivePathEval{matched: false, result: None}
+    DerivePathEval{matched: false, result: None}
 }
 
 derive_fail: fn(expansion: ^shared3.DeriveExpansion, diagnostic: ^^foundation.Diagnostic) {
@@ -310,14 +310,14 @@ derive_struct_field: fn(value: foundation.CtValue, name: String) -> foundation.C
 // A template reading an argument row sees the supplied value, just as in
 // lazy reflection. Full reflection wraps arguments with a `none` default;
 // typed marker(T) lookup reads the stored field and keeps that optional.
-priv sema_derive_template_argument_field: fn(owner: foundation.CtValue, name: String) -> Bool {
+priv derive_template_argument_field: fn(owner: foundation.CtValue, name: String) -> Bool {
     if name == "value" && owner == .Struct(record, _) { return record == "MarkerArgInfo" }
     false
 }
 
-priv sema_derive_template_field: fn(owner: foundation.CtValue, name: String) -> foundation.CtValue? {
+priv derive_template_field: fn(owner: foundation.CtValue, name: String) -> foundation.CtValue? {
     direct: derive_struct_field(owner, name)
-    if sema_derive_template_argument_field(owner, name) && direct == .Val(.Present(inner)) {
+    if derive_template_argument_field(owner, name) && direct == .Val(.Present(inner)) {
         return Val(inner)
     }
     direct
@@ -361,7 +361,7 @@ derive_ct_scalar: fn(value: foundation.CtValue) -> Bool {
     }
 }
 
-priv sema_derive_static_pattern_test_on: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, value: foundation.CtValue, pattern: foundation.PatternNode) -> foundation.CtValue? {
+priv derive_static_pattern_test_on: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, value: foundation.CtValue, pattern: foundation.PatternNode) -> foundation.CtValue? {
     if foundation.ast_pattern_kind(tables, pattern) == .Absent {
         missing: derive_ct_absent(value) ?? return None
         return Val(foundation.CtValue.Bool{value: missing})
@@ -412,26 +412,26 @@ derive_static_pattern_test: fn(type_table: foundation.Interner, type_delta: ^[fo
         return None
     }
     ^path_fields: [String]{}
-    if sema_derive_collect_scope_path(ast_names, tables, subject, ^path_fields) == .Val(root_name) {
-        if sema_derive_scope_is_shared_ref(expansion, root_name) {
+    if derive_collect_scope_path(ast_names, tables, subject, ^path_fields) == .Val(root_name) {
+        if derive_scope_is_shared_ref(expansion, root_name) {
             ev: if expansion.shared_ref_kind == 1 {
-                sema_derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1, pattern)
+                derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1, pattern)
             } else {
-                sema_derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, pattern)
+                derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, pattern)
             }
             if ev.matched { return ev.result.move() }
         } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
-            ev: sema_derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, pattern)
+            ev: derive_walk_pattern_in_place(ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, pattern)
             if ev.matched { return ev.result.move() }
         }
     }
     value: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, subject) ?? return None
-    sema_derive_static_pattern_test_on(ast_names, tables, value, pattern)
+    derive_static_pattern_test_on(ast_names, tables, value, pattern)
 }
 
 // What a template local holds or a reserved `__ident(#{name})` spells: a
 // known-time value, or the same paste as `name`.
-priv sema_derive_bound_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, init: foundation.ExprNode) -> foundation.CtValue? {
+priv derive_bound_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, init: foundation.ExprNode) -> foundation.CtValue? {
     if foundation.ast_expr_kind(tables, init) == .Ident {
         return derive_scope_value(expansion, names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, init).name))
     }
@@ -452,24 +452,24 @@ derive_static_length: fn(owner: foundation.CtValue) -> foundation.CtValue? {
 // and the reflection metadata predicates over the handle's own rows.
 derive_static_method: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, receiver: foundation.ExprNode, method: String, args: [foundation.CallArg]) -> foundation.CtValue? {
     ^path_fields: [String]{}
-    if sema_derive_collect_scope_path(ast_names, tables, receiver, ^path_fields) == .Val(root_name) {
-        if sema_derive_scope_is_shared_ref(expansion, root_name) {
+    if derive_collect_scope_path(ast_names, tables, receiver, ^path_fields) == .Val(root_name) {
+        if derive_scope_is_shared_ref(expansion, root_name) {
             ev: if expansion.shared_ref_kind == 1 {
-                sema_derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1, method, args)
+                derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1, method, args)
             } else {
-                sema_derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, method, args)
+                derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, method, args)
             }
             if ev.matched { return ev.result.move() }
         } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
-            ev: sema_derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, method, args)
+            ev: derive_walk_method_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, method, args)
             if ev.matched { return ev.result.move() }
         }
     }
     owner: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, receiver) ?? return None
-    sema_derive_static_method_on(type_table, ^type_delta, ast_names, tables, expansion, owner, method, args)
+    derive_static_method_on(type_table, ^type_delta, ast_names, tables, expansion, owner, method, args)
 }
 
-priv sema_derive_static_method_on: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, owner: foundation.CtValue, method: String, args: [foundation.CallArg]) -> foundation.CtValue? {
+priv derive_static_method_on: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, owner: foundation.CtValue, method: String, args: [foundation.CallArg]) -> foundation.CtValue? {
     // A `#code` paste's marker stands for a value the template does not know
     // yet, so the call stays written: `(#{argument}).copy()` copies the argument.
     if shared3.derive_splice_marker(expansion, owner) { return None }
@@ -705,7 +705,7 @@ derive_format_key: fn(type_table: foundation.Interner, type_delta: [foundation.I
                 skip
             }
             if label != format { skip }
-            if sema_derive_template_field(argument, "value") == .Val(.Str(key)) {
+            if derive_template_field(argument, "value") == .Val(.Str(key)) {
                 return foundation.CtValue.Present{value: foundation.CtValue.Str{value: key}}
             }
         }
@@ -1002,7 +1002,7 @@ derive_literal_expr: fn(type_table: foundation.Interner, type_delta: ^[foundatio
 
 // ---------------------------------------------------------------------------
 // Inspect a binding without cloning a reflected struct just to paste its name.
-priv sema_derive_paste_text: fn(expansion: shared3.DeriveExpansion, value: foundation.CtValue, name: String, span: foundation.Span, failure: ^foundation.Diagnostic?) -> String? {
+priv derive_paste_text: fn(expansion: shared3.DeriveExpansion, value: foundation.CtValue, name: String, span: foundation.Span, failure: ^foundation.Diagnostic?) -> String? {
     if value == .Str(text) { return Val(text.copy()) }
     if !derive_splice(name) { return None }
     if value == .Struct(_, _) {
@@ -1020,22 +1020,22 @@ priv sema_derive_paste_text: fn(expansion: shared3.DeriveExpansion, value: found
 // A paste `#{name}` splices the template binding `name`.
 derive_expand_name: fn(expansion: ^shared3.DeriveExpansion, name: String, span: foundation.Span) -> String {
     if derive_splice(name) || name.starts_with("$") {
-        return sema_derive_expand_paste_name(^expansion, name, derive_bare(name), span)
+        return derive_expand_paste_name(^expansion, name, derive_bare(name), span)
     }
-    sema_derive_expand_paste_name(^expansion, name, name, span)
+    derive_expand_paste_name(^expansion, name, name, span)
 }
 
-priv sema_derive_expand_paste_name: fn(expansion: ^shared3.DeriveExpansion, name: String, binding: String, span: foundation.Span) -> String {
+priv derive_expand_paste_name: fn(expansion: ^shared3.DeriveExpansion, name: String, binding: String, span: foundation.Span) -> String {
     ^failure: foundation.Diagnostic?{None}
-    spelled: if sema_derive_scope_is_shared_ref(expansion, binding) {
+    spelled: if derive_scope_is_shared_ref(expansion, binding) {
         if expansion.shared_ref_kind == 1 {
-            sema_derive_paste_text(expansion, expansion.shared_constants[expansion.shared_ref_index], name, span, ^failure)
+            derive_paste_text(expansion, expansion.shared_constants[expansion.shared_ref_index], name, span, ^failure)
         } else {
-            sema_derive_paste_text(expansion, expansion.shared_module_structs[expansion.shared_ref_index], name, span, ^failure)
+            derive_paste_text(expansion, expansion.shared_module_structs[expansion.shared_ref_index], name, span, ^failure)
         }
     } else {
         index: derive_scope_index(expansion, binding) ?? return name
-        sema_derive_paste_text(expansion, expansion.scope[index].value, name, span, ^failure)
+        derive_paste_text(expansion, expansion.scope[index].value, name, span, ^failure)
     }
     if failure == .Val(diagnostic) { derive_fail(^expansion, ^^diagnostic) }
     if spelled == .Val(text) && !derive_paste_refused(^expansion, text, span) {
@@ -1162,10 +1162,10 @@ derive_expand_type: fn(type_table: foundation.Interner, type_delta: ^[foundation
 }
 
 derive_expand_types: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], expansion: ^shared3.DeriveExpansion, types: [foundation.Type]) -> [foundation.Type] {
-    sema_derive_expand_type_view(type_table, ^type_delta, ^expansion, types[0..<types.len()])
+    derive_expand_type_view(type_table, ^type_delta, ^expansion, types[0..<types.len()])
 }
 
-priv sema_derive_expand_type_view: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], expansion: ^shared3.DeriveExpansion, types: View<foundation.Type>) -> [foundation.Type] {
+priv derive_expand_type_view: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], expansion: ^shared3.DeriveExpansion, types: View<foundation.Type>) -> [foundation.Type] {
     ^expanded: [foundation.Type]{}
     loop ty in types {
         if ty == .Named(name) && derive_splice(name) {
@@ -1441,7 +1441,7 @@ derive_expand_pattern: fn(type_table: foundation.Interner, type_delta: ^[foundat
     }
 }
 
-priv sema_derive_expand_opt_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], expansion: ^shared3.DeriveExpansion, ty: foundation.Type?) -> foundation.Type? {
+priv derive_expand_opt_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], expansion: ^shared3.DeriveExpansion, ty: foundation.Type?) -> foundation.Type? {
     if ty == .Val(value) {
         v_id: foundation.types_intern_syntax(type_table, ^type_delta, value)
         return Val(foundation.types_syntax(type_table, type_delta, derive_expand_type(type_table, ^type_delta, ^expansion, v_id)))
@@ -1454,7 +1454,7 @@ derive_expand_str_match_parts: fn(type_table: foundation.Interner, type_delta: ^
     loop part in parts {
         if part == {
             .Hole(name, ty, span) -> {
-                expanded.push(foundation.StrMatchPart.Hole{name: name, ty: sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, ty), span: span})
+                expanded.push(foundation.StrMatchPart.Hole{name: name, ty: derive_expand_opt_type(type_table, ^type_delta, ^expansion, ty), span: span})
             }
             .Lit(_) -> expanded.push(part.copy())
         }
@@ -1550,7 +1550,7 @@ derive_expand_optional_expr: fn(type_table: foundation.Interner, type_delta: ^[f
     }
 }
 
-priv sema_derive_spread_list_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode) -> String? {
+priv derive_spread_list_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode) -> String? {
     if foundation.ast_expr_kind(tables, expression) == .ComptimeName {
         return Val(names_mod.ast_name_text(ast_names, foundation.ast_expr_comptime_name(tables, expression).name))
     }
@@ -1561,7 +1561,7 @@ priv sema_derive_spread_list_name: fn(ast_names: names_mod.NameTable, tables: fo
     None
 }
 
-priv sema_derive_expand_spread_fields: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: shared3.DeriveExpansion, entries: [foundation.CtValue], span: foundation.Span, out: ^[foundation.ExprField]) {
+priv derive_expand_spread_fields: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: shared3.DeriveExpansion, entries: [foundation.CtValue], span: foundation.Span, out: ^[foundation.ExprField]) {
     loop entry in entries {
         if entry == .Str(spec) {
             if spec.split_once(":") == .Val(pair) {
@@ -1591,7 +1591,7 @@ derive_expand_call_args: fn(type_table: foundation.Interner, type_delta: ^[found
     ^expanded: [foundation.CallArg]{}
     loop arg in args {
         if arg.spread {
-            if sema_derive_spread_list_name(ast_names, tables, arg.expr) == .Val(spread_name) {
+            if derive_spread_list_name(ast_names, tables, arg.expr) == .Val(spread_name) {
                 if derive_scope_value(expansion, spread_name) == .Val(.List(entries)) {
                     loop entry in entries {
                         if entry == .Str(spec) {
@@ -1629,9 +1629,9 @@ derive_expand_fields: fn(type_table: foundation.Interner, type_delta: ^[foundati
     ^expanded: [foundation.ExprField]{}
     loop field in fields {
         if names_mod.ast_name_text(ast_names, field.name) == "..." {
-            if sema_derive_spread_list_name(ast_names, tables, field.value) == .Val(spread_name) {
+            if derive_spread_list_name(ast_names, tables, field.value) == .Val(spread_name) {
                 if derive_scope_value(expansion, spread_name) == .Val(.List(entries)) {
-                    sema_derive_expand_spread_fields(^ast_names, ^tables, expansion, entries, field.name_span, ^expanded)
+                    derive_expand_spread_fields(^ast_names, ^tables, expansion, entries, field.name_span, ^expanded)
                     skip
                 }
             }
@@ -1711,9 +1711,9 @@ derive_expand_lambda: fn(type_table: foundation.Interner, type_delta: ^[foundati
         if derive_splice(raw) {
             updated.params[index].name = names_mod.name_intern(^ast_names, derive_expand_name(^expansion, raw, param.name_span))
         }
-        updated.params[index].ty = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, param.ty)
+        updated.params[index].ty = derive_expand_opt_type(type_table, ^type_delta, ^expansion, param.ty)
     }
-    updated.result = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, lambda.result)
+    updated.result = derive_expand_opt_type(type_table, ^type_delta, ^expansion, lambda.result)
     updated.body = if lambda.body == {
         .Expr(value) -> foundation.LambdaBody.Expr{value: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, value)}
         .Block(body) -> foundation.LambdaBody.Block{body: shared3.derive_expand_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body)}
@@ -1756,17 +1756,17 @@ derive_decode_shape_fields: fn(type_table: foundation.Interner, type_delta: ^[fo
 // wraps a field list in `SemaDecodeShape.Validation`: `target.target_type`
 // (enums), `target.name` with `target.type_args` (structs), or `name`.
 derive_decode_shape_target_args: fn(expansion: shared3.DeriveExpansion) -> [foundation.Type] {
-    if sema_derive_scope_is_shared_ref(expansion, "target") {
-        if expansion.shared_ref_kind == 1 { return sema_derive_decode_target_args(expansion, expansion.shared_constants[expansion.shared_ref_index]) }
-        return sema_derive_decode_target_args(expansion, expansion.shared_module_structs[expansion.shared_ref_index])
+    if derive_scope_is_shared_ref(expansion, "target") {
+        if expansion.shared_ref_kind == 1 { return derive_decode_target_args(expansion, expansion.shared_constants[expansion.shared_ref_index]) }
+        return derive_decode_target_args(expansion, expansion.shared_module_structs[expansion.shared_ref_index])
     }
     if derive_scope_index(expansion, "target") == .Val(index) {
-        return sema_derive_decode_target_args(expansion, expansion.scope[index].value)
+        return derive_decode_target_args(expansion, expansion.scope[index].value)
     }
-    sema_derive_decode_target_args(expansion, foundation.CtValue.Unit)
+    derive_decode_target_args(expansion, foundation.CtValue.Unit)
 }
 
-priv sema_derive_decode_target_args: fn(expansion: shared3.DeriveExpansion, target: foundation.CtValue) -> [foundation.Type] {
+priv derive_decode_target_args: fn(expansion: shared3.DeriveExpansion, target: foundation.CtValue) -> [foundation.Type] {
     if target == .Struct(_, fields) {
         ^target_name: ""
         ^type_args: [foundation.Type]{}
@@ -1881,7 +1881,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             // copy: a name that is no paste is unchanged, but the derive template keeps it for the
             // next deriving declaration, so this expansion gets its own copy.
             if !derive_splice(names_mod.ast_name_text(ast_names, name)) { return expression.copy() }
-            return sema_derive_scope_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion, names_mod.ast_name_text(ast_names, name), span, false) ?? expression.copy()
+            return derive_scope_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion, names_mod.ast_name_text(ast_names, name), span, false) ?? expression.copy()
         }
         .Call -> {
             rows: nodes_mod.ast_expr_call_rows(tables, expression)
@@ -1891,7 +1891,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             node: rows.id
             raw_call_name: names_mod.ast_name_text(ast_names, call.name)
             if expansion.reserved_pastes && call.args.len() >= 1 && raw_call_name == "__call" {
-                if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(fn_name)) {
+                if derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(fn_name)) {
                     ^call_args: [foundation.CallArg]{}
                     loop arg_index in 1..<call.args.len() {
                         arg: call.args[arg_index]
@@ -1904,12 +1904,12 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             if expansion.reserved_pastes && call.args.len() == 1 {
                 if raw_call_name == {
                     "__ident" -> {
-                        if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                        if derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                             return foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^ast_names, text), call.name_span, foundation.AST_NODE_GENERATED)
                         }
                     }
                     "__move" -> {
-                        if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                        if derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                             ident: foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^ast_names, text), call.name_span, foundation.AST_NODE_GENERATED)
                             return views.ast_add_expr_place(^tables, ident, foundation.PlaceAccess.Take, call.name_span, foundation.AST_NODE_GENERATED)
                         }
@@ -1922,7 +1922,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
                         }
                     }
                     "__str" -> {
-                        if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                        if derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                             return views.ast_add_expr_str(^tables, [foundation.StrPart.Lit{text: names_mod.name_intern(^ast_names, text)}], call.name_span, foundation.AST_NODE_GENERATED)
                         }
                     }
@@ -2048,8 +2048,8 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             }
             ^method_call_receiver: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, receiver)
             method_call_args: derive_expand_call_args(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, args)
-            exp_owner_type_args: sema_derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_method_call(tables, expression).owner_type_args)
-            exp_type_args: sema_derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_method_call(tables, expression).type_args)
+            exp_owner_type_args: derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_method_call(tables, expression).owner_type_args)
+            exp_type_args: derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_method_call(tables, expression).type_args)
             expanded_method: derive_expand_name(^expansion, names_mod.ast_name_text(ast_names, method), method_span)
             if expansion.reserved_pastes && foundation.ast_expr_kind(tables, receiver) == .Ident && names_mod.ast_name_text(ast_names, foundation.ast_expr_ident(tables, receiver).name) == "JetTarget" {
                 if derive_scope_value(expansion, "name") == .Val(.Str(tname)) {
@@ -2082,7 +2082,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             opt_method_call_receiver: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, receiver)
             opt_method_call_args: derive_expand_call_args(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, args)
             expanded_method: names_mod.name_intern(^ast_names, derive_expand_name(^expansion, names_mod.ast_name_text(ast_names, method), method_span))
-            type_args: sema_derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_opt_method_call(tables, expression).type_args)
+            type_args: derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_opt_method_call(tables, expression).type_args)
             return views.ast_add_expr_opt_method_call(^tables, opt_method_call_receiver, expanded_method, method_span, ^^type_args, ^^opt_method_call_args, span, node)
         }
         .StructLit -> {
@@ -2095,7 +2095,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             node: foundation.ast_expr_struct_lit(tables, expression).id
             struct_lit_fields: derive_expand_fields(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, fields)
             expanded_name: names_mod.name_intern(^ast_names, derive_expand_name(^expansion, names_mod.ast_name_text(ast_names, type_name_value), span))
-            type_args: sema_derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_struct_lit(tables, expression).type_args)
+            type_args: derive_expand_type_view(type_table, ^type_delta, ^expansion, foundation.ast_expr_struct_lit(tables, expression).type_args)
             return views.ast_add_expr_struct_lit(^tables, expanded_name, ^^type_args, import_ns, as_trait, ^^struct_lit_fields, inferred, span, node)
         }
         .TypedLit -> {
@@ -2109,7 +2109,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
                     .Fields(_) | .Entries(_) | .ByteText(_) | .Empty -> None
                 }
                 if spread_inner == .Val(sp) && foundation.ast_expr_kind(tables, sp) == .Spread {
-                    if sema_derive_spread_list_name(ast_names, tables, foundation.ast_expr_spread(tables, sp).value) == .Val(spread_name) {
+                    if derive_spread_list_name(ast_names, tables, foundation.ast_expr_spread(tables, sp).value) == .Val(spread_name) {
                         if derive_scope_value(expansion, spread_name) == .Val(.List(entries)) {
                             ^raw_type_name: String?{None}
                             ^exp_args: [foundation.Type]{}
@@ -2121,7 +2121,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
                             }
                             if raw_type_name == .Val(raw) {
                                 ^expanded_fields: [foundation.ExprField]{}
-                                sema_derive_expand_spread_fields(^ast_names, ^tables, expansion, entries, span, ^expanded_fields)
+                                derive_expand_spread_fields(^ast_names, ^tables, expansion, entries, span, ^expanded_fields)
                                 return views.ast_add_expr_struct_lit(^tables, names_mod.name_intern(^ast_names, derive_expand_name(^expansion, raw, span)), ^^exp_args, names_mod.name_empty(), names_mod.name_empty(), ^^expanded_fields, false, span, node)
                             }
                         }
@@ -2279,7 +2279,7 @@ derive_expand_expr_node: fn(type_table: foundation.Interner, type_delta: ^[found
             // copy: a bound name stays as written, but the derive template keeps it for the next
             // deriving declaration, so this expansion gets its own copy.
             if value != None { return expression.copy() }
-            return sema_derive_scope_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion, names_mod.ast_name_text(ast_names, name), span, false) ?? expression.copy()
+            return derive_scope_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion, names_mod.ast_name_text(ast_names, name), span, false) ?? expression.copy()
         }
         .Paren -> {
             paren_view: foundation.ast_expr_paren(tables, expression)
@@ -2320,21 +2320,21 @@ derive_reflect_literal: fn(type_table: foundation.Interner, type_delta: ^[founda
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .Paren | .Pipe | .TypeValue -> return None
     }
-    sema_derive_scope_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion, name, span, true)
+    derive_scope_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion, name, span, true)
 }
 
-priv sema_derive_scope_literal: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: shared3.DeriveExpansion, name: String, span: foundation.Span, reflect_only: Bool) -> foundation.ExprNode? {
-    if sema_derive_scope_is_shared_ref(expansion, name) {
+priv derive_scope_literal: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: shared3.DeriveExpansion, name: String, span: foundation.Span, reflect_only: Bool) -> foundation.ExprNode? {
+    if derive_scope_is_shared_ref(expansion, name) {
         if expansion.shared_ref_kind == 1 {
-            return sema_derive_bound_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion.shared_constants[expansion.shared_ref_index], span, reflect_only)
+            return derive_bound_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion.shared_constants[expansion.shared_ref_index], span, reflect_only)
         }
-        return sema_derive_bound_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion.shared_module_structs[expansion.shared_ref_index], span, reflect_only)
+        return derive_bound_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion.shared_module_structs[expansion.shared_ref_index], span, reflect_only)
     }
     index: derive_scope_index(expansion, name) ?? return None
-    sema_derive_bound_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion.scope[index].value, span, reflect_only)
+    derive_bound_literal(type_table, ^type_delta, ^ast_names, ^tables, expansion.scope[index].value, span, reflect_only)
 }
 
-priv sema_derive_bound_literal: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, value: foundation.CtValue, span: foundation.Span, reflect_only: Bool) -> foundation.ExprNode? {
+priv derive_bound_literal: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, value: foundation.CtValue, span: foundation.Span, reflect_only: Bool) -> foundation.ExprNode? {
     if reflect_only {
         if value == .Struct(kind, _) && kind == "TypeInfo" {
             return derive_literal_expr(type_table, ^type_delta, ^ast_names, ^tables, value, span)
@@ -2363,7 +2363,7 @@ derive_expand_enum_lit: fn(type_table: foundation.Interner, type_delta: ^[founda
         if arg == {
             .Positional(value) -> {
                 if foundation.ast_expr_kind(tables, value) == .Spread {
-                    if sema_derive_spread_list_name(ast_names, tables, foundation.ast_expr_spread(tables, value).value) == .Val(spread_name) {
+                    if derive_spread_list_name(ast_names, tables, foundation.ast_expr_spread(tables, value).value) == .Val(spread_name) {
                         if derive_scope_value(expansion, spread_name) == .Val(.List(entries)) {
                             loop entry in entries {
                                 if entry == .Str(spec) {
@@ -2426,7 +2426,7 @@ derive_expand_field: fn(type_table: foundation.Interner, type_delta: ^[foundatio
     // `left.index` over a known-time template value (`f.type.name` too) is
     // that value's literal.
     if shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, base) == .Val(owner) {
-        if sema_derive_template_field(owner, member) == .Val(value) {
+        if derive_template_field(owner, member) == .Val(value) {
             if derive_literal_expr(type_table, ^type_delta, ^ast_names, ^tables, value, span) == .Val(literal) { return literal }
         }
     }
@@ -2459,9 +2459,9 @@ derive_expand_field: fn(type_table: foundation.Interner, type_delta: ^[foundatio
 // pattern bindings and short-circuiting `&&` chains whose left arm binds names
 // read by the right arm and the taken branch. Any bindings pushed onto
 // `expansion.scope` are popped when the condition evaluates to false.
-priv sema_derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: ^shared3.DeriveExpansion, cond: foundation.ExprNode) -> foundation.CtValue? {
+priv derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: ^shared3.DeriveExpansion, cond: foundation.ExprNode) -> foundation.CtValue? {
     if foundation.ast_expr_kind(tables, cond) == .Paren {
-        return sema_derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, foundation.ast_expr_paren(tables, cond).value)
+        return derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, foundation.ast_expr_paren(tables, cond).value)
     }
     if foundation.ast_expr_kind(tables, cond) == .PatternTest {
         pt_view: foundation.ast_expr_pattern_test(tables, cond)
@@ -2471,7 +2471,7 @@ priv sema_derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[fo
             if subject_val.move() == {
                 .Present(inner) -> {
                     if pv.binding != names_mod.name_empty() {
-                        sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, pv.binding), value: inner})
+                        derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, pv.binding), value: inner})
                     }
                     return Val(foundation.CtValue.Bool{value: true})
                 }
@@ -2487,7 +2487,7 @@ priv sema_derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[fo
                     .Present(inner) -> {
                         if vv.bindings[0] == .Bind(bname_id, _) {
                             bname: names_mod.ast_name_text(ast_names, bname_id)
-                            sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: bname, value: inner})
+                            derive_scope_push(^expansion, foundation.NamedCtValue{name: bname, value: inner})
                         }
                         return Val(foundation.CtValue.Bool{value: true})
                     }
@@ -2501,28 +2501,28 @@ priv sema_derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[fo
         bv: foundation.ast_expr_binary(tables, cond)
         if bv.op == foundation.BinOp.And {
             depth: expansion.scope.len()
-            lhs: sema_derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, bv.left) ?? {
-                sema_derive_scope_restore(^expansion, depth)
+            lhs: derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, bv.left) ?? {
+                derive_scope_restore(^expansion, depth)
                 return None
             }
             if lhs == .Bool(lv) {
                 if !lv {
-                    sema_derive_scope_restore(^expansion, depth)
+                    derive_scope_restore(^expansion, depth)
                     return Val(foundation.CtValue.Bool{value: false})
                 }
             } else {
-                sema_derive_scope_restore(^expansion, depth)
+                derive_scope_restore(^expansion, depth)
                 return None
             }
-            rhs: sema_derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, bv.right) ?? {
-                sema_derive_scope_restore(^expansion, depth)
+            rhs: derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, bv.right) ?? {
+                derive_scope_restore(^expansion, depth)
                 return None
             }
             if rhs == .Bool(rv) {
-                if !rv { sema_derive_scope_restore(^expansion, depth) }
+                if !rv { derive_scope_restore(^expansion, depth) }
                 return Val(foundation.CtValue.Bool{value: rv})
             }
-            sema_derive_scope_restore(^expansion, depth)
+            derive_scope_restore(^expansion, depth)
             return Val(rhs)
         }
     }
@@ -2532,7 +2532,7 @@ priv sema_derive_eval_cond: fn(type_table: foundation.Interner, type_delta: ^[fo
 derive_prep_if_selected: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: ^shared3.DeriveExpansion, cond: foundation.ExprNode, cond_span: foundation.Span) -> Bool {
     expanded: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, cond)
     if expansion.aborted { return false }
-    value: sema_derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, expanded) ?? {
+    value: derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, expanded) ?? {
         derive_fail(^expansion, shared3.error2("E0956", cond_span, "a `#if` condition in a derive template is not a known-time value", "derive template conditions compare reflected facts and literals already in the template scope", "compare reflected facts such as `T.$kind == \"enum\"` or `field.$type == T.reflect().name`"))
         return false
     }
@@ -2556,7 +2556,7 @@ derive_expand_stmt_into: fn(type_table: foundation.Interner, type_delta: ^[found
                 if expansion.aborted { break }
                 derive_expand_stmt_into(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, inner, ^out)
             }
-            sema_derive_scope_restore(^expansion, depth)
+            derive_scope_restore(^expansion, depth)
         }
         .ComptimeBlock -> {
             body: foundation.ast_view_owned(foundation.ast_stmt_comptime_block(tables, stmt).body)
@@ -2606,18 +2606,18 @@ derive_expand_loop_block: fn(type_table: foundation.Interner, type_delta: ^[foun
                 ^idx: 0
                 loop value in values.move() {
                     loop_var: if var2 == .Val(v2) {
-                        sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
+                        derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
                         names_mod.ast_name_text(ast_names, v2.name)
                     } else {
                         names_mod.ast_name_text(ast_names, var)
                     }
-                    sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: loop_var, value: value})
+                    derive_scope_push(^expansion, foundation.NamedCtValue{name: loop_var, value: value})
                     ^iteration: [foundation.StmtNode]{}
                     loop inner in loop_body {
                         if expansion.aborted { break }
                         derive_expand_stmt_into(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, inner, ^iteration)
                     }
-                    sema_derive_scope_restore(^expansion, depth)
+                    derive_scope_restore(^expansion, depth)
                     idx += 1
                     if expansion.aborted {
                         return
@@ -2679,7 +2679,7 @@ derive_loop_values: fn(type_table: foundation.Interner, type_delta: ^[foundation
 derive_expand_binding: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: ^shared3.DeriveExpansion, binding: foundation.Binding) -> foundation.Binding {
     ^updated: binding
     updated.name = names_mod.name_intern(^ast_names, derive_expand_name(^expansion, names_mod.ast_name_text(ast_names, binding.name), binding.name_span))
-    updated.ty = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, binding.ty)
+    updated.ty = derive_expand_opt_type(type_table, ^type_delta, ^expansion, binding.ty)
     if binding.pattern == .Val(pattern) {
         updated.pattern = Val(if pattern == {
             .Struct(type_name_value, type_span, fields, rest, span) -> foundation.BindPattern.Struct{type_name: names_mod.name_intern(^ast_names, derive_expand_name(^expansion, names_mod.ast_name_text(ast_names, type_name_value), type_span)), type_span: type_span, fields: fields.copy(), rest: rest.copy(), span: span}
@@ -2756,7 +2756,7 @@ derive_expand_place: fn(type_table: foundation.Interner, type_delta: ^[foundatio
         kind == .Call -> {
             call: tables.calls[nodes_mod.ast_expr_call_rows(tables, place).call]
             if expansion.reserved_pastes && call.args.len() == 1 && names_mod.ast_name_text(ast_names, call.name) == "__ident" {
-                if sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                if derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
                     span: call.name_span
                     return foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^ast_names, text), span, foundation.AST_NODE_GENERATED)
                 }
@@ -2989,7 +2989,7 @@ derive_expand_func: fn(type_table: foundation.Interner, type_delta: ^[foundation
     ^updated: function
     updated.name = names_mod.name_intern(^ast_names, derive_expand_name(^expansion, names_mod.ast_name_text(ast_names, function.name), function.name_span))
     derive_expand_params(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^updated.params)
-    updated.return_type = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, function.return_type)
+    updated.return_type = derive_expand_opt_type(type_table, ^type_delta, ^expansion, function.return_type)
     updated.head_pattern = if function.head_pattern == .Val(value) { Val(derive_expand_pattern(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, value, None)) } else { None }
     derive_expand_markers(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^updated.markers)
     updated.pre = derive_expand_clauses(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, function.pre)
@@ -3122,14 +3122,14 @@ derive_expand_item: fn(type_table: foundation.Interner, type_delta: ^[foundation
                 depth: expansion.scope.len()
                 loop_var_name: names_mod.ast_name_text(ast_names, field_loop.var)
                 loop value in values {
-                    sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: "{loop_var_name}", value: value.copy()})
+                    derive_scope_push(^expansion, foundation.NamedCtValue{name: "{loop_var_name}", value: value.copy()})
                     if value == .Struct(_, entries) {
                         loop entry in entries {
-                            sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: "{loop_var_name}_{entry.name}", value: entry.value.copy()})
+                            derive_scope_push(^expansion, foundation.NamedCtValue{name: "{loop_var_name}_{entry.name}", value: entry.value.copy()})
                             if entry.value == .Struct(_, sub_entries) {
                                 loop sub in sub_entries {
                                     if sub.name == "name" {
-                                        sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: "{loop_var_name}_{entry.name}_name", value: sub.value.copy()})
+                                        derive_scope_push(^expansion, foundation.NamedCtValue{name: "{loop_var_name}_{entry.name}_name", value: sub.value.copy()})
                                     }
                                 }
                             }
@@ -3155,7 +3155,7 @@ derive_expand_item: fn(type_table: foundation.Interner, type_delta: ^[foundation
                             default_ct: field_tmpl.default_ct.copy(),
                         })
                     }
-                    sema_derive_scope_restore(^expansion, depth)
+                    derive_scope_restore(^expansion, depth)
                     if expansion.aborted { break }
                 }
             }
@@ -3204,7 +3204,7 @@ derive_expand_item: fn(type_table: foundation.Interner, type_delta: ^[foundation
         .Const(definition) -> {
             ^updated: definition.copy()
             updated.name = names_mod.name_intern(^ast_names, derive_expand_name(^expansion, names_mod.ast_name_text(ast_names, definition.name), definition.name_span))
-            updated.ty = sema_derive_expand_opt_type(type_table, ^type_delta, ^expansion, definition.ty)
+            updated.ty = derive_expand_opt_type(type_table, ^type_delta, ^expansion, definition.ty)
             if foundation.ast_expr_kind(tables, definition.value) == .ComptimeName {
                 cn: foundation.ast_expr_comptime_name(tables, definition.value)
                 if derive_scope_value(expansion, names_mod.ast_name_text(ast_names, cn.name)) == .Val(.Bytes(raw)) {
@@ -3228,7 +3228,7 @@ derive_expand_item: fn(type_table: foundation.Interner, type_delta: ^[foundation
 // current scope; a template loop expands its items once per source value; a
 // template `if` expands only the chosen branch, whose bindings end with it.
 derive_expand_body: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: ^shared3.DeriveExpansion, body: [foundation.DeriveBodyItem], out: ^[foundation.Item]) {
-    sema_derive_scope_sync(^expansion)
+    derive_scope_sync(^expansion)
     loop body_item in body {
         if expansion.aborted {
             return
@@ -3241,7 +3241,7 @@ derive_expand_body: fn(type_table: foundation.Interner, type_delta: ^[foundation
                     // The binding reads the template scope's values directly;
                     // the expanded form re-reads them from literals, which a
                     // reflected handle (`T.reflect()`, absent members) has none of.
-                    ^value: sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init)
+                    ^value: derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init)
                     if value == None {
                         expanded: derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, binding.init)
                         value = shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, expanded)
@@ -3251,7 +3251,7 @@ derive_expand_body: fn(type_table: foundation.Interner, type_delta: ^[foundation
                         derive_fail(^expansion, failure)
                         return
                     }
-                    sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, binding.name), value: known})
+                    derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, binding.name), value: known})
                 } else {
                     // A statement between template items runs against the
                     // template scope; it generates nothing. Execute directly so
@@ -3268,7 +3268,7 @@ derive_expand_body: fn(type_table: foundation.Interner, type_delta: ^[foundation
                         .RunBlock -> {
                             depth: expansion.scope.len()
                             derive_expand_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, comptime_item.body, ^out)
-                            sema_derive_scope_restore(^expansion, depth)
+                            derive_scope_restore(^expansion, depth)
                         }
                         .TemplateLoop(var, _, source) -> {
                             values: derive_loop_values(type_table, ^type_delta, ast_names, tables, expansion, source) ?? {
@@ -3279,9 +3279,9 @@ derive_expand_body: fn(type_table: foundation.Interner, type_delta: ^[foundation
                             // bindings its body declares) end with the iteration.
                             depth: expansion.scope.len()
                             loop value in values {
-                                sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: value})
+                                derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: value})
                                 derive_expand_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, comptime_item.body, ^out)
-                                sema_derive_scope_restore(^expansion, depth)
+                                derive_scope_restore(^expansion, depth)
                                 if expansion.aborted {
                                     return
                                 }
@@ -3302,7 +3302,7 @@ derive_expand_body: fn(type_table: foundation.Interner, type_delta: ^[foundation
                         derive_expand_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, items, ^out)
                     }
                 }
-                sema_derive_scope_restore(^expansion, depth)
+                derive_scope_restore(^expansion, depth)
                 if expansion.aborted { return }
             }
             // An import belongs to the generated file, not to its items
@@ -3429,16 +3429,16 @@ derive_unsupported: fn(span: foundation.Span, what: String) -> foundation.Diagno
 // `reject`) and generates nothing. A binding inside a nested block lives until
 // the block ends.
 derive_exec_stmts: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: ^shared3.DeriveExpansion, stmts: [foundation.StmtNode]) {
-    sema_derive_scope_sync(^expansion)
+    derive_scope_sync(^expansion)
     depth: expansion.scope.len()
     loop stmt in stmts {
         if expansion.aborted || expansion.loop_control != 0 { break }
         derive_exec_stmt(type_table, ^type_delta, ast_names, tables, ^expansion, stmt)
     }
-    sema_derive_scope_restore(^expansion, depth)
+    derive_scope_restore(^expansion, depth)
 }
 
-priv sema_derive_exec_for_values: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, kind: foundation.ForKind) -> [foundation.CtValue]? {
+priv derive_exec_for_values: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, expansion: shared3.DeriveExpansion, kind: foundation.ForKind) -> [foundation.CtValue]? {
     if kind == {
         .In(collection, _, _) | .InMut(collection, _, _) -> {
             value: shared3.derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, collection) ?? return None
@@ -3496,35 +3496,35 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
             }
             loop arm in arms {
                 depth: expansion.scope.len()
-                selected: sema_derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, arm.cond) ?? {
-                    sema_derive_scope_restore(^expansion, depth)
+                selected: derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, arm.cond) ?? {
+                    derive_scope_restore(^expansion, depth)
                     derive_fail(^expansion, derive_unsupported(foundation.ast_expr_span(tables, arm.cond), "a template `if` condition that is not a known-time value"))
                     return
                 }
                 ^taken: false
                 if selected == .Bool(flag) { taken = flag } else {
-                    sema_derive_scope_restore(^expansion, depth)
+                    derive_scope_restore(^expansion, depth)
                     derive_fail(^expansion, derive_unsupported(foundation.ast_expr_span(tables, arm.cond), "a template `if` condition that is not a Bool"))
                     return
                 }
                 if taken {
                     derive_exec_stmts(type_table, ^type_delta, ast_names, tables, ^expansion, arm.body)
-                    sema_derive_scope_restore(^expansion, depth)
+                    derive_scope_restore(^expansion, depth)
                     return
                 }
-                sema_derive_scope_restore(^expansion, depth)
+                derive_scope_restore(^expansion, depth)
             }
             if else_body == .Val(body) { derive_exec_stmts(type_table, ^type_delta, ast_names, tables, ^expansion, body.copy()) }
         }
         .Val -> {
             val_view: foundation.ast_stmt_val(tables, stmt)
             binding: val_view.binding
-            value: sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init) ?? {
+            value: derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, binding.init) ?? {
                 failure: derive_binding_failure(type_table, ^type_delta, ast_names, tables, expansion, binding.name_span, binding.init)
                 derive_fail(^expansion, failure)
                 return
             }
-            sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, binding.name), value: value})
+            derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, binding.name), value: value})
         }
         .Assign -> {
             assign_view: foundation.ast_stmt_assign(tables, stmt)
@@ -3537,7 +3537,7 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                 derive_fail(^expansion, derive_unsupported(assign_view.op_span, "a template assignment to an unbound name `{target_name}`"))
                 return
             }
-            rhs: sema_derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, assign_view.value) ?? {
+            rhs: derive_bound_value(type_table, ^type_delta, ast_names, tables, expansion, assign_view.value) ?? {
                 derive_fail(^expansion, derive_unsupported(foundation.ast_expr_span(tables, assign_view.value), "a template assignment value that is not a known-time value"))
                 return
             }
@@ -3560,7 +3560,7 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
             body: foundation.ast_view_owned(loop_view.body)
             if loop_view.head == {
                 .For(var, _, var2, kind, _) -> {
-                    shared_kind: sema_derive_shared_for_kind(expansion, ast_names, tables, kind)
+                    shared_kind: derive_shared_for_kind(expansion, ast_names, tables, kind)
                     if shared_kind > 0 {
                         total: if shared_kind == 1 { expansion.shared_constants.len() } else { expansion.shared_module_structs.len() }
                         depth: expansion.scope.len()
@@ -3568,7 +3568,7 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                         loop idx < total {
                             if expansion.aborted { break }
                             loop_var: if var2 == .Val(v2) {
-                                sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
+                                derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
                                 names_mod.ast_name_text(ast_names, v2.name)
                             } else {
                                 names_mod.ast_name_text(ast_names, var)
@@ -3582,7 +3582,7 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                             expansion.shared_ref_kind = 0
                             expansion.shared_ref_index = -1
                             expansion.shared_ref_depth = -1
-                            sema_derive_scope_restore(^expansion, depth)
+                            derive_scope_restore(^expansion, depth)
                             idx += 1
                             if expansion.loop_control == 2 {
                                 expansion.loop_control = 0
@@ -3592,7 +3592,7 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                         }
                         return
                     }
-                    values: sema_derive_exec_for_values(type_table, ^type_delta, ast_names, tables, expansion, kind) ?? {
+                    values: derive_exec_for_values(type_table, ^type_delta, ast_names, tables, expansion, kind) ?? {
                         derive_fail(^expansion, derive_unsupported(loop_view.span, "a template `loop` source that is not a known-time list or range"))
                         return
                     }
@@ -3601,14 +3601,14 @@ derive_exec_stmt: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                     loop value in values.move() {
                         if expansion.aborted { break }
                         loop_var: if var2 == .Val(v2) {
-                            sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
+                            derive_scope_push(^expansion, foundation.NamedCtValue{name: names_mod.ast_name_text(ast_names, var), value: foundation.CtValue.Int{value: idx}})
                             names_mod.ast_name_text(ast_names, v2.name)
                         } else {
                             names_mod.ast_name_text(ast_names, var)
                         }
-                        sema_derive_scope_push(^expansion, foundation.NamedCtValue{name: loop_var, value: value})
+                        derive_scope_push(^expansion, foundation.NamedCtValue{name: loop_var, value: value})
                         derive_exec_stmts(type_table, ^type_delta, ast_names, tables, ^expansion, body)
-                        sema_derive_scope_restore(^expansion, depth)
+                        derive_scope_restore(^expansion, depth)
                         idx += 1
                         if expansion.loop_control == 2 {
                             expansion.loop_control = 0
@@ -3682,8 +3682,8 @@ derive_exec_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
             else_body: if_view.else_body
             else_value: if_view.else_value
             depth: expansion.scope.len()
-            selected: sema_derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, cond) ?? {
-                sema_derive_scope_restore(^expansion, depth)
+            selected: derive_eval_cond(type_table, ^type_delta, ast_names, tables, ^expansion, cond) ?? {
+                derive_scope_restore(^expansion, depth)
                 derive_fail(^expansion, derive_unsupported(foundation.ast_expr_span(tables, cond), "a template `if` condition that is not a known-time value"))
                 return
             }
@@ -3692,14 +3692,14 @@ derive_exec_expr: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
                     derive_exec_stmts(type_table, ^type_delta, ast_names, tables, ^expansion, then_body.copy())
                     if !expansion.aborted && expansion.loop_control == 0 { derive_exec_expr(type_table, ^type_delta, ast_names, tables, ^expansion, then_value) }
                 } else {
-                    sema_derive_scope_restore(^expansion, depth)
+                    derive_scope_restore(^expansion, depth)
                     derive_exec_stmts(type_table, ^type_delta, ast_names, tables, ^expansion, else_body.copy())
                     if !expansion.aborted && expansion.loop_control == 0 { derive_exec_expr(type_table, ^type_delta, ast_names, tables, ^expansion, else_value) }
                 }
-                sema_derive_scope_restore(^expansion, depth)
+                derive_scope_restore(^expansion, depth)
                 return
             }
-            sema_derive_scope_restore(^expansion, depth)
+            derive_scope_restore(^expansion, depth)
             derive_fail(^expansion, derive_unsupported(foundation.ast_expr_span(tables, cond), "a template `if` condition that is not a Bool"))
         }
         .Call -> {
@@ -3873,7 +3873,7 @@ derive_report_text: fn(type_table: foundation.Interner, type_delta: ^[foundation
                 scope: [foundation.NamedCtValue]{foundation.NamedCtValue{name: "self", value: value.copy()}}
                 parts: foundation.ast_view_owned(foundation.ast_expr_str(tables, literal).parts)
                 ^expansion: shared3.DeriveExpansion{scope: scope}
-                sema_derive_scope_sync(^expansion)
+                derive_scope_sync(^expansion)
                 known: derive_static_str(type_table, ^type_delta, ast_names, tables, expansion, parts, report_scope) ?? return None
                 if known == .Str(text) { return Val(text) }
             }
@@ -3889,18 +3889,18 @@ derive_expand_provider_body: fn(type_table: foundation.Interner, type_delta: ^[f
     shared3.derive_expand_rule_body(type_table, ^type_delta, ^ast_names, ^tables, body, "target", type_info, None, [shared3.DeriveReport]{}, None, "", ^diagnostics)
 }
 
-priv sema_derive_shared_for_kind: fn(expansion: shared3.DeriveExpansion, ast_names: names_mod.NameTable, tables: foundation.ASTTables, kind: foundation.ForKind) -> Int {
+priv derive_shared_for_kind: fn(expansion: shared3.DeriveExpansion, ast_names: names_mod.NameTable, tables: foundation.ASTTables, kind: foundation.ForKind) -> Int {
     if !expansion.has_shared_module_lists || expansion.shared_ref_kind > 0 { return 0 }
     if kind == {
         .In(collection, _, _) | .InMut(collection, _, _) -> {
             ^fields: [String]{}
-            root_name: sema_derive_collect_scope_path(ast_names, tables, collection, ^fields) ?? return 0
+            root_name: derive_collect_scope_path(ast_names, tables, collection, ^fields) ?? return 0
             if fields.len() != 1 { return 0 }
             field_name: fields[0]
             if field_name != "constants" && field_name != "module_structs" { return 0 }
             scope_idx: derive_scope_index(expansion, root_name) ?? return 0
             if expansion.scope[scope_idx].value == .Struct(tname, _) && tname == "TypeInfo" {
-                if !sema_derive_struct_has_field(expansion.scope[scope_idx].value, field_name) {
+                if !derive_struct_has_field(expansion.scope[scope_idx].value, field_name) {
                     return if field_name == "constants" { 1 } else { 2 }
                 }
             }
@@ -4166,9 +4166,9 @@ derive_nominal_row: fn(index: shared3.DeriveItemIndex, name: String) -> Int? {
 
 // Project the registry once rather than scanning every owned trait for each
 // method in every module's structural index.
-DERIVE_CODEC_METHODS: #run sema_derive_codec_methods()
+DERIVE_CODEC_METHODS: #run derive_codec_methods()
 
-priv sema_derive_codec_methods: fn() -> [{name: String, verb: String, reads_self: Bool}] {
+priv derive_codec_methods: fn() -> [{name: String, verb: String, reads_self: Bool}] {
     ^methods: [{name: String, verb: String, reads_self: Bool}]{}
     loop owned in foundation.OWNED_TRAITS {
         if owned.contract == .Codec(verb) {
@@ -5469,7 +5469,7 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
                 if base_name == "#package" && member_name == "version" {
                     return Val(foundation.CtValue.Str{value: "{expansion.package_version}"})
                 }
-                if !sema_derive_scope_is_shared_ref(expansion, base_name) && derive_scope_index(expansion, base_name) == None && base_name.bytes().len() > 0 && base_name.bytes()[0] >= U8{65} && base_name.bytes()[0] <= U8{90} {
+                if !derive_scope_is_shared_ref(expansion, base_name) && derive_scope_index(expansion, base_name) == None && base_name.bytes().len() > 0 && base_name.bytes()[0] >= U8{65} && base_name.bytes()[0] <= U8{90} {
                     return Val(foundation.CtValue.Enum{type_name: base_name, variant: member_name, args: [foundation.CtEnumArg]{}})
                 }
             }
@@ -5477,21 +5477,21 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
             // the active shared-list cursor so parent `CtValue` trees are
             // never deep-copied just to read one leaf field.
             ^path_fields: [String]{member_name.copy()}
-            if sema_derive_collect_scope_path(ast_names, tables, base, ^path_fields) == .Val(root_name) {
-                if sema_derive_scope_is_shared_ref(expansion, root_name) {
+            if derive_collect_scope_path(ast_names, tables, base, ^path_fields) == .Val(root_name) {
+                if derive_scope_is_shared_ref(expansion, root_name) {
                     ev: if expansion.shared_ref_kind == 1 {
-                        sema_derive_walk_field_in_place(expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1)
+                        derive_walk_field_in_place(expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1)
                     } else {
-                        sema_derive_walk_field_in_place(expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1)
+                        derive_walk_field_in_place(expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1)
                     }
                     if ev.matched { return ev.result.move() }
                 } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
-                    ev: sema_derive_walk_field_in_place(expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1)
+                    ev: derive_walk_field_in_place(expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1)
                     if ev.matched { return ev.result.move() }
                 }
             }
             owner: derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, base) ?? return None
-            direct: sema_derive_template_field(owner, member_name)
+            direct: derive_template_field(owner, member_name)
             if direct != None || !member_name.starts_with("$") { return direct }
             derive_fact_read(owner, derive_bare(member_name))
         }
@@ -5500,16 +5500,16 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
             base: index_view.base
             index: index_view.index
             ^path_fields: [String]{}
-            if sema_derive_collect_scope_path(ast_names, tables, base, ^path_fields) == .Val(root_name) {
-                if sema_derive_scope_is_shared_ref(expansion, root_name) {
+            if derive_collect_scope_path(ast_names, tables, base, ^path_fields) == .Val(root_name) {
+                if derive_scope_is_shared_ref(expansion, root_name) {
                     ev: if expansion.shared_ref_kind == 1 {
-                        sema_derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1, index)
+                        derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_constants[expansion.shared_ref_index], path_fields, path_fields.len() - 1, index)
                     } else {
-                        sema_derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, index)
+                        derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.shared_module_structs[expansion.shared_ref_index], path_fields, path_fields.len() - 1, index)
                     }
                     if ev.matched { return ev.result.move() }
                 } else if derive_scope_index(expansion, root_name) == .Val(scope_idx) {
-                    ev: sema_derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, index)
+                    ev: derive_walk_index_in_place(type_table, ^type_delta, ast_names, tables, expansion, expansion.scope[scope_idx].value, path_fields, path_fields.len() - 1, index)
                     if ev.matched { return ev.result.move() }
                 }
             }
@@ -5555,7 +5555,7 @@ derive_static_value: fn(type_table: foundation.Interner, type_delta: ^[foundatio
             owner: derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, base) ?? return None
             if owner == {
                 .Present(inner) -> {
-                    field: sema_derive_template_field(inner, names_mod.ast_name_text(ast_names, member)) ?? return None
+                    field: derive_template_field(inner, names_mod.ast_name_text(ast_names, member)) ?? return None
                     Val(foundation.CtValue.Present{value: field})
                 }
                 .Failed(_) -> Val(owner)
@@ -5628,7 +5628,7 @@ derive_none_literal: fn(tables: foundation.ASTTables, own: foundation.ASTTables,
 }
 
 derive_expand_stmts: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, expansion: ^DeriveExpansion, stmts: [foundation.StmtNode]) -> [foundation.StmtNode] {
-    sema_derive_scope_sync(^expansion)
+    derive_scope_sync(^expansion)
     ^out: [foundation.StmtNode]{}
     loop stmt in stmts {
         if expansion.aborted { return out }

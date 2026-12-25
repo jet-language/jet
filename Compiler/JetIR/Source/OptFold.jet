@@ -49,11 +49,11 @@ shapes2: fn(m: shared3.Module, functions: [shared3.Function], threads: threads_m
     workers: threads_mod.compiler_threads_admit(threads, count, total, shared3.MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
         ^buf: [U8]{}
-        loop f in functions { found.push(ir_opt_fold_shape_of_with(m, f, rows, drop_fn, ^buf)) }
+        loop f in functions { found.push(opt_fold_shape_of_with(m, f, rows, drop_fn, ^buf)) }
         return found
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    ^shaped: ir_opt_fold_shape_ranges(m, functions, rows, drop_fn, bounds, 0)
+    ^shaped: opt_fold_shape_ranges(m, functions, rows, drop_fn, bounds, 0)
     loop at in 0..<shaped.len() {
         found.extend(foundation.compiler_take_rows<Shape>(^shaped[at]))
     }
@@ -66,24 +66,24 @@ shape_of: fn(m: shared3.Module, f: shared3.Function, rows: [Int]) -> Shape {
     shape2(m, f, rows)
 }
 
-priv ir_opt_fold_shape_of_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int], drop_fn: [Int], buf: ^[U8]) -> Shape {
+priv opt_fold_shape_of_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int], drop_fn: [Int], buf: ^[U8]) -> Shape {
     if !candidate2(f) { return Shape{text: "", reached: [Int]{}, spread: 0} }
-    ir_opt_fold_shape_with(m, f, rows, drop_fn, ^buf)
+    opt_fold_shape_with(m, f, rows, drop_fn, ^buf)
 }
 
-priv ir_opt_fold_shape_ranges: fn(m: shared3.Module, functions: [shared3.Function], rows: [Int], drop_fn: [Int], bounds: [Int], at: Int) -> [[Shape]] {
+priv opt_fold_shape_ranges: fn(m: shared3.Module, functions: [shared3.Function], rows: [Int], drop_fn: [Int], bounds: [Int], at: Int) -> [[Shape]] {
     parts: bounds.len() - 1
     ^done: [[Shape]]{}
     if at >= parts { return done }
     start: bounds[at]
     end: bounds[at + 1]
     if at == parts - 1 {
-        done.push(ir_opt_fold_shape_range(m, functions, rows, drop_fn, start, end))
+        done.push(opt_fold_shape_range(m, functions, rows, drop_fn, start, end))
         return done
     }
     ir_opt_fold_group: #Task(.Group) {
-        head: #Task ir_opt_fold_shape_range(m, functions, rows, drop_fn, start, end)
-        rest: ir_opt_fold_shape_ranges(m, functions, rows, drop_fn, bounds, at + 1)
+        head: #Task opt_fold_shape_range(m, functions, rows, drop_fn, start, end)
+        rest: opt_fold_shape_ranges(m, functions, rows, drop_fn, bounds, at + 1)
         done.try_reserve(parts - at) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -91,12 +91,12 @@ priv ir_opt_fold_shape_ranges: fn(m: shared3.Module, functions: [shared3.Functio
     done
 }
 
-priv ir_opt_fold_shape_range: fn(m: shared3.Module, functions: [shared3.Function], rows: [Int], drop_fn: [Int], start: Int, end: Int) -> [Shape] {
+priv opt_fold_shape_range: fn(m: shared3.Module, functions: [shared3.Function], rows: [Int], drop_fn: [Int], start: Int, end: Int) -> [Shape] {
     ^shapes: [Shape]{}
     shapes.try_reserve(end - start) !! ()
     ^buf: [U8]{}
     loop id in start..<end {
-        shapes.push(ir_opt_fold_shape_of_with(m, functions[id], rows, drop_fn, ^buf))
+        shapes.push(opt_fold_shape_of_with(m, functions[id], rows, drop_fn, ^buf))
     }
     shapes
 }
@@ -200,7 +200,7 @@ bucket2: fn(groups: Groups, bucket: Int) -> Bucket {
         found.firsts.try_reserve(groups.round_buckets[bucket].len()) !! ()
         ^buf: [U8]{}
         loop id in groups.round_buckets[bucket] {
-            text: ir_opt_fold_key_into(^buf, groups.first, id, groups.shape_of[id], groups.shapes[id].reached)
+            text: opt_fold_key_into(^buf, groups.first, id, groups.shape_of[id], groups.shapes[id].reached)
             key: names.name_index(names.name_intern(^seen, text))
             if key == first_of.len() { first_of.push(id) }
             found.ids.push(id)
@@ -239,7 +239,7 @@ calls_parallel: fn(functions: ^[shared3.Function], first: [Int], weights: [Int],
         return
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    patches: ir_opt_fold_call_scan_ranges(functions, first, bounds, 0)
+    patches: opt_fold_call_scan_ranges(functions, first, bounds, 0)
     loop part in patches {
         ^i: 0
         loop i + 2 < part.len() {
@@ -249,19 +249,19 @@ calls_parallel: fn(functions: ^[shared3.Function], first: [Int], weights: [Int],
     }
 }
 
-priv ir_opt_fold_call_scan_ranges: fn(functions: [shared3.Function], first: [Int], bounds: [Int], at: Int) -> [[Int]] {
+priv opt_fold_call_scan_ranges: fn(functions: [shared3.Function], first: [Int], bounds: [Int], at: Int) -> [[Int]] {
     parts: bounds.len() - 1
     ^done: [[Int]]{}
     if at >= parts { return done }
     start: bounds[at]
     end: bounds[at + 1]
     if at == parts - 1 {
-        done.push(ir_opt_fold_call_scan_range(functions, first, start, end))
+        done.push(opt_fold_call_scan_range(functions, first, start, end))
         return done
     }
     ir_opt_fold_calls_group: #Task(.Group) {
-        head: #Task ir_opt_fold_call_scan_range(functions, first, start, end)
-        rest: ir_opt_fold_call_scan_ranges(functions, first, bounds, at + 1)
+        head: #Task opt_fold_call_scan_range(functions, first, start, end)
+        rest: opt_fold_call_scan_ranges(functions, first, bounds, at + 1)
         done.try_reserve(parts - at) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -269,7 +269,7 @@ priv ir_opt_fold_call_scan_ranges: fn(functions: [shared3.Function], first: [Int
     done
 }
 
-priv ir_opt_fold_call_scan_range: fn(functions: [shared3.Function], first: [Int], start: Int, end: Int) -> [Int] {
+priv opt_fold_call_scan_range: fn(functions: [shared3.Function], first: [Int], start: Int, end: Int) -> [Int] {
     ^triples: [Int]{}
     first_len: first.len()
     loop id in start..<end {
@@ -338,7 +338,7 @@ Shape: struct {
     spread: Int,
 }
 
-priv ir_opt_fold_put_int: fn(buf: ^[U8], value: Int) {
+priv opt_fold_put_int: fn(buf: ^[U8], value: Int) {
     if value == 0 {
         buf.push(U8{48})
         return
@@ -371,20 +371,20 @@ shape2: fn(m: shared3.Module, f: shared3.Function, rows: [Int]) -> Shape {
         drop_fn.push(if ty.drop == names.name_empty() { -1 } else { shared3.named_function(m, ty.drop) ?? -1 })
     }
     ^buf: [U8]{}
-    ir_opt_fold_shape_with(m, f, rows, drop_fn, ^buf)
+    opt_fold_shape_with(m, f, rows, drop_fn, ^buf)
 }
 
-priv ir_opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int], drop_fn: [Int], buf: ^[U8]) -> Shape {
+priv opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [Int], drop_fn: [Int], buf: ^[U8]) -> Shape {
     buf.clear()
     slot_count: f.slot_type.len()
     op_count: f.op.len()
     arg_count: f.args.len()
     result: if f.result < 0 { -1 } else { rows[f.result] }
-    ir_opt_fold_put_int(^buf, f.param_count)
+    opt_fold_put_int(^buf, f.param_count)
     buf.push(U8{32})
-    ir_opt_fold_put_int(^buf, result)
+    opt_fold_put_int(^buf, result)
     buf.push(U8{124})
-    ir_opt_fold_put_int(^buf, slot_count)
+    opt_fold_put_int(^buf, slot_count)
     buf.push(U8{124})
     ^reached: [Int]{}
     loop slot in 0..<slot_count {
@@ -394,28 +394,28 @@ priv ir_opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [I
             .Temp -> U8{116}
         }
         buf.push(tag)
-        ir_opt_fold_put_int(^buf, rows[f.slot_type[slot]])
+        opt_fold_put_int(^buf, rows[f.slot_type[slot]])
         buf.push(U8{124})
     }
-    ir_opt_fold_put_int(^buf, op_count)
+    opt_fold_put_int(^buf, op_count)
     buf.push(U8{124})
     loop at in 0..<op_count {
         op: f.op[at]
         a: f.a[at]
-        ir_opt_fold_put_int(^buf, shared3.op_code(op))
+        opt_fold_put_int(^buf, shared3.op_code(op))
         buf.push(U8{32})
-        ir_opt_fold_put_int(^buf, f.dst[at])
+        opt_fold_put_int(^buf, f.dst[at])
         buf.push(U8{32})
         if op == .Call {
             buf.push(U8{35})
             reached.push(a)
         } else {
-            ir_opt_fold_put_int(^buf, a)
+            opt_fold_put_int(^buf, a)
         }
         buf.push(U8{32})
-        ir_opt_fold_put_int(^buf, f.b[at])
+        opt_fold_put_int(^buf, f.b[at])
         buf.push(U8{32})
-        ir_opt_fold_put_int(^buf, f.c[at])
+        opt_fold_put_int(^buf, f.c[at])
         if op == .Drop && a >= 0 {
             trow: f.slot_type[a]
             df: drop_fn[trow]
@@ -426,13 +426,13 @@ priv ir_opt_fold_shape_with: fn(m: shared3.Module, f: shared3.Function, rows: [I
             } else {
                 buf.push(U8{124})
                 buf.push(U8{114})
-                ir_opt_fold_put_int(^buf, names.name_index(m.types[trow].drop))
+                opt_fold_put_int(^buf, names.name_index(m.types[trow].drop))
             }
         }
         buf.push(U8{124})
     }
     loop k in 0..<arg_count {
-        ir_opt_fold_put_int(^buf, f.args[k])
+        opt_fold_put_int(^buf, f.args[k])
         buf.push(U8{124})
     }
     from: if buf.len() > 64 { buf.len() - 64 } else { 0 }
@@ -454,17 +454,17 @@ spread2: fn(text: String) -> Int {
 // shape's number, and the class of each function it reaches.
 key2: fn(first: [Int], id: Int, shape: Int, reached: [Int]) -> String {
     ^buf: [U8]{}
-    ir_opt_fold_key_into(^buf, first, id, shape, reached)
+    opt_fold_key_into(^buf, first, id, shape, reached)
 }
 
-priv ir_opt_fold_key_into: fn(buf: ^[U8], first: [Int], id: Int, shape: Int, reached: [Int]) -> String {
+priv opt_fold_key_into: fn(buf: ^[U8], first: [Int], id: Int, shape: Int, reached: [Int]) -> String {
     buf.clear()
-    ir_opt_fold_put_int(^buf, first[id])
+    opt_fold_put_int(^buf, first[id])
     buf.push(U8{124})
-    ir_opt_fold_put_int(^buf, shape)
+    opt_fold_put_int(^buf, shape)
     loop callee in reached {
         buf.push(U8{124})
-        ir_opt_fold_put_int(^buf, callee2(first, callee))
+        opt_fold_put_int(^buf, callee2(first, callee))
     }
     String.from_bytes(buf) !! ""
 }

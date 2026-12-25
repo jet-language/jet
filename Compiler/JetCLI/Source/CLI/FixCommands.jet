@@ -191,7 +191,7 @@ fix_collect: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts:
     repairs: if unparseable { [lsp_fixes.Fix]{} } else { lsp_fixes.fixes_from_diagnostics(fix_fresh(^^failed, fix_new_errors(errors, fresh_against), offset)) }
     ^fixes: if unparseable { [lsp_fixes.Fix]{} } else { lsp_fixes.fixes_from_diagnostics(^^diagnostics) }
     if !unparseable && !parse_failed && rules.len() == 0 {
-        loop tail_fix in jet_cli_fix_final_return_fixes(source) {
+        loop tail_fix in fix_final_return_fixes(source) {
             fixes.push(tail_fix)
         }
     }
@@ -201,53 +201,53 @@ fix_collect: fn(file: String, source: String, files: [lsp_fixes.FixFile], texts:
 // Redundant final `return value` cleanup on value-returning callable bodies
 // (ValueTail.jet): silent, behavior-preserving edits that preserve early
 // returns and converge on a second pass.
-priv jet_cli_fix_final_return_fixes: fn(source: String) -> [lsp_fixes.Fix] {
+priv fix_final_return_fixes: fn(source: String) -> [lsp_fixes.Fix] {
     raw: source.bytes()
     parsed: entry.parse_generated_source(raw)
     if parsed.diagnostics.len() > 0 { return [lsp_fixes.Fix]{} }
     ^fixes: [lsp_fixes.Fix]{}
-    jet_cli_fix_final_return_items(parsed.program.tables, raw, parsed.program.items, ^fixes)
+    fix_final_return_items(parsed.program.tables, raw, parsed.program.items, ^fixes)
     fixes
 }
 
-priv jet_cli_fix_final_return_items: fn(tables: foundation.ASTTables, raw: [U8], items: [foundation.Item], fixes: ^[lsp_fixes.Fix]) {
+priv fix_final_return_items: fn(tables: foundation.ASTTables, raw: [U8], items: [foundation.Item], fixes: ^[lsp_fixes.Fix]) {
     loop item in items {
         if item == {
-            .Func(function) -> { jet_cli_fix_final_return_func(tables, raw, function, ^fixes) }
+            .Func(function) -> { fix_final_return_func(tables, raw, function, ^fixes) }
             .Struct(definition) -> {
                 loop function in definition.methods {
-                    jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                    fix_final_return_func(tables, raw, function, ^fixes)
                 }
                 loop conformance in definition.trait_impls {
                     loop function in conformance.methods {
-                        jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                        fix_final_return_func(tables, raw, function, ^fixes)
                     }
                 }
             }
             .Enum(definition) -> {
                 loop function in definition.methods {
-                    jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                    fix_final_return_func(tables, raw, function, ^fixes)
                 }
                 loop conformance in definition.trait_impls {
                     loop function in conformance.methods {
-                        jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                        fix_final_return_func(tables, raw, function, ^fixes)
                     }
                 }
             }
             .Impl(definition) -> {
                 loop function in definition.methods {
-                    jet_cli_fix_final_return_func(tables, raw, function, ^fixes)
+                    fix_final_return_func(tables, raw, function, ^fixes)
                 }
             }
             .Module(decl) -> {
-                if decl.body == .Val(body) { jet_cli_fix_final_return_items(tables, raw, body, ^fixes) }
+                if decl.body == .Val(body) { fix_final_return_items(tables, raw, body, ^fixes) }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Comptime(_) -> {}
         }
     }
 }
 
-priv jet_cli_fix_final_return_func: fn(tables: foundation.ASTTables, raw: [U8], function: foundation.Func, fixes: ^[lsp_fixes.Fix]) {
+priv fix_final_return_func: fn(tables: foundation.ASTTables, raw: [U8], function: foundation.Func, fixes: ^[lsp_fixes.Fix]) {
     if !parser.return_type_has_value(function.return_type) { return }
     ^tails: [parser.ValueTail]{}
     parser.value_tails(tables, function.body, parser.TailReach.SpelledTables, raw, ^tails)

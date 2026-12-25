@@ -5,7 +5,7 @@ use {
     webhost_web: core.web
     core.http.[HTTPError, HTTPRequest, HTTPResponse]
     core.web.[App]
-    canvas_host: jet_canvas.canvas_host
+    live_host: jet_canvas.live_host
     release_devtools: jet_foundation.release_devtools
     terminal: jetpack_foundation.terminal
 }
@@ -68,7 +68,7 @@ web_host_route: fn(state: Shared<web_host.HostState>, request: HTTPRequest, path
 web_host_status: fn(state: Shared<web_host.HostState>, request: HTTPRequest, path: String, query: String) -> HTTPResponse {
     if request.method != "GET" { return web_host04.web_host_text(405, "method not allowed") }
     if web_host_authorized(state, request, path, query) {
-        if canvas_host.host_query(query, "client") == .Val(client) {
+        if live_host.host_query(query, "client") == .Val(client) {
             web_host_queue_client(state, client, false)
         }
     }
@@ -79,7 +79,7 @@ web_host_status: fn(state: Shared<web_host.HostState>, request: HTTPRequest, pat
 web_host_disconnect: fn(state: Shared<web_host.HostState>, request: HTTPRequest, path: String, query: String) -> HTTPResponse {
     if request.method != "POST" { return web_host04.web_host_text(405, "method not allowed") }
     if !web_host_authorized(state, request, path, query) { return web_host_rejected() }
-    if canvas_host.host_query(query, "client") == .Val(client) {
+    if live_host.host_query(query, "client") == .Val(client) {
         web_host_queue_client(state, client, true)
     }
     web_host04.web_host_text(200, "ok")
@@ -92,8 +92,8 @@ web_host_perf_beacon: fn(state: Shared<web_host.HostState>, request: HTTPRequest
     if !web_host_authorized(state, request, path, query) { return web_host_rejected() }
     nonce: web_host_nonce(state)
     if nonce == "" { return web_host04.web_host_text(503, "browser trace relay unavailable") }
-    sent: canvas_host.host_query(query, "nonce") ?? ""
-    if !canvas_host.same_secret(sent, nonce) {
+    sent: live_host.host_query(query, "nonce") ?? ""
+    if !live_host.same_secret(sent, nonce) {
         return web_host04.web_host_text(403, "stale or foreign browser trace session")
     }
     if request.body_len() > browser_trace.ENVELOPE_LIMIT {
@@ -126,7 +126,7 @@ web_host_devtools: fn(state: Shared<web_host.HostState>, request: HTTPRequest, p
         }
         else -> {}
     }
-    if path == "/__jet_devtools/recording" && request.method == "GET" && canvas_host.host_query(query, "sequence") == None && canvas_host.host_query(query, "timestamp_ms") == None {
+    if path == "/__jet_devtools/recording" && request.method == "GET" && live_host.host_query(query, "sequence") == None && live_host.host_query(query, "timestamp_ms") == None {
         if web_host_is_release(state) {
             return web_host04.web_host_text(404, "recording endpoint absent in release builds")
         }
@@ -145,7 +145,7 @@ web_host_devtools: fn(state: Shared<web_host.HostState>, request: HTTPRequest, p
         "/__jet_devtools/reconnect" -> {
             if request.method != "GET" { return web_host04.web_host_text(405, "method not allowed") }
             ^cursor: Int?{None}
-            if canvas_host.host_query(query, "cursor") == .Val(text) {
+            if live_host.host_query(query, "cursor") == .Val(text) {
                 value: Int.parse(text) !! -1
                 if value < 0 { return web_host04.web_host_text(400, "cursor must be a non-negative integer") }
                 cursor = Val(value)
@@ -257,18 +257,18 @@ web_host_release_answer: fn(policy: release_devtools.JetReleaseDevtoolsPolicy, p
     if request.method != "GET" { return Ok(web_host04.web_host_text(405, "method not allowed")) }
     if !policy.deployment.enabled { return Ok(web_host04.web_host_text(404, "inspect endpoint disabled")) }
     host: request.header("host") ?? ""
-    if !canvas_host.single_security_headers(request) || !canvas_host.host_allowed(host, web_host.BIND, port) {
+    if !live_host.single_security_headers(request) || !live_host.host_allowed(host, web_host.BIND, port) {
         return Ok(web_host04.web_host_text(403, "inspect host rejected"))
     }
     if request.header("origin") == .Val(origin) {
-        if !canvas_host.origin_allowed(origin, web_host.BIND, port) {
+        if !live_host.origin_allowed(origin, web_host.BIND, port) {
             return Ok(web_host04.web_host_text(403, "inspect origin rejected"))
         }
     }
     if !web_host_release_token(request, policy) {
         return Ok(web_host04.web_host_json(401, "{{\"error\":\"JET_INSPECT_TOKEN required\"}}"))
     }
-    if request.header("transfer-encoding") != None || !canvas_host.body_empty(request) {
+    if request.header("transfer-encoding") != None || !live_host.body_empty(request) {
         return Ok(web_host04.web_host_text(400, "inspect endpoint accepts GET without a request body"))
     }
     projection: session.devtools_events_since(None)
@@ -280,7 +280,7 @@ web_host_release_token: fn(request: HTTPRequest, policy: release_devtools.JetRel
     token: policy.deployment.token ?? return false
     authorization: request.header("authorization") ?? return false
     if !authorization.starts_with("Bearer ") { return false }
-    canvas_host.same_secret(authorization.slice(7, authorization.len()), token)
+    live_host.same_secret(authorization.slice(7, authorization.len()), token)
 }
 
 // The session check: GET or POST with an exact body framing, this listener's
@@ -292,38 +292,38 @@ web_host_authorized: fn(state: Shared<web_host.HostState>, request: HTTPRequest,
     if method != "GET" && method != "POST" { return false }
     if request.header("transfer-encoding") != None { return false }
     if method == "POST" && request.header("content-length") == None { return false }
-    if method == "GET" && !canvas_host.body_empty(request) { return false }
+    if method == "GET" && !live_host.body_empty(request) { return false }
     if request.body_len() > request_mod.MAX_REQUEST_BODY_BYTES { return false }
-    if !canvas_host.single_security_headers(request) { return false }
+    if !live_host.single_security_headers(request) { return false }
     host_header: request.header("host") ?? return false
     permit: state.guard_read()
     secret: permit.value.secret.copy()
     port: permit.value.facts.port
-    if secret == "" || !canvas_host.host_allowed(host_header, web_host.BIND, port) { return false }
+    if secret == "" || !live_host.host_allowed(host_header, web_host.BIND, port) { return false }
     same_origin: (request.header("sec-fetch-site") ?? "").to_ascii_lower() == "same-origin"
     if request.header("origin") == {
         .Val(origin) -> {
-            if !canvas_host.origin_allowed(origin, web_host.BIND, port) { return false }
+            if !live_host.origin_allowed(origin, web_host.BIND, port) { return false }
         }
         .None -> {
             bootstrap: path == "/__jet_devtools" || path == "/__jet_devtools/workbench"
             if !bootstrap && !same_origin { return false }
         }
     }
-    if canvas_host.session_count(query) > 1 { return false }
-    from_query: canvas_host.host_query(query, "session")
+    if live_host.session_count(query) > 1 { return false }
+    from_query: live_host.host_query(query, "session")
     if request.header("authorization") == {
         .Val(authorization) -> {
             if !authorization.starts_with("Bearer ") { return false }
-            if !canvas_host.same_secret(authorization.slice(7, authorization.len()), secret) {
+            if !live_host.same_secret(authorization.slice(7, authorization.len()), secret) {
                 return false
             }
-            if from_query == .Val(token) { return canvas_host.same_secret(token, secret) }
+            if from_query == .Val(token) { return live_host.same_secret(token, secret) }
             true
         }
         .None -> {
             token: from_query ?? return false
-            canvas_host.same_secret(token, secret)
+            live_host.same_secret(token, secret)
         }
     }
 }

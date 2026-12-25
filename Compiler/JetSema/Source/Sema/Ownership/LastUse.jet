@@ -42,7 +42,7 @@ ownership_last_use_switch: fn(type_table: foundation.Interner, type_delta: ^[fou
 }
 
 // Whether `outer_frame` is `inner_frame` or one of its enclosing scopes.
-priv sema_ownership_scope_encloses: fn(scopes: shared3.ScopeTable, outer_frame: Int, inner_frame: Int) -> Bool {
+priv ownership_scope_encloses: fn(scopes: shared3.ScopeTable, outer_frame: Int, inner_frame: Int) -> Bool {
     ^cursor: inner_frame
     loop cursor >= 0 && cursor < scopes.frames.len() {
         if cursor == outer_frame { return true }
@@ -51,7 +51,7 @@ priv sema_ownership_scope_encloses: fn(scopes: shared3.ScopeTable, outer_frame: 
     false
 }
 
-priv sema_ownership_binding_frame_for: fn(scopes: shared3.ScopeTable, name: String, target_id: foundation.SymbolID?) -> Int {
+priv ownership_binding_frame_for: fn(scopes: shared3.ScopeTable, name: String, target_id: foundation.SymbolID?) -> Int {
     if target_id == .Val(id) && !types.symbol_is_none(id) {
         if shared3.scope_resolve_index(scopes, name) == .Val(idx) {
             if scopes.bindings[idx].symbol.id == id {
@@ -75,7 +75,7 @@ priv sema_ownership_binding_frame_for: fn(scopes: shared3.ScopeTable, name: Stri
 
 // Whether `statement` is a loop whose repeating region (body, condition, step,
 // or iterated collection when already inside its body) reads `name`.
-priv sema_ownership_loop_repeating_uses: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode, name: String, in_body: Bool) -> Bool {
+priv ownership_loop_repeating_uses: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode, name: String, in_body: Bool) -> Bool {
     if foundation.ast_over_stmt_kind(tables, own, statement) == .Loop {
         loop_view: foundation.ast_over_stmt_loop(tables, own, statement)
         if loop_view.head == {
@@ -635,12 +635,12 @@ ownership_name_live_after_symbol: fn(type_table: foundation.Interner, type_delta
                 if last_read >= frame.start_index { return true }
             } else {
                 if !binding_frame_loaded {
-                    binding_frame = sema_ownership_binding_frame_for(check.scopes, name, target_id)
+                    binding_frame = ownership_binding_frame_for(check.scopes, name, target_id)
                     binding_frame_loaded = true
                 }
                 // A body outside the binding's scope reads another binding of
                 // the same name.
-                if binding_frame < 0 || sema_ownership_scope_encloses(check.scopes, binding_frame, frame.scope) {
+                if binding_frame < 0 || ownership_scope_encloses(check.scopes, binding_frame, frame.scope) {
                     handed_back: frame.start_index == last_read && last_read == check.tail_store.bodies[body_id].statements.len() && frame_index < last_frame_index
                     if (last_read >= frame.start_index && !handed_back) || ownership_tail_reads_on(type_table, ^type_delta, ast_names, tables, ^check, frame_index, last_read, name) { return true }
                 }
@@ -652,11 +652,11 @@ ownership_name_live_after_symbol: fn(type_table: foundation.Interner, type_delta
             enclosing_kind: foundation.ast_over_stmt_kind(tables, check.tables_own, enclosing_stmt)
             if enclosing_kind == .Loop {
                 if !binding_frame_loaded {
-                    binding_frame = sema_ownership_binding_frame_for(check.scopes, name, target_id)
+                    binding_frame = ownership_binding_frame_for(check.scopes, name, target_id)
                     binding_frame_loaded = true
                 }
-                if binding_frame >= 0 && sema_ownership_scope_encloses(check.scopes, binding_frame, frame.scope) {
-                    if sema_ownership_loop_repeating_uses(type_table, ^type_delta, ast_names, tables, check.tables_own, enclosing_stmt, name, frame_index < last_frame_index) {
+                if binding_frame >= 0 && ownership_scope_encloses(check.scopes, binding_frame, frame.scope) {
+                    if ownership_loop_repeating_uses(type_table, ^type_delta, ast_names, tables, check.tables_own, enclosing_stmt, name, frame_index < last_frame_index) {
                         return true
                     }
                 }

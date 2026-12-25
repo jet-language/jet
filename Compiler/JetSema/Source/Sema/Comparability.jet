@@ -44,13 +44,13 @@ query2: fn() -> Query {
 
 // The answer the query recorded for the type `key`, or None when the walk
 // hasn't reached it.
-priv sema_comparability_answer: fn(query: Query, key: String) -> Bool? {
+priv comparability_answer: fn(query: Query, key: String) -> Bool? {
     row: names.name_column_get(query.names, query.rows, key) ?? return None
     Val(query.answers[row])
 }
 
 // Records `answer` for the type `key`, in place of an answer recorded before.
-priv sema_comparability_record: fn(query: ^Query, key: String, answer: Bool) {
+priv comparability_record: fn(query: ^Query, key: String, answer: Bool) {
     if names.name_column_get(query.names, query.rows, key) == .Val(row) {
         query.answers[row] = answer
         return
@@ -400,8 +400,8 @@ structural2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTT
 named_fields: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, module_identity: names.ModuleID, name: String, query: ^Query) -> Bool {
     definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
     if !ordering_selected(^type_delta, program, module_identity, name) { return false }
-    if sema_comparability_answer(query, definition.key) != None { return true }
-    sema_comparability_record(^query, definition.key, true)
+    if comparability_answer(query, definition.key) != None { return true }
+    comparability_record(^query, definition.key, true)
     definition_incomparable_field(^type_delta, tables, own, environment, program, definition, ^query) == None
 }
 
@@ -469,7 +469,7 @@ incomparable_field: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         .Named | .Never -> {
             name: type_i_ds.types_a_name_text(program.registration_graph.interner, type_delta, ty)
             definition: shared3.definition2(^type_delta, tables, check.tables_own, environment, program, module_identity, name) ?? return None
-            if sema_comparability_answer(query, definition.key) == None { sema_comparability_record(^query, definition.key, true) }
+            if comparability_answer(query, definition.key) == None { comparability_record(^query, definition.key, true) }
             definition_incomparable_field(^type_delta, tables, check.tables_own, environment, program, definition, ^query)
         }
         .Option -> {
@@ -501,18 +501,18 @@ incomparable_field2: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
 
 // Declaration fields are still syntax. Read them directly with the same
 // storage rule as sema_type_mentions_parameter (no function signature).
-priv sema_comparability_written_parameter: fn(ty: foundation.Type, name: String) -> Bool {
+priv comparability_written_parameter: fn(ty: foundation.Type, name: String) -> Bool {
     if ty == {
         .Never -> name == "Never"
         .Named(candidate) -> candidate == name
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> sema_comparability_written_parameter(inner, name)
-        .Map(key, _, value) | .Result(key, value) -> sema_comparability_written_parameter(key, name) || sema_comparability_written_parameter(value, name)
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> comparability_written_parameter(inner, name)
+        .Map(key, _, value) | .Result(key, value) -> comparability_written_parameter(key, name) || comparability_written_parameter(value, name)
         .Tuple(fields) -> {
-            loop field in fields { if sema_comparability_written_parameter(field.ty, name) { return true } }
+            loop field in fields { if comparability_written_parameter(field.ty, name) { return true } }
             false
         }
         .Union(members) | .Apply(_, members) -> {
-            loop member in members { if sema_comparability_written_parameter(member, name) { return true } }
+            loop member in members { if comparability_written_parameter(member, name) { return true } }
             false
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
@@ -608,10 +608,10 @@ map_key: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
             // The compiler's `Type` is one ordered word (Expressions/TypeValues.jet).
             if shared3.type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
             definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
-            if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
-            sema_comparability_record(^query, definition.key, false)
+            if comparability_answer(query, definition.key) == .Val(answer) { return answer }
+            comparability_record(^query, definition.key, false)
             eligible: definition_map_key(^type_delta, tables, own, environment, program, definition, ^query)
-            sema_comparability_record(^query, definition.key, eligible)
+            comparability_record(^query, definition.key, eligible)
             eligible
         }
         .Float | .Map | .Shared | .Option | .Result | .Fn | .Apply | .TraitObject | .FixedList | .InlineRange | .Float32 | .Union | .Case | .Quantity | .Measure -> false
@@ -753,10 +753,10 @@ hashable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTabl
             // The compiler's `Type` is one ordered word (Expressions/TypeValues.jet).
             if shared3.type_value_named(program.registration_graph.interner, type_delta, ty) { return true }
             definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
-            if sema_comparability_answer(query, definition.key) == .Val(answer) { return answer }
-            sema_comparability_record(^query, definition.key, false)
+            if comparability_answer(query, definition.key) == .Val(answer) { return answer }
+            comparability_record(^query, definition.key, false)
             eligible: definition_hashable(^type_delta, tables, own, environment, program, definition, ty, [shared3.InferenceBinding]{}, ^query)
-            sema_comparability_record(^query, definition.key, eligible)
+            comparability_record(^query, definition.key, eligible)
             eligible
         }
         .Apply -> {
@@ -770,11 +770,11 @@ hashable: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTabl
             definition: shared3.definition2(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if definition.generic_params.len() != foundation.types_child_count(program.registration_graph.interner, type_delta, ty) { return false }
             key: "<{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, ty))}>"
-            if sema_comparability_answer(query, key) == .Val(answer) { return answer }
-            sema_comparability_record(^query, key, false)
+            if comparability_answer(query, key) == .Val(answer) { return answer }
+            comparability_record(^query, key, false)
             bindings: [loop (index, param) in definition.generic_params { shared3.InferenceBinding{name: param.name.copy(), ty: type_i_ds.types_child_type(program.registration_graph.interner, type_delta, ty, index), source: "hashable owner"} }]
             eligible: definition_hashable(^type_delta, tables, own, environment, program, definition, ty, bindings, ^query)
-            sema_comparability_record(^query, key, eligible)
+            comparability_record(^query, key, eligible)
             eligible
         }
         .Float | .Map | .Shared | .Fn | .TraitObject | .Float32 | .Measure -> false
@@ -933,7 +933,7 @@ stored_parameter: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
     if item == {
         .Struct(definition) -> {
             loop field in definition.fields {
-                if field.computed == None && sema_comparability_written_parameter(field.ty, name) {
+                if field.computed == None && comparability_written_parameter(field.ty, name) {
                     return true
                 }
             }
@@ -942,11 +942,11 @@ stored_parameter: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
             loop variant in definition.variants {
                 if variant.payload == {
                     .Single(ty, _) -> {
-                        if sema_comparability_written_parameter(ty, name) { return true }
+                        if comparability_written_parameter(ty, name) { return true }
                     }
                     .Named(fields) -> {
                         loop field in fields {
-                            if sema_comparability_written_parameter(field.ty, name) { return true }
+                            if comparability_written_parameter(field.ty, name) { return true }
                         }
                     }
                     .Unit -> {}

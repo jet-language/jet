@@ -9,21 +9,21 @@ use {
 }
 
 ENUM_SET_MODULE: "core.collections.set"
-priv ir_enum_set_storage_key_value: fn() -> String {
+priv enum_set_storage_key_value: fn() -> String {
     roles: core_modules.core_role_spellings(embed_file("toolchain:Core/Collections/Set.jet"), [String]{"SetStorage"})
     "{names.MODULE_CORE_PREFIX}{ENUM_SET_MODULE}.{roles[0].owner}"
 }
-ENUM_SET_STORAGE_KEY: #run ir_enum_set_storage_key_value()
+ENUM_SET_STORAGE_KEY: #run enum_set_storage_key_value()
 
 // Only the storage declaration's own module can supply its representation.
-priv ir_set_layout_declaration: fn(p: shared3.Program, row: Int) -> Bool {
+priv set_layout_declaration: fn(p: shared3.Program, row: Int) -> Bool {
     function: p.functions[row]
     if function.kind != .TopLevel || !names.module_is_core(function.module_identity) { return false }
     storage: shared3.type_def(p, ENUM_SET_STORAGE_KEY) ?? return false
     function.module_identity == p.types[storage].module_identity
 }
 
-priv ir_bit_set_element_def: fn(m: shared3.Module, p: shared3.Program, elem: foundation.TypeID) -> Int? {
+priv bit_set_element_def: fn(m: shared3.Module, p: shared3.Program, elem: foundation.TypeID) -> Int? {
     if shared3.type_view2(m, p, shared3.untag2(m, p, elem)) == .Apply(_, _) { return None }
     enum_name: shared3.nominal_name(m, p, shared3.untag2(m, p, elem)) ?? return None
     definition: shared3.type_def(p, enum_name) ?? return None
@@ -52,23 +52,23 @@ enum_set_storage: fn(p: Program, name: String) -> Bool {
 bit_set_def: fn(m: Module, p: Program, ty: foundation.TypeID) -> Int? {
     elem: set_element(m, p, ty)
     if foundation.type_is_none(elem) { return None }
-    ir_bit_set_element_def(m, p, elem)
+    bit_set_element_def(m, p, elem)
 }
 
 // Fold before building either arm: a word has no table field to project.
 enum_set_test: fn(m: ^Module, p: Program, b: Builder, row: Int, type_args: [foundation.TypeID]) -> Bool? {
     if row < 0 || type_args.len() != 1 { return None }
-    if p.functions[row].role != "SetWordLayout" || !ir_set_layout_declaration(p, row) { return None }
+    if p.functions[row].role != "SetWordLayout" || !set_layout_declaration(p, row) { return None }
     elem: fact_type(^m, p, b, type_args[0])
     if foundation.type_is_none(elem) { return None }
-    Val(ir_bit_set_element_def(m, p, elem) != None)
+    Val(bit_set_element_def(m, p, elem) != None)
 }
 
 // Only Core's private layout primitives. In particular, no Set method,
 // constructor or collection role bypasses its checked Core body.
 enum_set_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [foundation.TypeID], receiver: Int, args: [foundation.CallArg2], span: foundation.Span) -> Int? {
     function: p.functions[row]
-    if receiver >= 0 || function.role == "" || !ir_set_layout_declaration(p, row) { return None }
+    if receiver >= 0 || function.role == "" || !set_layout_declaration(p, row) { return None }
     arity: if function.role == {
         "SetWordLayout" -> return Val(fail_slot(^b, span, "unfolded Set layout test"))
         "SetCaseCount" | "SetCaseShifts" -> 0
@@ -77,7 +77,7 @@ enum_set_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, type_args: [fou
     }
     if type_args.len() != 1 || args.len() != arity { return Val(fail_slot(^b, span, "Set layout primitive {function.name}")) }
     elem: type_args[0]
-    definition: ir_bit_set_element_def(m, p, elem) ?? return Val(type_fail(m, p, ^b, span, elem))
+    definition: bit_set_element_def(m, p, elem) ?? return Val(type_fail(m, p, ^b, span, elem))
     if arity == 0 {
         if p.types[definition].kind == .Enum(variants, _) {
             if function.role == "SetCaseCount" {

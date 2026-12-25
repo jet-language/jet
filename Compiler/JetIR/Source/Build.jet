@@ -148,30 +148,30 @@ SourceBlock: struct {
     ranks: [SourceRank]{[SourceRank]{}},
 }
 
-priv ir_source_block: fn(sources: shared3.SourceTexts, start: Int, end: Int) -> SourceBlock {
+priv source_block: fn(sources: shared3.SourceTexts, start: Int, end: Int) -> SourceBlock {
     ^block: SourceBlock{bytes: [[U8]]{}, lines: [[Int]]{}}
     block.bytes.try_reserve(end - start) !! ()
     block.lines.try_reserve(end - start) !! ()
     loop id in start..<end {
         bytes: sources.texts[id].bytes()
         ^rank: SourceRank{}
-        block.lines.push(ir_source_line_starts(bytes, ^rank))
+        block.lines.push(source_line_starts(bytes, ^rank))
         block.ranks.push(^^rank)
         block.bytes.push(^^bytes)
     }
     block
 }
 
-priv ir_source_blocks: fn(sources: shared3.SourceTexts, bounds: [Int], part: Int, index: ^SourceIndex) {
+priv source_blocks: fn(sources: shared3.SourceTexts, bounds: [Int], part: Int, index: ^SourceIndex) {
     start: 1 + bounds[part]
     end: 1 + bounds[part + 1]
     ^block: SourceBlock{bytes: [[U8]]{}, lines: [[Int]]{}}
     if part == 0 {
-        block = ir_source_block(sources, start, end)
+        block = source_block(sources, start, end)
     } else {
         ir_source_tasks: #Task(.Group) {
-            last: #Task ir_source_block(sources, start, end)
-            ir_source_blocks(sources, bounds, part - 1, ^index)
+            last: #Task source_block(sources, start, end)
+            source_blocks(sources, bounds, part - 1, ^index)
             block = threads_mod.compiler_threads_joined(last)
         }
     }
@@ -192,7 +192,7 @@ source_index2: fn(sources: shared3.SourceTexts, workers: Int{1}) -> SourceIndex 
             weights: [loop id in 1..<count { 1 + sources.texts[id].count_bytes() }]
             bounds = threads_mod.compiler_threads_partition(weights, workers)
         }
-        ir_source_blocks(sources, bounds, bounds.len() - 2, ^index)
+        source_blocks(sources, bounds, bounds.len() - 2, ^index)
     }
     index
 }
@@ -204,7 +204,7 @@ SourceRank: struct {
     unicode: [Bool]{[Bool]{}},
 }
 
-priv ir_source_line_starts: fn(bytes: [U8], rank: ^SourceRank) -> [Int] {
+priv source_line_starts: fn(bytes: [U8], rank: ^SourceRank) -> [Int] {
     ^starts: [Int]{0}
     rank.blocks.try_reserve((bytes.len() >> 5) + 1) !! ()
     ^block: 0
@@ -226,7 +226,7 @@ priv ir_source_line_starts: fn(bytes: [U8], rank: ^SourceRank) -> [Int] {
     starts
 }
 
-priv ir_source_line_index: fn(rank: SourceRank, offset: Int) -> Int {
+priv source_line_index: fn(rank: SourceRank, offset: Int) -> Int {
     block: rank.blocks[offset >> 5]
     before: block & ((1 << (offset & 31)) - 1)
     (block >> 32) + before.count_ones()
@@ -234,7 +234,7 @@ priv ir_source_line_index: fn(rank: SourceRank, offset: Int) -> Int {
 
 // Declaration probes use only function keys. Run their shards alongside
 // type/implementation indexing, before the owner pass mutates method kinds.
-priv ir_program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads) -> shared3.Program {
+priv program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: ^^types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads) -> shared3.Program {
     workers: threads_mod.compiler_threads_admit(threads, functions.len(), functions.len(), 1024, 0, 0)
     if workers <= 1 {
         ^p: shared3.program_declared(^^type_defs, impl_defs, ^^constant_defs, functions, ^^symbols, ^^interner, threads)
@@ -242,14 +242,14 @@ priv ir_program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.De
         return p
     }
     ^programs: [shared3.Program]{}
-    ^indexes: [IRBindIndex]{}
-    ir_program_index_tables(functions, decls, symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads, workers, ^programs, ^indexes)
+    ^indexes: [BindIndex]{}
+    program_index_tables(functions, decls, symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads, workers, ^programs, ^indexes)
     ^p: threads_mod.compiler_threads_taken(^programs)
     p.symbols = symbols.move()
     ^owned: functions.move()
-    ir_declared_owners_program(^p, ^owned)
-    tables: ir_collect_bind_tables(p, owned, workers, threads)
-    scanned: ir_apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), ^^tables)
+    declared_owners_program(^p, ^owned)
+    tables: collect_bind_tables(p, owned, workers, threads)
+    scanned: apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), ^^tables)
     program_take_templates(^p, owned)
     p.functions = owned.move()
     p.quiet_points = shared3.find_quiet_points(p, threads)
@@ -259,11 +259,11 @@ priv ir_program_tables: fn(functions: ^^[foundation.FnBody], decls: types_mod.De
 
 // Borrow both large inputs through read parameters. Their owner moves
 // them into the program only after the probe task has joined.
-priv ir_program_index_tables: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads, workers: Int, programs: ^[shared3.Program], indexes: ^[IRBindIndex]) {
+priv program_index_tables: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, interner: ^^foundation.Interner, type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.TImplDef], constant_defs: ^^[foundation.TConstantDef], threads: threads_mod.CompilerThreads, workers: Int, programs: ^[shared3.Program], indexes: ^[BindIndex]) {
     probes: workers /% 2
     declaring: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - probes)
     ir_program_table_tasks: #Task(.Group) {
-        indexing: #Task ir_bind_index(functions, decls, symbols, probes)
+        indexing: #Task build_bind_index(functions, decls, symbols, probes)
         programs.push(shared3.program_declared(^^type_defs, impl_defs, ^^constant_defs, functions, types_mod.symbol_table(), ^^interner, declaring))
         indexes.push(threads_mod.compiler_threads_joined(indexing))
     }
@@ -329,7 +329,7 @@ first_function_rows: fn(functions: [foundation.FnBody]) -> shared3.FunctionRows 
     table
 }
 
-priv ir_function_hashed: fn(p: shared3.Program, key: String, hash: Int) -> Int? {
+priv function_hashed: fn(p: shared3.Program, key: String, hash: Int) -> Int? {
     count: p.rows.shards.len()
     if count == 0 { return names_mod.name_column_get_hashed(p.rows.keys, p.rows.rows, key, hash) }
     if p.rows.rows.len() > 1 && names_mod.name_column_get_hashed(p.rows.keys, p.rows.rows, key, hash) == .Val(row) { return Val(row) }
@@ -348,7 +348,7 @@ priv ir_function_hashed: fn(p: shared3.Program, key: String, hash: Int) -> Int? 
     }
 }
 
-priv ir_declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names_mod.NameTable, type_rows: ^[Int]) {
+priv declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^names_mod.NameTable, type_rows: ^[Int]) {
     // A type row by its key, then by its name where no key names one. A
     // jet_builtins record (`LockIdentity`) claims its name first: no program
     // can name it. A bare name is otherwise a Core spelling (a Core signature
@@ -406,42 +406,42 @@ priv ir_declared_type_rows: fn(types: [foundation.TTypeDef], type_rows_keys: ^na
     }
 }
 
-priv ir_program_owner_rows: fn(types: [foundation.TTypeDef]) -> DeclaredOwnerRows {
+priv program_owner_rows: fn(types: [foundation.TTypeDef]) -> DeclaredOwnerRows {
     ^keys: names_mod.name_column_table(types.len())
     ^rows: [U64:Int]{}
     loop (index, definition) in types {
-        if definition.name != "" { ir_declare_owner(^keys, ^rows, definition, index) }
+        if definition.name != "" { declare_owner(^keys, ^rows, definition, index) }
     }
     DeclaredOwnerRows{keys: keys, rows: rows}
 }
 
 // Borrow the completed type rows for both indexes, before any more
 // synthetic definitions can extend the mutable declaration table.
-priv ir_declaration_indexes: fn(types: [foundation.TTypeDef], keys: ^names_mod.NameTable, rows: ^[Int], threads: threads_mod.CompilerThreads) -> DeclaredOwnerRows {
+priv declaration_indexes: fn(types: [foundation.TTypeDef], keys: ^names_mod.NameTable, rows: ^[Int], threads: threads_mod.CompilerThreads) -> DeclaredOwnerRows {
     if threads_mod.compiler_threads_admit(threads, types.len(), types.len(), 512, 0, 0) <= 1 {
-        ir_declared_type_rows(types, ^keys, ^rows)
-        return ir_program_owner_rows(types)
+        declared_type_rows(types, ^keys, ^rows)
+        return program_owner_rows(types)
     }
     ^owners: DeclaredOwnerRows{keys: names_mod.name_column_table(), rows: [U64:Int]{}}
     ir_declaration_group: #Task(.Group) {
-        indexing: #Task ir_program_owner_rows(types)
-        ir_declared_type_rows(types, ^keys, ^rows)
+        indexing: #Task program_owner_rows(types)
+        declared_type_rows(types, ^keys, ^rows)
         owners = threads_mod.compiler_threads_joined(indexing)
     }
     owners
 }
 
-priv IRImplKeys: struct { identity: String, first: Int, owner: String }
+priv ImplKeys: struct { identity: String, first: Int, owner: String }
 
 // Resolve the expensive type spellings independently. The ordered fold
 // below still decides all first-wins bindings and trait collision salts.
-priv ir_impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], start: Int, end: Int) -> [IRImplKeys] {
-    ^out: [IRImplKeys]{}
+priv impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], start: Int, end: Int) -> [ImplKeys] {
+    ^out: [ImplKeys]{}
     out.try_reserve(end - start) !! ()
     loop at in start..<end {
         trait_name: if defs[at].trait_ref == .Val(name) { name } else if defs[at].trait_name == .Val(name) { name } else { "" }
         if trait_name == "" {
-            out.push(IRImplKeys{identity: "", first: 0, owner: ""})
+            out.push(ImplKeys{identity: "", first: 0, owner: ""})
             skip
         }
         identity: shared3.type_identity_in(table, keys, rows, types, defs[at].self_type)
@@ -452,21 +452,21 @@ priv ir_impl_keys: fn(table: foundation.Interner, keys: names_mod.NameTable, row
         if host {
             owner = shared3.render_type_key_in(table, keys, rows, types, defs[at].self_type)
         }
-        out.push(IRImplKeys{identity: identity.move(), first: first, owner: owner.move()})
+        out.push(ImplKeys{identity: identity.move(), first: first, owner: owner.move()})
     }
     out
 }
 
-priv ir_impl_key_parts: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], workers: Int, count: Int, out: ^[IRImplKeys]) {
+priv impl_key_parts: fn(table: foundation.Interner, keys: names_mod.NameTable, rows: [Int], types: [foundation.TTypeDef], defs: [foundation.TImplDef], workers: Int, count: Int, out: ^[ImplKeys]) {
     if count <= 1 {
-        out.extend(ir_impl_keys(table, keys, rows, types, defs, 0, defs.len() /% workers))
+        out.extend(impl_keys(table, keys, rows, types, defs, 0, defs.len() /% workers))
         return
     }
     start: (count - 1) * defs.len() /% workers
     end: count * defs.len() /% workers
     ir_impl_key_tasks: #Task(.Group) {
-        tail: #Task ir_impl_keys(table, keys, rows, types, defs, start, end)
-        ir_impl_key_parts(table, keys, rows, types, defs, workers, count - 1, ^out)
+        tail: #Task impl_keys(table, keys, rows, types, defs, start, end)
+        impl_key_parts(table, keys, rows, types, defs, workers, count - 1, ^out)
         out.extend(threads_mod.compiler_threads_joined(tail))
     }
 }
@@ -497,7 +497,7 @@ priv ir_impl_key_parts: fn(table: foundation.Interner, keys: names_mod.NameTable
 // implementation methods and trait method tables that name function rows.
 // `decls` is the run's declaration table their direct calls name.
 // The declarations stay, so one declared program serves many builds.
-priv ir_owner_method_bit: fn(name: String) -> Int {
+priv owner_method_bit: fn(name: String) -> Int {
     if name == {
         "display" -> 1
         "close" -> 2
@@ -508,7 +508,7 @@ priv ir_owner_method_bit: fn(name: String) -> Int {
     }
 }
 
-priv ir_program_reset_decl_rows: fn(p: ^shared3.Program, want: Int) {
+priv program_reset_decl_rows: fn(p: ^shared3.Program, want: Int) {
     if p.decl_rows.len() == want {
         loop idx in p.bound_decl_indices {
             if idx >= 0 && idx < want { p.decl_rows[idx] = -1 }
@@ -520,7 +520,7 @@ priv ir_program_reset_decl_rows: fn(p: ^shared3.Program, want: Int) {
     }
 }
 
-priv ir_program_reset_decl_foreign: fn(p: ^shared3.Program) {
+priv program_reset_decl_foreign: fn(p: ^shared3.Program) {
     loop idx in p.bound_foreign_indices {
         if idx >= 0 && idx < p.decl_foreign.len() { p.decl_foreign[idx] = -1 }
     }
@@ -545,7 +545,7 @@ BindingRows: struct {
     rows: [BindingRow]{[BindingRow]{}},
 }
 
-priv ir_binding_put: fn(table: ^BindingRows, first: String, second: String, qualifier: U32, row: Int) {
+priv binding_put: fn(table: ^BindingRows, first: String, second: String, qualifier: U32, row: Int) {
     if shared3.binding_get(table, first, second, qualifier) != None { return }
     pair: names_mod.name_pair_slot(^table.names, first, second)
     previous: table.heads.get(pair) ?? -1
@@ -553,29 +553,29 @@ priv ir_binding_put: fn(table: ^BindingRows, first: String, second: String, qual
     table.rows.push(BindingRow{qualifier: qualifier, row: row, previous: previous})
 }
 
-priv ir_method_put: fn(table: ^BindingRows, first: String, second: String, third: String, row: Int) {
+priv method_put: fn(table: ^BindingRows, first: String, second: String, third: String, row: Int) {
     name: names_mod.name_intern(^table.names, third)
-    ir_binding_put(^table, first, second, name.id, row)
+    binding_put(^table, first, second, name.id, row)
 }
 
 #Test("method rows keep exact tuple boundaries, scope and first definitions") {
     ^methods: BindingRows{}
-    ir_method_put(^methods, "m", "a|b", "c", 0)
-    ir_method_put(^methods, "m", "a", "b|c", 1)
-    ir_method_put(^methods, "m", "a|b", "", 2)
-    ir_method_put(^methods, "m", "a|b", "c", 3)
+    method_put(^methods, "m", "a|b", "c", 0)
+    method_put(^methods, "m", "a", "b|c", 1)
+    method_put(^methods, "m", "a|b", "", 2)
+    method_put(^methods, "m", "a|b", "c", 3)
     assert_eq(shared3.method_row(methods, "m", "a|b", "c") ?? -1, 0)
     assert_eq(shared3.method_row(methods, "m", "a", "b|c") ?? -1, 1)
     assert_eq(shared3.method_row(methods, "m", "a|b") ?? -1, 2)
     assert(shared3.method_row(methods, "m", "a", "c") == None)
     ^slots: BindingRows{}
-    ir_binding_put(^slots, "Owner", "method", U32{0}, 10)
-    ir_binding_put(^slots, "Owner", "method", U32{1}, 11)
+    binding_put(^slots, "Owner", "method", U32{0}, 10)
+    binding_put(^slots, "Owner", "method", U32{1}, 11)
     assert_eq(shared3.binding_get(slots, "Owner", "method", U32{0}) ?? -1, 10)
     assert_eq(shared3.binding_get(slots, "Owner", "method", U32{1}) ?? -1, 11)
 }
 
-priv IRMethodMatch: struct {
+priv MethodMatch: struct {
     index: Int,
     bit: Int,
     owner: String,
@@ -583,55 +583,55 @@ priv IRMethodMatch: struct {
     slot: Int,
 }
 
-priv IRMethodRun: struct {
+priv MethodRun: struct {
     roles: [Int]{[Int]{}},
-    matches: [IRMethodMatch]{[IRMethodMatch]{}},
+    matches: [MethodMatch]{[MethodMatch]{}},
 }
 
 // One read-only pass for both owner bindings and trait expansion. Render
 // a plain method's owner once, even if both indexes need it.
-priv ir_method_run: fn(p: shared3.Program, owned: [foundation.FnBody], start: Int, end: Int) -> IRMethodRun {
-    ^run: IRMethodRun{}
+priv method_run: fn(p: shared3.Program, owned: [foundation.FnBody], start: Int, end: Int) -> MethodRun {
+    ^run: MethodRun{}
     loop index in start..<end {
         if owned[index].role != "" { run.roles.push(index) }
         if owned[index].kind == {
             .TopLevel -> {}
             .Method(_, owner_type) -> {
-                bit: ir_owner_method_bit(owned[index].name)
+                bit: owner_method_bit(owned[index].name)
                 owner: shared3.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type)
                 slot: shared3.binding_get(p.impl_slots, owner, owned[index].name, owned[index].module_identity.id) ?? -1
                 if slot >= 0 || bit != 0 {
-                    run.matches.push(IRMethodMatch{index: index, bit: bit, owner: owner.move(), explicit_trait: None, slot: slot})
+                    run.matches.push(MethodMatch{index: index, bit: bit, owner: owner.move(), explicit_trait: None, slot: slot})
                 }
             }
             .TraitMethod(_, _, owner_type, trait_name, _) -> {
-                bit: ir_owner_method_bit(owned[index].name)
+                bit: owner_method_bit(owned[index].name)
                 short: shared3.short_name(types_mod.symbol_table_key(p.symbols, trait_name))
                 owner: if bit == 0 { "" } else { shared3.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner_type) }
-                run.matches.push(IRMethodMatch{index: index, bit: bit, owner: owner.move(), explicit_trait: Val(short), slot: -1})
+                run.matches.push(MethodMatch{index: index, bit: bit, owner: owner.move(), explicit_trait: Val(short), slot: -1})
             }
         }
     }
     run
 }
 
-priv ir_method_runs: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, count: Int, out: ^[IRMethodRun]) {
+priv method_runs: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, count: Int, out: ^[MethodRun]) {
     if count <= 1 {
-        out.push(ir_method_run(p, owned, 0, owned.len() /% workers))
+        out.push(method_run(p, owned, 0, owned.len() /% workers))
         return
     }
     start: (count - 1) * owned.len() /% workers
     end: count * owned.len() /% workers
     ir_method_tasks: #Task(.Group) {
-        tail: #Task ir_method_run(p, owned, start, end)
-        ir_method_runs(p, owned, workers, count - 1, ^out)
+        tail: #Task method_run(p, owned, start, end)
+        method_runs(p, owned, workers, count - 1, ^out)
         out.push(threads_mod.compiler_threads_joined(tail))
     }
 }
 
-priv ir_bind_owners: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, render: ^BindingRows, close_keys: ^names_mod.NameTable, closes: ^[Int], roles: ^[Int]) -> TraitMethods {
-    ^runs: [IRMethodRun]{}
-    ir_method_runs(p, owned, workers, workers, ^runs)
+priv bind_owners: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, render: ^BindingRows, close_keys: ^names_mod.NameTable, closes: ^[Int], roles: ^[Int]) -> TraitMethods {
+    ^runs: [MethodRun]{}
+    method_runs(p, owned, workers, workers, ^runs)
     ^methods: BindingRows{}
     ^traits: TraitMethods{}
     ^mask: 0
@@ -643,12 +643,12 @@ priv ir_bind_owners: fn(p: shared3.Program, owned: [foundation.FnBody], workers:
             if hit.explicit_trait == .Val(short) {
                 trait_methods_add(^traits, short, owned[index].name, index)
                 if hit.bit == 0 { skip }
-                ir_method_put(^methods, owned[index].name, hit.owner, short, index)
+                method_put(^methods, owned[index].name, hit.owner, short, index)
                 if short == "Display" && owned[index].name == "display" {
-                    ir_method_put(^render, short, hit.owner, "", index)
+                    method_put(^render, short, hit.owner, "", index)
                 }
             } else {
-                if hit.bit != 0 { ir_method_put(^methods, owned[index].name, hit.owner, "", index) }
+                if hit.bit != 0 { method_put(^methods, owned[index].name, hit.owner, "", index) }
                 if hit.slot >= 0 {
                     loop short in p.impl_traits[hit.slot] { trait_methods_add(^traits, short, owned[index].name, index) }
                 }
@@ -657,19 +657,19 @@ priv ir_bind_owners: fn(p: shared3.Program, owned: [foundation.FnBody], workers:
     }
     if mask == 0 { return traits }
     loop implementation in p.impl_methods {
-        if (ir_owner_method_bit(implementation.method) & mask) == 0 { skip }
+        if (owner_method_bit(implementation.method) & mask) == 0 { skip }
         row: shared3.method_row(methods, implementation.method, implementation.owner_key, implementation.trait_short) ?? shared3.method_row(methods, implementation.method, implementation.owner_key) ?? -1
         if row < 0 { skip }
         if implementation.trait_short == "Close" {
             names_mod.name_column_set_first(^close_keys, ^closes, implementation.owner_key, row)
         } else {
-            ir_method_put(^render, implementation.trait_short, implementation.owner_key, "", row)
+            method_put(^render, implementation.trait_short, implementation.owner_key, "", row)
         }
     }
     traits
 }
 
-priv IRBindTables: struct {
+priv BindTables: struct {
     traits: TraitMethods,
     intrinsics: shared3.Intrinsics,
     scanned: BodyScanPart,
@@ -679,20 +679,20 @@ priv IRBindTables: struct {
     roles: [Int],
 }
 
-priv IRBindIndex: struct { rows: shared3.FunctionRows, parts: [BindDeclPart] }
+priv BindIndex: struct { rows: shared3.FunctionRows, parts: [BindDeclPart] }
 
 // A bucket only depends on the declaration runs, not the owner, trait,
 // intrinsic or body scans. Build its probe table as soon as those runs land.
-priv ir_bind_index: fn(owned: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, workers: Int) -> IRBindIndex {
+priv build_bind_index: fn(owned: [foundation.FnBody], decls: types_mod.DeclTable, symbols: types_mod.SymbolTable, workers: Int) -> BindIndex {
     parts: bind_decl_parts(owned, decls, symbols, workers)
-    rows: shared3.FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column(), shards: ir_bind_shards(parts, 0)}
-    IRBindIndex{rows: rows.move(), parts: parts.move()}
+    rows: shared3.FunctionRows{keys: names_mod.name_column_table(), rows: names_mod.name_column(), shards: bind_shards(parts, 0)}
+    BindIndex{rows: rows.move(), parts: parts.move()}
 }
 
 // Keep the program read-only for the whole group. The tasks borrow the
 // original tables; only their results cross the mutable program boundary.
-priv ir_collect_bind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, threads: threads_mod.CompilerThreads) -> IRBindTables {
-    ^tables: [IRBindTables]{}
+priv collect_bind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], workers: Int, threads: threads_mod.CompilerThreads) -> BindTables {
+    ^tables: [BindTables]{}
     // Body scanning is independent of the owner index.
     ir_program_bind_tasks: #Task(.Group) {
         t_intrinsics: #Task core_intrinsics(p.interner, owned)
@@ -701,10 +701,10 @@ priv ir_collect_bind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], 
         ^close_methods_keys: names_mod.name_column_table()
         ^close_methods: names_mod.name_column()
         ^core_roles: [Int]{}
-        traits: ir_bind_owners(p, owned, workers, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
+        traits: bind_owners(p, owned, workers, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
         intrinsics: threads_mod.compiler_threads_joined(t_intrinsics)
         scanned: threads_mod.compiler_threads_joined(t_scan)
-        tables.push(IRBindTables{
+        tables.push(BindTables{
             traits: traits.move(), intrinsics: intrinsics.move(),
             scanned: scanned.move(), render: render_impls.move(),
             close_keys: close_methods_keys.move(), closes: close_methods.move(), roles: core_roles.move(),
@@ -714,27 +714,27 @@ priv ir_collect_bind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], 
 }
 
 program_bind_parallel: fn(p: ^shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, workers: Int, threads: threads_mod.CompilerThreads) -> BodyScanPart {
-    ^indexes: [IRBindIndex]{}
-    ^tables: [IRBindTables]{}
-    ir_collect_rebind_tables(p, owned, decls, workers, threads, ^indexes, ^tables)
-    ir_apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), threads_mod.compiler_threads_taken(^tables))
+    ^indexes: [BindIndex]{}
+    ^tables: [BindTables]{}
+    collect_rebind_tables(p, owned, decls, workers, threads, ^indexes, ^tables)
+    apply_bind_tables(^p, owned, decls, threads_mod.compiler_threads_taken(^indexes), threads_mod.compiler_threads_taken(^tables))
 }
 
-priv ir_collect_rebind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, workers: Int, threads: threads_mod.CompilerThreads, indexes: ^[IRBindIndex], tables: ^[IRBindTables]) {
+priv collect_rebind_tables: fn(p: shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, workers: Int, threads: threads_mod.CompilerThreads, indexes: ^[BindIndex], tables: ^[BindTables]) {
     ir_rebind_tasks: #Task(.Group) {
-        indexing: #Task ir_bind_index(owned, decls, p.symbols, workers)
-        tables.push(ir_collect_bind_tables(p, owned, workers, threads))
+        indexing: #Task build_bind_index(owned, decls, p.symbols, workers)
+        tables.push(collect_bind_tables(p, owned, workers, threads))
         indexes.push(threads_mod.compiler_threads_joined(indexing))
     }
 }
 
-priv ir_apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, index: ^^IRBindIndex, tables: ^^IRBindTables) -> BodyScanPart {
+priv apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], decls: types_mod.DeclTable, index: ^^BindIndex, tables: ^^BindTables) -> BodyScanPart {
     p.rows = index.rows.move()
     p.trait_methods = tables.traits.move()
     p.intrinsics = tables.intrinsics.move()
     ^render_impls: tables.render.move()
     decl_parts: index.parts.move()
-    ir_program_reset_decl_rows(^p, decls.rows.len())
+    program_reset_decl_rows(^p, decls.rows.len())
     p.rows.hashes.try_reserve(owned.len()) !! ()
     loop part in decl_parts.move() {
         p.rows.hashes.extend(part.hashes.move())
@@ -746,8 +746,8 @@ priv ir_apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], d
             }
         }
     }
-    ir_program_reset_decl_foreign(^p)
-    ir_bind_operators(p, owned, ^render_impls)
+    program_reset_decl_foreign(^p)
+    bind_operators(p, owned, ^render_impls)
     p.render_impls = render_impls
     p.close_methods_keys = tables.close_keys.move()
     p.close_methods = tables.closes.move()
@@ -757,7 +757,7 @@ priv ir_apply_bind_tables: fn(p: ^shared3.Program, owned: [foundation.FnBody], d
 
 // A generic arithmetic body's operation selects the instantiation's
 // hook for its own right-hand type, local trait or Core's.
-priv ir_bind_operators: fn(p: shared3.Program, owned: [foundation.FnBody], render_impls: ^BindingRows) {
+priv bind_operators: fn(p: shared3.Program, owned: [foundation.FnBody], render_impls: ^BindingRows) {
     loop operator_trait in foundation.OWNED_TRAITS {
         if !owned_traits.owned_trait_arithmetic(operator_trait.name) { skip }
         trait_short: operator_trait.name
@@ -792,7 +792,7 @@ priv ir_bind_operators: fn(p: shared3.Program, owned: [foundation.FnBody], rende
 program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, threads: threads_mod.CompilerThreads{threads_mod.compiler_threads_single()}, skip_signature_unions: Bool{false}) {
     ^owned: functions.move()
     program_take_templates(^p, owned)
-    ir_declared_owners_program(^p, ^owned)
+    declared_owners_program(^p, ^owned)
     if !skip_signature_unions {
         shared3.add_signature_union_types(^p.types, ^p.type_rows_keys, ^p.type_rows, owned, p.interner, threads)
     }
@@ -812,8 +812,8 @@ program_bind: fn(p: ^shared3.Program, functions: ^^[foundation.FnBody], decls: t
     ^close_methods_keys: names_mod.name_column_table()
     ^close_methods: names_mod.name_column()
     ^core_roles: [Int]{}
-    p.trait_methods = ir_bind_owners(p, owned, 1, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
-    ir_bind_operators(p, owned, ^render_impls)
+    p.trait_methods = bind_owners(p, owned, 1, ^render_impls, ^close_methods_keys, ^close_methods, ^core_roles)
+    bind_operators(p, owned, ^render_impls)
     p.functions = owned.move()
     p.quiet_points = shared3.find_quiet_points(p, threads)
     p.rows = rows
@@ -966,13 +966,13 @@ intrinsic_generic_shape: fn(function: foundation.FnBody, generics: Int, params: 
 operator_hook_key: fn(p: shared3.Program, render_impls: ^BindingRows, trait_short: String, owner: foundation.TypeID, rhs: foundation.TypeID, index: Int) {
     left: shared3.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, owner)
     right: shared3.render_type_key_in(p.interner, p.type_rows_keys, p.type_rows, p.types, rhs)
-    ir_method_put(^render_impls, trait_short, left, right, index)
+    method_put(^render_impls, trait_short, left, right, index)
 }
 
 // The bound functions' DeclID rows over `decls` (IRProgram.decl_rows): a
 // key's first function row, as `rows` holds it.
 program_bind_decls: fn(p: ^shared3.Program, decls: types_mod.DeclTable) {
-    ir_program_reset_decl_rows(^p, decls.rows.len())
+    program_reset_decl_rows(^p, decls.rows.len())
     loop (row, function) in p.functions {
         if types_mod.decl_table_find(decls, p.symbols, function.key) == .Val(id) {
             idx: id.row.index()
@@ -982,7 +982,7 @@ program_bind_decls: fn(p: ^shared3.Program, decls: types_mod.DeclTable) {
             }
         }
     }
-    ir_program_reset_decl_foreign(^p)
+    program_reset_decl_foreign(^p)
 }
 
 BindDeclPart: struct {
@@ -995,7 +995,7 @@ BindDeclPart: struct {
 // Hash in the existing parallel declaration scan, then give each hash
 // partition its own pre-sized probe table. Insert in source order so the
 // first exact match wins even with duplicate keys and colliding hashes.
-priv ir_bind_shard: fn(parts: [BindDeclPart], shard: Int) -> [Int] {
+priv bind_shard: fn(parts: [BindDeclPart], shard: Int) -> [Int] {
     ^count: 0
     loop part in parts { count += part.buckets[shard].len() }
     ^capacity: 4
@@ -1012,12 +1012,12 @@ priv ir_bind_shard: fn(parts: [BindDeclPart], shard: Int) -> [Int] {
     slots
 }
 
-priv ir_bind_shards: fn(parts: [BindDeclPart], at: Int) -> [[Int]] {
-    if at + 1 == parts.len() { return [[Int]]{ir_bind_shard(parts, at)} }
+priv bind_shards: fn(parts: [BindDeclPart], at: Int) -> [[Int]] {
+    if at + 1 == parts.len() { return [[Int]]{bind_shard(parts, at)} }
     ^out: [[Int]]{}
     ir_shard_group: #Task(.Group) {
-        head: #Task ir_bind_shard(parts, at)
-        rest: ir_bind_shards(parts, at + 1)
+        head: #Task bind_shard(parts, at)
+        rest: bind_shards(parts, at + 1)
         out.push(threads_mod.compiler_threads_joined(head))
         out.extend(^^rest)
     }
@@ -1026,7 +1026,7 @@ priv ir_bind_shards: fn(parts: [BindDeclPart], at: Int) -> [[Int]] {
 
 // The closed and open symbol ranges use the same hash as the function
 // shards. Probe both with the hash computed once by the declaration lane.
-priv ir_bind_symbol: fn(symbols: types_mod.SymbolTable, key: String, hash: Int) -> foundation.SymbolID? {
+priv bind_symbol: fn(symbols: types_mod.SymbolTable, key: String, hash: Int) -> foundation.SymbolID? {
     if key == "" { return Val(foundation.symbol_none()) }
     ^slot: hash & symbols.mask
     loop symbols.slots[slot] != 0 {
@@ -1054,7 +1054,7 @@ bind_decl_range: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, 
         hashes.push(hash)
         shard: hash - (hash /% workers) * workers
         buckets[shard].push((hash << 32) | (row + 1))
-        symbol: ir_bind_symbol(symbols, functions[row].key, hash) ?? skip
+        symbol: bind_symbol(symbols, functions[row].key, hash) ?? skip
         if types_mod.decl_table_find_symbol(decls, symbol) == .Val(id) {
             decl_indices.push(id.row.index())
             fn_rows.push(row)
@@ -1101,7 +1101,7 @@ bind_decl_parts: fn(functions: [foundation.FnBody], decls: types_mod.DeclTable, 
         p.functions.push(^^body)
     }
     parts: bind_decl_parts(p.functions, types_mod.DeclTable{}, p.symbols, 3)
-    p.rows.shards = ir_bind_shards(parts, 0)
+    p.rows.shards = bind_shards(parts, 0)
     assert_eq(shared3.function_row2(p, "alpha") ?? -1, 0)
     assert_eq(shared3.function_row2(p, "beta") ?? -1, 1)
     assert_eq(shared3.function_row2(p, "gamma") ?? -1, 2)
@@ -1135,13 +1135,13 @@ declared_owners: fn(table: ^foundation.Interner, functions: ^[foundation.FnBody]
 
 // ir_program_declared indexed the shared rows. Only new synthetic
 // declarations can extend that index between batches.
-priv ir_declared_owners_program: fn(p: ^shared3.Program, functions: ^[foundation.FnBody]) {
+priv declared_owners_program: fn(p: ^shared3.Program, functions: ^[foundation.FnBody]) {
     type_count: p.types.len()
     if p.declared_owner_indexed < type_count {
         loop index in p.declared_owner_indexed..<type_count {
             definition: p.types[index]
             if definition.name == "" { skip }
-            ir_declare_owner(^p.declared_owner_keys, ^p.declared_owner_rows, definition, index)
+            declare_owner(^p.declared_owner_keys, ^p.declared_owner_rows, definition, index)
         }
         p.declared_owner_indexed = type_count
     }
@@ -1151,12 +1151,12 @@ priv ir_declared_owners_program: fn(p: ^shared3.Program, functions: ^[foundation
     loop index in 0..<functions.len() {
         if functions[index].kind == {
             .Method(convention, owner_type) -> {
-                owner: ir_program_owner(^p, ^resolved, functions[index].module_identity, owner_type)
+                owner: program_owner(^p, ^resolved, functions[index].module_identity, owner_type)
                 if foundation.type_is_none(owner) { skip }
                 functions[index].kind = foundation.TFuncKind.Method{self_convention: convention.copy(), owner_type: owner}
             }
             .TraitMethod(is_unsafe, convention, owner_type, trait_name, codec) -> {
-                owner: ir_program_owner(^p, ^resolved, functions[index].module_identity, owner_type)
+                owner: program_owner(^p, ^resolved, functions[index].module_identity, owner_type)
                 if foundation.type_is_none(owner) { skip }
                 functions[index].kind = foundation.TFuncKind.TraitMethod{is_unsafe: is_unsafe, self_convention: convention.copy(), owner_type: owner, trait_name: trait_name, serde_codec: codec.copy()}
             }
@@ -1165,8 +1165,8 @@ priv ir_declared_owners_program: fn(p: ^shared3.Program, functions: ^[foundation
     }
 }
 
-priv ir_program_owner: fn(p: ^shared3.Program, resolved: ^[U64:foundation.TypeID], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
-    key: ir_owner_key(module_identity, Int{owner.id})
+priv program_owner: fn(p: ^shared3.Program, resolved: ^[U64:foundation.TypeID], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
+    key: owner_key_of(module_identity, Int{owner.id})
     if resolved.get(key) == .Val(found) { return found }
     result: declared_owner(^p.interner, p.declared_owner_keys, p.declared_owner_rows, p.types, module_identity, owner)
     resolved[key] = result
@@ -1191,18 +1191,18 @@ DeclaredOwnerRows: struct {
 // ModuleID and a name or type id have disjoint 32-bit halves, including
 // module zero. A word, not an Int: a map hashes every Int past 62 bits to
 // one bucket (BuildSentry.jet ir_core_hash_key).
-priv ir_owner_key: fn(module_identity: names_mod.ModuleID, id: Int) -> U64 {
+priv owner_key_of: fn(module_identity: names_mod.ModuleID, id: Int) -> U64 {
     (U64{module_identity.id} << U64{32}) | U64{id}
 }
 
-priv ir_declare_owner: fn(keys: ^names_mod.NameTable, rows: ^[U64:Int], definition: foundation.TTypeDef, index: Int) {
-    key: ir_owner_key(definition.module_identity, names_mod.name_index(names_mod.name_intern(^keys, definition.name)))
+priv declare_owner: fn(keys: ^names_mod.NameTable, rows: ^[U64:Int], definition: foundation.TTypeDef, index: Int) {
+    key: owner_key_of(definition.module_identity, names_mod.name_index(names_mod.name_intern(^keys, definition.name)))
     if rows.get(key) == None { rows[key] = index }
 }
 
-priv ir_owner_row: fn(keys: names_mod.NameTable, rows: [U64:Int], module_identity: names_mod.ModuleID, name: String) -> Int? {
+priv owner_row: fn(keys: names_mod.NameTable, rows: [U64:Int], module_identity: names_mod.ModuleID, name: String) -> Int? {
     id: names_mod.name_find(keys, name) ?? return None
-    rows.get(ir_owner_key(module_identity, names_mod.name_index(id)))
+    rows.get(owner_key_of(module_identity, names_mod.name_index(id)))
 }
 
 declared_owner_rows: fn(owners: names_mod.NameTable, types: [foundation.TTypeDef]) -> DeclaredOwnerRows {
@@ -1210,7 +1210,7 @@ declared_owner_rows: fn(owners: names_mod.NameTable, types: [foundation.TTypeDef
     ^declared: [U64:Int]{}
     loop (index, definition) in types {
         if names_mod.name_find(owners, definition.name) == None { skip }
-        ir_declare_owner(^declared_keys, ^declared, definition, index)
+        declare_owner(^declared_keys, ^declared, definition, index)
     }
     DeclaredOwnerRows{keys: declared_keys.move(), rows: declared.move()}
 }
@@ -1248,10 +1248,10 @@ declared_owner_name: fn(table: foundation.Interner, kind: foundation.TFuncKind) 
 declared_owner: fn(table: ^foundation.Interner, declared_keys: names_mod.NameTable, declared: [U64:Int], types: [foundation.TTypeDef], module_identity: names_mod.ModuleID, owner: foundation.TypeID) -> foundation.TypeID {
     kind: foundation.type_kind(table, owner)
     row: if {
-        kind == foundation.TypeKind.Never -> ir_owner_row(declared_keys, declared, module_identity, "Never")
+        kind == foundation.TypeKind.Never -> owner_row(declared_keys, declared, module_identity, "Never")
         kind == foundation.TypeKind.Named || kind == foundation.TypeKind.Apply -> {
             head: names_mod.name_index(foundation.type_a_name(table, owner))
-            ir_owner_row(declared_keys, declared, module_identity, table.names.texts[head])
+            owner_row(declared_keys, declared, module_identity, table.names.texts[head])
         }
         else -> None
     } ?? return foundation.type_none()
@@ -1598,7 +1598,7 @@ program_for_packages: fn(functions: ^^[foundation.FnBody], decls: types_mod.Decl
 
 // Only the replay inputs are borrowed by the queue lane. The tally
 // workers keep the site runs and can start as soon as the edges split.
-priv ir_pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: shared3.LineageScan, workers: Int, stand_in: [Bool], traits: [[Int]], roots: [Int], runs: [shared3.WaveEdges], reach: ^shared3.WaveReach) -> shared3.PoolFacts {
+priv pool_and_wave: fn(p: shared3.Program, pins: ^^[shared3.PoolMark], scan: shared3.LineageScan, workers: Int, stand_in: [Bool], traits: [[Int]], roots: [Int], runs: [shared3.WaveEdges], reach: ^shared3.WaveReach) -> shared3.PoolFacts {
     ^facts: shared3.lineage_facts_none()
     ir_entry_tasks: #Task(.Group) {
         planning: #Task shared3.wave_replay(stand_in, traits, roots, runs)
@@ -1659,7 +1659,7 @@ program_from: fn(program: ^^shared3.Program, entry_key: String, checks: shared3.
                 // Neither task captures the mutable program.
                 ^reach: shared3.WaveReach{}
                 tally_threads: threads_mod.compiler_threads_capped(threads, threads_mod.compiler_threads_limit(threads) - 1)
-                p.pools = ir_pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach)
+                p.pools = pool_and_wave(p, ^^pins, scan, threads_mod.compiler_threads_limit(tally_threads), stand_in, p.trait_methods.rows, roots, runs, ^reach)
                 p.wave = reach.move()
             } else {
                 p.wave = shared3.wave_replay(stand_in, p.trait_methods.rows, roots, runs)
@@ -2505,7 +2505,7 @@ held_root: fn(program: ^^shared3.Program, root: ^^foundation.FnBody, text: Strin
 held_source_put: fn(program: ^shared3.Program, file: String, text: String) {
     bytes: text.bytes()
     ^rank: SourceRank{}
-    starts: ir_source_line_starts(bytes, ^rank)
+    starts: source_line_starts(bytes, ^rank)
     if {
         shared3.source_row2(program, file) == .Val(row) -> {
             program.source_lines[row] = starts
@@ -2792,47 +2792,47 @@ all2: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, symbols: 
     shared3.build_waves(p, roots, false, threads)
 }
 
-priv ir_builder_buffer: fn<T>(current: ^[T], buffer: ^[T]) {
+priv builder_buffer: fn<T>(current: ^[T], buffer: ^[T]) {
     if current.len() > 0 { current.clear() }
     empty: foundation.compiler_take_rows<T>(^current)
     current = replace(^buffer, ^^empty)
 }
 
 // Exchange at entry (fresh builder) and after the last deferred call.
-priv ir_builder_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch) {
+priv builder_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch) {
     // An unbalanced control stack belongs to the function, for lint.
-    if b.f.open.len() == 0 { ir_builder_buffer<Int>(^b.f.open, ^scratch.open) }
-    ir_builder_buffer<shared3.Binding>(^b.bindings, ^scratch.bindings)
-    ir_builder_buffer<Int>(^b.scopes, ^scratch.scopes)
-    ir_builder_buffer<shared3.ScopeMeta>(^b.scope_meta, ^scratch.scope_meta)
-    ir_builder_buffer<shared3.LoopFrame>(^b.loops, ^scratch.loops)
-    ir_builder_buffer<Bool>(^b.fresh, ^scratch.fresh)
-    ir_builder_buffer<Int>(^b.subjects, ^scratch.subjects)
-    ir_builder_buffer<shared3.Close2>(^b.closes, ^scratch.closes)
-    ir_builder_buffer<shared3.Place>(^b.places, ^scratch.places)
-    ir_builder_buffer<shared3.MovedPart>(^b.moved, ^scratch.moved)
-    ir_builder_buffer<shared3.PartClose>(^b.part_closes, ^scratch.part_closes)
-    ir_builder_buffer<shared3.ClosureOrdinal>(^b.lambdas, ^scratch.lambdas)
-    ir_builder_buffer<shared3.Pending>(^b.pending, ^scratch.pending)
-    ir_builder_buffer<shared3.DeferredCall>(^b.deferred, ^scratch.deferred)
-    ir_builder_buffer<shared3.StatementGuard>(^b.statement_guards, ^scratch.statement_guards)
-    ir_builder_buffer<shared3.LedgerRow>(^b.ledger, ^scratch.ledger)
-    ir_builder_buffer<shared3.LedgerPart>(^b.ledger_parts, ^scratch.ledger_parts)
-    ir_builder_buffer<shared3.LoopEdge>(^b.loop_edges, ^scratch.loop_edges)
-    ir_builder_buffer<Int>(^b.origins, ^scratch.origins)
-    ir_builder_buffer<Int>(^b.groups, ^scratch.groups)
-    ir_builder_buffer<shared3.DeferEntry>(^b.defer_entries, ^scratch.defer_entries)
-    ir_builder_buffer<shared3.ContractFrame>(^b.contracts, ^scratch.contracts)
+    if b.f.open.len() == 0 { builder_buffer<Int>(^b.f.open, ^scratch.open) }
+    builder_buffer<shared3.Binding>(^b.bindings, ^scratch.bindings)
+    builder_buffer<Int>(^b.scopes, ^scratch.scopes)
+    builder_buffer<shared3.ScopeMeta>(^b.scope_meta, ^scratch.scope_meta)
+    builder_buffer<shared3.LoopFrame>(^b.loops, ^scratch.loops)
+    builder_buffer<Bool>(^b.fresh, ^scratch.fresh)
+    builder_buffer<Int>(^b.subjects, ^scratch.subjects)
+    builder_buffer<shared3.Close2>(^b.closes, ^scratch.closes)
+    builder_buffer<shared3.Place>(^b.places, ^scratch.places)
+    builder_buffer<shared3.MovedPart>(^b.moved, ^scratch.moved)
+    builder_buffer<shared3.PartClose>(^b.part_closes, ^scratch.part_closes)
+    builder_buffer<shared3.ClosureOrdinal>(^b.lambdas, ^scratch.lambdas)
+    builder_buffer<shared3.Pending>(^b.pending, ^scratch.pending)
+    builder_buffer<shared3.DeferredCall>(^b.deferred, ^scratch.deferred)
+    builder_buffer<shared3.StatementGuard>(^b.statement_guards, ^scratch.statement_guards)
+    builder_buffer<shared3.LedgerRow>(^b.ledger, ^scratch.ledger)
+    builder_buffer<shared3.LedgerPart>(^b.ledger_parts, ^scratch.ledger_parts)
+    builder_buffer<shared3.LoopEdge>(^b.loop_edges, ^scratch.loop_edges)
+    builder_buffer<Int>(^b.origins, ^scratch.origins)
+    builder_buffer<Int>(^b.groups, ^scratch.groups)
+    builder_buffer<shared3.DeferEntry>(^b.defer_entries, ^scratch.defer_entries)
+    builder_buffer<shared3.ContractFrame>(^b.contracts, ^scratch.contracts)
 }
 
 // Lambda jobs supply their own made tree. Recycle only the plain body
 // columns, leaving the tree's symbol table and bases local to the builder.
-priv ir_builder_tree_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch) {
-    ir_builder_buffer<body_mod.NodeRow>(^b.made.nodes, ^scratch.nodes)
-    ir_builder_buffer<body_mod.StmtRow>(^b.made.stmts, ^scratch.stmts)
-    ir_builder_buffer<foundation.NodeKind>(^b.made.wide_nodes, ^scratch.wide_nodes)
-    ir_builder_buffer<foundation.StmtKind>(^b.made.wide_stmts, ^scratch.wide_stmts)
-    ir_builder_buffer<foundation.TExprType>(^b.made.expr_types, ^scratch.expr_types)
+priv builder_tree_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch) {
+    builder_buffer<body_mod.NodeRow>(^b.made.nodes, ^scratch.nodes)
+    builder_buffer<body_mod.StmtRow>(^b.made.stmts, ^scratch.stmts)
+    builder_buffer<foundation.NodeKind>(^b.made.wide_nodes, ^scratch.wide_nodes)
+    builder_buffer<foundation.StmtKind>(^b.made.wide_stmts, ^scratch.wide_stmts)
+    builder_buffer<foundation.TExprType>(^b.made.expr_types, ^scratch.expr_types)
 }
 
 #Test("worker scratch forgets closures and slots but leaves unbalanced control for lint") {
@@ -2841,8 +2841,8 @@ priv ir_builder_tree_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch
     ^scratch: shared3.Scratch{}
     loop _ in 0..<2 {
         ^b: shared3.builder_new(shared3.function_named(names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), names_mod.name_empty(), 1))
-        ir_builder_exchange(^b, ^scratch)
-        ir_builder_tree_exchange(^b, ^scratch)
+        builder_exchange(^b, ^scratch)
+        builder_tree_exchange(^b, ^scratch)
         assert_eq(b.made.nodes.len(), 0)
         assert_eq(b.made.stmts.len(), 0)
         assert_eq(b.made.wide_nodes.len(), 0)
@@ -2858,7 +2858,7 @@ priv ir_builder_tree_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch
         assert_eq(shared3.body_stmt_span(p, b, stmt), span)
         assert_eq(b.made.wide_nodes.len(), 1)
         assert_eq(b.made.wide_stmts.len(), 1)
-        ir_builder_tree_exchange(^b, ^scratch)
+        builder_tree_exchange(^b, ^scratch)
         assert_eq(b.made.wide_nodes.len(), 0)
         assert_eq(b.made.wide_stmts.len(), 0)
         assert_eq(b.fresh.len(), 0)
@@ -2880,12 +2880,12 @@ priv ir_builder_tree_exchange: fn(b: ^shared3.Builder, scratch: ^shared3.Scratch
         assert_eq(shared3.closure_key(m, ^b, "lambda"), "#lambda1")
         b.fresh.push(true)
         b.f.open.push(7)
-        ir_builder_exchange(^b, ^scratch)
+        builder_exchange(^b, ^scratch)
         assert_eq(b.f.open, [Int]{7})
     }
 }
 
-priv ir_builder_reserve_body: fn(f: ^shared3.Function, nodes: Int) {
+priv builder_reserve_body: fn(f: ^shared3.Function, nodes: Int) {
     // These columns survive the worker. Reserve only for demanded bodies,
     // not the many signature-only rows referenced across parts. Bound the
     // initial allocation for large trees with folded arms.
@@ -2919,11 +2919,11 @@ keep_failures: fn(failures: ^[shared3.Failure], b: shared3.Builder, m: shared3.M
     }
 }
 
-priv ir_tree_node_span: fn(tree: foundation.Tree, id: Int) -> foundation.Span {
+priv tree_node_span: fn(tree: foundation.Tree, id: Int) -> foundation.Span {
     tree.nodes[body_mod.node_index(tree, id)].span
 }
 
-priv ir_tree_stmt_span: fn(tree: foundation.Tree, index: Int) -> foundation.Span {
+priv tree_stmt_span: fn(tree: foundation.Tree, index: Int) -> foundation.Span {
     if tree.stmts[shared3.ir_probe_stmt_row(tree, index)] == {
         .Wide(slot) -> shared3.stmt_kind_span(tree.wide_stmts[slot])
         .ExprStmt(_, span) | .Return(_, span) | .Break(_, span) | .Continue(_, span) -> span
@@ -2933,70 +2933,70 @@ priv ir_tree_stmt_span: fn(tree: foundation.Tree, index: Int) -> foundation.Span
     }
 }
 
-priv ir_tree_node_is_local: fn(tree: foundation.Tree, id: Int) -> Bool {
+priv tree_node_is_local: fn(tree: foundation.Tree, id: Int) -> Bool {
     if shared3.ir_probe_wide_slot(tree, id) == .Val(slot) { return tree.wide_nodes[slot] == .Local(_) }
     false
 }
 
-priv ir_tree_node_is_int_lit: fn(tree: foundation.Tree, id: Int) -> Bool {
+priv tree_node_is_int_lit: fn(tree: foundation.Tree, id: Int) -> Bool {
     tree.nodes[body_mod.node_index(tree, id)].kind == .IntLit(_, _)
 }
 
-priv ir_tree_node_int_lit: fn(tree: foundation.Tree, id: Int) -> Int? {
+priv tree_node_int_lit: fn(tree: foundation.Tree, id: Int) -> Int? {
     if tree.nodes[body_mod.node_index(tree, id)].kind == .IntLit(value, _) { return Val(value) }
     None
 }
 
-priv ir_tree_node_is_uninit: fn(tree: foundation.Tree, id: Int) -> Bool {
+priv tree_node_is_uninit: fn(tree: foundation.Tree, id: Int) -> Bool {
     tree.nodes[body_mod.node_index(tree, id)].kind == .Uninit
 }
 
-priv ir_tree_node_is_move: fn(tree: foundation.Tree, id: Int) -> Bool {
+priv tree_node_is_move: fn(tree: foundation.Tree, id: Int) -> Bool {
     tree.nodes[body_mod.node_index(tree, id)].kind == .Move(_)
 }
 
-priv ir_tree_node_is_slice: fn(tree: foundation.Tree, id: Int) -> Bool {
+priv tree_node_is_slice: fn(tree: foundation.Tree, id: Int) -> Bool {
     if shared3.ir_probe_wide_slot(tree, id) == .Val(slot) { return tree.wide_nodes[slot] == .Slice(_, _, _, _, _) }
     false
 }
 
-priv ir_tree_node_borrow_inner: fn(tree: foundation.Tree, id: Int) -> Int? {
+priv tree_node_borrow_inner: fn(tree: foundation.Tree, id: Int) -> Int? {
     if tree.nodes[body_mod.node_index(tree, id)].kind == .Borrow(inner, _) { return Val(inner) }
     None
 }
 
-priv ir_tree_node_write_borrow_inner: fn(tree: foundation.Tree, id: Int) -> Int? {
+priv tree_node_write_borrow_inner: fn(tree: foundation.Tree, id: Int) -> Int? {
     if tree.nodes[body_mod.node_index(tree, id)].kind == .Borrow(inner, access) && access == .Write {
         return Val(inner)
     }
     None
 }
 
-priv ir_tree_node_or_fallback_operand: fn(tree: foundation.Tree, id: Int) -> Int? {
+priv tree_node_or_fallback_operand: fn(tree: foundation.Tree, id: Int) -> Int? {
     if shared3.ir_probe_wide_slot(tree, id) == .Val(slot) {
         if tree.wide_nodes[slot] == .OrFallback(operand, _, _) { return Val(operand) }
     }
     None
 }
 
-priv ir_tree_node_is_split_call: fn(tree: foundation.Tree, id: Int) -> Bool {
+priv tree_node_is_split_call: fn(tree: foundation.Tree, id: Int) -> Bool {
     if shared3.ir_probe_wide_slot(tree, id) == .Val(slot) { return tree.wide_nodes[slot] == .HandleMethod(_, _, _) }
     false
 }
 
-priv ir_tree_node_is_no_else: fn(tree: foundation.Tree, id: Int) -> Bool {
+priv tree_node_is_no_else: fn(tree: foundation.Tree, id: Int) -> Bool {
     if tree.nodes[body_mod.node_index(tree, id)].kind == .Never(reason, _) {
         return reason == "no else arm"
     }
     false
 }
 
-priv ir_tree_stmt_expr: fn(tree: foundation.Tree, index: Int) -> Int? {
+priv tree_stmt_expr: fn(tree: foundation.Tree, index: Int) -> Int? {
     if tree.stmts[shared3.ir_probe_stmt_row(tree, index)] == .ExprStmt(value, _) { return Val(value) }
     None
 }
 
-priv ir_tree_ok_inner: fn(tree: foundation.Tree, id: Int) -> Int? {
+priv tree_ok_inner: fn(tree: foundation.Tree, id: Int) -> Int? {
     if tree.nodes[shared3.ir_probe_node_row(tree, id)].kind == .Ok(inner) { return Val(inner) }
     None
 }
@@ -3108,10 +3108,10 @@ expr_is_pure_atom: fn(p: shared3.Program, b: shared3.Builder, id: Int) -> Bool {
     if id <= shared3.FIRST_NODE_ID {
         return expr_is_pure_atom_in(p, b, b.made, shared3.made_node_index(id))
     }
-    ir_expr_is_pure_atom_tree(p, b, shared3.builder_body(p, b.row)[0].tree, id)
+    expr_is_pure_atom_tree(p, b, shared3.builder_body(p, b.row)[0].tree, id)
 }
 
-priv ir_expr_is_pure_atom_tree: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, id: Int) -> Bool {
+priv expr_is_pure_atom_tree: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, id: Int) -> Bool {
     expr_is_pure_atom_in(p, b, tree, body_mod.node_index(tree, id))
 }
 
@@ -3136,14 +3136,14 @@ expr_is_pure_tag_test: fn(p: shared3.Program, b: shared3.Builder, id: Int) -> Bo
     if id <= shared3.FIRST_NODE_ID {
         return expr_is_pure_tag_test_in(p, b, b.made, shared3.made_node_index(id))
     }
-    ir_expr_is_pure_tag_test_tree(p, b, shared3.builder_body(p, b.row)[0].tree, id)
+    expr_is_pure_tag_test_tree(p, b, shared3.builder_body(p, b.row)[0].tree, id)
 }
 
-priv ir_expr_is_pure_tag_test_tree: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, id: Int) -> Bool {
+priv expr_is_pure_tag_test_tree: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, id: Int) -> Bool {
     expr_is_pure_tag_test_in(p, b, tree, body_mod.node_index(tree, id))
 }
 
-priv ir_subject_writable: fn(b: shared3.Builder, tree: foundation.Tree, subject: Int) -> Bool {
+priv subject_writable: fn(b: shared3.Builder, tree: foundation.Tree, subject: Int) -> Bool {
     row: shared3.ir_probe_node_row(tree, subject)
     if tree.nodes[row].kind == .Borrow(_, access) { return access == .Write }
     if tree.nodes[row].kind == .Wide(slot) {
@@ -3155,7 +3155,7 @@ priv ir_subject_writable: fn(b: shared3.Builder, tree: foundation.Tree, subject:
 }
 
 // Indirect bindings own the cell's contents, not its address.
-priv ir_binding_drops: fn(m: shared3.Module, b: shared3.Builder, binding: shared3.Binding) -> Bool {
+priv binding_drops: fn(m: shared3.Module, b: shared3.Builder, binding: shared3.Binding) -> Bool {
     if binding.slot < 0 || binding.inline_int { return false }
     row: if binding.indirect >= 0 { binding.indirect } else { b.f.slot_type[binding.slot] }
     m.types[row].drop.id != U32{0}
@@ -4008,7 +4008,7 @@ cell_drop: fn(m: ^shared3.Module, name: String, ty: Int) -> Int {
 // A caught stop restores only gaps opened inside its region. The restored
 // holders are no longer pending, and a nested cleanup must not end the
 // statement guards a second time. Keep the continuing path unchanged.
-priv ir_stop_unwind: fn(m: ^shared3.Module, b: ^shared3.Builder, catch_index: Int) {
+priv stop_unwind: fn(m: ^shared3.Module, b: ^shared3.Builder, catch_index: Int) {
     states: shared3.own_states(b, b.bindings.len())
     ended: b.ended_guards
     depth: catch_index + 1
@@ -4037,7 +4037,7 @@ stop_cleans: fn(m: shared3.Module, b: shared3.Builder, unwind: Bool) -> Bool {
     }
     loop (index, binding) in b.bindings {
         if shared3.cleanup_is_skipped(b, index) { skip }
-        if binding.cleanup >= 0 || (binding.owned && ir_binding_drops(m, b, binding)) { return true }
+        if binding.cleanup >= 0 || (binding.owned && binding_drops(m, b, binding)) { return true }
     }
     false
 }
@@ -4539,7 +4539,7 @@ Builder: struct {
     // a failing `E!` rail marks each of them failed (ir_groups_failure_exit).
     groups: [Int]{[Int]{}},
     // The variables' slots a child of the innermost open task group reads
-    // where they lie (BuildExpr.jet ir_group_lends).
+    // where they lie (BuildExpr.jet group_lends).
     lends: [Int]{[Int]{}},
     // The open contract scopes (innermost last) whose `post` clauses a
     // return checks.
@@ -5131,7 +5131,7 @@ source_line_of: fn(p: Program, path: String, position: Int) -> Int? {
     offset: source_offset_of(p, path, position)
     if offset < 0 { return Val(0) }
     if offset >= p.source_bytes[row].len() { return Val(p.source_lines[row].len()) }
-    Val(ir_source_line_index(p.source_ranks[row], offset) + 1)
+    Val(source_line_index(p.source_ranks[row], offset) + 1)
 }
 
 // The 1-based character column of byte `offset` of `path`: 1 when the file is
@@ -5140,7 +5140,7 @@ source_column: fn(p: Program, path: String, position: Int) -> Int? {
     row: source_row2(p, path) ?? return Val(1)
     offset: source_offset_of(p, path, position)
     if offset < 0 || offset > p.source_bytes[row].len() { return None }
-    line: ir_source_line_index(p.source_ranks[row], offset)
+    line: source_line_index(p.source_ranks[row], offset)
     start: p.source_lines[row][line]
     ^column: offset - start + 1
     if p.source_ranks[row].unicode[line] {
@@ -5241,7 +5241,7 @@ program_new: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, sy
     limit: threads_mod.compiler_threads_limit(threads)
     if total < SOURCE_INDEX_MIN_BYTES || limit == 1 {
         index: source_index2(owned_sources)
-        ^p: ir_program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads)
+        ^p: program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads)
         program_take_sources(^p, ^^index)
         return p
     }
@@ -5249,7 +5249,7 @@ program_new: fn(functions: ^^[foundation.FnBody], decls: types_mod.DeclTable, sy
         source_threads: threads_mod.compiler_threads_capped(threads, limit /% 3)
         workers: threads_mod.compiler_threads_admit(source_threads, owned_sources.texts.len() - 1, total, SOURCE_INDEX_MIN_BYTES, 0, 0)
         indexing: #Task ^^owned_sources { source_index2(owned_sources, workers) }
-        ^p: ir_program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads_mod.compiler_threads_capped(threads, limit - workers))
+        ^p: program_tables(^^functions, decls, ^^symbols, ^^interner, ^^type_defs, impl_defs, ^^constant_defs, threads_mod.compiler_threads_capped(threads, limit - workers))
         index: threads_mod.compiler_threads_joined(indexing)
         program_take_sources(^p, ^^index)
         programs.push(^^p)
@@ -5277,7 +5277,7 @@ function_rows_get: fn(table: FunctionRows, key: String) -> Int? {
 function_row2: fn(p: Program, key: String) -> Int? {
     count: p.rows.shards.len()
     if count == 0 { return function_rows_get(p.rows, key) }
-    ir_function_hashed(p, key, names_mod.name_text_hash(key))
+    function_hashed(p, key, names_mod.name_text_hash(key))
 }
 
 // Reuse the run-wide symbol's stored hash and compare the borrowed key
@@ -5287,18 +5287,18 @@ function_symbol_row: fn(p: Program, tree: foundation.Tree, id: foundation.Symbol
         local: types_mod.symbol_local_row(id)
         key: types_mod.symbol_local_keys_text(tree.symbols, id)
         if local >= tree.symbols.hashes.len() { return function_row2(p, key) }
-        return ir_function_hashed(p, key, tree.symbols.hashes[local])
+        return function_hashed(p, key, tree.symbols.hashes[local])
     }
     range: types_mod.symbol_table_range(p.symbols, id)
     row: Int{id.id} - p.symbols.ranges[range].base
     keys: p.symbols.ranges[range].keys
     if row >= keys.hashes.len() { return function_row2(p, keys.texts[row]) }
-    ir_function_hashed(p, keys.texts[row], keys.hashes[row])
+    function_hashed(p, keys.texts[row], keys.hashes[row])
 }
 
 function_first: fn(p: Program, row: Int) -> Int? {
     if row >= p.rows.hashes.len() { return function_row2(p, p.functions[row].key) }
-    ir_function_hashed(p, p.functions[row].key, p.rows.hashes[row])
+    function_hashed(p, p.functions[row].key, p.rows.hashes[row])
 }
 
 // The key of the run-wide symbol `id` (IRProgram.symbols).
@@ -5326,11 +5326,11 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
     }
     ^type_rows_keys: names_mod.name_column_table(types.len() * 2)
     ^type_rows: names_mod.name_column(types.len() * 2)
-    ^owners: ir_declaration_indexes(types, ^type_rows_keys, ^type_rows, threads)
+    ^owners: declaration_indexes(types, ^type_rows_keys, ^type_rows, threads)
     workers: threads_mod.compiler_threads_admit(threads, impl_defs.len(), impl_defs.len(), 128, 0, 0)
-    ^resolved: [IRImplKeys]{}
+    ^resolved: [ImplKeys]{}
     resolved.try_reserve(impl_defs.len()) !! ()
-    ir_impl_key_parts(table, type_rows_keys, type_rows, types, impl_defs, workers, workers, ^resolved)
+    impl_key_parts(table, type_rows_keys, type_rows, types, impl_defs, workers, workers, ^resolved)
     // A constant by its key, then by the symbol key a ConstRef names
     // (TConstantDef.symbol_key); the first definition of a key holds it.
     // Each trait constant of an implementation is one more constant, keyed
@@ -5409,7 +5409,7 @@ program_declared: fn(type_defs: ^^[foundation.TTypeDef], impl_defs: [foundation.
             ^slot: binding_get(impl_slots, owner_key, method, implementation.module_identity.id) ?? -1
             if slot < 0 {
                 slot = impl_traits.len()
-                ir_binding_put(^impl_slots, owner_key, method, implementation.module_identity.id, slot)
+                binding_put(^impl_slots, owner_key, method, implementation.module_identity.id, slot)
                 impl_traits.push([String]{})
             }
             impl_traits[slot].push(trait_short.copy())
@@ -6008,7 +6008,7 @@ queue2: fn(m: ^Module, p: Program, failures: ^[Failure], from: Int) -> Int {
 // or a lambda job) into its row.
 queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scratch: ^Scratch) {
     ^b: builder_new(m.functions[queued.id].copy())
-    ir_builder_exchange(^b, ^scratch)
+    builder_exchange(^b, ^scratch)
     if queued.lambda >= 0 {
         // Lambda jobs are consumed once. Detach the owning trees before
         // copying the header, rather than cloning them just to drain it.
@@ -6020,7 +6020,7 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
         build_lambda(^m, p, ^b, job)
         keep_failures(^failures, b, m, queued.id, job.source_file, job.lambda.source_span)
         resolve_deferred(^m, p, ^b)
-        ir_builder_exchange(^b, ^scratch)
+        builder_exchange(^b, ^scratch)
         m.functions[queued.id] = b.f.move()
         return
     }
@@ -6030,18 +6030,18 @@ queued2: fn(m: ^Module, p: Program, failures: ^[Failure], queued: ^^Queued, scra
         instance_projections(^m, p, p.functions[queued.row], ^names, ^args)
         b.instance = Instance{names: names, args: args}
     }
-    ir_builder_tree_exchange(^b, ^scratch)
+    builder_tree_exchange(^b, ^scratch)
     builder_from(^b, Val(queued.row))
     b.entry = queued.row == p.entry && b.instance.args.len() == 0
     if p.functions[queued.row].name == "__comptime_item" && p.functions[queued.row].key.contains(".__comptime_item.settled.") {
         b.instruction_budget = SETTLED_INSTRUCTION_BUDGET
     }
-    ir_builder_reserve_body(^b.f, p.functions[queued.row].tree.nodes.len())
+    builder_reserve_body(^b.f, p.functions[queued.row].tree.nodes.len())
     build_function(^m, p, ^b, p.functions[queued.row])
     keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
     resolve_deferred(^m, p, ^b)
-    ir_builder_tree_exchange(^b, ^scratch)
-    ir_builder_exchange(^b, ^scratch)
+    builder_tree_exchange(^b, ^scratch)
+    builder_exchange(^b, ^scratch)
     m.functions[queued.id] = b.f.move()
 }
 
@@ -6146,7 +6146,7 @@ made_node_index: fn(id: Int) -> Int { FIRST_NODE_ID - id }
 // Span of node `id` without cloning its NodeKind payload or BodyTree.
 body_node_span: fn(p: Program, b: Builder, id: Int) -> foundation.Span {
     if id <= FIRST_NODE_ID { return b.made.nodes[made_node_index(id)].span }
-    ir_tree_node_span(builder_body(p, b.row)[0].tree, id)
+    tree_node_span(builder_body(p, b.row)[0].tree, id)
 }
 
 // Probes receive the owning tree and the original id. Checked node lookup
@@ -6164,9 +6164,9 @@ priv(package) ir_probe_stmt_row: fn(tree: foundation.Tree, index: Int) -> Int {
 // Span of statement `index` without cloning its StmtKind payload.
 body_stmt_span: fn(p: Program, b: Builder, index: Int) -> foundation.Span {
     if index >= FIRST_STMT_INDEX {
-        return ir_tree_stmt_span(b.made, index)
+        return tree_stmt_span(b.made, index)
     }
-    ir_tree_stmt_span(builder_body(p, b.row)[0].tree, index)
+    tree_stmt_span(builder_body(p, b.row)[0].tree, index)
 }
 
 // Pass the projected tree directly as a read parameter. Binding the tree
@@ -6178,13 +6178,13 @@ priv(package) ir_probe_wide_slot: fn(tree: foundation.Tree, id: Int) -> Int? {
 }
 
 body_node_is_local: fn(p: Program, b: Builder, id: Int) -> Bool {
-    if id <= FIRST_NODE_ID { return ir_tree_node_is_local(b.made, id) }
-    ir_tree_node_is_local(builder_body(p, b.row)[0].tree, id)
+    if id <= FIRST_NODE_ID { return tree_node_is_local(b.made, id) }
+    tree_node_is_local(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_is_int_lit: fn(p: Program, b: Builder, id: Int) -> Bool {
     if id <= FIRST_NODE_ID { return b.made.nodes[made_node_index(id)].kind == .IntLit(_, _) }
-    ir_tree_node_is_int_lit(builder_body(p, b.row)[0].tree, id)
+    tree_node_is_int_lit(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_int_lit: fn(p: Program, b: Builder, id: Int) -> Int? {
@@ -6192,22 +6192,22 @@ body_node_int_lit: fn(p: Program, b: Builder, id: Int) -> Int? {
         if b.made.nodes[made_node_index(id)].kind == .IntLit(value, _) { return Val(value) }
         return None
     }
-    ir_tree_node_int_lit(builder_body(p, b.row)[0].tree, id)
+    tree_node_int_lit(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_is_uninit: fn(p: Program, b: Builder, id: Int) -> Bool {
     if id <= FIRST_NODE_ID { return b.made.nodes[made_node_index(id)].kind == .Uninit }
-    ir_tree_node_is_uninit(builder_body(p, b.row)[0].tree, id)
+    tree_node_is_uninit(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_is_move: fn(p: Program, b: Builder, id: Int) -> Bool {
     if id <= FIRST_NODE_ID { return b.made.nodes[made_node_index(id)].kind == .Move(_) }
-    ir_tree_node_is_move(builder_body(p, b.row)[0].tree, id)
+    tree_node_is_move(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_is_slice: fn(p: Program, b: Builder, id: Int) -> Bool {
-    if id <= FIRST_NODE_ID { return ir_tree_node_is_slice(b.made, id) }
-    ir_tree_node_is_slice(builder_body(p, b.row)[0].tree, id)
+    if id <= FIRST_NODE_ID { return tree_node_is_slice(b.made, id) }
+    tree_node_is_slice(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_borrow_inner: fn(p: Program, b: Builder, id: Int) -> Int? {
@@ -6215,7 +6215,7 @@ body_node_borrow_inner: fn(p: Program, b: Builder, id: Int) -> Int? {
         if b.made.nodes[made_node_index(id)].kind == .Borrow(inner, _) { return Val(inner) }
         return None
     }
-    ir_tree_node_borrow_inner(builder_body(p, b.row)[0].tree, id)
+    tree_node_borrow_inner(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_write_borrow_inner: fn(p: Program, b: Builder, id: Int) -> Int? {
@@ -6225,17 +6225,17 @@ body_node_write_borrow_inner: fn(p: Program, b: Builder, id: Int) -> Int? {
         }
         return None
     }
-    ir_tree_node_write_borrow_inner(builder_body(p, b.row)[0].tree, id)
+    tree_node_write_borrow_inner(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_or_fallback_operand: fn(p: Program, b: Builder, id: Int) -> Int? {
-    if id <= FIRST_NODE_ID { return ir_tree_node_or_fallback_operand(b.made, id) }
-    ir_tree_node_or_fallback_operand(builder_body(p, b.row)[0].tree, id)
+    if id <= FIRST_NODE_ID { return tree_node_or_fallback_operand(b.made, id) }
+    tree_node_or_fallback_operand(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_is_split_call: fn(p: Program, b: Builder, id: Int) -> Bool {
-    if id <= FIRST_NODE_ID { return ir_tree_node_is_split_call(b.made, id) }
-    ir_tree_node_is_split_call(builder_body(p, b.row)[0].tree, id)
+    if id <= FIRST_NODE_ID { return tree_node_is_split_call(b.made, id) }
+    tree_node_is_split_call(builder_body(p, b.row)[0].tree, id)
 }
 
 body_node_is_no_else: fn(p: Program, b: Builder, id: Int) -> Bool {
@@ -6245,7 +6245,7 @@ body_node_is_no_else: fn(p: Program, b: Builder, id: Int) -> Bool {
         }
         return false
     }
-    ir_tree_node_is_no_else(builder_body(p, b.row)[0].tree, id)
+    tree_node_is_no_else(builder_body(p, b.row)[0].tree, id)
 }
 
 body_stmts_is_no_else: fn(p: Program, b: Builder, stmts: [Int]) -> Bool {
@@ -6255,13 +6255,13 @@ body_stmts_is_no_else: fn(p: Program, b: Builder, stmts: [Int]) -> Bool {
 }
 
 priv(package) ir_body_stmt_expr: fn(p: Program, b: Builder, index: Int) -> Int? {
-    if index >= FIRST_STMT_INDEX { return ir_tree_stmt_expr(b.made, index) }
-    ir_tree_stmt_expr(builder_body(p, b.row)[0].tree, index)
+    if index >= FIRST_STMT_INDEX { return tree_stmt_expr(b.made, index) }
+    tree_stmt_expr(builder_body(p, b.row)[0].tree, index)
 }
 
 priv(package) ir_body_ok_inner: fn(p: Program, b: Builder, id: Int) -> Int? {
-    if id <= FIRST_NODE_ID { return ir_tree_ok_inner(b.made, id) }
-    ir_tree_ok_inner(builder_body(p, b.row)[0].tree, id)
+    if id <= FIRST_NODE_ID { return tree_ok_inner(b.made, id) }
+    tree_ok_inner(builder_body(p, b.row)[0].tree, id)
 }
 
 cond_is_pure_no_binds: fn(p: Program, b: Builder, cond: foundation.IfCond) -> Bool {
@@ -6409,9 +6409,9 @@ bind_pending: fn(m: ^Module, p: Program, b: ^Builder) {
 // `subject`, as write windows when the subject is one (`^place`).
 pending_windows: fn(p: Program, b: ^Builder, subject: Int, from: Int) {
     write: if subject <= FIRST_NODE_ID {
-        ir_subject_writable(b, b.made, subject)
+        subject_writable(b, b.made, subject)
     } else {
-        ir_subject_writable(b, builder_body(p, b.row)[0].tree, subject)
+        subject_writable(b, builder_body(p, b.row)[0].tree, subject)
     }
     if !write {
         return
@@ -6633,7 +6633,7 @@ binding_is_alias: fn(b: Builder, index: Int) -> Bool {
 // Drops the value the owned variable `binding` holds; one some paths moved
 // drops only where its live flag holds.
 drop_binding: fn(m: Module, b: ^Builder, binding: Binding) {
-    if !ir_binding_drops(m, b, binding) { return }
+    if !binding_drops(m, b, binding) { return }
     if binding.live >= 0 { open_if(^b.f, binding.live, b.line) }
     value: if binding.indirect < 0 { binding.slot } else { ir_take_word_at(m, ^b, binding.slot, 0, binding.indirect) }
     drop_emit(^b, value)
@@ -6857,7 +6857,7 @@ gap_clear_holder: fn(b: ^Builder, holder: Int) {
 // `row`: None once it handed the value on, else the live flag of the paths
 // that kept it (-1: every path). The builder tracks no owner of a value
 // without a drop, so its holder always has it.
-priv ir_gap_backing: fn(m: Module, b: Builder, row: Int, holder: Int) -> Int? {
+priv gap_backing: fn(m: Module, b: Builder, row: Int, holder: Int) -> Int? {
     if holder < 0 { return None }
     if m.types[row].drop.id == U32{0} || b.fresh[holder] { return Val(-1) }
     loop binding in b.bindings {
@@ -6885,7 +6885,7 @@ restore_gaps_from: fn(m: ^Module, b: ^Builder, min_catch_depth: Int, min_stop_de
         index -= 1
         gap: b.gap_restores[index]
         if !gap.active || gap.catch_depth < min_catch_depth || gap.stop_depth < min_stop_depth { skip }
-        backing: ir_gap_backing(m, b, gap.row, gap.holder)
+        backing: gap_backing(m, b, gap.row, gap.holder)
         live: backing ?? -1
         size: m.types[gap.row].size
         if backing == None || live >= 0 { store_words(^m, ^b, gap.address, gap.empty) }
@@ -7364,7 +7364,7 @@ live_set_all: fn(b: ^Builder, lives: [Int]) {
 }
 
 // Whether `tree` contains any `break` statement or `?? break` fallback.
-priv ir_tree_has_break: fn(tree: foundation.Tree) -> Bool {
+priv tree_has_break: fn(tree: foundation.Tree) -> Bool {
     loop stmt in tree.stmts {
         if stmt == .Break(_, _) || stmt == .BreakValue(_, _, _) { return true }
     }
@@ -7381,7 +7381,7 @@ priv ir_tree_has_break: fn(tree: foundation.Tree) -> Bool {
 // an inner conditional move sets its flag on its own path before leaving
 // (`exit_lives_set`), just as `#Defer` bodies do.
 loop_exit_lives: fn(p: Program, m: ^Module, b: ^Builder, edge: Int) -> LoopLives {
-    if edge < 0 || (!ir_tree_has_break(b.made) && !ir_tree_has_break(builder_body(p, b.row)[0].tree)) {
+    if edge < 0 || (!tree_has_break(b.made) && !tree_has_break(builder_body(p, b.row)[0].tree)) {
         return LoopLives{lives: [Int]{}, before: [OwnState]{}}
     }
     before: own_states(b, b.bindings.len()).bindings
@@ -7972,7 +7972,7 @@ stop_catches: fn(m: ^Module, b: ^Builder) {
         held: ledger_hold(m, ^b)
         open_if(^b.f, caught, b.line)
         saved: runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word_row)
-        ir_stop_unwind(^m, ^b, catch_index)
+        stop_unwind(^m, ^b, catch_index)
         _: runtime3(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
         depth: depth2(b.f, frame.exit)
         emit2(^b.f, Op2.Br, -1, depth, -1, -1, b.line)
@@ -8043,7 +8043,7 @@ stop_return: fn(m: ^Module, b: ^Builder) {
             ledger_end(^m, ^b, -1, [Int]{})
             exit_statement_guards(^b, 0)
         } else if unwind || b.handovers.len() > 0 {
-            ir_stop_unwind(^m, ^b, -1)
+            stop_unwind(^m, ^b, -1)
         } else {
             // Plain drops only emit code; no ownership or gap state changes
             // to snapshot and restore at every poll. With no scope actions

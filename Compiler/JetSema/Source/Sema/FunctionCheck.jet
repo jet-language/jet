@@ -131,7 +131,7 @@ function_explicit_receiver: fn(function_kind: foundation.TFuncKind, parameter_in
     }
 }
 
-priv sema_function_registration: fn(func: foundation.Func, owner_key: String, scopes: shared3.ScopeTable, program: shared3.ProgramTables, func_name_text: String) -> shared3.FunctionResult? {
+priv function_registration: fn(func: foundation.Func, owner_key: String, scopes: shared3.ScopeTable, program: shared3.ProgramTables, func_name_text: String) -> shared3.FunctionResult? {
     index: shared3.scope_resolve_index(scopes, func_name_text) ?? return Val(shared3.function_check_unavailable(owner_key, "the module scope has no registered function `{func_name_text}`"))
     id: scopes.bindings[index].symbol.id
     local: types.symbol_is_none(id) || types.symbol_is_local(id)
@@ -233,11 +233,11 @@ function_type_names_nothing: fn(type_delta: ^[foundation.InternerDelta], ty: fou
 // (sema_function_type_names_nothing), else `symbol` as declared.
 function_param_scope_symbol: fn(type_delta: ^[foundation.InternerDelta], symbol: types.Symbol, written: foundation.TypeID, generic_names: [String], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> types.Symbol {
     ^scoped: symbol.copy()
-    sema_function_scope_param_in_place(^type_delta, ^scoped, written, generic_names, environment, program)
+    function_scope_param_in_place(^type_delta, ^scoped, written, generic_names, environment, program)
     scoped
 }
 
-priv sema_function_scope_param_in_place: fn(type_delta: ^[foundation.InternerDelta], scoped: ^types.Symbol, written: foundation.TypeID, generic_names: [String], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) {
+priv function_scope_param_in_place: fn(type_delta: ^[foundation.InternerDelta], scoped: ^types.Symbol, written: foundation.TypeID, generic_names: [String], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) {
     if function_type_names_nothing(^type_delta, written, generic_names, environment, program) {
         scoped.ty = foundation.type_none()
     }
@@ -288,7 +288,7 @@ function_declares_span: fn(methods: [foundation.Func], span: foundation.Span) ->
     false
 }
 
-priv sema_function_pass_rebind_scope: fn(table: foundation.Interner, caller_delta: [foundation.InternerDelta], body_delta: ^[foundation.InternerDelta], scopes: ^shared3.ScopeTable) {
+priv function_pass_rebind_scope: fn(table: foundation.Interner, caller_delta: [foundation.InternerDelta], body_delta: ^[foundation.InternerDelta], scopes: ^shared3.ScopeTable) {
     // Light copies already use the compact prefix's ids. The body owns
     // its delta and can extend it without mutating another worker's rows.
     if scopes.type_seed == .Val(seed) && scopes.light_types.len() > 0 {
@@ -321,7 +321,7 @@ priv sema_function_pass_rebind_scope: fn(table: foundation.Interner, caller_delt
     collision: foundation.types_make(shared, ^body, foundation.TypeView.Named{name: "BodySecond"})
     assert_eq(collision.id, original.id)
     mark: shared3.scope_mark2(^root)
-    sema_function_pass_rebind_scope(shared, caller, ^body, ^root)
+    function_pass_rebind_scope(shared, caller, ^body, ^root)
     assert_eq(type_i_ds.types_a_name_text(shared, body, root.bindings[0].symbol.ty), "Owner")
     assert_eq(type_i_ds.types_a_name_text(shared, body, collision), "BodySecond")
     shared3.scope_rollback(^root, mark)
@@ -330,7 +330,7 @@ priv sema_function_pass_rebind_scope: fn(table: foundation.Interner, caller_delt
     ^worker: [foundation.InternerDelta]{}
     ^light: shared3.scope_light_copy(shared, ^worker, root)
     ^pass: [foundation.InternerDelta]{}
-    sema_function_pass_rebind_scope(shared, worker, ^pass, ^light)
+    function_pass_rebind_scope(shared, worker, ^pass, ^light)
     assert_eq(type_i_ds.types_a_name_text(shared, pass, light.bindings[0].symbol.ty), "Owner")
     assert_eq(root.bindings[0].symbol.ty, original)
 }
@@ -364,7 +364,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
     ^type_delta: [foundation.InternerDelta]{}
     // An earlier pass may still own rows. Only lend an empty vector.
     if scopes.type_delta.len() == 0 { swap(^type_delta, ^scopes.type_delta) }
-    sema_function_pass_rebind_scope(program.registration_graph.interner, caller_delta, ^type_delta, ^scopes)
+    function_pass_rebind_scope(program.registration_graph.interner, caller_delta, ^type_delta, ^scopes)
     // The graph stays as it is until the pass ends, so what a type resolves
     // to is kept with the pass's own types.
     if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(program.registration_graph.interner)) }
@@ -730,7 +730,7 @@ pass3: fn(caller_delta: [foundation.InternerDelta], name_delta: ^[foundation.Int
         written_param_id: if normalize_callable || !foundation.type_is_none(receiver_id) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[param_index].ty) } else { element_id }
         // The scope takes its own copy. Ownership needs only id, name
         // and span, and the checked parameter uses the resolved type id.
-        sema_function_scope_param_in_place(^type_delta, ^param_symbol, written_param_id, generic_names, updated, program)
+        function_scope_param_in_place(^type_delta, ^param_symbol, written_param_id, generic_names, updated, program)
         if {
             !shared3.scope_declare_local(^check.scopes, param_symbol, param_key, param_mutable, func.params[param_index].convention, param_bounds, false) -> {
                 check.diagnostics.push(shared3.already_defined(shared3.name_text2(program, check.context, func.params[param_index].name), func.params[param_index].name_span))
@@ -1570,9 +1570,9 @@ shared2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTable
 unregistered: fn(func: foundation.Func, owner_key: String, function_kind: foundation.TFuncKind, scopes: ScopeTable, program: ProgramTables) -> FunctionResult? {
     if function_kind != foundation.TFuncKind.TopLevel { return None }
     if scopes.type_delta.len() == 0 || Int{func.name.id} < scopes.type_delta[0].base.names {
-        return sema_function_registration(func, owner_key, scopes, program, program.registration_graph.interner.names.texts[Int{func.name.id}])
+        return function_registration(func, owner_key, scopes, program, program.registration_graph.interner.names.texts[Int{func.name.id}])
     }
-    sema_function_registration(func, owner_key, scopes, program, scope_name_text(program, scopes, func.name))
+    function_registration(func, owner_key, scopes, program, scope_name_text(program, scopes, func.name))
 }
 
 // The function's own generic parameters (with the reports resolving them

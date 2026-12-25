@@ -282,7 +282,7 @@ note_site: fn(candidates: shared3.Candidates, reached: ^[Int:Bool], graph: share
 // E2406 orphan, E2418 cycle, E2419 ambiguous) drops its `From` block before
 // registration and body checking, leaving the body's member uses and
 // references uncounted.
-priv sema_liveness_dropped_error_conversion: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
+priv liveness_dropped_error_conversion: fn(diagnostics: [foundation.Diagnostic]) -> Bool {
     loop diagnostic in diagnostics {
         if diagnostic.code == "E2405" || diagnostic.code == "E2406" || diagnostic.code == "E2418" || diagnostic.code == "E2419" {
             return true
@@ -302,7 +302,7 @@ SideVerdicts: struct {
     verdicts: [Verdict]{[Verdict]{}},
 }
 
-priv sema_side_verdict_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], index: shared3.SideIndex, address_taken: [U32:Bool], member_uses: shared3.MemberUses, application: [String], foreign_aliases_by_module: [[String]], first: Int, last: Int) -> SideVerdicts {
+priv side_verdict_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], index: shared3.SideIndex, address_taken: [U32:Bool], member_uses: shared3.MemberUses, application: [String], foreign_aliases_by_module: [[String]], first: Int, last: Int) -> SideVerdicts {
     ^type_delta: [foundation.InternerDelta]{}
     ^diagnostics: [foundation.Diagnostic]{}
     shared3.check_inline_always(^type_delta, graph, address_taken, first, last, ^diagnostics)
@@ -348,16 +348,16 @@ priv sema_side_verdict_range: fn(graph: shared3.RegistrationGraph, modules: [sha
     SideVerdicts{diagnostics: diagnostics, verdicts: verdicts}
 }
 
-priv sema_side_verdict_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], index: shared3.SideIndex, address_taken: [U32:Bool], uses: shared3.MemberUses, application: [String], aliases: [[String]], bounds: [Int], part: Int, ranges: ^[SideVerdicts]) {
+priv side_verdict_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], index: shared3.SideIndex, address_taken: [U32:Bool], uses: shared3.MemberUses, application: [String], aliases: [[String]], bounds: [Int], part: Int, ranges: ^[SideVerdicts]) {
     first: bounds[part]
     last: bounds[part + 1]
     if part + 2 == bounds.len() {
-        ranges.push(sema_side_verdict_range(graph, modules, index, address_taken, uses, application, aliases, first, last))
+        ranges.push(side_verdict_range(graph, modules, index, address_taken, uses, application, aliases, first, last))
         return
     }
     sema_verdict_threads: #Task(.Group) {
-        head: #Task sema_side_verdict_range(graph, modules, index, address_taken, uses, application, aliases, first, last)
-        sema_side_verdict_parts(graph, modules, index, address_taken, uses, application, aliases, bounds, part + 1, ^ranges)
+        head: #Task side_verdict_range(graph, modules, index, address_taken, uses, application, aliases, first, last)
+        side_verdict_parts(graph, modules, index, address_taken, uses, application, aliases, bounds, part + 1, ^ranges)
         ranges.push(threads.compiler_threads_joined(head))
     }
 }
@@ -943,7 +943,7 @@ unused_members: fn(graph: shared3.RegistrationGraph, module_index: Int, applicat
     }
     module_row: graph.modules[module_index]
     judge_pub: application.contains(module_row.package_identity)
-    expanded: sema_liveness_expanded_types(module_row.program)
+    expanded: liveness_expanded_types(module_row.program)
     loop nominal in module_row.nominals {
         if nominal.compiler_owned || nominal.generated_provenance != None { skip }
         type_name: shared3.call_reflection_leaf_name(shared3.inline_member_source_name(nominal.symbol.name))
@@ -1006,7 +1006,7 @@ unused_members: fn(graph: shared3.RegistrationGraph, module_index: Int, applicat
 // (`definition_module` set), by name. A registered nominal keeps only its
 // declaration's header, which does not carry `definition_module`, so the
 // program's own items are read for it.
-priv sema_liveness_expanded_types: fn(program: foundation.Program) -> [U32:Bool] {
+priv liveness_expanded_types: fn(program: foundation.Program) -> [U32:Bool] {
     ^expanded: [U32:Bool]{}
     loop item in program.items {
         if item == .Struct(definition) && definition.definition_module != "" {
@@ -1160,7 +1160,7 @@ side_index_ready: fn(index: ^SideIndex, graph: RegistrationGraph, modules: [Grap
         return
     }
     index.usable = true
-    dropped_error_conversion: sema_liveness_dropped_error_conversion(graph.diagnostics)
+    dropped_error_conversion: liveness_dropped_error_conversion(graph.diagnostics)
     // A body whose check did not complete (a `#run` block staged on its
     // value, a keep-going trap) or a refused error conversion
     // (sema_error_conversion_items: E2405, E2406, E2418, E2419) whose `From`
@@ -1247,7 +1247,7 @@ side_finish_references: fn(type_delta: ^[foundation.InternerDelta], graph: Regis
         }
     }
     ^ranges: [SideVerdicts]{}
-    sema_side_verdict_parts(graph, modules, index, address_taken, uses, index.applications, foreign_aliases_by_module, bounds, 0, ^ranges)
+    side_verdict_parts(graph, modules, index, address_taken, uses, index.applications, foreign_aliases_by_module, bounds, 0, ^ranges)
     ^verdicts: [Verdict]{}
     loop ranges.len() > 0 {
         range: ranges.pop() ?? break

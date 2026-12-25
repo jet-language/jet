@@ -78,7 +78,7 @@ WriterBound: struct {
     lambda: Int,
 }
 
-priv SemaWriterTaskDirectPart: struct {
+priv WriterTaskDirectPart: struct {
     any: Bool,
     node_indices: [Int],
     module_rows: [Int],
@@ -86,24 +86,24 @@ priv SemaWriterTaskDirectPart: struct {
     marks: [[Bool]],
 }
 
-priv SemaWriterTaskScanPart: struct {
+priv WriterTaskScanPart: struct {
     edges: [WriterTaskEdge],
     sites: [WriterTaskSite],
 }
 
-priv SemaWriterEscapeSitesPart: struct {
+priv WriterEscapeSitesPart: struct {
     sites: [WriterTaskSite],
     diagnostics: [foundation.Diagnostic],
 }
 
-priv SemaWriterEscapeKeptPart: struct {
+priv WriterEscapeKeptPart: struct {
     node_indices: [Int],
     kept: [[Bool]],
     edges: [WriterTaskEdge],
     vias: [WriterVia],
 }
 
-priv sema_writer_input_weights: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput]) -> [Int] {
+priv writer_input_weights: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput]) -> [Int] {
     ^weights: [Int]{}
     weights.try_reserve(inputs.len()) !! ()
     loop module_row in inputs {
@@ -116,13 +116,13 @@ priv sema_writer_input_weights: fn(modules: [shared3.GraphModuleResult], inputs:
     weights
 }
 
-priv sema_writer_weights_total: fn(weights: [Int]) -> Int {
+priv writer_weights_total: fn(weights: [Int]) -> Int {
     ^total: 0
     loop weight in weights { total += weight }
     total
 }
 
-priv sema_writer_task_direct_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, from: Int, to: Int) -> SemaWriterTaskDirectPart {
+priv writer_task_direct_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, from: Int, to: Int) -> WriterTaskDirectPart {
     ^any: false
     ^node_indices: [Int]{}
     ^module_rows: [Int]{}
@@ -148,33 +148,33 @@ priv sema_writer_task_direct_range: fn(modules: [shared3.GraphModuleResult], inp
             marks_list.push(^^marks)
         }
     }
-    SemaWriterTaskDirectPart{any: any, node_indices: node_indices.move(), module_rows: module_rows.move(), function_rows: function_rows.move(), marks: marks_list.move()}
+    WriterTaskDirectPart{any: any, node_indices: node_indices.move(), module_rows: module_rows.move(), function_rows: function_rows.move(), marks: marks_list.move()}
 }
 
-priv sema_writer_task_direct_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, bounds: [Int], part: Int) -> [SemaWriterTaskDirectPart] {
+priv writer_task_direct_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, bounds: [Int], part: Int) -> [WriterTaskDirectPart] {
     from: bounds[part]
     to: bounds[part + 1]
     if part + 2 >= bounds.len() {
-        return [sema_writer_task_direct_range(modules, inputs, function_nodes, node_count, from, to)]
+        return [writer_task_direct_range(modules, inputs, function_nodes, node_count, from, to)]
     }
-    ^out: [SemaWriterTaskDirectPart]{}
+    ^out: [WriterTaskDirectPart]{}
     sema_writer_direct_wave: #Task(.Group) {
-        head: #Task sema_writer_task_direct_range(modules, inputs, function_nodes, node_count, from, to)
-        rest: sema_writer_task_direct_parts(modules, inputs, function_nodes, node_count, bounds, part + 1)
+        head: #Task writer_task_direct_range(modules, inputs, function_nodes, node_count, from, to)
+        rest: writer_task_direct_parts(modules, inputs, function_nodes, node_count, bounds, part + 1)
         out.push(threads_mod.compiler_threads_joined(head))
         out.extend(rest)
     }
     out
 }
 
-priv sema_writer_task_scan_call: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], node_index: Int, node_count: Int, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, at: WriterTaskSite, edges: ^[WriterTaskEdge], sites: ^[WriterTaskSite]) {
+priv writer_task_scan_call: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], node_index: Int, node_count: Int, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, at: WriterTaskSite, edges: ^[WriterTaskEdge], sites: ^[WriterTaskSite]) {
     if !writer_task_args_matter(function, writers, args) { return }
     callee: writer_callee_of(kind, calls) ?? return
     if callee.node >= node_count { return }
     writer_task_note_args(modules, facts, function, writers, node_index, node_count, callee, args, at, ^edges, ^sites)
 }
 
-priv sema_writer_task_scan_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> SemaWriterTaskScanPart {
+priv writer_task_scan_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterTaskScanPart {
     ^edges: [WriterTaskEdge]{}
     ^sites: [WriterTaskSite]{}
     loop input_index in from..<to {
@@ -189,35 +189,35 @@ priv sema_writer_task_scan_range: fn(modules: [shared3.GraphModuleResult], input
                 if kind == .IndirectCall(local_callee, _, local_args, _) {
                     writer_note_local_call(function, writers, local_callee, local_args, true, at, ^sites)
                 } else if kind == .Call(_, _, args) {
-                    sema_writer_task_scan_call(modules, facts, function, writers, node_index, node_count, kind, args, calls, at, ^edges, ^sites)
+                    writer_task_scan_call(modules, facts, function, writers, node_index, node_count, kind, args, calls, at, ^edges, ^sites)
                 } else if kind == .MethodCall(_, _, _, args) {
-                    sema_writer_task_scan_call(modules, facts, function, writers, node_index, node_count, kind, args, calls, at, ^edges, ^sites)
+                    writer_task_scan_call(modules, facts, function, writers, node_index, node_count, kind, args, calls, at, ^edges, ^sites)
                 } else if kind == .StaticCall(_, _, _, _, args) {
-                    sema_writer_task_scan_call(modules, facts, function, writers, node_index, node_count, kind, args, calls, at, ^edges, ^sites)
+                    writer_task_scan_call(modules, facts, function, writers, node_index, node_count, kind, args, calls, at, ^edges, ^sites)
                 }
             }
         }
     }
-    SemaWriterTaskScanPart{edges: edges.move(), sites: sites.move()}
+    WriterTaskScanPart{edges: edges.move(), sites: sites.move()}
 }
 
-priv sema_writer_task_scan_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [SemaWriterTaskScanPart] {
+priv writer_task_scan_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterTaskScanPart] {
     from: bounds[part]
     to: bounds[part + 1]
     if part + 2 >= bounds.len() {
-        return [sema_writer_task_scan_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)]
+        return [writer_task_scan_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)]
     }
-    ^out: [SemaWriterTaskScanPart]{}
+    ^out: [WriterTaskScanPart]{}
     sema_writer_scan_wave: #Task(.Group) {
-        head: #Task sema_writer_task_scan_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)
-        rest: sema_writer_task_scan_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, part + 1)
+        head: #Task writer_task_scan_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)
+        rest: writer_task_scan_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, part + 1)
         out.push(threads_mod.compiler_threads_joined(head))
         out.extend(rest)
     }
     out
 }
 
-priv sema_writer_task_report_site: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, site: WriterTaskSite, calls: shared3.EffectCallIndex, node_count: Int, row_fix: String, found: ^[foundation.Diagnostic], reported: ^[WriterTaskSite]) {
+priv writer_task_report_site: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, site: WriterTaskSite, calls: shared3.EffectCallIndex, node_count: Int, row_fix: String, found: ^[foundation.Diagnostic], reported: ^[WriterTaskSite]) {
     ^param: ""
     if site.local >= 0 {
         if !writer_local_param_tasks(modules, facts, function, site.local, site.to_param, calls, node_count) { return }
@@ -667,7 +667,7 @@ writer_local_param_kept: fn(modules: [shared3.GraphModuleResult], facts: WriterT
     false
 }
 
-priv sema_writer_escape_scan_call: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, node_count: Int, input_index: Int, module_index: Int, function_index: Int, call_index: Int, sites: ^[WriterTaskSite]) {
+priv writer_escape_scan_call: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, node_count: Int, input_index: Int, module_index: Int, function_index: Int, call_index: Int, sites: ^[WriterTaskSite]) {
     ^callee: WriterTaskCallee?{None}
     loop (position, arg) in args {
         ^value: arg.value
@@ -677,7 +677,7 @@ priv sema_writer_escape_scan_call: fn(modules: [shared3.GraphModuleResult], fact
             val_idx: shared3.effect_pass_node_index(function.tree, arg.value)
             if val_idx >= 0 { span = function.tree.nodes[val_idx].span.copy() }
         } else {
-            lambda_idx: sema_writer_escape_lambda_index(function.tree, arg.value)
+            lambda_idx: writer_escape_lambda_index(function.tree, arg.value)
             if lambda_idx < 0 { skip }
             if function.tree.nodes[lambda_idx].kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Lambda(lambda) {
                 if !writer_lent(lambda) { skip }
@@ -694,7 +694,7 @@ priv sema_writer_escape_scan_call: fn(modules: [shared3.GraphModuleResult], fact
     }
 }
 
-priv sema_writer_escape_sites_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> SemaWriterEscapeSitesPart {
+priv writer_escape_sites_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterEscapeSitesPart {
     ^sites: [WriterTaskSite]{}
     ^diagnostics: [foundation.Diagnostic]{}
     loop input_index in from..<to {
@@ -716,11 +716,11 @@ priv sema_writer_escape_sites_range: fn(modules: [shared3.GraphModuleResult], in
                 if kind == .IndirectCall(local_callee, _, local_args, _) {
                     writer_note_local_call(function, writers, local_callee, local_args, false, at, ^sites)
                 } else if kind == .Call(_, _, args) {
-                    sema_writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
+                    writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
                 } else if kind == .MethodCall(_, _, _, args) {
-                    sema_writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
+                    writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
                 } else if kind == .StaticCall(_, _, _, _, args) {
-                    sema_writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
+                    writer_escape_scan_call(modules, facts, function, writers, kind, args, calls, node_count, input_index, module_index, function_index, call_index, ^sites)
                 }
             }
         }
@@ -728,26 +728,26 @@ priv sema_writer_escape_sites_range: fn(modules: [shared3.GraphModuleResult], in
             shared3.effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, unlent)
         }
     }
-    SemaWriterEscapeSitesPart{sites: sites.move(), diagnostics: diagnostics.move()}
+    WriterEscapeSitesPart{sites: sites.move(), diagnostics: diagnostics.move()}
 }
 
-priv sema_writer_escape_sites_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [SemaWriterEscapeSitesPart] {
+priv writer_escape_sites_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterEscapeSitesPart] {
     from: bounds[part]
     to: bounds[part + 1]
     if part + 2 >= bounds.len() {
-        return [sema_writer_escape_sites_range(modules, inputs, node_count, facts, calls, from, to)]
+        return [writer_escape_sites_range(modules, inputs, node_count, facts, calls, from, to)]
     }
-    ^out: [SemaWriterEscapeSitesPart]{}
+    ^out: [WriterEscapeSitesPart]{}
     sema_writer_escape_sites_wave: #Task(.Group) {
-        head: #Task sema_writer_escape_sites_range(modules, inputs, node_count, facts, calls, from, to)
-        rest: sema_writer_escape_sites_parts(modules, inputs, node_count, facts, calls, bounds, part + 1)
+        head: #Task writer_escape_sites_range(modules, inputs, node_count, facts, calls, from, to)
+        rest: writer_escape_sites_parts(modules, inputs, node_count, facts, calls, bounds, part + 1)
         out.push(threads_mod.compiler_threads_joined(head))
         out.extend(rest)
     }
     out
 }
 
-priv sema_writer_escape_kept_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> SemaWriterEscapeKeptPart {
+priv writer_escape_kept_range: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, from: Int, to: Int) -> WriterEscapeKeptPart {
     ^node_indices: [Int]{}
     ^kept_list: [[Bool]]{}
     ^edges: [WriterTaskEdge]{}
@@ -761,26 +761,26 @@ priv sema_writer_escape_kept_range: fn(modules: [shared3.GraphModuleResult], inp
             kept_list.push(writer_escape_kept_params(modules, facts, function, node_index, node_count, calls, ^edges, ^vias))
         }
     }
-    SemaWriterEscapeKeptPart{node_indices: node_indices.move(), kept: kept_list.move(), edges: edges.move(), vias: vias.move()}
+    WriterEscapeKeptPart{node_indices: node_indices.move(), kept: kept_list.move(), edges: edges.move(), vias: vias.move()}
 }
 
-priv sema_writer_escape_kept_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [SemaWriterEscapeKeptPart] {
+priv writer_escape_kept_parts: fn(modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], node_count: Int, facts: WriterTaskFacts, calls: shared3.EffectCallIndex, bounds: [Int], part: Int) -> [WriterEscapeKeptPart] {
     from: bounds[part]
     to: bounds[part + 1]
     if part + 2 >= bounds.len() {
-        return [sema_writer_escape_kept_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)]
+        return [writer_escape_kept_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)]
     }
-    ^out: [SemaWriterEscapeKeptPart]{}
+    ^out: [WriterEscapeKeptPart]{}
     sema_writer_escape_kept_wave: #Task(.Group) {
-        head: #Task sema_writer_escape_kept_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)
-        rest: sema_writer_escape_kept_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, part + 1)
+        head: #Task writer_escape_kept_range(modules, inputs, function_nodes, node_count, facts, calls, from, to)
+        rest: writer_escape_kept_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, part + 1)
         out.push(threads_mod.compiler_threads_joined(head))
         out.extend(rest)
     }
     out
 }
 
-priv sema_writer_escape_report_site: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, vias: [WriterVia], function: foundation.FnBody, site: WriterTaskSite, calls: shared3.EffectCallIndex, node_count: Int, row_fix: String, guard_row_fix: String, found: ^[foundation.Diagnostic]) {
+priv writer_escape_report_site: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, vias: [WriterVia], function: foundation.FnBody, site: WriterTaskSite, calls: shared3.EffectCallIndex, node_count: Int, row_fix: String, guard_row_fix: String, found: ^[foundation.Diagnostic]) {
     ^param: ""
     if site.local >= 0 {
         if !writer_local_param_kept(modules, facts, function, site.local, site.to_param, calls, node_count) { return }
@@ -789,7 +789,7 @@ priv sema_writer_escape_report_site: fn(modules: [shared3.GraphModuleResult], fa
         if !facts.task_params[site.to][site.to_param] && !writer_via_kept(modules, facts, vias, function, site, calls, node_count) { return }
         param = modules[facts.module_rows[site.to]].functions[facts.function_rows[site.to]].params[site.to_param].name.copy()
     }
-    lambda_idx: sema_writer_escape_lambda_index(function.tree, site.value)
+    lambda_idx: writer_escape_lambda_index(function.tree, site.value)
     if lambda_idx < 0 { return }
     if function.tree.nodes[lambda_idx].kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Lambda(lambda) {
         // A lambda that reads a guard would keep the cell locked for as
@@ -804,7 +804,7 @@ priv sema_writer_escape_report_site: fn(modules: [shared3.GraphModuleResult], fa
     }
 }
 
-priv sema_writer_unlent_mark_callee_args: fn(tree: foundation.Tree, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, node_count: Int, safe: ^[Bool]) {
+priv writer_unlent_mark_callee_args: fn(tree: foundation.Tree, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, node_count: Int, safe: ^[Bool]) {
     callee: writer_callee_of(kind, calls) ?? return
     if callee.node >= node_count { return }
     loop arg in args { writer_mark_passed(tree, arg.value, ^safe) }
@@ -836,9 +836,9 @@ writer_bound_unlent_reads: fn(function: foundation.FnBody, writers: [WriterBound
         } else if row_kind == .Call(_, _, call_args) {
             loop arg in call_args { writer_mark_passed(function.tree, arg.value, ^safe) }
         } else if row_kind == .MethodCall(_, _, _, method_args) {
-            sema_writer_unlent_mark_callee_args(function.tree, row_kind, method_args, calls, node_count, ^safe)
+            writer_unlent_mark_callee_args(function.tree, row_kind, method_args, calls, node_count, ^safe)
         } else if row_kind == .StaticCall(_, _, _, _, static_args) {
-            sema_writer_unlent_mark_callee_args(function.tree, row_kind, static_args, calls, node_count, ^safe)
+            writer_unlent_mark_callee_args(function.tree, row_kind, static_args, calls, node_count, ^safe)
         }
     }
     guard_row: shared3.diagnostic_row("E0236")
@@ -849,7 +849,7 @@ writer_bound_unlent_reads: fn(function: foundation.FnBody, writers: [WriterBound
             read_symbol: local.symbol_id ?? skip
             loop entry in writers {
                 if entry.symbol != read_symbol { skip }
-                lambda_idx: sema_writer_escape_lambda_index(function.tree, entry.lambda)
+                lambda_idx: writer_escape_lambda_index(function.tree, entry.lambda)
                 if lambda_idx < 0 { skip }
                 if function.tree.nodes[lambda_idx].kind == .Wide(lambda_slot) && function.tree.wide_nodes[lambda_slot] == .Lambda(lambda) {
                     if lambda.capture_facts.guards.len() > 0 {
@@ -884,7 +884,7 @@ writer_site_reported: fn(shared: [WriterTaskSite], site: WriterTaskSite) -> Bool
     false
 }
 
-priv sema_writer_escape_kept_call_args: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], node_index: Int, node_count: Int, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, safe: ^[Bool], edges: ^[WriterTaskEdge]) {
+priv writer_escape_kept_call_args: fn(modules: [shared3.GraphModuleResult], facts: WriterTaskFacts, function: foundation.FnBody, writers: [WriterBound], node_index: Int, node_count: Int, kind: foundation.NodeKind, args: [foundation.CallArg2], calls: shared3.EffectCallIndex, safe: ^[Bool], edges: ^[WriterTaskEdge]) {
     callee: writer_callee_of(kind, calls) ?? return
     if callee.node >= node_count { return }
     loop (position, arg) in args {
@@ -896,7 +896,7 @@ priv sema_writer_escape_kept_call_args: fn(modules: [shared3.GraphModuleResult],
             writer_mark_lent(function.tree, passed, ^safe)
             edges.push(WriterTaskEdge{from: node_index, from_param: param, to: callee.node, to_param: target})
         } else {
-            lambda_idx: sema_writer_escape_lambda_index(function.tree, passed)
+            lambda_idx: writer_escape_lambda_index(function.tree, passed)
             if lambda_idx >= 0 && function.tree.nodes[lambda_idx].kind == .Wide(slot) && function.tree.wide_nodes[slot] == .Lambda(lambda) {
                 // A lambda that runs inside the call holds its captured
                 // parameters for as long as the callee holds the lambda.
@@ -947,11 +947,11 @@ writer_escape_kept_params: fn(modules: [shared3.GraphModuleResult], facts: Write
             executable: writer_escape_core_lambda(kind)
             if executable.capture_facts.escapes { writer_escape_mark_captures(function, executable, ^kept) }
         } else if row_kind == .Call(_, _, args) {
-            sema_writer_escape_kept_call_args(modules, facts, function, writers, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
+            writer_escape_kept_call_args(modules, facts, function, writers, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
         } else if row_kind == .MethodCall(_, _, _, args) {
-            sema_writer_escape_kept_call_args(modules, facts, function, writers, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
+            writer_escape_kept_call_args(modules, facts, function, writers, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
         } else if row_kind == .StaticCall(_, _, _, _, args) {
-            sema_writer_escape_kept_call_args(modules, facts, function, writers, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
+            writer_escape_kept_call_args(modules, facts, function, writers, node_index, node_count, row_kind, args, calls, ^safe, ^edges)
         }
     }
     loop index in 0..<function.tree.nodes.len() {
@@ -1066,20 +1066,20 @@ writer_named_fn_node: fn(tree: foundation.Tree, id: Int, calls: shared3.EffectCa
 
 // The index into `tree.nodes` of the lambda node `id` reaches through
 // wrappers (`Val`, trait box, move), or -1. Avoids copying `BodyNode`/`BodyLambda`.
-priv sema_writer_escape_lambda_index: fn(tree: foundation.Tree, id: Int) -> Int {
+priv writer_escape_lambda_index: fn(tree: foundation.Tree, id: Int) -> Int {
     index: shared3.effect_pass_node_index(tree, id)
     if index < 0 { return -1 }
     if tree.nodes[index].kind == .Wide(slot) && tree.wide_nodes[slot] == .Lambda(_) { return index }
-    if tree.nodes[index].kind == .Present(inner) { return sema_writer_escape_lambda_index(tree, inner) }
-    if tree.nodes[index].kind == .TraitBox(inner, _) { return sema_writer_escape_lambda_index(tree, inner) }
-    if tree.nodes[index].kind == .Move(inner) { return sema_writer_escape_lambda_index(tree, inner) }
+    if tree.nodes[index].kind == .Present(inner) { return writer_escape_lambda_index(tree, inner) }
+    if tree.nodes[index].kind == .TraitBox(inner, _) { return writer_escape_lambda_index(tree, inner) }
+    if tree.nodes[index].kind == .Move(inner) { return writer_escape_lambda_index(tree, inner) }
     -1
 }
 
 // The lambda node `id` is, through the wrappers an argument gets: an optional
 // `Val`, a trait box, a move.
 writer_escape_lambda: fn(tree: foundation.Tree, id: Int) -> foundation.Lambda2? {
-    index: sema_writer_escape_lambda_index(tree, id)
+    index: writer_escape_lambda_index(tree, id)
     if index < 0 { return None }
     if tree.nodes[index].kind == .Wide(slot) && tree.wide_nodes[slot] == .Lambda(lambda) { return Val(lambda.copy()) }
     None
@@ -1124,8 +1124,8 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
         facts.module_rows.push(-1)
         facts.function_rows.push(-1)
     }
-    weights: sema_writer_input_weights(modules, inputs)
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), sema_writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
+    weights: writer_input_weights(modules, inputs)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
     ^any: false
     if workers <= 1 {
         loop (input_index, module_row) in inputs {
@@ -1149,7 +1149,7 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
         }
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
-        parts: sema_writer_task_direct_parts(modules, inputs, function_nodes, node_count, bounds, 0)
+        parts: writer_task_direct_parts(modules, inputs, function_nodes, node_count, bounds, 0)
         loop part in parts.move() {
             if part.any { any = true }
             ^marks_rows: part.marks.move()
@@ -1166,12 +1166,12 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
     ^edges: [WriterTaskEdge]{}
     ^sites: [WriterTaskSite]{}
     if workers <= 1 {
-        done: sema_writer_task_scan_range(modules, inputs, function_nodes, node_count, facts, calls, 0, inputs.len())
+        done: writer_task_scan_range(modules, inputs, function_nodes, node_count, facts, calls, 0, inputs.len())
         edges = done.edges.move()
         sites = done.sites.move()
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
-        parts: sema_writer_task_scan_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, 0)
+        parts: writer_task_scan_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, 0)
         loop part in parts.move() {
             edges.extend(part.edges.move())
             sites.extend(part.sites.move())
@@ -1196,7 +1196,7 @@ effect_check_writer_tasks: fn(modules: [GraphModuleResult], inputs: [EffectModul
         ^found: [foundation.Diagnostic]{}
         loop site_cursor < sites.len() && sites[site_cursor].input == input_index {
             site: sites[site_cursor]
-            sema_writer_task_report_site(modules, facts, modules[site.module_row].functions[site.function_row], site, calls, node_count, row.fix, ^found, ^reported)
+            writer_task_report_site(modules, facts, modules[site.module_row].functions[site.function_row], site, calls, node_count, row.fix, ^found, ^reported)
             site_cursor += 1
         }
         if found.len() > 0 {
@@ -1241,18 +1241,18 @@ effect_check_writer_escapes: fn(modules: [GraphModuleResult], inputs: [EffectMod
             facts.task_params[node_index] = [loop _ in function.params { false }]
         }
     }
-    weights: sema_writer_input_weights(modules, inputs)
-    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), sema_writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
+    weights: writer_input_weights(modules, inputs)
+    workers: threads_mod.compiler_threads_admit(threads, inputs.len(), writer_weights_total(weights), WRITER_MIN_NODES_PER_THREAD, 0, 0)
     // The sites first: most programs pass no lent lambda to a program
     // function, and then no body is walked again.
     ^sites: [WriterTaskSite]{}
     if workers <= 1 {
-        done: sema_writer_escape_sites_range(modules, inputs, node_count, facts, calls, 0, inputs.len())
+        done: writer_escape_sites_range(modules, inputs, node_count, facts, calls, 0, inputs.len())
         sites = done.sites.move()
         diagnostics.extend(done.diagnostics.move())
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
-        parts: sema_writer_escape_sites_parts(modules, inputs, node_count, facts, calls, bounds, 0)
+        parts: writer_escape_sites_parts(modules, inputs, node_count, facts, calls, bounds, 0)
         loop part in parts.move() {
             sites.extend(part.sites.move())
             diagnostics.extend(part.diagnostics.move())
@@ -1271,7 +1271,7 @@ effect_check_writer_escapes: fn(modules: [GraphModuleResult], inputs: [EffectMod
         }
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
-        parts: sema_writer_escape_kept_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, 0)
+        parts: writer_escape_kept_parts(modules, inputs, function_nodes, node_count, facts, calls, bounds, 0)
         loop part in parts.move() {
             ^kept_rows: part.kept.move()
             kept_rows.reverse()
@@ -1305,7 +1305,7 @@ effect_check_writer_escapes: fn(modules: [GraphModuleResult], inputs: [EffectMod
             site: sites[site_cursor]
             site_cursor += 1
             if writer_site_reported(shared, site) { skip }
-            sema_writer_escape_report_site(modules, facts, vias, modules[site.module_row].functions[site.function_row], site, calls, node_count, row.fix, guard_row.fix, ^found)
+            writer_escape_report_site(modules, facts, vias, modules[site.module_row].functions[site.function_row], site, calls, node_count, row.fix, guard_row.fix, ^found)
         }
         if found.len() > 0 {
             effect_publish_diagnostics(^diagnostics, module_row.source_segments, found)

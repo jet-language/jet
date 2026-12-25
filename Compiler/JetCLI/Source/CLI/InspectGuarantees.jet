@@ -30,7 +30,7 @@ GuaranteeDepRow: struct {
     reason: String,
 }
 
-priv jet_cli_guarantees_find_manifest_dir: fn(entry_file: String) -[FS, Env]> String? {
+priv guarantees_find_manifest_dir: fn(entry_file: String) -[FS, Env]> String? {
     // Membership compares canonical paths. Scripts never inherit a package.
     entry: guarantees_files.canonicalize(entry_file) !! return None
     directory: guarantees_files.is_dir(entry)
@@ -40,19 +40,19 @@ priv jet_cli_guarantees_find_manifest_dir: fn(entry_file: String) -[FS, Env]> St
     Val(root)
 }
 
-priv jet_cli_guarantees_is_freestanding: fn(target_machine: String) -> Bool {
+priv guarantees_is_freestanding: fn(target_machine: String) -> Bool {
     machine: pipeline.target_machine_by_name(target_machine, shared4.JET_VERSION) ?? return false
     machine.no_os
 }
 
-priv jet_cli_guarantees_dir_has_raw: fn(dir: String, depth: Int) -[FS]> Bool {
+priv guarantees_dir_has_raw: fn(dir: String, depth: Int) -[FS]> Bool {
     if depth > 12 || !guarantees_files.exists(dir) { return false }
     entries: guarantees_files.list_dir(dir) !! return false
     loop entry in entries {
         if entry.name.starts_with(".") { skip }
         if entry.is_dir {
             if entry.name == "Tests" || entry.name == "Fixtures" { skip }
-            if jet_cli_guarantees_dir_has_raw(entry.path, depth + 1) { return true }
+            if guarantees_dir_has_raw(entry.path, depth + 1) { return true }
             skip
         }
         if !entry.name.ends_with(".jet") || entry.name == "package.jet" { skip }
@@ -64,7 +64,7 @@ priv jet_cli_guarantees_dir_has_raw: fn(dir: String, depth: Int) -[FS]> Bool {
     false
 }
 
-priv jet_cli_guarantees_dep_row: fn(manifest_dir: String, name: ^^String, dep: shared4.DepSource, contain: [String], harden: Bool, freestanding: Bool) -[FS]> GuaranteeDepRow {
+priv guarantees_dep_row: fn(manifest_dir: String, name: ^^String, dep: shared4.DepSource, contain: [String], harden: Bool, freestanding: Bool) -[FS]> GuaranteeDepRow {
     source_text: dependencies.pkg_dep_display_redacted(dep)
     if contain.contains(name) {
         if freestanding {
@@ -80,7 +80,7 @@ priv jet_cli_guarantees_dep_row: fn(manifest_dir: String, name: ^^String, dep: s
         .Provider(provider, target) -> {
             if provider == .Path {
                 dep_dir: "{manifest_dir}/{target}"
-                if jet_cli_guarantees_dir_has_raw(dep_dir, 0) {
+                if guarantees_dir_has_raw(dep_dir, 0) {
                     return GuaranteeDepRow{name: name, source: source_text, posture: "watched", reason: "Jet dependency with audited #Raw regions"}
                 }
             }
@@ -92,20 +92,20 @@ priv jet_cli_guarantees_dep_row: fn(manifest_dir: String, name: ^^String, dep: s
     }
 }
 
-priv jet_cli_guarantees_sorted_strings: fn(items: [String]) -> [String] {
+priv guarantees_sorted_strings: fn(items: [String]) -> [String] {
     ^out: [loop item in items { item.copy() }]
     out.sort()
     out
 }
 
-priv jet_cli_guarantees_sorted_dep_names: fn(deps: [String:shared4.DepSource]) -> [String] {
+priv guarantees_sorted_dep_names: fn(deps: [String:shared4.DepSource]) -> [String] {
     ^names: [String]{}
     loop (name, _) in deps { names.push(name.copy()) }
     names.sort()
     names
 }
 
-priv jet_cli_guarantees_sorted_grants: fn(grants: [shared4.PackageGrant]) -> [shared4.PackageGrant] {
+priv guarantees_sorted_grants: fn(grants: [shared4.PackageGrant]) -> [shared4.PackageGrant] {
     ^out: [loop grant in grants { grant.copy() }]
     out.sort_by(fn(left: shared4.PackageGrant, right: shared4.PackageGrant) { left.package <=> right.package })
     out
@@ -113,18 +113,18 @@ priv jet_cli_guarantees_sorted_grants: fn(grants: [shared4.PackageGrant]) -> [sh
 
 // Non-ladder rules share one projection in both output formats. An absent
 // list is not an explicitly empty wall.
-priv jet_cli_guarantees_rules: fn(facts: shared4.PackageFacts, workspace: overlay_policy.OverlayPolicy) -> [String] {
+priv guarantees_rules: fn(facts: shared4.PackageFacts, workspace: overlay_policy.OverlayPolicy) -> [String] {
     ^rules: [String]{}
     if facts.strictness == .Val(level) { rules.push("strictness={level.render()}") }
-    if facts.policy.memory_kernel == .Val(paths) { rules.push("memory.kernel=[{jet_cli_guarantees_sorted_strings(paths).join(", ")}]") }
+    if facts.policy.memory_kernel == .Val(paths) { rules.push("memory.kernel=[{guarantees_sorted_strings(paths).join(", ")}]") }
     if facts.policy.claims_min == .Val(floor) { rules.push("claims.min={floor.render()}") }
-    if facts.policy.licenses == .Val(items) { rules.push("licenses=[{jet_cli_guarantees_sorted_strings([loop item in items { item.to_string() }]).join(", ")}]") }
+    if facts.policy.licenses == .Val(items) { rules.push("licenses=[{guarantees_sorted_strings([loop item in items { item.to_string() }]).join(", ")}]") }
     loop rule in facts.policy.source_maps {
-        rules.push("sources.{rule.pattern}=[{jet_cli_guarantees_sorted_strings(rule.sources).join(", ")}]")
+        rules.push("sources.{rule.pattern}=[{guarantees_sorted_strings(rule.sources).join(", ")}]")
     }
     loop exception in facts.policy.exceptions { rules.push("exception: {exception.summary()}") }
-    rules.push("authority.default=[{jet_cli_guarantees_sorted_strings(authority.DEFAULT_GRANT_EFFECTS).join(", ")}]")
-    if facts.authority.needs.len() > 0 { rules.push("authority.needs=[{jet_cli_guarantees_sorted_strings(facts.authority.needs).join(", ")}]") }
+    rules.push("authority.default=[{guarantees_sorted_strings(authority.DEFAULT_GRANT_EFFECTS).join(", ")}]")
+    if facts.authority.needs.len() > 0 { rules.push("authority.needs=[{guarantees_sorted_strings(facts.authority.needs).join(", ")}]") }
     if facts.authority.trust == .Val(trust) {
         if trust.default == .Val(value) { rules.push("trust.default={shared5.gate_trust_label(value)}") }
         if trust.ci_prompt == .Val(value) { rules.push("trust.ci_prompt={shared5.gate_trust_label(value)}") }
@@ -132,20 +132,20 @@ priv jet_cli_guarantees_rules: fn(facts: shared4.PackageFacts, workspace: overla
         loop service in trust.services { rules.push("trust.services.{service.service}={shared5.gate_trust_label(service.decision)}") }
     }
     loop provider in facts.authority.providers {
-        rules.push("provider {provider.provider}@{provider.registry}: allow=[{jet_cli_guarantees_sorted_strings(provider.allow).join(", ")}], deny=[{jet_cli_guarantees_sorted_strings(provider.deny).join(", ")}]")
+        rules.push("provider {provider.provider}@{provider.registry}: allow=[{guarantees_sorted_strings(provider.allow).join(", ")}], deny=[{guarantees_sorted_strings(provider.deny).join(", ")}]")
     }
-    if facts.build_allow.len() > 0 { rules.push("build.allow=[{jet_cli_guarantees_sorted_strings(facts.build_allow).join(", ")}]") }
-    if workspace.build_deny.len() > 0 { rules.push("workspace.build.deny=[{jet_cli_guarantees_sorted_strings(workspace.build_deny).join(", ")}]") }
+    if facts.build_allow.len() > 0 { rules.push("build.allow=[{guarantees_sorted_strings(facts.build_allow).join(", ")}]") }
+    if workspace.build_deny.len() > 0 { rules.push("workspace.build.deny=[{guarantees_sorted_strings(workspace.build_deny).join(", ")}]") }
     loop grant in workspace.build_grants {
-        if grant.subject == facts.name { rules.push("workspace.build.grants.{grant.subject}=[{jet_cli_guarantees_sorted_strings(grant.effects).join(", ")}]") }
+        if grant.subject == facts.name { rules.push("workspace.build.grants.{grant.subject}=[{guarantees_sorted_strings(grant.effects).join(", ")}]") }
     }
     rules
 }
 
 shared5: module {
 inspect_guarantees: fn(file: String, target_machine: String, json: Bool, color: Bool) -[FS, Env]> Plan4 {
-    freestanding_flag: jet_cli_guarantees_is_freestanding(target_machine)
-    manifest_dir: jet_cli_guarantees_find_manifest_dir(file) ?? {
+    freestanding_flag: guarantees_is_freestanding(target_machine)
+    manifest_dir: guarantees_find_manifest_dir(file) ?? {
         ^limits: [String]{"single-file run: no package guarantee dial; package-level policy.contain and policy.harden require package.jet"}
         if freestanding_flag {
             limits.push("freestanding target: no hosted OS sandbox; runtime containment and sentry isolation are unavailable")
@@ -194,22 +194,22 @@ inspect_guarantees: fn(file: String, target_machine: String, json: Bool, color: 
         // enclosing setting without claiming fences the entry did not get.
         if owner.policy.harden { inherited.push("workspace.harden=true") }
         if owner.policy.contain.len() > 0 {
-            inherited.push("workspace.contain=[{jet_cli_guarantees_sorted_strings(owner.policy.contain).join(", ")}]")
+            inherited.push("workspace.contain=[{guarantees_sorted_strings(owner.policy.contain).join(", ")}]")
         }
     }
-    ^rules: jet_cli_guarantees_rules(facts, workspace)
+    ^rules: guarantees_rules(facts, workspace)
     rules.extend(^^inherited)
-    if organization.deny.len() > 0 { rules.push("organization.deny=[{jet_cli_guarantees_sorted_strings(organization.deny).join(", ")}]") }
+    if organization.deny.len() > 0 { rules.push("organization.deny=[{guarantees_sorted_strings(organization.deny).join(", ")}]") }
     freestanding: freestanding_flag || facts.layer == Val(target_facts.RuntimeLayer.Core)
-    names: jet_cli_guarantees_sorted_dep_names(facts.deps)
-    contain: jet_cli_guarantees_sorted_strings(facts.policy.contained_dependencies(names))
-    allow_list: if facts.effects_allow == .Val(items) { jet_cli_guarantees_sorted_strings(items) } else { [String]{} }
+    names: guarantees_sorted_dep_names(facts.deps)
+    contain: guarantees_sorted_strings(facts.policy.contained_dependencies(names))
+    allow_list: if facts.effects_allow == .Val(items) { guarantees_sorted_strings(items) } else { [String]{} }
     ^denials: facts.effects_deny.copy() ?? [String]{}
     denials.extend(organization.deny.copy())
     deny_list: sorted_set(denials)
-    lints_deny: if facts.policy.lints_deny == .Val(items) { jet_cli_guarantees_sorted_strings(items) } else { [String]{} }
+    lints_deny: if facts.policy.lints_deny == .Val(items) { guarantees_sorted_strings(items) } else { [String]{} }
     ^raw_policy: if facts.policy.unsafe_paths == {
-        .Val(paths) -> if paths.len() == 0 { ".Deny" } else { ".Paths([{jet_cli_guarantees_sorted_strings(paths).join(", ")}])" }
+        .Val(paths) -> if paths.len() == 0 { ".Deny" } else { ".Paths([{guarantees_sorted_strings(paths).join(", ")}])" }
         None -> "default"
     }
     expert_policy: if facts.policy.expert == {
@@ -217,20 +217,20 @@ inspect_guarantees: fn(file: String, target_machine: String, json: Bool, color: 
         None -> "default"
     }
     deps_policy: if facts.policy.deps == {
-        .Val(allowed) -> ".List([{jet_cli_guarantees_sorted_strings(allowed).join(", ")}])"
+        .Val(allowed) -> ".List([{guarantees_sorted_strings(allowed).join(", ")}])"
         None -> "unrestricted"
     }
     ^dep_rows: [GuaranteeDepRow]{}
     loop dep_name in names {
         if facts.deps.get(dep_name) == .Val(dep_source) {
-            dep_rows.push(jet_cli_guarantees_dep_row(manifest_dir, dep_name.copy(), dep_source, contain, facts.policy.harden, freestanding))
+            dep_rows.push(guarantees_dep_row(manifest_dir, dep_name.copy(), dep_source, contain, facts.policy.harden, freestanding))
         }
     }
     ^limits: [String]{}
     if freestanding {
         limits.push("freestanding target: no hosted OS sandbox; runtime containment and sentry isolation are unavailable")
     }
-    sorted_grants: jet_cli_guarantees_sorted_grants(facts.grants)
+    sorted_grants: guarantees_sorted_grants(facts.grants)
     ^decl_lines: [String]{}
     ^declarations: organization.declarations.copy()
     declarations.extend(facts.policy.declarations.copy())
@@ -268,12 +268,12 @@ inspect_guarantees: fn(file: String, target_machine: String, json: Bool, color: 
             })
         }]
         grant_json: [loop grant in sorted_grants {
-            g_allow_list: if grant.allow == .Val(items) { jet_cli_guarantees_sorted_strings(items) } else { allow_list.copy() }
+            g_allow_list: if grant.allow == .Val(items) { guarantees_sorted_strings(items) } else { allow_list.copy() }
             status.object3([status.Field2]{
                 status.field4("package", status.text10(grant.package)),
                 status.field4("allow", status.texts2(g_allow_list)),
                 status.field4("allow_inherited", status.bool4(grant.allow == None)),
-                status.field4("deny", status.texts2(jet_cli_guarantees_sorted_strings(grant.deny))),
+                status.field4("deny", status.texts2(guarantees_sorted_strings(grant.deny))),
             })
         }]
         fields: [status.Field2]{
@@ -310,8 +310,8 @@ inspect_guarantees: fn(file: String, target_machine: String, json: Bool, color: 
     loop rule in rules { out = "{out}Rule: {rule}\n" }
     out = "{out}Authority: allow=[{allow_text}], deny=[{deny_text}]\n"
     loop grant in sorted_grants {
-        g_allow: if grant.allow == .Val(items) { jet_cli_guarantees_sorted_strings(items).join(", ") } else { "inherited: {allow_text}" }
-        g_deny: jet_cli_guarantees_sorted_strings(grant.deny).join(", ")
+        g_allow: if grant.allow == .Val(items) { guarantees_sorted_strings(items).join(", ") } else { "inherited: {allow_text}" }
+        g_deny: guarantees_sorted_strings(grant.deny).join(", ")
         out = "{out}Grant {grant.package}: allow=[{g_allow}], deny=[{g_deny}]\n"
     }
     if dep_rows.len() == 0 {

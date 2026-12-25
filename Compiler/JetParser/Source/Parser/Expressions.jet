@@ -646,7 +646,7 @@ shared_cell: fn(state: ^shared.State, operand: foundation.ExprNode, operand_span
 // when its `.` touches it, so `#M .Red` marks the enum value `.Red`; a `(`
 // that touches the name opens the marker's arguments, so `#M(x) y` applies
 // M with `x` to `y` and `#M (x)` applies M to `(x)`. The marked value is a
-// prefix operand with its whole postfix chain (parser_parse_marker_operand),
+// prefix operand with its whole postfix chain (parse_marker_operand),
 // as minus reads one, so `#M a + b` is `(#M a) + b`. A bare name is the
 // value tag sema validates; a marker with arguments is an Expression-site
 // application whose target is the marked value, markers included.
@@ -730,15 +730,15 @@ parse_marker_value: fn(state: ^shared.State, depth: Int, allow_struct_lit: Bool,
     // one: `#A #B { … }` marks the block twice.
     block: allow_struct_lit && shared.current_kind(^state) == lexer.TOKEN_LBRACE && (applied || !shared.brace_record_value_at(^state, 0, false))
     inner: if {
-        block -> parser_parse_marker_value_block(^state, name)
-        else -> parser_parse_marker_operand(^state, depth + 1, allow_struct_lit, stop_before_comparison)
+        block -> parse_marker_value_block(^state, name)
+        else -> parse_marker_operand(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     }
     span: shared.cover(head_span, inner.span)
     // The marked value is held in a grouping node spanned like the
     // application's target, so sema finds exactly the value a wrap marker
     // wraps, and the formatter prints the marker before it.
-    marked_block: block || parser_marked_block_at(state, inner.span)
-    if applied || marked_block || parser_registered_non_tag_marker(resolved) {
+    marked_block: block || marked_block_at(state, inner.span)
+    if applied || marked_block || registered_non_tag_marker(resolved) {
         site: if marked_block { items.RuleSite.Block } else { items.RuleSite.Expression }
         if marked_block && shared.marker_hook(state, marker) == .Val(hook) {
             if hook == {
@@ -767,14 +767,14 @@ parse_marker_value: fn(state: ^shared.State, depth: Int, allow_struct_lit: Bool,
 
 // Whether the resolved Prelude marker is not a value tag
 // (built-in value tags declare `.TypeUse` in their `sites` row).
-priv parser_registered_non_tag_marker: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
+priv registered_non_tag_marker: fn(resolved: applied_rules.TAppliedRule?) -> Bool {
     rule: resolved.copy() ?? return false
     !rule.sites.contains("TypeUse")
 }
 
 // Whether the value spanned `span` is a marked block: a Block-site
 // application targets exactly it.
-priv parser_marked_block_at: fn(state: shared.State, span: foundation.Span) -> Bool {
+priv marked_block_at: fn(state: shared.State, span: foundation.Span) -> Bool {
     loop application in state.statement_rules {
         if application.site == .Val(site) && site == items.RuleSite.Block && application.target == .Val(target) && target.start == span.start && target.end == span.end { return true }
     }
@@ -785,7 +785,7 @@ priv parser_marked_block_at: fn(state: shared.State, span: foundation.Span) -> B
 // minus reads one. Calls, members, indexes and failure marks belong to the
 // marked value, so `#M a.b(c)[i]` marks `a.b(c)[i]` and `#Retry(3) fetch()!`
 // marks `fetch()!`; binary operators, `!!` and `??` included, stay outside.
-priv parser_parse_marker_operand: fn(state: ^shared.State, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> shared.ParsedExpr {
+priv parse_marker_operand: fn(state: ^shared.State, depth: Int, allow_struct_lit: Bool, stop_before_comparison: Bool) -> shared.ParsedExpr {
     prefix: shared.parse_prefix(^state, depth + 1, allow_struct_lit, stop_before_comparison)
     shared.parse_postfix(^state, prefix, depth + 1, allow_struct_lit)
 }
@@ -794,7 +794,7 @@ priv parser_parse_marker_operand: fn(state: ^shared.State, depth: Int, allow_str
 // record when its members read as one, parser_parse_callable_body) that runs
 // in place, as a lambda called with no arguments, so the block's last line is
 // its value.
-priv parser_parse_marker_value_block: fn(state: ^shared.State, marker: String) -> shared.ParsedExpr {
+priv parse_marker_value_block: fn(state: ^shared.State, marker: String) -> shared.ParsedExpr {
     block: shared.parse_callable_body(^state, true, false)
     ^meta: expressions.ast_empty_lambda_meta()
     meta.value_block = Val(marker)

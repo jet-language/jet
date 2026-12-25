@@ -933,7 +933,7 @@ genmod_definition_items: fn(src: foundation.ASTTables, items: [foundation.Item],
 // module) is named by the string that expression folds to at compile time,
 // behind its instance's prefix. Every later pass reads the resolved `name`:
 // the duplicate-name check, the test plan and the test report.
-priv sema_genmod_resolve_test_name_item: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, item: ^foundation.Item, values: shared3.InlineValues, enums: shared3.GenericModuleEnums) {
+priv genmod_resolve_test_name_item: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, item: ^foundation.Item, values: shared3.InlineValues, enums: shared3.GenericModuleEnums) {
     if item.in_place() == {
         .Test(definition) -> {
             if definition.name != names_mod.name_empty() { return }
@@ -957,7 +957,7 @@ priv sema_genmod_resolve_test_name_item: fn(ast_names: ^names_mod.NameTable, tab
 genmod_resolve_test_names: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, items: ^[foundation.Item], inherited: shared3.InlineValues, enums: shared3.GenericModuleEnums) {
     values: genmod_folded_consts(^ast_names, ^tables, items, inherited, enums)
     loop index in 0..<items.len() {
-        sema_genmod_resolve_test_name_item(^ast_names, ^tables, ^items[index], values, enums)
+        genmod_resolve_test_name_item(^ast_names, ^tables, ^items[index], values, enums)
     }
 }
 
@@ -1540,7 +1540,7 @@ genmod_rewrite_template: fn(ast_names: ^names_mod.NameTable, tables: ^foundation
 
 // Rewrites the items of a template body in place under `rewrite`, each keeping
 // its name; the instance that expands the template later names them.
-priv sema_genmod_rewrite_body_item: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, item: ^foundation.Item) {
+priv genmod_rewrite_body_item: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, item: ^foundation.Item) {
     if item.in_place() == {
         .Const(definition) -> {
             definition.value = shared3.inline_rewrite_expr(^ast_names, ^tables, ^rewrite, definition.value)
@@ -1571,7 +1571,7 @@ priv sema_genmod_rewrite_body_item: fn(ast_names: ^names_mod.NameTable, tables: 
 
 genmod_rewrite_body: fn(ast_names: ^names_mod.NameTable, tables: ^foundation.ASTTables, rewrite: ^shared3.InlineRewrite, body: ^[foundation.Item]) {
     loop index in 0..<body.len() {
-        sema_genmod_rewrite_body_item(^ast_names, ^tables, ^rewrite, ^body[index])
+        genmod_rewrite_body_item(^ast_names, ^tables, ^rewrite, ^body[index])
     }
 }
 
@@ -2049,7 +2049,7 @@ genmod_literal_type: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTa
     }
 }
 
-priv sema_genmod_text_ro: fn(shared: foundation.Interner, delta: foundation.InternerDelta, tables: foundation.ASTTables, value: foundation.ExprNode) -> String? {
+priv genmod_text_ro: fn(shared: foundation.Interner, delta: foundation.InternerDelta, tables: foundation.ASTTables, value: foundation.ExprNode) -> String? {
     if foundation.ast_expr_kind(tables, value) == .Str {
         str_view: foundation.ast_expr_str(tables, value)
         ^text: ""
@@ -2064,7 +2064,7 @@ priv sema_genmod_text_ro: fn(shared: foundation.Interner, delta: foundation.Inte
     None
 }
 
-priv sema_genmod_literal_key_ro: fn(shared: foundation.Interner, delta: foundation.InternerDelta, tables: foundation.ASTTables, value: foundation.ExprNode) -> String? {
+priv genmod_literal_key_ro: fn(shared: foundation.Interner, delta: foundation.InternerDelta, tables: foundation.ASTTables, value: foundation.ExprNode) -> String? {
     if foundation.ast_expr_kind(tables, value) == {
         .Int -> Val("Int")
         .Bool -> Val("Bool")
@@ -2079,7 +2079,7 @@ priv sema_genmod_literal_key_ro: fn(shared: foundation.Interner, delta: foundati
     }
 }
 
-priv sema_genmod_literal_text_ro: fn(shared: foundation.Interner, delta: foundation.InternerDelta, tables: foundation.ASTTables, value: foundation.ExprNode) -> String {
+priv genmod_literal_text_ro: fn(shared: foundation.Interner, delta: foundation.InternerDelta, tables: foundation.ASTTables, value: foundation.ExprNode) -> String {
     if foundation.ast_expr_kind(tables, value) == {
         .Int -> {
             int_view: foundation.ast_expr_int(tables, value)
@@ -2096,7 +2096,7 @@ priv sema_genmod_literal_text_ro: fn(shared: foundation.Interner, delta: foundat
             text: char_view.value
             "Char:{foundation.delta_name_text(shared, delta, text)}"
         }
-        .Str -> "String:{sema_genmod_text_ro(shared, delta, tables, value) ?? ""}"
+        .Str -> "String:{genmod_text_ro(shared, delta, tables, value) ?? ""}"
         .EnumLit -> {
             enum_lit_view: foundation.ast_expr_enum_lit(tables, value)
             enum_type_name: enum_lit_view.type_name
@@ -2378,7 +2378,7 @@ genmod_fold_ro: fn(shared: foundation.Interner, delta: ^foundation.InternerDelta
         .Str -> {
             span: foundation.ast_expr_str(tables, expression).span
             node: foundation.ast_expr_str(tables, expression).id
-            text: sema_genmod_text_ro(shared, delta, tables, expression) ?? return None
+            text: genmod_text_ro(shared, delta, tables, expression) ?? return None
             Val(views.ast_add_expr_str(^tables, [foundation.StrPart]{foundation.StrPart.Lit{text: foundation.delta_name_intern(shared, ^delta, text)}}, span, node))
         }
         .Paren -> {
@@ -2471,15 +2471,15 @@ genmod_fold_ro: fn(shared: foundation.Interner, delta: ^foundation.InternerDelta
                 }
             }
             if op == foundation.BinOp.Eq || op == foundation.BinOp.Ne {
-                left_key: sema_genmod_literal_key_ro(shared, delta, tables, lhs) ?? return None
-                right_key: sema_genmod_literal_key_ro(shared, delta, tables, rhs) ?? return None
+                left_key: genmod_literal_key_ro(shared, delta, tables, lhs) ?? return None
+                right_key: genmod_literal_key_ro(shared, delta, tables, rhs) ?? return None
                 if left_key != right_key { return None }
-                same: sema_genmod_literal_text_ro(shared, delta, tables, lhs) == sema_genmod_literal_text_ro(shared, delta, tables, rhs)
+                same: genmod_literal_text_ro(shared, delta, tables, lhs) == genmod_literal_text_ro(shared, delta, tables, rhs)
                 return Val(views.ast_add_expr_bool(^tables, if op == foundation.BinOp.Eq { same } else { !same }, span, foundation.AST_NODE_GENERATED))
             }
             if op != foundation.BinOp.Add { return None }
-            left_text: sema_genmod_text_ro(shared, delta, tables, lhs) ?? return None
-            right_text: sema_genmod_text_ro(shared, delta, tables, rhs) ?? return None
+            left_text: genmod_text_ro(shared, delta, tables, lhs) ?? return None
+            right_text: genmod_text_ro(shared, delta, tables, rhs) ?? return None
             Val(views.ast_add_expr_str(^tables, [foundation.StrPart]{foundation.StrPart.Lit{text: foundation.delta_name_intern(shared, ^delta, "{left_text}{right_text}")}}, span, foundation.AST_NODE_GENERATED))
         }
         .Field -> {

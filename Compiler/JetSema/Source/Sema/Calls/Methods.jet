@@ -672,7 +672,7 @@ call_method_candidate_types_compatible: fn(type_delta: ^[foundation.InternerDelt
     true
 }
 
-priv sema_call_match_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, method: String, args: [foundation.CallArg], argument_types: [foundation.TypeID], expected: foundation.TypeID, candidates: [shared3.CallMethodCandidate], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, span: foundation.Span, shape_matches: ^[Int], receiver_matches: ^[Int]) -> shared3.CallMethodCandidate? {
+priv call_match_method: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, method: String, args: [foundation.CallArg], argument_types: [foundation.TypeID], expected: foundation.TypeID, candidates: [shared3.CallMethodCandidate], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, span: foundation.Span, shape_matches: ^[Int], receiver_matches: ^[Int]) -> shared3.CallMethodCandidate? {
     ^probe_context: shared3.check_context_init()
     loop (index, candidate) in candidates {
         if candidate.method.name == method {
@@ -745,7 +745,7 @@ priv sema_call_match_method: fn(type_delta: ^[foundation.InternerDelta], tables:
         return None
     }
     ^winner: viable ?? candidates[shape_matches[0]].copy()
-    if receiver_matches.len() > 1 && !sema_call_method_labeled_preserves_candidate(^type_delta, tables, receiver_type, method, args, argument_types, expected, candidates, receiver_matches, winner, program, environment, ^check, span) {
+    if receiver_matches.len() > 1 && !call_method_labeled_preserves_candidate(^type_delta, tables, receiver_type, method, args, argument_types, expected, candidates, receiver_matches, winner, program, environment, ^check, span) {
         winner.suppress_positional_bool_lint = true
     }
     Val(winner)
@@ -753,7 +753,7 @@ priv sema_call_match_method: fn(type_delta: ^[foundation.InternerDelta], tables:
 
 // Verifies that applying the planned L2404 argument labels to `args` still
 // resolves uniquely to `winner` among all receiver-compatible candidates.
-priv sema_call_method_labeled_preserves_candidate: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, method: String, args: [foundation.CallArg], argument_types: [foundation.TypeID], expected: foundation.TypeID, candidates: [shared3.CallMethodCandidate], receiver_matches: [Int], winner: shared3.CallMethodCandidate, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, span: foundation.Span) -> Bool {
+priv call_method_labeled_preserves_candidate: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, method: String, args: [foundation.CallArg], argument_types: [foundation.TypeID], expected: foundation.TypeID, candidates: [shared3.CallMethodCandidate], receiver_matches: [Int], winner: shared3.CallMethodCandidate, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, span: foundation.Span) -> Bool {
     labeled_args: shared3.call_positional_bool_labeled_args(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, ^check.context, tables, check.tables_own, method, winner.signature, winner.receiver_offset, args, span) ?? return true
     ^labeled_shape_matches: [Int]{}
     loop index in receiver_matches {
@@ -1005,12 +1005,12 @@ call_method_checked_from_value: fn(type_delta: ^[foundation.InternerDelta], tabl
 // argument binds to (sema_call_rules_bound_types).
 call_method_checked_visible: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, candidate: shared3.CallMethodCandidate, args: [foundation.CallArg], defaults: [shared3.CallDefaultValue], expected: foundation.TypeID, span: foundation.Span, bound_types: ^[foundation.TypeID], binds_for_rules: Bool{false}) -> shared3.CallChecked? {
     ^params: shared3.call_take_params(program.registration_graph.interner, type_delta, candidate.signature, candidate.receiver_offset, ^check.context) ?? return None
-    checked: sema_call_method_with_params(^type_delta, tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound_types, binds_for_rules, ^params.rows)
+    checked: call_method_with_params(^type_delta, tables, program, environment, ^check, receiver, receiver_value, candidate, args, defaults, expected, span, ^bound_types, binds_for_rules, ^params.rows)
     shared3.call_recycle_params(^check.context, ^^params, candidate.generic_params.len() > 0)
     checked
 }
 
-priv sema_call_method_with_params: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, candidate: shared3.CallMethodCandidate, args: [foundation.CallArg], defaults: [shared3.CallDefaultValue], expected: foundation.TypeID, span: foundation.Span, bound_types: ^[foundation.TypeID], binds_for_rules: Bool, params: ^[shared3.CallParam]) -> shared3.CallChecked? {
+priv call_method_with_params: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, receiver: foundation.ExprNode, receiver_value: shared3.TExpr, candidate: shared3.CallMethodCandidate, args: [foundation.CallArg], defaults: [shared3.CallDefaultValue], expected: foundation.TypeID, span: foundation.Span, bound_types: ^[foundation.TypeID], binds_for_rules: Bool, params: ^[shared3.CallParam]) -> shared3.CallChecked? {
     ^resolved_candidate: candidate
     was_suppressed_cand: check.context.suppress_positional_bool_lint
     if resolved_candidate.suppress_positional_bool_lint {
@@ -1971,7 +1971,7 @@ MethodMatches: struct {
 
 call_resolve_method_with_inference: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver_type: foundation.TypeID, method: String, args: [foundation.CallArg], argument_types: [foundation.TypeID], expected: foundation.TypeID, candidates: [CallMethodCandidate], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, span: foundation.Span) -> CallMethodCandidate? {
     ^matches: check.context.method_buffers.pop() ?? MethodMatches{}
-    selected: sema_call_match_method(^type_delta, tables, receiver_type, method, args, argument_types, expected, candidates, program, environment, ^check, span, ^matches.shapes, ^matches.receivers)
+    selected: call_match_method(^type_delta, tables, receiver_type, method, args, argument_types, expected, candidates, program, environment, ^check, span, ^matches.shapes, ^matches.receivers)
     matches.shapes.clear()
     matches.receivers.clear()
     check.context.method_buffers.push(^^matches)

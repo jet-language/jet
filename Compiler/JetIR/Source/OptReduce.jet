@@ -186,20 +186,20 @@ search_part: fn(view: shared3.Module, functions: ^^[shared3.Function]) -> Part2 
 }
 
 // Rewrites only the changed loop functions in `parts[at..]`.
-priv ir_opt_reduce_rewriters_sparse: fn(parts: ^[[shared3.Function]], bounds: [Int], changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[shared3.Function]] {
+priv opt_reduce_rewriters_sparse: fn(parts: ^[[shared3.Function]], bounds: [Int], changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int, at: Int) -> [[shared3.Function]] {
     ^done: [[shared3.Function]]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(ir_opt_reduce_rewrite_part_sparse(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], changed_pos, taken, leaves, word_row))
+        done.push(opt_reduce_rewrite_part_sparse(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], changed_pos, taken, leaves, word_row))
         return done
     }
     head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     start: bounds[at]
     ir_opt_reduce_rewrite_group: #Task(.Group) {
         head: #Task ^^head_rows {
-            ir_opt_reduce_rewrite_part_sparse(^^head_rows, start, changed_pos, taken, leaves, word_row)
+            opt_reduce_rewrite_part_sparse(^^head_rows, start, changed_pos, taken, leaves, word_row)
         }
-        rest: ir_opt_reduce_rewriters_sparse(^parts, bounds, changed_pos, taken, leaves, word_row, at + 1)
+        rest: opt_reduce_rewriters_sparse(^parts, bounds, changed_pos, taken, leaves, word_row, at + 1)
         done.try_reserve(parts.len() - at) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -207,7 +207,7 @@ priv ir_opt_reduce_rewriters_sparse: fn(parts: ^[[shared3.Function]], bounds: [I
     done
 }
 
-priv ir_opt_reduce_rewrite_part_sparse: fn(functions: ^^[shared3.Function], start: Int, changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int) -> [shared3.Function] {
+priv opt_reduce_rewrite_part_sparse: fn(functions: ^^[shared3.Function], start: Int, changed_pos: [Int], taken: [[ReduceLoop]], leaves: [Int], word_row: Int) -> [shared3.Function] {
     ^rows: functions.move()
     loop row in 0..<rows.len() {
         rewrite2(^rows[row], taken[changed_pos[start + row]], leaves, word_row)
@@ -228,10 +228,10 @@ changed2: fn(taken: [[ReduceLoop]]) -> [Int] {
 // the next row after `bodies` in the order the Loops (`taken`, by body)
 // first call it; -1 when none does.
 leaves2: fn(m: shared3.Module, taken: [[ReduceLoop]]) -> [Int] {
-    ir_opt_reduce_leaves_at(m, taken, taken.len())
+    opt_reduce_leaves_at(m, taken, taken.len())
 }
 
-priv ir_opt_reduce_leaves_at: fn(m: shared3.Module, taken: [[ReduceLoop]], bodies: Int) -> [Int] {
+priv opt_reduce_leaves_at: fn(m: shared3.Module, taken: [[ReduceLoop]], bodies: Int) -> [Int] {
     ^leaves: [Int]{}
     loop kind in 0..<REDUCE_KINDS {
         leaves.push(shared3.keyed_function(m, reduce_key(kind)) ?? -1)
@@ -1224,7 +1224,7 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
     workers: threads_mod.compiler_threads_admit(threads, active_count, loop_total, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     if workers <= 1 {
         loop id in loop_ids { taken.push(loops2(m, ^functions[id], ^report)) }
-        leaves: ir_opt_reduce_leaves_at(m, taken, bodies)
+        leaves: opt_reduce_leaves_at(m, taken, bodies)
         ^changed: [Int]{}
         loop pos in 0..<active_count {
             if taken[pos].len() > 0 {
@@ -1265,7 +1265,7 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
             put_pos += 1
         }
     }
-    leaves: ir_opt_reduce_leaves_at(m, taken, bodies)
+    leaves: opt_reduce_leaves_at(m, taken, bodies)
     ^changed: [Int]{}
     ^changed_pos: [Int]{}
     loop pos in 0..<active_count {
@@ -1303,7 +1303,7 @@ module3: fn(m: ^Module, functions: ^[Function], candidates: [Int], threads: thre
                 }
                 rw_parts.push(^^rows)
             }
-            ^rewritten: ir_opt_reduce_rewriters_sparse(^rw_parts, rw_bounds, changed_pos, taken, leaves, word_row, 0)
+            ^rewritten: opt_reduce_rewriters_sparse(^rw_parts, rw_bounds, changed_pos, taken, leaves, word_row, 0)
             ^rw_k: 0
             loop at in 0..<rewritten.len() {
                 ^part_funcs: foundation.compiler_take_rows<Function>(^rewritten[at])

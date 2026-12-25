@@ -351,12 +351,12 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
         ^timed: false
         if trace_sink == .Val(sink) { timed = sink.functions() }
         if !timed && !pass.program.registration_graph.core_stand_in_wave {
-            sema_core_demand_ahead(^type_delta, ^pass.program.registration_graph, ^tally.names, ^affected, host_hooks, ^core_cache, threads)!
+            core_demand_ahead(^type_delta, ^pass.program.registration_graph, ^tally.names, ^affected, host_hooks, ^core_cache, threads)!
         }
         affected.sort()
         loop index in affected { changed[index] = true }
         tally.checked += shared3.core_wave_size(pass.program.registration_graph.core_wave_rows)
-        checked_functions: sema_core_demand_dispatch(^type_delta, ^pass, affected, host_hooks, ^core_cache, threads, timed, trace_sink, ^modules)
+        checked_functions: core_demand_dispatch(^type_delta, ^pass, affected, host_hooks, ^core_cache, threads, timed, trace_sink, ^modules)
         shared3.ahead_drop(^core_cache)
         if trace_sink == .Val(sink) { sink.end("sema.core_demand", checked_functions) }
         // The next wave, named on the pass's own graph.
@@ -385,7 +385,7 @@ pass2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registration
 // sema_check_drain_body will publish. Follow these edges before opening a
 // module pass, decoding only the newly appended suffix each time. Leave
 // body/type-dependent edges and misses to the ordinary publication read.
-priv sema_core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads) Err! {
+priv core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, core_cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads) Err! {
     if graph.core_seal || !graph.core_bodies_held || threads_mod.compiler_threads_limit(threads) < 2 { return }
     ^slots: [loop _ in graph.core_demand.sites { -1 }]
     ^first: 1
@@ -432,7 +432,7 @@ priv sema_core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: 
                         key: graph.core_demand.keys.texts[target]
                         if key.ends_with(">") || shared3.stand_in2(seal, key) != None { skip }
                     }
-                    sema_core_demand_part_check_symbol(graph, callee, ^names.keys)
+                    core_demand_part_check_symbol(graph, callee, ^names.keys)
                 }
             }
         }
@@ -441,7 +441,7 @@ priv sema_core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: 
         first = end
         ^wave: replace(^graph.core_wave_rows, names_mod.name_table_sized(2))
         loop names.keys.len() > 0 {
-            sema_core_demand_expand(^type_delta, ^graph, ^names, ^wave, ^affected, host_hooks, threads)
+            core_demand_expand(^type_delta, ^graph, ^names, ^wave, ^affected, host_hooks, threads)
         }
         graph.core_wave_rows = wave
     }
@@ -449,7 +449,7 @@ priv sema_core_demand_ahead: fn(type_delta: ^[foundation.InternerDelta], graph: 
 
 // Only wave members enter the publication lists. Source order, not the
 // order in which workers found call edges, determines every output slot.
-priv sema_core_demand_plan: fn(graph: ^shared3.RegistrationGraph, affected: [Int]) {
+priv core_demand_plan: fn(graph: ^shared3.RegistrationGraph, affected: [Int]) {
     loop module_index in affected {
         graph.core_demand.active[module_index] = shared3.Batch{}
     }
@@ -494,7 +494,7 @@ Work: struct {
     demand: shared3.DemandCapture{shared3.DemandCapture{codecs: [shared3.CodecWant]{}, derived: [String]{}}},
 }
 
-priv sema_core_demand_worker: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batch: ^^[Work]) -> [Work] {
+priv core_demand_worker: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batch: ^^[Work]) -> [Work] {
     ^done: [Work]{}
     hooks: shared3.RegistrationHostHooks{unit_conversion: services.unit_conversion}
     // Summary scope creation re-enters each module, as in the serial pass.
@@ -514,15 +514,15 @@ priv sema_core_demand_worker: fn(environment: shared3.ScopeEnvironment, program:
     done
 }
 
-priv sema_core_demand_workers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batches: ^[[Work]], placed: ^[Work?]) {
+priv core_demand_workers: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, services: shared3.HostServices, batches: ^[[Work]], placed: ^[Work?]) {
     batch: batches.pop() ?? return
     ^done: [Work]{}
     if batches.len() == 0 {
-        done = sema_core_demand_worker(environment, program, memory_plan, services, ^^batch)
+        done = core_demand_worker(environment, program, memory_plan, services, ^^batch)
     } else {
         sema_core_demand_module_threads: #Task(.Group) {
-            head: #Task sema_core_demand_worker(environment, program, memory_plan, services, ^^batch)
-            sema_core_demand_workers(environment, program, memory_plan, services, ^batches, ^placed)
+            head: #Task core_demand_worker(environment, program, memory_plan, services, ^^batch)
+            core_demand_workers(environment, program, memory_plan, services, ^batches, ^placed)
             done = threads_mod.compiler_threads_joined(head)
         }
     }
@@ -532,8 +532,8 @@ priv sema_core_demand_workers: fn(environment: shared3.ScopeEnvironment, program
     }
 }
 
-priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^shared3.CheckPass, affected: [Int], hooks: shared3.RegistrationHostHooks, cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, timed: Bool, trace_sink: trace.CompilerTraceSink?, modules: ^[shared3.GraphModuleResult]) -> Int {
-    sema_core_demand_plan(^pass.program.registration_graph, affected)
+priv core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass: ^shared3.CheckPass, affected: [Int], hooks: shared3.RegistrationHostHooks, cache: ^shared3.CoreBodiesCache, threads: threads_mod.CompilerThreads, timed: Bool, trace_sink: trace.CompilerTraceSink?, modules: ^[shared3.GraphModuleResult]) -> Int {
+    core_demand_plan(^pass.program.registration_graph, affected)
     stand_ins: pass.program.registration_graph.core_stand_in_wave
     // Without a bodies file every body is checked from its text, which needs
     // no packet. The Core library's own check, which captures each body's
@@ -578,7 +578,7 @@ priv sema_core_demand_dispatch: fn(type_delta: ^[foundation.InternerDelta], pass
             prior: replace(^modules[index], shared3.graph_module_result_empty())
             batches[lane].push(Work{slot: slot, module_index: index, result: prior.move(), cache: packets.move()})
         }
-        sema_core_demand_workers(pass.environment, pass.program, pass.memory_plan, shared3.host_services(hooks), ^batches, ^placed)
+        core_demand_workers(pass.environment, pass.program, pass.memory_plan, shared3.host_services(hooks), ^batches, ^placed)
     }
     ^checked: 0
     loop (slot, index) in affected {
@@ -879,7 +879,7 @@ named2: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.Registration
     }
     loop {
         if names.keys.len() > 0 || names.values.len() > 0 || names.full.len() > 0 {
-            sema_core_demand_expand(^type_delta, ^graph, ^names, ^wave, ^affected, host_hooks, threads)
+            core_demand_expand(^type_delta, ^graph, ^names, ^wave, ^affected, host_hooks, threads)
         }
         ^parts: read4(graph, modules, read_functions, read_facts, rows, threads)
         loop part_index in 0..<parts.len() {
@@ -900,7 +900,7 @@ named2: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.Registration
     }
 }
 
-priv sema_core_demand_expand: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads) {
+priv core_demand_expand: fn(type_delta: ^[foundation.InternerDelta], graph: ^shared3.RegistrationGraph, names: ^Names, wave: ^names_mod.NameTable, affected: ^[Int], host_hooks: shared3.RegistrationHostHooks, threads: threads_mod.CompilerThreads) {
     // A key named where a stand-in will not do is marked before any
     // key is demanded, so none of them waits as a stand-in.
     valued: take2(^names.values)
@@ -963,7 +963,7 @@ reads_new: fn() -> Reads {
     Reads{names: [Read]{}, decls: [Int:Bool]{}, symbols: [U32:Bool]{}}
 }
 
-priv sema_core_seed_reads: fn(functions: [shared3.ComptimeFunctionResult], round: Int, first: Int, last: Int) -> Reads {
+priv core_seed_reads: fn(functions: [shared3.ComptimeFunctionResult], round: Int, first: Int, last: Int) -> Reads {
     ^reads: reads_new()
     loop row in first..<last {
         if functions[row].demand_round != round { skip }
@@ -979,23 +979,23 @@ priv sema_core_seed_reads: fn(functions: [shared3.ComptimeFunctionResult], round
 
 // Emit the first range on the caller while later ranges walk bodies.
 // Apply in source order so the shared first-seen sets stay deterministic.
-priv sema_core_seed_parts: fn(functions: [shared3.ComptimeFunctionResult], round: Int, graph: shared3.RegistrationGraph, bounds: [Int], parts: Int, names: ^Names) {
+priv core_seed_parts: fn(functions: [shared3.ComptimeFunctionResult], round: Int, graph: shared3.RegistrationGraph, bounds: [Int], parts: Int, names: ^Names) {
     if parts == 1 {
-        ^reads: sema_core_seed_reads(functions, round, bounds[0], bounds[1])
+        ^reads: core_seed_reads(functions, round, bounds[0], bounds[1])
         count: reads.names.len()
         apply_in_graph(^reads, 0, count, graph, ^names)
         return
     }
     seed_parts: #Task(.Group) {
-        tail: #Task sema_core_seed_reads(functions, round, bounds[parts - 1], bounds[parts])
-        sema_core_seed_parts(functions, round, graph, bounds, parts - 1, ^names)
+        tail: #Task core_seed_reads(functions, round, bounds[parts - 1], bounds[parts])
+        core_seed_parts(functions, round, graph, bounds, parts - 1, ^names)
         ^reads: threads_mod.compiler_threads_joined(tail)
         count: reads.names.len()
         apply_in_graph(^reads, 0, count, graph, ^names)
     }
 }
 
-priv sema_core_demand_seeds: fn(functions: [shared3.ComptimeFunctionResult], round: Int, graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, names: ^Names) {
+priv core_demand_seeds: fn(functions: [shared3.ComptimeFunctionResult], round: Int, graph: shared3.RegistrationGraph, threads: threads_mod.CompilerThreads, names: ^Names) {
     ^weights: [Int]{}
     ^work: 0
     loop result in functions {
@@ -1020,7 +1020,7 @@ priv sema_core_demand_seeds: fn(functions: [shared3.ComptimeFunctionResult], rou
         return
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    sema_core_seed_parts(functions, round, graph, bounds, bounds.len() - 1, ^names)
+    core_seed_parts(functions, round, graph, bounds, bounds.len() - 1, ^names)
 }
 
 // Reads and resolves unread functions and call-site facts of `modules` in
@@ -1066,7 +1066,7 @@ read_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleRe
 
 // Pushes `id`'s key to `out` iff it (or its generic template) names an
 // unchecked deferred Core body in `graph.core_demand`.
-priv sema_core_demand_part_check_decl: fn(graph: shared3.RegistrationGraph, id: foundation.DeclID, out: ^[String]) {
+priv core_demand_part_check_decl: fn(graph: shared3.RegistrationGraph, id: foundation.DeclID, out: ^[String]) {
     index: id.row.index()
     if index >= graph.decls.rows.len() { return }
     if graph.core_demand.deferred_decls.get(index) == .Val(row) {
@@ -1081,7 +1081,7 @@ priv sema_core_demand_part_check_decl: fn(graph: shared3.RegistrationGraph, id: 
 
 // Pushes run-wide `id`'s key to `out` iff it (or its generic template) names
 // an unchecked deferred Core body in `graph.core_demand`.
-priv sema_core_demand_part_check_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, out: ^[String]) {
+priv core_demand_part_check_symbol: fn(graph: shared3.RegistrationGraph, id: foundation.SymbolID, out: ^[String]) {
     if types.symbol_is_local(id) { return }
     if graph.core_demand.deferred_symbols.get(id.id) == .Val(row) {
         if !graph.core_demand.checked[row] { out.push(graph.core_demand.keys.texts[row].copy()) }
@@ -1118,7 +1118,7 @@ read_part: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleRes
                         }
                     }
                 } else if has_deferred {
-                    sema_core_demand_part_check_decl(graph, id, ^part.keys)
+                    core_demand_part_check_decl(graph, id, ^part.keys)
                 }
             }
             if reads.names[at].symbol == .Val(id) {
@@ -1127,7 +1127,7 @@ read_part: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleRes
                         part.full.push(types.symbol_table_key(graph.symbols, id))
                     }
                 } else if has_deferred {
-                    sema_core_demand_part_check_symbol(graph, id, ^part.keys)
+                    core_demand_part_check_symbol(graph, id, ^part.keys)
                 }
             }
             if reads.names[at].conversion.len() > 0 {
@@ -1149,7 +1149,7 @@ read_part: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleRes
                 if modules[module_index].call_facts[position].callee == .Val(callee) {
                     if !types.symbol_is_local(callee) && reads.symbols.get(callee.id) == None {
                         reads.symbols[callee.id] = true
-                        sema_core_demand_part_check_symbol(graph, callee, ^part.keys)
+                        core_demand_part_check_symbol(graph, callee, ^part.keys)
                     }
                 }
             }
@@ -2146,7 +2146,7 @@ waves2: fn(type_delta: ^[foundation.InternerDelta], owned: ^^RegistrationGraph, 
     // of the finalization.
     if trace_sink == .Val(sink) { sink.begin("sema.core_demand.seeds", "", -1, -1) }
     if graph.core_lowering_roots != None {
-        sema_core_demand_seeds(comptime_functions, round, graph, threads, ^tally.names)
+        core_demand_seeds(comptime_functions, round, graph, threads, ^tally.names)
     }
     if trace_sink == .Val(sink) {
         sink.end("sema.core_demand.seeds", tally.names.keys.len() + tally.names.values.len() + tally.names.full.len())

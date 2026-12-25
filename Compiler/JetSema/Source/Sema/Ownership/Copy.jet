@@ -179,7 +179,7 @@ close_parts: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registra
     done
 }
 
-priv sema_copy_finish_table: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, close: ^^[[{known: Bool, value: Bool}]]) -> shared3.FactsTable {
+priv copy_finish_table: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, close: ^^[[{known: Bool, value: Bool}]]) -> shared3.FactsTable {
     ^table: shared3.FactsTable{rows: [[TypeFacts?]]{}, close: close.move()}
     ^rows: [[TypeFacts?]]{}
     ^walk: shared3.walk3()
@@ -239,7 +239,7 @@ copyable_scalar: fn(type_table: foundation.Interner, type_delta: [foundation.Int
     shared3.scalar_kind(type_table, type_delta, ty, foundation.types_kind(type_table, type_delta, ty))
 }
 
-priv sema_copy_tag_blocks: fn(marker: foundation.TagMarker) -> Bool {
+priv copy_tag_blocks: fn(marker: foundation.TagMarker) -> Bool {
     marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.AllocatorView}) || marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardRead}) || marker == (foundation.TagMarker.Internal{internal_tag: foundation.InternalTag.SharedGuardEdit})
 }
 
@@ -269,19 +269,19 @@ program_names_core_scalar: fn(type_delta: ^[foundation.InternerDelta], ty: found
     }
 }
 
-priv sema_copy_view_element: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID? {
+priv copy_view_element: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID? {
     if foundation.types_kind(table, delta, ty) != foundation.TypeKind.Apply || foundation.types_child_count(table, delta, ty) != 1 || !shared3.ownership_head_is(table, delta, ty, "View") { return None }
     Val(type_i_ds.types_child_type(table, delta, ty, 0))
 }
 
-priv sema_copy_string_element: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+priv copy_string_element: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     foundation.types_kind(table, delta, ty) == foundation.TypeKind.Named && shared3.ownership_head_is(table, delta, ty, types_mod.TYPE_STRING_VIEW_ELEMENT)
 }
 
 owned_view_type: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, string_view: Bool) -> {ty: foundation.TypeID, materialized: Bool} {
     if string_view && ty == foundation.TYPE_ID_STRING { return {materialized: true, ty: foundation.TYPE_ID_STRING} }
-    element: sema_copy_view_element(type_table, type_delta, ty) ?? return {materialized: false, ty: ty}
-    if sema_copy_string_element(type_table, type_delta, element) { return {materialized: true, ty: foundation.TYPE_ID_STRING} }
+    element: copy_view_element(type_table, type_delta, ty) ?? return {materialized: false, ty: ty}
+    if copy_string_element(type_table, type_delta, element) { return {materialized: true, ty: foundation.TYPE_ID_STRING} }
     {materialized: true, ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.List{element: element})}
 }
 
@@ -983,7 +983,7 @@ facts_table_threads: fn(type_delta: ^[foundation.InternerDelta], graph: Registra
             close.extend(^^part)
         }
     }
-    sema_copy_finish_table(^type_delta, graph, ^^close)
+    copy_finish_table(^type_delta, graph, ^^close)
 }
 
 facts_table: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph) -> FactsTable {
@@ -991,7 +991,7 @@ facts_table: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGrap
     loop module_index in 0..<graph.modules.len() {
         close.push(([loop nominal in graph.modules[module_index].nominals { nominal_has_impl(^type_delta, graph, nominal, "Close") }]))
     }
-    sema_copy_finish_table(^type_delta, graph, ^^close)
+    copy_finish_table(^type_delta, graph, ^^close)
 }
 
 table_facts: fn(table: FactsTable, row: RegistrationRowRef) -> TypeFacts? {
@@ -1037,7 +1037,7 @@ scalar_kind: fn(type_table: foundation.Interner, type_delta: [foundation.Interne
     if kind == {
         .Int | .Float | .Float32 | .Char | .Bool | .IntN | .Measure | .Never -> true
         .Quantity | .InlineRange -> copyable_scalar(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
-        .Tagged -> !sema_copy_tag_blocks(tag2(type_table, type_delta, ty)) && copyable_scalar(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
+        .Tagged -> !copy_tag_blocks(tag2(type_table, type_delta, ty)) && copyable_scalar(type_table, type_delta, type_i_ds.types_a_type(type_table, type_delta, ty))
         .Apply -> foundation.types_child_count(type_table, type_delta, ty) == 1 && ownership_head_is(type_table, type_delta, ty, "Ptr")
         .Named -> ty == foundation.TYPE_ID_UNIT || ownership_head_is(type_table, type_delta, ty, "IOOperation")
         .String | .List | .Map | .Shared | .Option | .Result | .Fn | .TraitObject | .Tuple | .FixedList | .Union | .Case -> false
@@ -1079,8 +1079,8 @@ scope_type_is_copy: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.T
 // has a borrowed form. A string view is carried as its String, and a
 // `ViewMut` is exclusive (`#!Copy`): neither lends this way.
 lends_view: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    element: sema_copy_view_element(type_table, type_delta, ty) ?? return false
-    !sema_copy_string_element(type_table, type_delta, element)
+    element: copy_view_element(type_table, type_delta, ty) ?? return false
+    !copy_string_element(type_table, type_delta, element)
 }
 
 // The arguments of `args` that `nominal` declares parameters for. The limit of
@@ -1253,7 +1253,7 @@ type_facts: fn(type_delta: ^[foundation.InternerDelta],
         .Tagged -> {
             inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
             nested: type_facts(^type_delta, inner, graph, table, caller, generic_params, ^walk)
-            blocked: sema_copy_tag_blocks(tag2(graph.interner, type_delta, ty))
+            blocked: copy_tag_blocks(tag2(graph.interner, type_delta, ty))
             facts_holding(type_facts_known(!blocked && nested.copyable, nested.cloneable, nested.heap, nested.observable_clock, false, nested.complete), nested.holds_resource)
         }
         .Named -> {

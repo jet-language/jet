@@ -17,26 +17,26 @@ use {
     tool_stages: jet_driver.tool_stages
 }
 
-LSP_IMPORTER_SHAPES_URI: "file:///w/shapes.jet"
+IMPORTER_SHAPES_URI: "file:///w/shapes.jet"
 
-LSP_IMPORTER_MAIN_URI: "file:///w/main.jet"
+IMPORTER_MAIN_URI: "file:///w/main.jet"
 
 // `make` is declared at bytes 0-4.
-LSP_IMPORTER_SHAPES: `make: fn() -> Int { 1 }
+IMPORTER_SHAPES: `make: fn() -> Int { 1 }
 `
 
 // `make` is called at bytes 44-48 (line 3, characters 11-15).
-LSP_IMPORTER_MAIN: `use "shapes"
+IMPORTER_MAIN: `use "shapes"
 
 run: fn() -> Int {
     shapes.make()
 }
 `
 
-LSPImporterChecker: struct {
+ImporterChecker: struct {
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
-            ^checked: fixture.LSPFixtureChecker{}.check(entry, overlays)
+            ^checked: fixture.FixtureChecker{}.check(entry, overlays)
             if entry != "/w/main.jet" { return checked }
             ^index: build_mod.build2(checked.modules, foundation.interner(), types.SemEffectProjection{required: [String]{}, granted: [String]{}, denied: [String]{}, authority: ""})
             made: types.SemAnchor{module_path: "/w/shapes.jet", kind: "function", def_span: foundation.Span{start: 0, end: 4}, semantic_identity: None}
@@ -46,40 +46,40 @@ LSPImporterChecker: struct {
         }
 
         stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
-            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+            fixture.FixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
         sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
-            fixture.LSPFixtureChecker{}.sources(root)
+            fixture.FixtureChecker{}.sources(root)
         }
     }
 }
 
 #Test("rename and references from a declaration reach the open documents that import it") {
-    ^server: lsp.server2(LSPImporterChecker{})
-    fixture.lsp_test_open(^server, LSP_IMPORTER_SHAPES_URI, LSP_IMPORTER_SHAPES)
-    fixture.lsp_test_open(^server, LSP_IMPORTER_MAIN_URI, LSP_IMPORTER_MAIN)
-    fixture.lsp_test_publish(^server, LSP_IMPORTER_SHAPES_URI)
-    fixture.lsp_test_publish(^server, LSP_IMPORTER_MAIN_URI)
-    params: "{{{fixture.lsp_test_text_document(LSP_IMPORTER_SHAPES_URI)},\"position\":{{\"line\":0,\"character\":1}},\"newName\":\"build\"}}"
-    changes: fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/rename", params), "changes")
-    assert_eq(navigation.lsp_test_ranges(fixture.lsp_test_rows(fixture.lsp_test_field(changes, LSP_IMPORTER_SHAPES_URI))), [String]{"0:0-0:4"})
-    assert_eq(navigation.lsp_test_ranges(fixture.lsp_test_rows(fixture.lsp_test_field(changes, LSP_IMPORTER_MAIN_URI))), [String]{"3:11-3:15"})
-    with: "{{{fixture.lsp_test_text_document(LSP_IMPORTER_SHAPES_URI)},\"position\":{{\"line\":0,\"character\":1}},\"context\":{{\"includeDeclaration\":true}}}}"
+    ^server: lsp.server2(ImporterChecker{})
+    fixture.test_open(^server, IMPORTER_SHAPES_URI, IMPORTER_SHAPES)
+    fixture.test_open(^server, IMPORTER_MAIN_URI, IMPORTER_MAIN)
+    fixture.test_publish(^server, IMPORTER_SHAPES_URI)
+    fixture.test_publish(^server, IMPORTER_MAIN_URI)
+    params: "{{{fixture.test_text_document(IMPORTER_SHAPES_URI)},\"position\":{{\"line\":0,\"character\":1}},\"newName\":\"build\"}}"
+    changes: fixture.test_field(fixture.test_result(^server, "textDocument/rename", params), "changes")
+    assert_eq(navigation.test_ranges(fixture.test_rows(fixture.test_field(changes, IMPORTER_SHAPES_URI))), [String]{"0:0-0:4"})
+    assert_eq(navigation.test_ranges(fixture.test_rows(fixture.test_field(changes, IMPORTER_MAIN_URI))), [String]{"3:11-3:15"})
+    with: "{{{fixture.test_text_document(IMPORTER_SHAPES_URI)},\"position\":{{\"line\":0,\"character\":1}},\"context\":{{\"includeDeclaration\":true}}}}"
     ^places: [String]{}
-    loop row in fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/references", with)) {
-        places.push("{fixture.lsp_test_text(row, "uri")} {fixture.lsp_test_range(fixture.lsp_test_field(row, "range"))}")
+    loop row in fixture.test_rows(fixture.test_result(^server, "textDocument/references", with)) {
+        places.push("{fixture.test_text(row, "uri")} {fixture.test_range(fixture.test_field(row, "range"))}")
     }
     places.sort()
     assert_eq(places, [String]{"file:///w/main.jet 3:11-3:15", "file:///w/shapes.jet 0:0-0:4"})
 }
 
 #Test("rename from a declaration refuses when an importing document's check has errors") {
-    ^server: lsp.server2(LSPImporterChecker{})
-    fixture.lsp_test_open(^server, LSP_IMPORTER_SHAPES_URI, LSP_IMPORTER_SHAPES)
-    fixture.lsp_test_open(^server, LSP_IMPORTER_MAIN_URI, "{LSP_IMPORTER_MAIN}broken: fn() {{ make( }}\n")
-    fixture.lsp_test_publish(^server, LSP_IMPORTER_SHAPES_URI)
-    fixture.lsp_test_publish(^server, LSP_IMPORTER_MAIN_URI)
-    params: "{{{fixture.lsp_test_text_document(LSP_IMPORTER_SHAPES_URI)},\"position\":{{\"line\":0,\"character\":1}},\"newName\":\"build\"}}"
-    assert_eq(fixture.lsp_test_error_code(^server, "textDocument/rename", params), -32803)
+    ^server: lsp.server2(ImporterChecker{})
+    fixture.test_open(^server, IMPORTER_SHAPES_URI, IMPORTER_SHAPES)
+    fixture.test_open(^server, IMPORTER_MAIN_URI, "{IMPORTER_MAIN}broken: fn() {{ make( }}\n")
+    fixture.test_publish(^server, IMPORTER_SHAPES_URI)
+    fixture.test_publish(^server, IMPORTER_MAIN_URI)
+    params: "{{{fixture.test_text_document(IMPORTER_SHAPES_URI)},\"position\":{{\"line\":0,\"character\":1}},\"newName\":\"build\"}}"
+    assert_eq(fixture.test_error_code(^server, "textDocument/rename", params), -32803)
 }

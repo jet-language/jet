@@ -639,12 +639,12 @@ failure_no_default_conversion: fn(type_table: foundation.Interner, type_delta: [
     // An impl of a generic type names the type bare, so `Unsent<Int>` is
     // converted by `impl Err.From(Unsent)`.
     if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, error)) == .Apply(head, _) {
-        return sema_failure_no_default_conversion_with(name, shared3.error_conversion_leaf(head), listed, span, implicit)
+        return failure_no_default_conversion_with(name, shared3.error_conversion_leaf(head), listed, span, implicit)
     }
-    sema_failure_no_default_conversion_with(name, name, listed, span, implicit)
+    failure_no_default_conversion_with(name, name, listed, span, implicit)
 }
 
-priv sema_failure_no_default_conversion_with: fn(name: String, written: String, listed: Bool, span: foundation.Span, implicit: Bool) -> foundation.Diagnostic {
+priv failure_no_default_conversion_with: fn(name: String, written: String, listed: Bool, span: foundation.Span, implicit: Bool) -> foundation.Diagnostic {
     route: if listed { "a conversion source is one named type, so `{name}` has no `impl Err.From(…)`" } else { "`{name}` can reach `Err` only through `impl Err.From({written})`" }
     conversion: if listed { "" } else { ", add `impl Err.From({written}) {{ … }}`" }
     if implicit {
@@ -2196,7 +2196,7 @@ expression_condition_binding_names: fn(ast_names: names_mod.NameTable, tables: f
     }
 }
 
-priv sema_expression_if_append_continue: fn(body: [foundation.StmtNode], span: foundation.Span, check: ^shared3.BodyCheck) -> [foundation.StmtNode] {
+priv expression_if_append_continue: fn(body: [foundation.StmtNode], span: foundation.Span, check: ^shared3.BodyCheck) -> [foundation.StmtNode] {
     ^out: body.copy()
     out.push(views.ast_add_stmt_jump(^check.tables_own, foundation.JumpKind.Continue, None, None, span))
     out
@@ -2209,21 +2209,21 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         then_next && else_next -> {
             then_span: overlay.ast_over_expr_span(tables, check.tables_own, then_value)
             else_span: overlay.ast_over_expr_span(tables, check.tables_own, else_value)
-            then_continued: sema_expression_if_append_continue(then_body, then_span, ^check)
+            then_continued: expression_if_append_continue(then_body, then_span, ^check)
             then_end: views.ast_add_expr_no_else(^check.tables_own, then_span, foundation.AST_NODE_GENERATED)
-            else_continued: sema_expression_if_append_continue(else_body, else_span, ^check)
+            else_continued: expression_if_append_continue(else_body, else_span, ^check)
             else_end: views.ast_add_expr_no_else(^check.tables_own, else_span, foundation.AST_NODE_GENERATED)
             return shared3.expression_if(^type_delta, tables, condition, then_continued, then_end, else_continued, else_end, span, expected, program, environment, ^check)
         }
         then_next -> {
             then_span: overlay.ast_over_expr_span(tables, check.tables_own, then_value)
-            then_continued: sema_expression_if_append_continue(then_body, then_span, ^check)
+            then_continued: expression_if_append_continue(then_body, then_span, ^check)
             then_end: views.ast_add_expr_no_else(^check.tables_own, then_span, foundation.AST_NODE_GENERATED)
             return shared3.expression_if(^type_delta, tables, condition, then_continued, then_end, else_body, else_value, span, expected, program, environment, ^check)
         }
         else_next -> {
             else_span: overlay.ast_over_expr_span(tables, check.tables_own, else_value)
-            else_continued: sema_expression_if_append_continue(else_body, else_span, ^check)
+            else_continued: expression_if_append_continue(else_body, else_span, ^check)
             else_end: views.ast_add_expr_no_else(^check.tables_own, else_span, foundation.AST_NODE_GENERATED)
             return shared3.expression_if(^type_delta, tables, condition, then_body, then_value, else_continued, else_end, span, expected, program, environment, ^check)
         }
@@ -2554,7 +2554,7 @@ expression_if_arms: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
 // table's span; the whole chain is checked here as the statement table is
 // (sema_stmt_check_switch): each arm with `T` read as its type, then rebuilt
 // as the same IfExpr levels on TypeTest conditions the IR folds per instance.
-priv sema_expression_type_table_check_arm: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, arm_body: [foundation.StmtNode], arm_value: foundation.ExprNode, arm_span: foundation.Span, arm_return: foundation.TypeID, arm_expected: foundation.TypeID, fork: shared3.OwnershipFork, mark: shared3.ScopeMark, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, reaching: ^[shared3.OwnershipPath], arm_bodies: ^[[shared3.TStmt]], arm_values: ^[shared3.TExpr]) -> Bool {
+priv expression_type_table_check_arm: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, arm_body: [foundation.StmtNode], arm_value: foundation.ExprNode, arm_span: foundation.Span, arm_return: foundation.TypeID, arm_expected: foundation.TypeID, fork: shared3.OwnershipFork, mark: shared3.ScopeMark, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, reaching: ^[shared3.OwnershipPath], arm_bodies: ^[[shared3.TStmt]], arm_values: ^[shared3.TExpr]) -> Bool {
     branch_fork: shared3.ownership_fork2(^check.state)
     shared3.scope_enter(^check.scopes, ^check.state, "if.arm@{arm_span.start}")
     ^body: shared3.check_statements_before(^type_delta, tables, arm_body, Val(arm_value), arm_return, program, environment, ^check, mark.loop_depth)
@@ -2577,7 +2577,7 @@ priv sema_expression_type_table_check_arm: fn(type_delta: ^[foundation.InternerD
     true
 }
 
-priv sema_expression_type_table_walk: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, param: String, names: [String], condition: foundation.ExprNode, then_body: [foundation.StmtNode], then_value: foundation.ExprNode, else_body: [foundation.StmtNode], else_value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, fork: shared3.OwnershipFork, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, targets: ^[foundation.TypeID], tests: ^[shared3.TExpr], arm_bodies: ^[[shared3.TStmt]], arm_values: ^[shared3.TExpr], reaching: ^[shared3.OwnershipPath]) -> {no_else: Bool, complete: Bool} {
+priv expression_type_table_walk: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, param: String, names: [String], condition: foundation.ExprNode, then_body: [foundation.StmtNode], then_value: foundation.ExprNode, else_body: [foundation.StmtNode], else_value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, fork: shared3.OwnershipFork, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, targets: ^[foundation.TypeID], tests: ^[shared3.TExpr], arm_bodies: ^[[shared3.TStmt]], arm_values: ^[shared3.TExpr], reaching: ^[shared3.OwnershipPath]) -> {no_else: Bool, complete: Bool} {
     ^complete: true
     target: shared3.stmt_type_switch_target(^type_delta, tables, check.tables_own, param, condition, targets, environment, program, check.scopes, ^check.diagnostics)
     if !foundation.type_is_none(target) {
@@ -2603,7 +2603,7 @@ priv sema_expression_type_table_walk: fn(type_delta: ^[foundation.InternerDelta]
         targets.push(arm_type)
         substituted_expected_id: if substituted_expected == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
         substituted_return_id: if substituted_return == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
-        arm_ok: sema_expression_type_table_check_arm(^type_delta, tables, then_body, then_value, overlay.ast_over_expr_span(tables, check.tables_own, condition), if substituted_return == .Val(_) { substituted_return_id } else { mark.return_type }, if substituted_expected == .Val(_) { substituted_expected_id } else { expected }, fork, mark, program, environment, ^check, ^reaching, ^arm_bodies, ^arm_values)
+        arm_ok: expression_type_table_check_arm(^type_delta, tables, then_body, then_value, overlay.ast_over_expr_span(tables, check.tables_own, condition), if substituted_return == .Val(_) { substituted_return_id } else { mark.return_type }, if substituted_expected == .Val(_) { substituted_expected_id } else { expected }, fork, mark, program, environment, ^check, ^reaching, ^arm_bodies, ^arm_values)
         if !arm_ok {
             complete = false
         }
@@ -2613,13 +2613,13 @@ priv sema_expression_type_table_walk: fn(type_delta: ^[foundation.InternerDelta]
     if else_body.len() == 0 {
         if foundation.ast_over_expr_kind(tables, check.tables_own, else_value) == .If && foundation.ast_over_expr_if(tables, check.tables_own, else_value).span == span {
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            rest: sema_expression_type_table_walk(^type_delta, tables, param, names, foundation.ast_over_expr_if(tables, check.tables_own, else_value).cond, foundation.ast_view_owned(foundation.ast_over_expr_if(tables, check.tables_own, else_value).then_body), foundation.ast_over_expr_if(tables, check.tables_own, else_value).then_value, foundation.ast_view_owned(foundation.ast_over_expr_if(tables, check.tables_own, else_value).else_body), foundation.ast_over_expr_if(tables, check.tables_own, else_value).else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching)
+            rest: expression_type_table_walk(^type_delta, tables, param, names, foundation.ast_over_expr_if(tables, check.tables_own, else_value).cond, foundation.ast_view_owned(foundation.ast_over_expr_if(tables, check.tables_own, else_value).then_body), foundation.ast_over_expr_if(tables, check.tables_own, else_value).then_value, foundation.ast_view_owned(foundation.ast_over_expr_if(tables, check.tables_own, else_value).else_body), foundation.ast_over_expr_if(tables, check.tables_own, else_value).else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching)
             return {no_else: rest.no_else, complete: complete && rest.complete}
         }
         if foundation.ast_over_expr_kind(tables, check.tables_own, else_value) == .NoElse { return {no_else: true, complete: complete} }
     }
     mark: shared3.scope_mark2(^check.scopes)
-    if !sema_expression_type_table_check_arm(^type_delta, tables, else_body, else_value, span, mark.return_type, expected, fork, mark, program, environment, ^check, ^reaching, ^arm_bodies, ^arm_values) {
+    if !expression_type_table_check_arm(^type_delta, tables, else_body, else_value, span, mark.return_type, expected, fork, mark, program, environment, ^check, ^reaching, ^arm_bodies, ^arm_values) {
         complete = false
     }
     {no_else: false, complete: complete}
@@ -2634,7 +2634,7 @@ expression_type_table: fn(type_delta: ^[foundation.InternerDelta], tables: found
     ^arm_values: [shared3.TExpr]{}
     // The paths of the arms that reach the merge, in arm order.
     ^reaching: [shared3.OwnershipPath]{}
-    walk: sema_expression_type_table_walk(^type_delta, tables, param, names, condition, then_body, then_value, else_body, else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching)
+    walk: expression_type_table_walk(^type_delta, tables, param, names, condition, then_body, then_value, else_body, else_value, span, expected, fork, program, environment, ^check, ^targets, ^tests, ^arm_bodies, ^arm_values, ^reaching)
     no_else: walk.no_else
     complete: walk.complete
     shared3.ownership_fork_rollback(^check.state, fork)

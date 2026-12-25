@@ -313,7 +313,7 @@ drop_diagnostics: fn(diagnostics: ^[foundation.Diagnostic], dropped: [String]) {
 // body pass put on its finalized check `finalized`: the projected `T Never!`
 // carrier (sema_failure_reconcile_infallible), the solved effects and their
 // scope frames (sema_effects_check_modules), the masked branches and the
-// fixed tags (sema_mark_masked_branches), and the web bucket
+// fixed tags (mark_masked_branches), and the web bucket
 // (sema_web_partition_check). The fresh body's types are its finalized
 // check's, less those of the replaced initializers, so it carries a fixed tag
 // only when the finalized body did.
@@ -689,7 +689,7 @@ named_core: fn(graph: shared3.RegistrationGraph, rows: [shared3.ModuleBodyRows],
 
 // Compares the named waiting Core bodies of `before` and `after`, running
 // both sides concurrently when `threads` admits more than one thread.
-priv sema_local_splice_same_named_core: fn(graph: shared3.RegistrationGraph, before: [shared3.ModuleBodyRows], after: [shared3.ModuleBodyRows], owners: names_mod.NameTable, threads: threads_mod.CompilerThreads) -> Bool {
+priv local_splice_same_named_core: fn(graph: shared3.RegistrationGraph, before: [shared3.ModuleBodyRows], after: [shared3.ModuleBodyRows], owners: names_mod.NameTable, threads: threads_mod.CompilerThreads) -> Bool {
     if !shared3.any2(graph.core_demand) { return true }
     if threads_mod.compiler_threads_limit(threads) <= 1 {
         return same_names(named_core(graph, before, owners), named_core(graph, after, owners))
@@ -870,7 +870,7 @@ local_value_land: fn(type_delta: ^[foundation.InternerDelta],
     owners2(^type_delta, graph, ^trail, ^modules, changed, ^index, into, earlier_count, earlier_functions, ^values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^carried)!
 }
 
-priv SemaLandedReason: struct {
+priv LandedReason: struct {
     source: Int,
     value: Int,
 }
@@ -889,7 +889,7 @@ landed_splice_reasons: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], 
             skip
         }
         // Validate every changed site before modifying any statement.
-        ^patches: [Int:SemaLandedReason]{}
+        ^patches: [Int:LandedReason]{}
         eligible: loop (i, source) in checked.comptime_body_sources {
             if source.function_key != key { skip }
             pair: shared3.comptime_key_set_pair(landed, source.module_identity, source.key) ?? skip
@@ -910,7 +910,7 @@ landed_splice_reasons: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], 
                 }
             }
             if at < 0 || patches.has_key(at) { break false }
-            patches[at] = SemaLandedReason{source: i, value: vi}
+            patches[at] = LandedReason{source: i, value: vi}
         } ?? true
         if !eligible || patches.len() == 0 {
             kept.push(key.copy())
@@ -941,7 +941,7 @@ landed_splice_reasons: fn(checked: ^shared3.GraphModuleResult, keys: ^[String], 
 // bodies taking the function as a value, not of every importer. Use the
 // same registered keys as the call and name ledgers. A module replaced
 // in full has already checked every reader against this publication.
-priv sema_landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], signatures: names_mod.NameTable, replaced: [Int:Bool], pending: ^[Int], owners: ^[[String]]) {
+priv landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], signatures: names_mod.NameTable, replaced: [Int:Bool], pending: ^[Int], owners: ^[[String]]) {
     // Resolve once per symbol, not per reference. A specialized call can
     // name the instantiation rather than the checked template.
     ^changed: [U32:Bool]{}
@@ -978,7 +978,7 @@ priv sema_landed_readers: fn(graph: shared3.RegistrationGraph, modules: [shared3
 // The initial body check already retained the keyed contribution of each
 // function. Project only selected rows, in their original order, for the
 // same checked merge as a demand pass. Never infer ownership from adjacency.
-priv sema_landed_contributions: fn(m: Int, result: shared3.GraphModuleResult, keys: [String]) -> shared3.ModuleBodyRows {
+priv landed_contributions: fn(m: Int, result: shared3.GraphModuleResult, keys: [String]) -> shared3.ModuleBodyRows {
     ^owners: names_mod.name_table_sized(keys.len() + 1)
     loop key in keys { ^_: names_mod.name_intern(^owners, key) }
     shared3.ModuleBodyRows{
@@ -998,7 +998,7 @@ priv sema_landed_contributions: fn(m: Int, result: shared3.GraphModuleResult, ke
 
 // With no owner key, even a missing row in the new check might mean
 // removal. Replay just the old owners to isolate those contributions.
-priv sema_landed_keyed: fn(result: shared3.GraphModuleResult) -> Bool {
+priv landed_keyed: fn(result: shared3.GraphModuleResult) -> Bool {
     result.complete && result.incomplete_reasons.len() == 0 && result.faults.len() == 0 &&
         result.diagnostics.len() == 0 && result.eval_answers.len() == 0 &&
         result.comptime_requests.len() == 0 && !result.exact_int_reachable &&
@@ -1015,7 +1015,7 @@ landed_capturing: fn(graph: shared3.RegistrationGraph, m: Int) -> Bool {
 // Without them it walks every top-level item, producing extra functions
 // that cannot possibly pass the owner merge. Include cached helpers too:
 // the parallel preparation list deliberately leaves those out.
-priv sema_local_splice_batches: fn(graph: shared3.RegistrationGraph, modules: [Int]) -> [shared3.Batch] {
+priv local_splice_batches: fn(graph: shared3.RegistrationGraph, modules: [Int]) -> [shared3.Batch] {
     ^batches: [loop _ in graph.modules { shared3.Batch{} }]
     loop m in modules {
         source: graph.modules[m]
@@ -1033,7 +1033,7 @@ priv sema_local_splice_batches: fn(graph: shared3.RegistrationGraph, modules: [I
     batches.move()
 }
 
-priv sema_local_splice_weights: fn(held: [shared3.ModuleBodyRows], wave: names_mod.NameTable) -> [Int] {
+priv local_splice_weights: fn(held: [shared3.ModuleBodyRows], wave: names_mod.NameTable) -> [Int] {
     ^weights: [Int]{}
     loop row in held {
         ^nodes: 0
@@ -1045,14 +1045,14 @@ priv sema_local_splice_weights: fn(held: [shared3.ModuleBodyRows], wave: names_m
     weights
 }
 
-priv SemaLandedTemplate: struct {
+priv LandedTemplate: struct {
     module_index: Int,
     provider_index: Int,
     tables: foundation.ASTTables,
     imports: shared3.DeriveImports,
 }
 
-priv sema_landed_import_part: fn(providers: shared3.LazyDeriveProviders, part: ^^[SemaLandedTemplate]) -> [SemaLandedTemplate] {
+priv landed_import_part: fn(providers: shared3.LazyDeriveProviders, part: ^^[LandedTemplate]) -> [LandedTemplate] {
     ^jobs: part.move()
     loop i in 0..<jobs.len() {
         provider: providers.providers[jobs[i].provider_index]
@@ -1061,15 +1061,15 @@ priv sema_landed_import_part: fn(providers: shared3.LazyDeriveProviders, part: ^
     jobs.move()
 }
 
-priv sema_landed_import_parts: fn(providers: shared3.LazyDeriveProviders, parts: ^[[SemaLandedTemplate]], done: ^[[SemaLandedTemplate]]) {
+priv landed_import_parts: fn(providers: shared3.LazyDeriveProviders, parts: ^[[LandedTemplate]], done: ^[[LandedTemplate]]) {
     part: parts.pop() ?? return
     if parts.len() == 0 {
-        done.push(sema_landed_import_part(providers, ^^part))
+        done.push(landed_import_part(providers, ^^part))
         return
     }
     sema_landed_import_group: #Task(.Group) {
-        head: #Task sema_landed_import_part(providers, ^^part)
-        sema_landed_import_parts(providers, ^parts, ^done)
+        head: #Task landed_import_part(providers, ^^part)
+        landed_import_parts(providers, ^parts, ^done)
         done.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -1104,17 +1104,17 @@ landed_import_templates: fn(graph: ^shared3.RegistrationGraph, threads: threads_
     }
     workers: if modules.len() < 2 { 1 } else { threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 1, 0, 0) }
     if workers > 1 {
-        ^parts: [[SemaLandedTemplate]]{}
-        loop _ in 0..<workers { parts.push([SemaLandedTemplate]{}) }
+        ^parts: [[LandedTemplate]]{}
+        loop _ in 0..<workers { parts.push([LandedTemplate]{}) }
         loop (i, m) in modules {
-            parts[i % workers].push(SemaLandedTemplate{
+            parts[i % workers].push(LandedTemplate{
                 module_index: m, provider_index: indices[i],
                 tables: replace(^graph.modules[m].program.tables, nodes_mod.ast_tables()),
                 imports: replace(^graph.modules[m].derive_imports, shared3.DeriveImports{}),
             })
         }
-        ^done: [[SemaLandedTemplate]]{}
-        sema_landed_import_parts(providers, ^parts, ^done)
+        ^done: [[LandedTemplate]]{}
+        landed_import_parts(providers, ^parts, ^done)
         loop bucket in done.move() {
             loop job in bucket.move() {
                 graph.modules[job.module_index].program.tables = job.tables.move()
@@ -1176,7 +1176,7 @@ recheck_landed_owners: fn(
                 if shared3.comptime_key_set_has(host_sites, source.module_identity, source.key) { break true }
             } ?? false
             if held { skip }
-            if !sema_landed_keyed(bodies.modules[m]) { replay.push(m) }
+            if !landed_keyed(bodies.modules[m]) { replay.push(m) }
             exact.push(m)
             positions.push(i)
             loop key in owners[i] { ^_: names_mod.name_intern(^wave, key) }
@@ -1186,10 +1186,10 @@ recheck_landed_owners: fn(
         ^merged: [Int:Bool]{}
         if exact.len() > 0 {
             graph.core_wave_rows = wave.move()
-            batches: sema_local_splice_batches(graph, exact)
+            batches: local_splice_batches(graph, exact)
             previous: replace(^graph.core_demand.active, ^^batches)
             held: shared3.module_body_rows_take(^bodies.modules, exact)
-            weights: sema_local_splice_weights(held, graph.core_wave_rows)
+            weights: local_splice_weights(held, graph.core_wave_rows)
             // A module-wide bit (for example exact_int_reachable) says
             // nothing about the selected bodies. Compare their contributions
             // under both snapshots without publishing the old demand.
@@ -1200,11 +1200,11 @@ recheck_landed_owners: fn(
                 loop (row, m) in exact {
                     if old_weights.len() < replay.len() && replay[old_weights.len()] == m { old_weights.push(weights[row]) }
                 }
-                graph = sema_local_splice_check_pass(^type_delta, ^^graph, earlier_values, bodies.checked_types, replay, old_weights, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
+                graph = local_splice_check_pass(^type_delta, ^^graph, earlier_values, bodies.checked_types, replay, old_weights, host_hooks, ^core_cache, threads, "sema.bodies.owners.before", trace_sink, ^bodies.carried, ^bodies.modules)!
                 before = shared3.module_body_rows_take(^bodies.modules, replay)
                 ^_: shared3.demand_swap(^graph, ^^demand)
             }
-            graph = sema_local_splice_check_pass(^type_delta, ^^graph, values, bodies.checked_types, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: replay.len() > 0)!
+            graph = local_splice_check_pass(^type_delta, ^^graph, values, bodies.checked_types, exact, weights, host_hooks, ^core_cache, threads, "sema.bodies.owners", trace_sink, ^bodies.carried, ^bodies.modules, values_unchanged: replay.len() > 0)!
             ^after: shared3.module_body_rows_take(^bodies.modules, exact)
             graph.core_demand.active = previous.move()
             graph.core_wave_rows = names_mod.name_table_sized(4)
@@ -1216,7 +1216,7 @@ recheck_landed_owners: fn(
                     if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, before[cursor], ^after[row]) { merged[m] = true }
                     cursor += 1
                 } else {
-                    projected: sema_landed_contributions(m, bodies.modules[m], selected_keys)
+                    projected: landed_contributions(m, bodies.modules[m], selected_keys)
                     if shared3.sema_merge_body_owners(^bodies.modules[m], selected_keys, projected, ^after[row]) { merged[m] = true }
                 }
             }
@@ -1256,7 +1256,7 @@ recheck_landed_owners: fn(
         if names_mod.name_count(signatures) <= 1 { break }
         pending = [Int]{}
         owners = [[String]]{}
-        sema_landed_readers(graph, bodies.modules, signatures, replaced, ^pending, ^owners)
+        landed_readers(graph, bodies.modules, signatures, replaced, ^pending, ^owners)
     }
     if rescan && bodies.core_tally.rounds == rounds && rounds > shared3.last_round(functions) {
         bodies.core_tally.rounds -= 1
@@ -1310,13 +1310,13 @@ candidates2: fn(index: Index2, keys: shared3.ComptimeKeySet) -> [Int] {
     rows
 }
 
-priv SemaLocalSpliceModuleJob: struct {
+priv LocalSpliceModuleJob: struct {
     module_index: Int,
     result: shared3.GraphModuleResult,
 }
 
-priv SemaLocalSpliceWorkerOut: struct {
-    jobs: [SemaLocalSpliceModuleJob],
+priv LocalSpliceWorkerOut: struct {
+    jobs: [LocalSpliceModuleJob],
     checked_functions: Int,
     codec_demand: [shared3.CodecWant],
     derive_demand: [String],
@@ -1325,15 +1325,15 @@ priv SemaLocalSpliceWorkerOut: struct {
 // Checks one worker partition of non-held owner modules inside an isolated
 // thread-local demand context (`sema_thread_demand`), draining its codec and
 // derive demands back to the lead thread for deterministic replay.
-priv sema_local_splice_check_worker: fn(
+priv local_splice_check_worker: fn(
     base_env: shared3.ScopeEnvironment,
     program: shared3.ProgramTables,
     memory_plan: shared3.Plan,
         services: shared3.HostServices,
-    jobs: ^^[SemaLocalSpliceModuleJob],
-) -> SemaLocalSpliceWorkerOut {
-    ^out: SemaLocalSpliceWorkerOut{
-        jobs: [SemaLocalSpliceModuleJob]{},
+    jobs: ^^[LocalSpliceModuleJob],
+) -> LocalSpliceWorkerOut {
+    ^out: LocalSpliceWorkerOut{
+        jobs: [LocalSpliceModuleJob]{},
         checked_functions: 0,
         codec_demand: [shared3.CodecWant]{},
         derive_demand: [String]{},
@@ -1346,7 +1346,7 @@ priv sema_local_splice_check_worker: fn(
         ^worker_cache: shared3.CoreBodiesCache{}
         ^pending: jobs.move()
         pending.reverse()
-        ^done_jobs: [SemaLocalSpliceModuleJob]{}
+        ^done_jobs: [LocalSpliceModuleJob]{}
         ^checked: 0
         loop pending.len() > 0 {
             ^job: pending.pop() ?? break
@@ -1356,7 +1356,7 @@ priv sema_local_splice_check_worker: fn(
             done_jobs.push(^^job)
         }
         ^demand: shared3.demand_drain(program.registration_graph)
-        out = SemaLocalSpliceWorkerOut{
+        out = LocalSpliceWorkerOut{
             jobs: done_jobs.move(),
             checked_functions: checked,
             codec_demand: foundation.compiler_take_rows<shared3.CodecWant>(^demand.codecs),
@@ -1366,23 +1366,23 @@ priv sema_local_splice_check_worker: fn(
     out
 }
 
-priv sema_local_splice_check_parts: fn(
+priv local_splice_check_parts: fn(
     base_env: shared3.ScopeEnvironment,
     program: shared3.ProgramTables,
     memory_plan: shared3.Plan,
         services: shared3.HostServices,
-    parts: ^[[SemaLocalSpliceModuleJob]],
-    done: ^[SemaLocalSpliceWorkerOut],
+    parts: ^[[LocalSpliceModuleJob]],
+    done: ^[LocalSpliceWorkerOut],
 ) {
     if parts.len() == 0 { return }
     part: parts.pop() ?? return
     if parts.len() == 0 {
-        done.push(sema_local_splice_check_worker(base_env, program, memory_plan, services, ^^part))
+        done.push(local_splice_check_worker(base_env, program, memory_plan, services, ^^part))
         return
     }
     sema_local_splice_check_threads: #Task(.Group) {
-        head: #Task sema_local_splice_check_worker(base_env, program, memory_plan, services, ^^part)
-        sema_local_splice_check_parts(base_env, program, memory_plan, services, ^parts, ^done)
+        head: #Task local_splice_check_worker(base_env, program, memory_plan, services, ^^part)
+        local_splice_check_parts(base_env, program, memory_plan, services, ^parts, ^done)
         done.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -1392,7 +1392,7 @@ priv sema_local_splice_check_parts: fn(
 // body checks, method checks, and prelude error-conversion injection run in
 // parallel off the lead thread while preserving exact deterministic module
 // delta merge order and demand replay.
-priv sema_local_splice_check_pass: fn(
+priv local_splice_check_pass: fn(
     type_delta: ^[foundation.InternerDelta],
     graph: ^^shared3.RegistrationGraph,
     values: [shared3.ComptimeItemValue],
@@ -1448,22 +1448,22 @@ priv sema_local_splice_check_pass: fn(
             bucket_of[pos] = best
             bucket_loads[best] += parallel_weights[pos]
         }
-        ^buckets: [[SemaLocalSpliceModuleJob]]{}
-        loop _ in 0..<workers { buckets.push([SemaLocalSpliceModuleJob]{}) }
+        ^buckets: [[LocalSpliceModuleJob]]{}
+        loop _ in 0..<workers { buckets.push([LocalSpliceModuleJob]{}) }
         // The owner indices are unique and in module order. Move only those
         // rows to workers; all other modules stay in their original slots.
         loop (pos, i) in parallel_indices {
             mod_row: replace(^modules[i], shared3.graph_module_result_empty())
-            buckets[bucket_of[pos]].push(SemaLocalSpliceModuleJob{module_index: i, result: mod_row.move()})
+            buckets[bucket_of[pos]].push(LocalSpliceModuleJob{module_index: i, result: mod_row.move()})
         }
-        ^non_empty: [[SemaLocalSpliceModuleJob]]{}
+        ^non_empty: [[LocalSpliceModuleJob]]{}
         buckets.reverse()
         loop buckets.len() > 0 {
             bucket: buckets.pop() ?? break
             if bucket.len() > 0 { non_empty.push(^^bucket) }
         }
-        ^done_parts: [SemaLocalSpliceWorkerOut]{}
-        sema_local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), ^non_empty, ^done_parts)
+        ^done_parts: [LocalSpliceWorkerOut]{}
+        local_splice_check_parts(pass.environment, pass.program, pass.memory_plan, shared3.host_services(host_hooks), ^non_empty, ^done_parts)
         loop done_parts.len() > 0 {
             ^part: done_parts.pop() ?? break
             checked_functions += part.checked_functions
@@ -1534,7 +1534,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     graph.counting = false
     // The owners are the wave both checks check; they come back after it.
     graph.core_wave_rows = owners.move()
-    batches: sema_local_splice_batches(graph, owner_modules)
+    batches: local_splice_batches(graph, owner_modules)
     previous: replace(^graph.core_demand.active, ^^batches)
     if !index.staged {
         index.checked_types = shared3.stage_checked_types(modules)
@@ -1543,7 +1543,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     held: shared3.module_body_rows_take(^modules, owner_modules)
     // Both checks revisit the same owners. Charge their actual body sizes
     // in addition to the module's scope setup, not every unrelated body.
-    owner_nodes: sema_local_splice_weights(held, graph.core_wave_rows)
+    owner_nodes: local_splice_weights(held, graph.core_wave_rows)
     // Each check records the codecs and derived methods it demands afresh:
     // a generated body stands only on demand, so the two checks must demand
     // the same ones, or the full recheck generates other bodies than the
@@ -1560,14 +1560,14 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
         added: values.pop() ?? break
         suffix.push(^^added)
     }
-    earlier_graph: sema_local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
+    earlier_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules)!
     suffix.reverse()
     values.extend(^^suffix)
     graph = earlier_graph.move()
     before: shared3.module_body_rows_take(^modules, owner_modules)
     pass_start: shared3.demand_empty()
     ^earlier_demand: shared3.demand_swap(^graph, pass_start)
-    pass_graph: sema_local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true)!
+    pass_graph: local_splice_check_pass(^type_delta, graph, values, index.checked_types, owner_modules, owner_nodes, host_hooks, ^core_cache, threads, "sema.local_values", trace_sink, ^facts, ^modules, values_unchanged: true)!
     graph = pass_graph.move()
     ^pass_demand: shared3.demand_swap(^graph, finalized_demand)
     ^after: shared3.module_body_rows_take(^modules, owner_modules)
@@ -1583,7 +1583,7 @@ owners2: fn(type_delta: ^[foundation.InternerDelta],
     computed: computed2(valued, values)
     sites: Sites{owners: owners.move(), valued: valued.move(), computed: computed.move()}
     // Before the Core demand, the demand waves read the spliced bodies.
-    same_named: !demanded2(into) || sema_local_splice_same_named_core(graph, before, after, sites.owners, threads)
+    same_named: !demanded2(into) || local_splice_same_named_core(graph, before, after, sites.owners, threads)
     same_demand: same_demand2(^earlier_demand, ^pass_demand)
     // The diagnostics the whole-program half reports from the pass's
     // comptime results.

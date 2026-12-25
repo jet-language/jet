@@ -41,7 +41,7 @@ context_non_swappable_builtin: fn(name: String) -> Bool {
 // True when `module_index` declares a non-compiler-owned local nominal type
 // (e.g. a user `Time: struct { ... }`) named `written`, so bare service-root
 // fallback to `core.effects.<Root>` does not shadow it.
-priv sema_context_module_declares_local_type: fn(graph: shared3.RegistrationGraph, module_index: Int, written: String) -> Bool {
+priv context_module_declares_local_type: fn(graph: shared3.RegistrationGraph, module_index: Int, written: String) -> Bool {
     if module_index < 0 || module_index >= graph.modules.len() { return false }
     loop nominal in graph.modules[module_index].nominals {
         if !nominal.compiler_owned && nominal.kind != shared3.RegistrationNominalKind.UnitFamily && nominal.symbol.name == written { return true }
@@ -172,7 +172,7 @@ ContextBlockResult: struct {
 // bounds the waits that long from entry (`deadline_after_ns`), an `Instant`
 // at its monotonic nanosecond (`deadline_at_ns`). Lowering keeps the earlier
 // of it and the deadline already in force.
-priv sema_stmt_deadline_fields: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> {field: String, reference: foundation.TFieldRef} {
+priv stmt_deadline_fields: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> {field: String, reference: foundation.TFieldRef} {
     at: shared3.stmt_deadline_instant(type_table, type_delta, ty)
     member: if at { "start_ns" } else { "ns" }
     reference: foundation.TFieldRef{owner: None, name: member, ty: foundation.TYPE_ID_INT, boxed: false}
@@ -186,7 +186,7 @@ is_allocator_effect_trait: fn(trait_key: String) -> Bool {
 
 // Resolved `core.mem.Allocator` metadata for a concrete user allocator type
 // installed through `#Context(allocator: a)`.
-priv SemaContextUserAllocator: struct {
+priv ContextUserAllocator: struct {
     trait_key: String,
     effect_key: String,
     effect_token: String,
@@ -196,7 +196,7 @@ priv SemaContextUserAllocator: struct {
 // Resolves `ty` against `core.mem`'s `#Effect Allocator` trait for a concrete
 // user allocator type (a type parameter or trait object such as
 // `context.allocator` returns None).
-stmt_context_user_allocator: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> SemaContextUserAllocator? {
+stmt_context_user_allocator: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> ContextUserAllocator? {
     graph: program.registration_graph
     identity: shared3.call_core_module_identity(environment, program, "core.mem") ?? return None
     caller: shared3.scope_caller_row(environment, graph)
@@ -210,7 +210,7 @@ stmt_context_user_allocator: fn(type_delta: ^[foundation.InternerDelta], ty: fou
     trait_key: types.symbol_table_key(graph.symbols, trait_symbol.id)
     effect_key: "effect:{trait_key}"
     effect_token: "{graph.modules[trait_module].package_identity}/Allocator"
-    Val(SemaContextUserAllocator{trait_key: trait_key, effect_key: effect_key, effect_token: effect_token, concrete: actual})
+    Val(ContextUserAllocator{trait_key: trait_key, effect_key: effect_key, effect_token: effect_token, concrete: actual})
 }
 
 shared3: module {
@@ -220,7 +220,7 @@ context_resolve_effect_trait: fn(type_delta: ^[foundation.InternerDelta], writte
     graph: program.registration_graph
     caller: scope_caller_row(environment, graph)
     ^resolved_symbol: type_graph_trait_symbol_at(^type_delta, graph, caller, written)
-    if resolved_symbol == None && foundation.ROOTS.contains(written) && !sema_context_module_declares_local_type(graph, caller, written) {
+    if resolved_symbol == None && foundation.ROOTS.contains(written) && !context_module_declares_local_type(graph, caller, written) {
         if call_core_module_identity(environment, program, "core.effects") == .Val(effects_identity) {
             resolved_symbol = type_graph_trait_symbol_at(^type_delta, graph, type_module_row(graph, effects_identity), written)
         }
@@ -567,7 +567,7 @@ stmt_check_context_block_core: fn(type_delta: ^[foundation.InternerDelta], table
         }
         if field.name == names.NAME_DEADLINE {
             if signature_valid {
-                guard: sema_stmt_deadline_fields(program.registration_graph.interner, type_delta, checked.ty)
+                guard: stmt_deadline_fields(program.registration_graph.interner, type_delta, checked.ty)
                 receiver: arena_adopt(program.registration_graph.interner, ^check.context, checked)
                 limit: node2(program.registration_graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.Field{receiver: receiver, field: guard.reference.move()}, field.span)
                 guards.push(TContextGuard{field: guard.field.move(), value: limit})
@@ -665,7 +665,7 @@ stmt_context_scratch: fn(type_delta: ^[foundation.InternerDelta], tables: founda
 // The function-marker caller supplies no arena; its guard is adopted with
 // the function body. Block guards above already have the active context.
 stmt_deadline_guard: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], limit: ^^TExpr, span: foundation.Span) -> TContextGuard {
-    guard: sema_stmt_deadline_fields(type_table, type_delta, limit.ty)
+    guard: stmt_deadline_fields(type_table, type_delta, limit.ty)
     TContextGuard{field: guard.field.move(), value: tree_node(type_table, type_delta, foundation.TYPE_ID_INT, TExprKind.Field{receiver: limit, field: guard.reference.move()}, span)}
 }
 

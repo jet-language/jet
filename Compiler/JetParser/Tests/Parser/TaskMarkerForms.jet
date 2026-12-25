@@ -13,7 +13,7 @@ use {
 // The task call `run`'s one binding initializes.
 task_marker_call: fn(parsed: foundation.ParseResult) -> foundation.ExprNode {
     tables: parsed.program.tables
-    support.parser_test_binding(tables, support.parser_test_function(parsed, "run")).init
+    support.test_binding(tables, support.test_function(parsed, "run")).init
 }
 
 task_marker_spawned_body: fn(tables: foundation.ASTTables, call: foundation.ExprNode) -> foundation.LambdaBody {
@@ -24,53 +24,53 @@ task_marker_spawned_body: fn(tables: foundation.ASTTables, call: foundation.Expr
 
 task_marker_e0003_count: fn(source: String) -> Int {
     ^count: 0
-    loop diagnostic in support.parser_test_errors(source) {
+    loop diagnostic in support.test_errors(source) {
         if diagnostic.code == "E0003" { count += 1 }
     }
     count
 }
 
 #Test("bare_task_marker_value_spawns_outside_a_group") {
-    parsed: support.parser_test_parsed("run: fn() {{\n    job: #Task work(1)\n    job.join()\n}}\n")
+    parsed: support.test_parsed("run: fn() {{\n    job: #Task work(1)\n    job.join()\n}}\n")
     tables: parsed.program.tables
     call: task_marker_call(parsed)
     assert(foundation.ast_expr_kind(tables, call) == .MethodCall)
     spawn: foundation.ast_expr_method_call(tables, call)
-    assert(spawn.method == support.parser_test_task_name(foundation.TaskForm.Spawn))
+    assert(spawn.method == support.test_task_name(foundation.TaskForm.Spawn))
     assert_eq(spawn.args.len(), 1)
 }
 
 #Test("bare_task_marker_takes_a_capture_outside_a_group") {
-    parsed: support.parser_test_parsed("run: fn(s: Sink) {{\n    job: #Task ^^s {{ s.flush() }}\n    job.join()\n}}\n")
+    parsed: support.test_parsed("run: fn(s: Sink) {{\n    job: #Task ^^s {{ s.flush() }}\n    job.join()\n}}\n")
     tables: parsed.program.tables
     call: task_marker_call(parsed)
     spawn: foundation.ast_expr_method_call(tables, call)
-    assert(spawn.method == support.parser_test_task_name(foundation.TaskForm.Spawn))
+    assert(spawn.method == support.test_task_name(foundation.TaskForm.Spawn))
     lambda: foundation.ast_expr_lambda(tables, spawn.args[0].expr).lambda
     assert_eq([loop taken in lambda.take_names { names.ast_name_text(parsed.names, taken.name) }], [String]{"s"})
 }
 
 #Test("bare_task_marker_block_is_one_spawn_not_branches") {
-    parsed: support.parser_test_parsed("run: fn() {{\n    job: #Task {{ work() }}\n    job.join()\n}}\n")
+    parsed: support.test_parsed("run: fn() {{\n    job: #Task {{ work() }}\n    job.join()\n}}\n")
     tables: parsed.program.tables
     call: task_marker_call(parsed)
     spawn: foundation.ast_expr_method_call(tables, call)
-    assert(spawn.method == support.parser_test_task_name(foundation.TaskForm.Spawn))
-    assert(spawn.method != support.parser_test_task_name(foundation.TaskForm.All))
+    assert(spawn.method == support.test_task_name(foundation.TaskForm.Spawn))
+    assert(spawn.method != support.test_task_name(foundation.TaskForm.All))
     assert(task_marker_spawned_body(tables, call) == .Expr(_))
 }
 
 #Test("task_marker_group_label_spawns_into_the_named_group") {
-    parsed: support.parser_test_parsed("run: fn() {{\n    p: #Task(group: outer) work(2)\n}}\n")
+    parsed: support.test_parsed("run: fn() {{\n    p: #Task(group: outer) work(2)\n}}\n")
     tables: parsed.program.tables
     call: task_marker_call(parsed)
     spawn: foundation.ast_expr_method_call(tables, call)
-    assert(spawn.method == support.parser_test_task_name(foundation.TaskForm.SpawnInGroup))
+    assert(spawn.method == support.test_task_name(foundation.TaskForm.SpawnInGroup))
     assert_eq(spawn.args.len(), 2)
     assert(foundation.ast_expr_kind(tables, spawn.args[0].expr) == .Lambda)
     assert(foundation.ast_expr_kind(tables, spawn.args[1].expr) == .Ident)
     assert_eq(names.ast_name_text(parsed.names, foundation.ast_expr_ident(tables, spawn.args[1].expr).name), "outer")
-    _: support.parser_test_parsed("run: fn() {{\n    outer: #Task(.Group) {{\n        #Task(.Group) {{\n            p: #Task(group: outer) work(2)\n        }}\n    }}\n}}\n")
+    _: support.test_parsed("run: fn() {{\n    outer: #Task(.Group) {{\n        #Task(.Group) {{\n            p: #Task(group: outer) work(2)\n        }}\n    }}\n}}\n")
 }
 
 #Test("task_marker_takes_one_mode_or_one_group") {
@@ -78,18 +78,18 @@ task_marker_e0003_count: fn(source: String) -> Int {
     assert_eq(task_marker_e0003_count("run: fn() {{\n    #Task(group: g, .Race) {{ a() }}\n}}\n"), 1)
     assert_eq(task_marker_e0003_count("run: fn() {{\n    #Task(group: g, group: h) {{ a() }}\n}}\n"), 1)
     assert_eq(task_marker_e0003_count("run: fn() {{\n    #Task(limit: 4) {{ a() }}\n}}\n"), 1)
-    twice: support.parser_test_diagnostic(support.parser_test_errors("run: fn() {{\n    #Task(group: g, group: h) {{ a() }}\n}}\n"), "E0003")
+    twice: support.test_diagnostic(support.test_errors("run: fn() {{\n    #Task(group: g, group: h) {{ a() }}\n}}\n"), "E0003")
     assert(twice.what.contains("given twice"))
-    mixed: support.parser_test_diagnostic(support.parser_test_errors("run: fn() {{\n    #Task(.All, group: g) {{ a() }}\n}}\n"), "E0003")
+    mixed: support.test_diagnostic(support.test_errors("run: fn() {{\n    #Task(.All, group: g) {{ a() }}\n}}\n"), "E0003")
     assert(mixed.what.contains("takes no mode"))
 }
 
 #Test("task_marker_all_mode_formats_as_written") {
-    formatted: support.parser_test_stable("run: fn() {{\n    g: #Task(.Group) {{\n        both: #Task(.All) {{ a(), b() }}\n    }}\n}}\n")
+    formatted: support.test_stable("run: fn() {{\n    g: #Task(.Group) {{\n        both: #Task(.All) {{ a(), b() }}\n    }}\n}}\n")
     assert(formatted.contains("#Task(.All) {{"), formatted)
 }
 
 #Test("task_marker_group_target_formats_stably") {
-    formatted: support.parser_test_stable("run: fn() {{\n    outer: #Task(.Group) {{\n        #Task(.Group) {{\n            p: #Task(group: outer) work(2)\n        }}\n    }}\n}}\n")
+    formatted: support.test_stable("run: fn() {{\n    outer: #Task(.Group) {{\n        #Task(.Group) {{\n            p: #Task(group: outer) work(2)\n        }}\n    }}\n}}\n")
     assert(formatted.contains("p: #Task(group: outer) work(2)"), formatted)
 }

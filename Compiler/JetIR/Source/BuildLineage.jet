@@ -119,7 +119,7 @@ lineage_single: fn(m: shared3.Module, p: shared3.Program, element: foundation.Ty
     p.pools.facts[row].lineage == ""
 }
 
-priv ir_lineage_function_generics: fn(p: shared3.Program, function: foundation.FnBody, names: ^names_mod.NameTable) {
+priv lineage_function_generics: fn(p: shared3.Program, function: foundation.FnBody, names: ^names_mod.NameTable) {
     loop binder in shared3.owner_binders(p, function) { _: names_mod.name_intern(^names, binder.name) }
     loop parameter in function.generic_params { _: names_mod.name_intern(^names, parameter.name) }
 }
@@ -471,14 +471,14 @@ lineage_stamps: fn(p: shared3.Program, generics: names_mod.NameTable) -> [StampF
 
 // Sites only read the completed carrier index. Keep the reductions local:
 // counts add, flags union, and the first widest open store wins.
-priv IRLineageBinding: struct {
+priv LineageBinding: struct {
     element: foundation.TypeID,
     store: foundation.TypeID,
     outside: Bool,
 }
 
-priv IRLineageTally: struct {
-    bindings: [IRLineageBinding],
+priv LineageTally: struct {
+    bindings: [LineageBinding],
     made: [Int],
     outside: [Bool],
     made_open: Bool,
@@ -486,10 +486,10 @@ priv IRLineageTally: struct {
     held: [foundation.TypeID],
 }
 
-priv ir_lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, index: shared3.PoolFacts, scan: shared3.LineageScan, at: Int, workers: Int) -> IRLineageTally {
+priv lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, index: shared3.PoolFacts, scan: shared3.LineageScan, at: Int, workers: Int) -> LineageTally {
     ^facts: shared3.lineage_facts_none()
     counting: scan.stores
-    ^bindings: [IRLineageBinding]{}
+    ^bindings: [LineageBinding]{}
     ^made: [loop _ in 0..<index.facts.len() { 0 }]
     ^outside: [loop _ in 0..<index.facts.len() { false }]
     ^made_open: false
@@ -541,7 +541,7 @@ priv ir_lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, ind
                         skip
                     }
                     row: names_mod.name_column_get(index.keys, index.rows, shared3.trait_identity_in(p, elem_id)) ?? {
-                        bindings.push(IRLineageBinding{element: elem_id, store: made_ty, outside: !in_entry})
+                        bindings.push(LineageBinding{element: elem_id, store: made_ty, outside: !in_entry})
                         skip
                     }
                     made[row] = made[row] + 1
@@ -555,17 +555,17 @@ priv ir_lineage_tally: fn(p: shared3.Program, generics: names_mod.NameTable, ind
         last: p.constant_defs.len() * (at + 1) /% workers
         loop row in first..<last { lineage_held_in(p, [foundation.InternerDelta]{}, p.constant_defs[row].ty, ^seen, ^held) }
     }
-    IRLineageTally{bindings: bindings, made: made, outside: outside, made_open: made_open, local: facts, held: held}
+    LineageTally{bindings: bindings, made: made, outside: outside, made_open: made_open, local: facts, held: held}
 }
 
-priv ir_lineage_tallies: fn(p: shared3.Program, generics: names_mod.NameTable, index: shared3.PoolFacts, scan: shared3.LineageScan, count: Int, workers: Int, out: ^[IRLineageTally]) {
+priv lineage_tallies: fn(p: shared3.Program, generics: names_mod.NameTable, index: shared3.PoolFacts, scan: shared3.LineageScan, count: Int, workers: Int, out: ^[LineageTally]) {
     if count == 1 {
-        out.push(ir_lineage_tally(p, generics, index, scan, 0, workers))
+        out.push(lineage_tally(p, generics, index, scan, 0, workers))
         return
     }
     ir_tally_group: #Task(.Group) {
-        tail: #Task ir_lineage_tally(p, generics, index, scan, count - 1, workers)
-        ir_lineage_tallies(p, generics, index, scan, count - 1, workers, ^out)
+        tail: #Task lineage_tally(p, generics, index, scan, count - 1, workers)
+        lineage_tallies(p, generics, index, scan, count - 1, workers, ^out)
         out.push(threads_mod.compiler_threads_joined(tail))
     }
 }
@@ -701,7 +701,7 @@ lineage_primitive_element: fn(p: shared3.Program, tree: foundation.Tree, id: Int
 // list. Never materialize a String or a TypeView for unrelated heads.
 LineageCarrier: struct { id: foundation.TypeID, slots: Bool }
 
-priv ir_lineage_carriers: fn(p: shared3.Program, workers: Int, part: Int) -> [LineageCarrier] {
+priv lineage_carriers: fn(p: shared3.Program, workers: Int, part: Int) -> [LineageCarrier] {
     count: foundation.type_count(p.interner) - 1
     start: 1 + (count * part) /% workers
     end: 1 + (count * (part + 1)) /% workers
@@ -718,12 +718,12 @@ priv ir_lineage_carriers: fn(p: shared3.Program, workers: Int, part: Int) -> [Li
     found
 }
 
-priv ir_lineage_carrier_parts: fn(p: shared3.Program, workers: Int, part: Int) -> [LineageCarrier] {
-    if part + 1 >= workers { return ir_lineage_carriers(p, workers, part) }
+priv lineage_carrier_parts: fn(p: shared3.Program, workers: Int, part: Int) -> [LineageCarrier] {
+    if part + 1 >= workers { return lineage_carriers(p, workers, part) }
     ^found: [LineageCarrier]{}
     ir_carrier_tasks: #Task(.Group) {
-        head: #Task ir_lineage_carriers(p, workers, part)
-        rest: ir_lineage_carrier_parts(p, workers, part + 1)
+        head: #Task lineage_carriers(p, workers, part)
+        rest: lineage_carrier_parts(p, workers, part + 1)
         found = threads_mod.compiler_threads_joined(head)
         found.extend(^^rest)
     }
@@ -842,7 +842,7 @@ LineagePart: struct {
     starts: [Int]{[Int]{}},
     edges: [Int]{[Int]{}},
 }
-priv ir_lineage_target: fn(p: shared3.Program, function: foundation.FnBody, id: Int, kind: foundation.NodeKind, wave: Bool, direct: Int) -> Int {
+priv lineage_target: fn(p: shared3.Program, function: foundation.FnBody, id: Int, kind: foundation.NodeKind, wave: Bool, direct: Int) -> Int {
     if kind == .StaticCall(owner, _, method, _, _) {
         if lineage_primitive_element(p, function.tree, id, kind) != None { return LINEAGE_PRIMITIVE }
         if owner == .User(_) {
@@ -859,13 +859,13 @@ priv ir_lineage_target: fn(p: shared3.Program, function: foundation.FnBody, id: 
     LINEAGE_OTHER
 }
 
-priv ir_lineage_range: fn(p: shared3.Program, stores: Bool, start: Int, end: Int, wave: Bool) -> LineagePart {
+priv lineage_range: fn(p: shared3.Program, stores: Bool, start: Int, end: Int, wave: Bool) -> LineagePart {
     ^part: LineagePart{sites: [LineageSite]{}, candidates: [LineageSite]{}, reactive: [Int]{}, base: start}
     if wave { part.starts.try_reserve(end - start + 1) !! () }
     loop row in start..<end {
         if wave { part.starts.push(part.edges.len()) }
         function: p.functions[row]
-        ir_lineage_function_generics(p, function, ^part.generics)
+        lineage_function_generics(p, function, ^part.generics)
         first: if stores { shared3.function_first(p, row) ?? -1 } else { -1 }
         ^eligible: first >= 0 && (p.entry < 0 || function.key != p.functions[p.entry].key)
         ^single: -1
@@ -897,7 +897,7 @@ priv ir_lineage_range: fn(p: shared3.Program, stores: Bool, start: Int, end: Int
             if kind == .CtLit(_) {
                 part.sites.push(LineageSite{row: row, first: first, index: index, target: LINEAGE_OTHER})
             } else if kind == .StaticCall(_, _, _, _, _) || kind == .Call(_, _, _) || kind == .MethodCall(_, _, _, _) {
-                target: ir_lineage_target(p, function, node.id, kind, wave, direct)
+                target: lineage_target(p, function, node.id, kind, wave, direct)
                 if target == LINEAGE_OTHER || single >= 0 { eligible = false }
                 if target != LINEAGE_OTHER {
                     single = part.sites.len()
@@ -925,14 +925,14 @@ priv ir_lineage_range: fn(p: shared3.Program, stores: Bool, start: Int, end: Int
     part
 }
 
-priv ir_lineage_parts: fn(p: shared3.Program, stores: Bool, bounds: [Int], part: Int, wave: Bool) -> [LineagePart] {
+priv lineage_parts: fn(p: shared3.Program, stores: Bool, bounds: [Int], part: Int, wave: Bool) -> [LineagePart] {
     if part >= bounds.len() - 2 {
-        return [LineagePart]{ir_lineage_range(p, stores, bounds[part], bounds[part + 1], wave)}
+        return [LineagePart]{lineage_range(p, stores, bounds[part], bounds[part + 1], wave)}
     }
     ^parts: [LineagePart]{}
     ir_lineage_tasks: #Task(.Group) {
-        head: #Task ir_lineage_range(p, stores, bounds[part], bounds[part + 1], wave)
-        rest: ir_lineage_parts(p, stores, bounds, part + 1, wave)
+        head: #Task lineage_range(p, stores, bounds[part], bounds[part + 1], wave)
+        rest: lineage_parts(p, stores, bounds, part + 1, wave)
         parts.push(threads_mod.compiler_threads_joined(head))
         parts.extend(^^rest)
     }
@@ -1265,7 +1265,7 @@ slots_core_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
 
 // Only the trapping index form needs a reason for a miss. Keep the access
 // site's source location, not the location of the check in Core.
-priv ir_slots_missing_stop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, inner: foundation.TypeID, pool: Int, id: Int, line: Int, source_line: String, span: foundation.Span) {
+priv slots_missing_stop: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, inner: foundation.TypeID, pool: Int, id: Int, line: Int, source_line: String, span: foundation.Span) {
     owned: shared3.slots_probe(^m, p, ^b, "owns_id", inner, pool, id, span)
     if shared3.failed2(b) || owned < 0 { return }
     report: foundation.TPanicLoc{file: shared3.name2(m, b.f.source_file), source_line: "{source_line}", line: line, column: 0, caret: 0, function: "", locals: [checked_mod.TPanicLocal]{}}
@@ -1279,7 +1279,7 @@ priv ir_slots_missing_stop: fn(m: ^shared3.Module, p: shared3.Program, b: ^share
 slots_value_address_raw: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, shape: SlotsShape, entry: Int, writes: Bool) -> Int {
     if shared3.option_inline(m, shape.option) { return shared3.address_at(^m, ^b, entry, shape.value) }
     // The box is unshared in its own cell, which keeps it: `boxed` stays a
-    // window on it (ir_verify_own_box_writeback).
+    // window on it (verify_own_box_writeback).
     cell: shared3.address_at(^m, ^b, entry, shape.value)
     boxed: shared3.load_at2(m, ^b, cell, 0, shape.option)
     if writes {
@@ -1417,7 +1417,7 @@ lineage_fact: fn(m: Module, p: Program, element: foundation.TypeID) -> PoolWidth
 lineage_generic_names: fn(p: Program, parts: [LineagePart]{[LineagePart]{}}) -> names_mod.NameTable {
     ^names: names_mod.name_column_table()
     if parts.len() == 0 {
-        loop function in p.functions { ir_lineage_function_generics(p, function, ^names) }
+        loop function in p.functions { lineage_function_generics(p, function, ^names) }
     } else {
         loop part in parts {
             loop index in 1..<part.generics.texts.len() {
@@ -1623,8 +1623,8 @@ lineage_facts: fn(p: Program, pins: ^^[PoolMark], scan: LineageScan, worker_limi
     ^outside: [loop _ in 0..<facts.facts.len() { false }]
     ^made_open: false
     workers: if worker_limit < scan.parts.len() { worker_limit } else { scan.parts.len() }
-    ^tallies: [IRLineageTally]{}
-    ir_lineage_tallies(p, generics, facts, scan, workers, workers, ^tallies)
+    ^tallies: [LineageTally]{}
+    lineage_tallies(p, generics, facts, scan, workers, workers, ^tallies)
     loop tally in tallies {
         loop row in 0..<made.len() {
             made[row] = made[row] + tally.made[row]
@@ -1843,7 +1843,7 @@ LineageScan: struct { stores: Bool, parts: [LineagePart], carriers: [LineageCarr
 
 lineage_scan: fn(p: Program, threads: threads_mod.CompilerThreads, wave: Bool{false}) -> LineageScan {
     count: foundation.type_count(p.interner)
-    carriers: ir_lineage_carrier_parts(p, threads_mod.compiler_threads_admit(threads, count, count, 4096, 0, 0), 0)
+    carriers: lineage_carrier_parts(p, threads_mod.compiler_threads_admit(threads, count, count, 4096, 0, 0), 0)
     stores: carriers.len() > 0
     ^total: 0
     ^weights: [Int]{}
@@ -1855,9 +1855,9 @@ lineage_scan: fn(p: Program, threads: threads_mod.CompilerThreads, wave: Bool{fa
     }
     workers: threads_mod.compiler_threads_admit(threads, weights.len(), total, BODY_SCAN_MIN_NODES_PER_THREAD, 0, 0)
     if workers <= 1 {
-        return LineageScan{stores: stores, parts: [LineagePart]{ir_lineage_range(p, stores, 0, weights.len(), wave)}, carriers: carriers}
+        return LineageScan{stores: stores, parts: [LineagePart]{lineage_range(p, stores, 0, weights.len(), wave)}, carriers: carriers}
     }
-    LineageScan{stores: stores, parts: ir_lineage_parts(p, stores, threads_mod.compiler_threads_partition(weights, workers), 0, wave), carriers: carriers}
+    LineageScan{stores: stores, parts: lineage_parts(p, stores, threads_mod.compiler_threads_partition(weights, workers), 0, wave), carriers: carriers}
 }
 
 // Propagate from primitive constructors over reverse edges. Cycles without
@@ -2371,7 +2371,7 @@ slots_slot_address: fn(m: ^Module, p: Program, b: ^Builder, pool_node: Int, id_n
     stale: temp_like(m, ^b, live)
     emit2(^b.f, Op2.Not, stale, live, -1, -1, b.line)
     open_if(^b.f, stale, b.line)
-    ir_slots_missing_stop(^m, p, ^b, inner, src.pool, id, line, source_line, span)
+    slots_missing_stop(^m, p, ^b, inner, src.pool, id, line, source_line, span)
     end2(^b.f, b.line)
     if failed2(b) { return -1 }
     // Resolve the address only after the live check and any copy-on-write.
@@ -2424,7 +2424,7 @@ lineage_holds_store: fn(p: Program, ty: foundation.TypeID) -> Bool { lineage_hel
 // Whether the methods of a `Slots<inner>` store tell observers what they touch:
 // a reactive scope reads `inner`, and the body isn't Core's own store code,
 // whose callers already did.
-priv ir_slots_watched: fn(m: Module, p: Program, b: Builder, inner: foundation.TypeID) -> Bool {
+priv slots_watched: fn(m: Module, p: Program, b: Builder, inner: foundation.TypeID) -> Bool {
     if foundation.type_is_none(inner) || !reactive_type_tracked(m, p, inner) { return false }
     b.row == None || !slots_method_key(builder_body(p, b.row)[0].key)
 }
@@ -2435,7 +2435,7 @@ slots_method_key: fn(key: String) -> Bool {
 }
 
 // Tracks or notifies which of the store's slots are live (`len`, `ids`).
-priv ir_slots_liveness: fn(m: ^Module, p: Program, b: ^Builder, write: Bool, key: Int, span: foundation.Span) {
+priv slots_liveness: fn(m: ^Module, p: Program, b: ^Builder, write: Bool, key: Int, span: foundation.Span) {
     every_slot: word_const(^m, ^b, -1)
     liveness: word_const(^m, ^b, -1)
     observer_key_call(^m, p, ^b, write, key, every_slot, liveness, span)
@@ -2448,14 +2448,14 @@ priv ir_slots_liveness: fn(m: ^Module, p: Program, b: ^Builder, write: Bool, key
 // lowering; `add` is told to observers after it (slots_added).
 slots_watched_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, receiver: Int, method: String, args: [foundation.CallArg2], span: foundation.Span) -> Int? {
     inner: lineage_slots_inner(m, p, ty2(^m, p, b, receiver))
-    if !ir_slots_watched(m, p, b, inner) { return None }
-    if method == "remove" && args.len() == 1 { return Val(ir_slots_watched_remove(^m, p, ^b, row, inner, receiver, args[0].value, span)) }
+    if !slots_watched(m, p, b, inner) { return None }
+    if method == "remove" && args.len() == 1 { return Val(slots_watched_remove(^m, p, ^b, row, inner, receiver, args[0].value, span)) }
     one_slot: (method == "get" || method == "peek" || method == "has") && args.len() == 1
     if !one_slot && !((method == "len" || method == "ids") && args.len() == 0) { return None }
     src: slots_eval_source(^m, p, ^b, receiver, span)
     if failed2(b) || src.pool < 0 { return Val(-1) }
     if !one_slot {
-        ir_slots_liveness(^m, p, ^b, false, src.key, span)
+        slots_liveness(^m, p, ^b, false, src.key, span)
         if failed2(b) { return Val(-1) }
         return Val(slots_core_call(^m, p, ^b, method, inner, [Int]{src.pool}, [Bool]{false}, span))
     }
@@ -2478,7 +2478,7 @@ slots_watched_call: fn(m: ^Module, p: Program, b: ^Builder, row: Int, receiver: 
 
 // `slots.remove(id)`: a value taken out wakes the readers of its slot and of
 // which slots are live, once the store is whole again.
-priv ir_slots_watched_remove: fn(m: ^Module, p: Program, b: ^Builder, row: Int, inner: foundation.TypeID, receiver: Int, id_node: Int, span: foundation.Span) -> Int {
+priv slots_watched_remove: fn(m: ^Module, p: Program, b: ^Builder, row: Int, inner: foundation.TypeID, receiver: Int, id_node: Int, span: foundation.Span) -> Int {
     ^backs: [WriteBack]{}
     pool: place_address(^m, p, ^b, receiver, ^backs, span)
     if failed2(b) || pool < 0 { return -1 }
@@ -2496,7 +2496,7 @@ priv ir_slots_watched_remove: fn(m: ^Module, p: Program, b: ^Builder, row: Int, 
     open_if(^b.f, some, b.line)
     every_field: word_const(^m, ^b, 0)
     observer_key_call(^m, p, ^b, true, pool, slot_index, every_field, span)
-    ir_slots_liveness(^m, p, ^b, true, pool, span)
+    slots_liveness(^m, p, ^b, true, pool, span)
     end2(^b.f, b.line)
     unguard_lent_handle_base(^b, guard)
     removed
@@ -2506,13 +2506,13 @@ priv ir_slots_watched_remove: fn(m: ^Module, p: Program, b: ^Builder, row: Int, 
 // (`result`) wakes the readers of which slots are live. A refused one doesn't.
 slots_added: fn(m: ^Module, p: Program, b: ^Builder, store: foundation.TypeID, method: String, pool: Int, result: Int, span: foundation.Span) {
     if (method != "add" && method != "add_bounded") || failed2(b) || result < 0 { return }
-    if !ir_slots_watched(m, p, b, lineage_slots_inner(m, p, store)) { return }
+    if !slots_watched(m, p, b, lineage_slots_inner(m, p, store)) { return }
     guard: ir_guard_pending(^m, p, ^b, result, span)
     if method == "add_bounded" {
         added: result_is_ok(p, ^m, ^b, result)
         open_if(^b.f, added, b.line)
     }
-    ir_slots_liveness(^m, p, ^b, true, pool, span)
+    slots_liveness(^m, p, ^b, true, pool, span)
     if method == "add_bounded" { end2(^b.f, b.line) }
     unguard_lent_handle_base(^b, guard)
 }

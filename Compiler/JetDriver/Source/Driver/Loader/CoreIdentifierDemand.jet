@@ -29,17 +29,17 @@ use {
 }
 
 // The counted adapters among them, which share a name with a native or
-// String spelling (jet_driver_iter_method_call).
-priv JET_DRIVER_COUNTED_ITER_METHODS: [String]{"repeat", "cycle", "drop_last"}
+// String spelling (iter_method_call).
+priv COUNTED_ITER_METHODS: [String]{"repeat", "cycle", "drop_last"}
 
 // These Prelude markers need Core implementations without a source-level
 // call. Direct loads and deferred Core reach share the mapping.
-priv JetDriverMarkerRoleSource: struct {
+priv MarkerRoleSource: struct {
     marker: String,
     module_name: String,
 }
 
-priv JET_DRIVER_UI_RENDER: "reactive_render"
+priv UI_RENDER: "reactive_render"
 
 prelude_failure_methods: fn() -> [Int] {
     ^rows: [Int]{}
@@ -141,7 +141,7 @@ CoreDemandNames: struct {
     // `split`, whose text form a loop walks natively.
     split_name: Int{-1},
     // Which of `split` and `cycle` the unit calls to make a native Iter that
-    // a probe can read (jet_driver_native_iters).
+    // a probe can read (collect_native_iters).
     native_iters: [String]{[String]{}},
     render_member: Int{-1},
     render_ui: Int{-1},
@@ -208,7 +208,7 @@ core_demand_name: fn(tables: lexer.TokenTables, text: String) -> Int {
 }
 
 core_demand_names: fn(tables: lexer.TokenTables) -> CoreDemandNames {
-    ^names: jet_driver_core_demand_catalog(tables)
+    ^names: core_demand_catalog(tables)
     names.split_name = core_demand_name(tables, "split")
     names.roles.try_reserve(names_mod.name_count(tables.names)) !! ()
     loop _ in 0..<names_mod.name_count(tables.names) { names.roles.push(DemandRoles{}) }
@@ -231,7 +231,7 @@ core_demand_names: fn(tables: lexer.TokenTables) -> CoreDemandNames {
     names
 }
 
-priv jet_driver_core_demand_catalog: fn(tables: lexer.TokenTables) -> CoreDemandNames {
+priv core_demand_catalog: fn(tables: lexer.TokenTables) -> CoreDemandNames {
     ^bare: [Int]{}
     ^bare_alias: [[Int]]{}
     loop row in CORE_BARE_SOURCE_MODULES {
@@ -412,7 +412,7 @@ context_field_spelled: fn(tokens: [lexer.Token], names: CoreDemandNames, from: I
     context_label_spelled(tokens, names, from, to, index)
 }
 
-priv jet_driver_demand_code: fn(tokens: [lexer.Token], index: Int, step: Int) -> Int {
+priv demand_code: fn(tokens: [lexer.Token], index: Int, step: Int) -> Int {
     ^at: index + step
     loop at >= 0 && at < tokens.len() && (tokens[at].kind == lexer.TOKEN_LINE_COMMENT || tokens[at].kind == lexer.TOKEN_BLOCK_COMMENT) { at += step }
     at
@@ -421,14 +421,14 @@ priv jet_driver_demand_code: fn(tokens: [lexer.Token], index: Int, step: Int) ->
 // Record the UI path spellings once per file, before splitting item runs.
 // Like core_paths this is lexical demand only; Sema resolves the call.
 // Neither a local function nor another module's member is a UI import.
-priv jet_driver_unit_demand_names: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> CoreDemandNames {
+priv unit_demand_names: fn(tokens: [lexer.Token], tables: lexer.TokenTables) -> CoreDemandNames {
     ^names: core_demand_names(tables)
     // `"a,b".split(",")` and a bare `cycle()` make a native Iter without the
     // Core cursors, but a probe of one runs its Core terminal.
     cycle: core_demand_name(tables, "cycle")
     if names.split_name >= 0 || cycle >= 0 {
         ^native: [String]{}
-        jet_driver_native_iters(tokens, tables, names.split_name, cycle, ^native)
+        collect_native_iters(tokens, tables, names.split_name, cycle, ^native)
         if native.len() > 0 {
             loop word in shared4.ITER_PROBE_METHODS {
                 id: core_demand_name(tables, word)
@@ -437,7 +437,7 @@ priv jet_driver_unit_demand_names: fn(tokens: [lexer.Token], tables: lexer.Token
         }
         names.native_iters = native.move()
     }
-    render: core_demand_name(tables, JET_DRIVER_UI_RENDER)
+    render: core_demand_name(tables, UI_RENDER)
     if render < 0 { return names }
     root: core_demand_name(tables, "core")
     ui: core_demand_name(tables, "ui")
@@ -447,19 +447,19 @@ priv jet_driver_unit_demand_names: fn(tokens: [lexer.Token], tables: lexer.Token
     names.render_roots.push(root)
     loop (index, token) in tokens {
         if token.kind != lexer.TOKEN_IDENT || names_mod.name_index(token.decoded) != root { skip }
-        colon: jet_driver_demand_code(tokens, index, -1)
-        local: jet_driver_demand_code(tokens, colon, -1)
+        colon: demand_code(tokens, index, -1)
+        local: demand_code(tokens, colon, -1)
         alias: if local >= 0 && tokens[colon].kind == lexer.TOKEN_COLON && tokens[local].kind == lexer.TOKEN_IDENT { names_mod.name_index(tokens[local].decoded) } else { -1 }
-        dot: jet_driver_demand_code(tokens, index, 1)
-        segment: jet_driver_demand_code(tokens, dot, 1)
+        dot: demand_code(tokens, index, 1)
+        segment: demand_code(tokens, dot, 1)
         if dot >= tokens.len() || tokens[dot].kind != lexer.TOKEN_DOT {
             // A root alias calls through <alias>.ui.reactive_render.
             if alias >= 0 { names.render_roots.push(alias) }
             skip
         }
         if segment >= tokens.len() || tokens[segment].kind != lexer.TOKEN_IDENT || names_mod.name_index(tokens[segment].decoded) != ui { skip }
-        suffix: jet_driver_demand_code(tokens, segment, 1)
-        member: jet_driver_demand_code(tokens, suffix, 1)
+        suffix: demand_code(tokens, segment, 1)
+        member: demand_code(tokens, suffix, 1)
         if member >= tokens.len() || tokens[suffix].kind != lexer.TOKEN_DOT {
             names.render_receivers.push(if alias >= 0 { alias } else { ui })
         } else if tokens[member].kind == lexer.TOKEN_LBRACKET {
@@ -475,27 +475,27 @@ priv jet_driver_unit_demand_names: fn(tokens: [lexer.Token], tables: lexer.Token
     names
 }
 
-priv jet_driver_ui_render_call: fn(tokens: [lexer.Token], names: CoreDemandNames, index: Int, name: Int) -> Bool {
-    next: jet_driver_demand_code(tokens, index, 1)
+priv ui_render_call: fn(tokens: [lexer.Token], names: CoreDemandNames, index: Int, name: Int) -> Bool {
+    next: demand_code(tokens, index, 1)
     if next >= tokens.len() || tokens[next].kind != lexer.TOKEN_LPAREN { return false }
-    dot: jet_driver_demand_code(tokens, index, -1)
+    dot: demand_code(tokens, index, -1)
     if dot < 0 || tokens[dot].kind != lexer.TOKEN_DOT { return names.render_imports.contains(name) }
-    head: jet_driver_demand_code(tokens, dot, -1)
+    head: demand_code(tokens, dot, -1)
     if name != names.render_member || head < 0 || tokens[head].kind != lexer.TOKEN_IDENT { return false }
     receiver: names_mod.name_index(tokens[head].decoded)
-    before: jet_driver_demand_code(tokens, head, -1)
+    before: demand_code(tokens, head, -1)
     if before < 0 || tokens[before].kind != lexer.TOKEN_DOT { return names.render_receivers.contains(receiver) }
-    root: jet_driver_demand_code(tokens, before, -1)
+    root: demand_code(tokens, before, -1)
     receiver == names.render_ui && root >= 0 && tokens[root].kind == lexer.TOKEN_IDENT && names.render_roots.contains(names_mod.name_index(tokens[root].decoded))
 }
 
-priv jet_driver_demand_source_module: fn(demand: ^shared4.CoreIdentifierDemand, module_name: String) {
+priv demand_source_module: fn(demand: ^shared4.CoreIdentifierDemand, module_name: String) {
     if !demand.source_modules.contains(module_name) {
         demand.source_modules.push(module_name.copy())
     }
 }
 
-priv jet_driver_demand_iter_method: fn(demand: ^shared4.CoreIdentifierDemand, word: String) {
+priv demand_iter_method: fn(demand: ^shared4.CoreIdentifierDemand, word: String) {
     if !demand.iter_methods.contains(word) { demand.iter_methods.push(word.copy()) }
 }
 
@@ -505,16 +505,16 @@ priv jet_driver_demand_iter_method: fn(demand: ^shared4.CoreIdentifierDemand, wo
 // is the whole first argument (`"=".repeat(n)`, `.repeat("tag", …)`) is
 // String or another API. A text that only leads the count (`"ab".len()`)
 // may still be one. Comments between tokens are trivia, as to the parser.
-priv jet_driver_iter_method_call: fn(tokens: [lexer.Token], from: Int, to: Int, dot: Int, index: Int, counted: Bool) -> Bool {
-    receiver: jet_driver_demand_code(tokens, dot, -1)
+priv iter_method_call: fn(tokens: [lexer.Token], from: Int, to: Int, dot: Int, index: Int, counted: Bool) -> Bool {
+    receiver: demand_code(tokens, dot, -1)
     if receiver >= from && (tokens[receiver].kind == lexer.TOKEN_STRING || tokens[receiver].kind == lexer.TOKEN_RAW_STRING) { return false }
-    open: jet_driver_demand_code(tokens, index, 1)
+    open: demand_code(tokens, index, 1)
     if open >= to || tokens[open].kind != lexer.TOKEN_LPAREN { return false }
     if !counted { return true }
-    count: jet_driver_demand_code(tokens, open, 1)
+    count: demand_code(tokens, open, 1)
     if count >= to || tokens[count].kind == lexer.TOKEN_RPAREN { return false }
     if tokens[count].kind != lexer.TOKEN_STRING && tokens[count].kind != lexer.TOKEN_RAW_STRING { return true }
-    after: jet_driver_demand_code(tokens, count, 1)
+    after: demand_code(tokens, count, 1)
     after < to && tokens[after].kind != lexer.TOKEN_COMMA && tokens[after].kind != lexer.TOKEN_RPAREN
 }
 
@@ -522,22 +522,22 @@ priv jet_driver_iter_method_call: fn(tokens: [lexer.Token], from: Int, to: Int, 
 // Only a String splits by a text, and that loop walks the text itself: the
 // Iter never escapes, so no Core cursor or terminal runs. Any other shape (a
 // bound split, a chained adapter, a List split at an index) may need one.
-priv jet_driver_text_split_walk: fn(tokens: [lexer.Token], from: Int, to: Int, dot: Int, index: Int) -> Bool {
-    open: jet_driver_demand_code(tokens, index, 1)
-    separator: jet_driver_demand_code(tokens, open, 1)
+priv text_split_walk: fn(tokens: [lexer.Token], from: Int, to: Int, dot: Int, index: Int) -> Bool {
+    open: demand_code(tokens, index, 1)
+    separator: demand_code(tokens, open, 1)
     if separator >= to || (tokens[separator].kind != lexer.TOKEN_STRING && tokens[separator].kind != lexer.TOKEN_RAW_STRING) { return false }
-    close: jet_driver_demand_code(tokens, separator, 1)
+    close: demand_code(tokens, separator, 1)
     if close >= to || tokens[close].kind != lexer.TOKEN_RPAREN { return false }
-    body: jet_driver_demand_code(tokens, close, 1)
+    body: demand_code(tokens, close, 1)
     if body >= to || tokens[body].kind != lexer.TOKEN_LBRACE { return false }
-    ^at: jet_driver_demand_code(tokens, dot, -1)
+    ^at: demand_code(tokens, dot, -1)
     loop at >= from && (tokens[at].kind == lexer.TOKEN_IDENT || tokens[at].kind == lexer.TOKEN_SELF || tokens[at].kind == lexer.TOKEN_DOT) {
-        at = jet_driver_demand_code(tokens, at, -1)
+        at = demand_code(tokens, at, -1)
     }
     if at < from || tokens[at].kind != lexer.TOKEN_KW_IN { return false }
-    variable: jet_driver_demand_code(tokens, at, -1)
+    variable: demand_code(tokens, at, -1)
     if variable < from || tokens[variable].kind != lexer.TOKEN_IDENT { return false }
-    head: jet_driver_demand_code(tokens, variable, -1)
+    head: demand_code(tokens, variable, -1)
     head >= from && tokens[head].kind == lexer.TOKEN_KW_LOOP
 }
 
@@ -545,19 +545,19 @@ priv jet_driver_text_split_walk: fn(tokens: [lexer.Token], from: Int, to: Int, d
 // included, call to make a native Iter some probe may read: a `split` that is
 // no loop's own text walk, and a `cycle` with no count (a counted one is a
 // Core cursor already). `split` and `cycle` are their name ids, -1 for none.
-priv jet_driver_native_iters: fn(tokens: [lexer.Token], tables: lexer.TokenTables, split: Int, cycle: Int, words: ^[String]) {
+priv collect_native_iters: fn(tokens: [lexer.Token], tables: lexer.TokenTables, split: Int, cycle: Int, words: ^[String]) {
     loop (index, token) in tokens {
         if token.kind == lexer.TOKEN_IDENT {
             name: names_mod.name_index(token.decoded)
             if name < 0 || (name != split && name != cycle) { skip }
-            dot: jet_driver_demand_code(tokens, index, -1)
+            dot: demand_code(tokens, index, -1)
             if dot < 0 || (tokens[dot].kind != lexer.TOKEN_DOT && tokens[dot].kind != lexer.TOKEN_QUESTION_DOT) { skip }
-            open: jet_driver_demand_code(tokens, index, 1)
+            open: demand_code(tokens, index, 1)
             if open >= tokens.len() || tokens[open].kind != lexer.TOKEN_LPAREN { skip }
             if name == split {
-                if jet_driver_text_split_walk(tokens, 0, tokens.len(), dot, index) { skip }
+                if text_split_walk(tokens, 0, tokens.len(), dot, index) { skip }
             } else {
-                close: jet_driver_demand_code(tokens, open, 1)
+                close: demand_code(tokens, open, 1)
                 if close >= tokens.len() || tokens[close].kind != lexer.TOKEN_RPAREN { skip }
             }
             word: lexer.token_decoded(tables, token)
@@ -566,7 +566,7 @@ priv jet_driver_native_iters: fn(tokens: [lexer.Token], tables: lexer.TokenTable
         if token.literal < 0 { skip }
         loop part in tables.literals[token.literal].string_parts {
             if part.kind == lexer.STRING_PART_INTERPOLATION {
-                jet_driver_native_iters(part.tokens, tables, split, cycle, ^words)
+                collect_native_iters(part.tokens, tables, split, cycle, ^words)
             }
         }
     }
@@ -576,7 +576,7 @@ priv jet_driver_native_iters: fn(tokens: [lexer.Token], tables: lexer.TokenTable
 // a chunked lex: a run's look-back and look-ahead of one token stay inside
 // it, since a run begins with a terminator and ends with a `}`).
 collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.TokenTables, names: CoreDemandNames, from: Int, to: Int, demand: ^shared4.CoreIdentifierDemand, collect_bare: Bool) {
-    counted_methods: [loop word in JET_DRIVER_COUNTED_ITER_METHODS { core_demand_name(tables, word) }]
+    counted_methods: [loop word in COUNTED_ITER_METHODS { core_demand_name(tables, word) }]
     ^bracket_depth: 0
     loop index in from..<to {
         tok_kind: tokens[index].kind
@@ -589,8 +589,8 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
         }
         if tok_kind == lexer.TOKEN_IDENT {
             name: names_mod.name_index(tokens[index].decoded)
-            if names.render_member >= 0 && (name == names.render_member || names.render_imports.contains(name)) && jet_driver_ui_render_call(tokens, names, index, name) {
-                jet_driver_demand_source_module(^demand, build_shared.OBSERVER_MODULE)
+            if names.render_member >= 0 && (name == names.render_member || names.render_imports.contains(name)) && ui_render_call(tokens, names, index, name) {
+                demand_source_module(^demand, build_shared.OBSERVER_MODULE)
                 word: lexer.token_decoded(tables, tokens[index])
                 if !demand.render_calls.contains(word) { demand.render_calls.push(word) }
             }
@@ -668,14 +668,14 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
                 loop previous >= from && (tokens[previous].kind == lexer.TOKEN_LINE_COMMENT || tokens[previous].kind == lexer.TOKEN_BLOCK_COMMENT) {
                     previous -= 1
                 }
-                if previous >= from && (tokens[previous].kind == lexer.TOKEN_DOT || tokens[previous].kind == lexer.TOKEN_QUESTION_DOT) && jet_driver_iter_method_call(tokens, from, to, previous, index, counted_methods.contains(name)) && (name != names.split_name || !jet_driver_text_split_walk(tokens, from, to, previous, index)) {
-                    jet_driver_demand_source_module(^demand, "core.collections.iter")
+                if previous >= from && (tokens[previous].kind == lexer.TOKEN_DOT || tokens[previous].kind == lexer.TOKEN_QUESTION_DOT) && iter_method_call(tokens, from, to, previous, index, counted_methods.contains(name)) && (name != names.split_name || !text_split_walk(tokens, from, to, previous, index)) {
+                    demand_source_module(^demand, "core.collections.iter")
                     if !collect_bare {
                         word: lexer.token_decoded(tables, tokens[index])
                         if shared4.ITER_METHODS.contains(word) {
-                            jet_driver_demand_iter_method(^demand, word)
+                            demand_iter_method(^demand, word)
                         } else {
-                            loop maker in names.native_iters { jet_driver_demand_iter_method(^demand, maker) }
+                            loop maker in names.native_iters { demand_iter_method(^demand, maker) }
                         }
                     }
                 }
@@ -685,8 +685,8 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
             // being declared or labelled (`ViewIter: struct<T>`, `items: 0`)
             // makes none: what gives it an Iter spells that itself.
             if roles.iter_producer {
-                next: jet_driver_demand_code(tokens, index, 1)
-                if next >= to || tokens[next].kind != lexer.TOKEN_COLON { jet_driver_demand_source_module(^demand, "core.collections.iter") }
+                next: demand_code(tokens, index, 1)
+                if next >= to || tokens[next].kind != lexer.TOKEN_COLON { demand_source_module(^demand, "core.collections.iter") }
             }
             // Both free calls and methods compose the same Core cursors.
             if roles.iter_call && !demand.source_modules.contains("core.collections.iter") {
@@ -733,7 +733,7 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
                 previous: demand_previous(tokens, from, index)
                 if shared4.JET_DRIVER_MARKER_ROLE_SOURCES[at].marker == marker_names.MARKER_REACTIVE && (previous < from || tokens[previous].kind != lexer.TOKEN_HASH) { skip }
                 if demand_marker_site(tokens, from, index) {
-                    jet_driver_demand_source_module(^demand, shared4.JET_DRIVER_MARKER_ROLE_SOURCES[at].module_name)
+                    demand_source_module(^demand, shared4.JET_DRIVER_MARKER_ROLE_SOURCES[at].module_name)
                 }
             }
             if name == names.unit_family_name && index > from && tokens[index - 1].kind == lexer.TOKEN_HASH {
@@ -766,7 +766,7 @@ collect_core_identifier_demand_ids: fn(tokens: [lexer.Token], tables: lexer.Toke
                 if roles.source_method {
                     loop (at, method_name) in names.source_method_names {
                         if method_name == name {
-                            jet_driver_demand_source_module(^demand, names.source_method_modules[at])
+                            demand_source_module(^demand, names.source_method_modules[at])
                         }
                     }
                 }
@@ -1110,7 +1110,7 @@ ITER_PRODUCER_WORDS: [String]{
     "split_lines",
 }
 
-priv(package) JET_DRIVER_MARKER_ROLE_SOURCES: [JetDriverMarkerRoleSource]{
+priv(package) JET_DRIVER_MARKER_ROLE_SOURCES: [MarkerRoleSource]{
     {marker: marker_names.MARKER_MEMO, module_name: "core.collections.cache"},
     {marker: marker_names.MARKER_REACTIVE, module_name: build_shared.OBSERVER_MODULE},
     {marker: marker_names.MARKER_COMPENSATE, module_name: "core.sync.transactions"},
@@ -1190,7 +1190,7 @@ unit_conversion2: fn(receivers: [String], catalog: ^names_mod.NameTable) -> Bool
 
 // Interpolation tokens share the enclosing lexed source's spelling/literal table.
 collect_core_identifier_demand: fn(tokens: [lexer.Token], tables: lexer.TokenTables, demand: ^CoreIdentifierDemand, collect_bare: Bool) {
-    names: jet_driver_unit_demand_names(tokens, tables)
+    names: unit_demand_names(tokens, tables)
     collect_core_identifier_demand_ids(tokens, tables, names, 0, tokens.len(), ^demand, collect_bare)
 }
 
@@ -1210,7 +1210,7 @@ collect_core_identifier_demand_threads: fn(input: ^^lexer.Lexed, runs: [Int], sc
         collect_core_identifier_demand(lexed.tokens, lexed.tables, ^demand, collect_bare)
         return DemandScan{lexed: lexed.move(), demand: demand.move()}
     }
-    names: jet_driver_unit_demand_names(lexed.tokens, lexed.tables)
+    names: unit_demand_names(lexed.tokens, lexed.tables)
     inputs: DemandShared{lexed: lexed.move(), names: names, collect_bare: collect_bare}
     // Part `part` scans the item runs `bounds[part]..<bounds[part + 1]`.
     bounds: [loop part in 0..<(workers + 1) { part * run_count /% workers }]

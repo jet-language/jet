@@ -25,14 +25,14 @@ use {
     tool_stages_mod: jet_driver.tool_stages
 }
 
-LSPFixtureChecker: struct {
+FixtureChecker: struct {
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
             ^modules: [shared4.DocModule]{}
             ^diagnostics: [foundation.Diagnostic]{}
             loop overlay in overlays {
                 parsed: parser.parse_source(overlay.source.bytes())
-                alias: lsp_fixture_alias(overlay.path)
+                alias: fixture_alias(overlay.path)
                 modules.push(
                     shared4.DocModule{
                         path: overlay.path.copy(),
@@ -102,17 +102,17 @@ LSPFixtureChecker: struct {
 }
 
 // `/w/main.jet` is the module `main`.
-lsp_fixture_alias: fn(path: String) -> String {
+fixture_alias: fn(path: String) -> String {
     ^parts: path.split("/").to_list()
     name: parts.pop() ?? ""
     if name.ends_with(".jet") { return name.removesuffix(".jet") }
     name
 }
 
-LSP_TEST_MAIN_URI: "file:///w/main.jet"
+TEST_MAIN_URI: "file:///w/main.jet"
 
 // Lines 0-6: `add` is declared on line 0 and called twice on line 5.
-LSP_TEST_MAIN: `add: fn(left: Int, right: Int) -> Int {
+TEST_MAIN: `add: fn(left: Int, right: Int) -> Int {
     left + right
 }
 
@@ -121,80 +121,80 @@ run: fn() -> Int {
 }
 `
 
-lsp_test_json: fn(text: String) -> Dyn {
+test_json: fn(text: String) -> Dyn {
     protocol_json.parse_protocol_json(text) ?? panic("fixture JSON does not parse: {text}")
 }
 
-lsp_test_server: fn() -> lsp.Server { lsp.server2(LSPFixtureChecker{}) }
+test_server: fn() -> lsp.Server { lsp.server2(FixtureChecker{}) }
 
 // Opens `text` at `uri` as version 1, unpublished.
-lsp_test_open: fn(server: ^lsp.Server, uri: String, text: String) {
-    params: lsp_test_json("{{\"textDocument\":{{\"uri\":{json.quote2(uri)},\"languageId\":\"jet\",\"version\":1,\"text\":{json.quote2(text)}}}}}")
+test_open: fn(server: ^lsp.Server, uri: String, text: String) {
+    params: test_json("{{\"textDocument\":{{\"uri\":{json.quote2(uri)},\"languageId\":\"jet\",\"version\":1,\"text\":{json.quote2(text)}}}}}")
     assert_eq(lsp.update_document(^server.diagnostic_state, Val(params), is_open: true), Val(uri))
 }
 
 // A server with the main fixture open.
-lsp_test_main_server: fn() -> lsp.Server {
-    ^server: lsp_test_server()
-    lsp_test_open(^server, LSP_TEST_MAIN_URI, LSP_TEST_MAIN)
+test_main_server: fn() -> lsp.Server {
+    ^server: test_server()
+    test_open(^server, TEST_MAIN_URI, TEST_MAIN)
     server
 }
 
 // Records the document's check as its publication, as didOpen does.
-lsp_test_publish: fn(server: ^lsp.Server, uri: String) {
+test_publish: fn(server: ^lsp.Server, uri: String) {
     doc: server.diagnostic_state.docs.get(uri) ?? panic("{uri} is not open")
     server.published[uri] = server.check(doc)
 }
 
 // The whole response to one request with id 1.
-lsp_test_response: fn(server: ^lsp.Server, method: String, params: String) -> Dyn {
-    lsp_test_json(lsp.handle_request(^server, method, Val(lsp_test_json(params)), Dyn.Int(1)))
+test_response: fn(server: ^lsp.Server, method: String, params: String) -> Dyn {
+    test_json(lsp.handle_request(^server, method, Val(test_json(params)), Dyn.Int(1)))
 }
 
-lsp_test_result: fn(server: ^lsp.Server, method: String, params: String) -> Dyn {
-    lsp.member2(lsp_test_response(^server, method, params), "result") ?? panic("{method} answered without a result")
+test_result: fn(server: ^lsp.Server, method: String, params: String) -> Dyn {
+    lsp.member2(test_response(^server, method, params), "result") ?? panic("{method} answered without a result")
 }
 
-lsp_test_error_code: fn(server: ^lsp.Server, method: String, params: String) -> Int {
-    error: lsp.member2(lsp_test_response(^server, method, params), "error") ?? panic("{method} answered without an error")
-    lsp_test_int(error, "code")
+test_error_code: fn(server: ^lsp.Server, method: String, params: String) -> Int {
+    error: lsp.member2(test_response(^server, method, params), "error") ?? panic("{method} answered without an error")
+    test_int(error, "code")
 }
 
-lsp_test_text_document: fn(uri: String) -> String {
+test_text_document: fn(uri: String) -> String {
     "\"textDocument\":{{\"uri\":{json.quote2(uri)}}}"
 }
 
 // Positional request params on the document.
-lsp_test_at: fn(uri: String, line: Int, character: Int) -> String {
-    "{{{lsp_test_text_document(uri)},\"position\":{{\"line\":{line},\"character\":{character}}}}}"
+test_at: fn(uri: String, line: Int, character: Int) -> String {
+    "{{{test_text_document(uri)},\"position\":{{\"line\":{line},\"character\":{character}}}}}"
 }
 
-lsp_test_rows: fn(value: Dyn) -> [Dyn] {
+test_rows: fn(value: Dyn) -> [Dyn] {
     if value == .Array(rows) { return rows.copy() }
     panic("expected a JSON array")
 }
 
-lsp_test_member_count: fn(value: Dyn) -> Int {
+test_member_count: fn(value: Dyn) -> Int {
     if value == .Object(fields) { return fields.len() }
     panic("expected a JSON object")
 }
 
-lsp_test_field: fn(value: Dyn, key: String) -> Dyn {
+test_field: fn(value: Dyn, key: String) -> Dyn {
     lsp.member2(value, key) ?? panic("no `{key}` member")
 }
 
-lsp_test_int: fn(value: Dyn, key: String) -> Int {
-    protocol_json.json_integer(lsp_test_field(value, key)) ?? panic("`{key}` is not an integer")
+test_int: fn(value: Dyn, key: String) -> Int {
+    protocol_json.json_integer(test_field(value, key)) ?? panic("`{key}` is not an integer")
 }
 
-lsp_test_text: fn(value: Dyn, key: String) -> String {
-    if lsp_test_field(value, key) == .Text(text) { return text }
+test_text: fn(value: Dyn, key: String) -> String {
+    if test_field(value, key) == .Text(text) { return text }
     panic("`{key}` is not a string")
 }
 
 // A range as `start_line:start_character-end_line:end_character`.
-lsp_test_range: fn(value: Dyn) -> String {
-    start: lsp_test_field(value, "start")
-    end: lsp_test_field(value, "end")
-    "{lsp_test_int(start, "line")}:{lsp_test_int(start, "character")}-{lsp_test_int(end, "line")}:{lsp_test_int(end, "character")}"
+test_range: fn(value: Dyn) -> String {
+    start: test_field(value, "start")
+    end: test_field(value, "end")
+    "{test_int(start, "line")}:{test_int(start, "character")}-{test_int(end, "line")}:{test_int(end, "character")}"
 }

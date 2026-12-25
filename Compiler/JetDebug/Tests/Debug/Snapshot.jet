@@ -5,17 +5,17 @@
 use snapshot_mod: jet_debug.snapshot
 use debug_mod: jet_debug.shared
 
-debug_snapshot_test_text: fn(bytes: [U8]) -> String {
+snapshot_test_text: fn(bytes: [U8]) -> String {
     String.from_bytes(bytes) !! panic("test bytes are not UTF-8")
 }
 
-debug_snapshot_test_repeat: fn(byte: U8, count: Int) -> String {
+snapshot_test_repeat: fn(byte: U8, count: Int) -> String {
     ^bytes: [U8]{}
     loop _ in 0..<count { bytes.push(byte) }
-    debug_snapshot_test_text(bytes)
+    snapshot_test_text(bytes)
 }
 
-debug_snapshot_test_run: fn() -> debug_mod.Snapshot {
+snapshot_test_run: fn() -> debug_mod.Snapshot {
     debug_mod.Snapshot{
         function: "run",
         line: 3,
@@ -24,7 +24,7 @@ debug_snapshot_test_run: fn() -> debug_mod.Snapshot {
     }
 }
 
-debug_snapshot_test_one: fn(type_name: String, value: String) -> debug_mod.Snapshot {
+snapshot_test_one: fn(type_name: String, value: String) -> debug_mod.Snapshot {
     debug_mod.Snapshot{
         function: "main",
         line: 1,
@@ -33,12 +33,12 @@ debug_snapshot_test_one: fn(type_name: String, value: String) -> debug_mod.Snaps
     }
 }
 
-debug_snapshot_test_value: fn(type_name: String, value: String) -> snapshot_mod.Value {
-    evaluation: snapshot_mod.evaluate_snapshot(debug_snapshot_test_one(type_name, value), "probe") !! panic("expected a typed value: {err.message}")
+snapshot_test_value: fn(type_name: String, value: String) -> snapshot_mod.Value {
+    evaluation: snapshot_mod.evaluate_snapshot(snapshot_test_one(type_name, value), "probe") !! panic("expected a typed value: {err.message}")
     evaluation.value
 }
 
-debug_snapshot_test_error: fn(snapshot: debug_mod.Snapshot, expression: String) -> String {
+snapshot_test_error: fn(snapshot: debug_mod.Snapshot, expression: String) -> String {
     if snapshot_mod.evaluate_snapshot(snapshot, expression) == {
         .Ok(_) -> {
             panic("expected `{expression}` to be refused")
@@ -47,12 +47,12 @@ debug_snapshot_test_error: fn(snapshot: debug_mod.Snapshot, expression: String) 
     }
 }
 
-debug_snapshot_test_value_error: fn(type_name: String, value: String) -> String {
-    debug_snapshot_test_error(debug_snapshot_test_one(type_name, value), "probe")
+snapshot_test_value_error: fn(type_name: String, value: String) -> String {
+    snapshot_test_error(snapshot_test_one(type_name, value), "probe")
 }
 
 #Test("snapshot_identities_hash_exact_frame_and_local_fact_material") {
-    ^snapshot: debug_snapshot_test_run()
+    ^snapshot: snapshot_test_run()
     // sha256("run:3|run:3") and sha256("run:3|run:3|total:Int=1"), first 24 hex.
     assert_eq(snapshot.frame_id(), "frame-4ee716030c9071d2e49ccbe1")
     assert_eq(snapshot.pause_id(), "pause-ae7d14661f6b17fe5bd7287c")
@@ -81,13 +81,13 @@ debug_snapshot_test_value_error: fn(type_name: String, value: String) -> String 
 }
 
 #Test("evaluate_snapshot_publishes_one_trimmed_root_with_usage") {
-    evaluation: snapshot_mod.evaluate_snapshot(debug_snapshot_test_run(), "  total\n") !! panic("root local should evaluate: {err.message}")
+    evaluation: snapshot_mod.evaluate_snapshot(snapshot_test_run(), "  total\n") !! panic("root local should evaluate: {err.message}")
     assert_eq(evaluation.expression, "total")
     assert_eq(evaluation.name, "total")
     assert_eq(evaluation.type_name, "Int")
     assert_eq(evaluation.value, snapshot_mod.Value.Int{value: 1})
     assert_eq(evaluation.usage, snapshot_mod.EvaluationUsage{depth: 1, nodes: 1, bytes: 8, steps: 1})
-    text: snapshot_mod.evaluate_snapshot(debug_snapshot_test_one("String", "\"é!\""), "probe") !! panic("text local should evaluate: {err.message}")
+    text: snapshot_mod.evaluate_snapshot(snapshot_test_one("String", "\"é!\""), "probe") !! panic("text local should evaluate: {err.message}")
     assert_eq(text.value, snapshot_mod.Value.Text{text: "é!"})
     // Text accounting is UTF-8 bytes of the decoded text.
     assert_eq(text.usage.bytes, 3)
@@ -97,45 +97,45 @@ debug_snapshot_test_value_error: fn(type_name: String, value: String) -> String 
     nested: "nested debugger evaluation is unavailable until the paused backend publishes child facts"
     expressions: [String]{"total.amount", "total[0]", "total._x", "total[12].name", " total[0] "}
     loop expression in expressions {
-        assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), expression), nested)
+        assert_eq(snapshot_test_error(snapshot_test_run(), expression), nested)
     }
 }
 
 #Test("evaluate_snapshot_rejects_what_the_parser_does_not_read_as_a_place") {
     refused: "only bounded read-only Jet local paths can be evaluated"
-    bell: debug_snapshot_test_text([U8]{U8{7}})
-    nul: debug_snapshot_test_text([U8]{U8{0}})
-    c1: debug_snapshot_test_text([U8]{U8{194}, U8{133}})
+    bell: snapshot_test_text([U8]{U8{7}})
+    nul: snapshot_test_text([U8]{U8{0}})
+    c1: snapshot_test_text([U8]{U8{194}, U8{133}})
     hostile: [String]{"", "   ", "1total", "total.", "total.9", "total..x", "total[]", "total[x]", "total[1", "total]", "total x", "total()", "total + 1", "total\tx", "total{bell}", "{bell}total", "total.a{nul}", "to{c1}tal"}
     loop expression in hostile {
-        assert_eq("{expression}: {debug_snapshot_test_error(debug_snapshot_test_run(), expression)}", "{expression}: {refused}")
+        assert_eq("{expression}: {snapshot_test_error(snapshot_test_run(), expression)}", "{expression}: {refused}")
     }
     // What the compiler's parser reads is what is evaluated: a name is
     // looked up, and U+0085 inside an index is whitespace around a place.
-    assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), "_total"), "no readable local named `_total` at this stop")
-    assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), "total[1{c1}]"), "nested debugger evaluation is unavailable until the paused backend publishes child facts")
+    assert_eq(snapshot_test_error(snapshot_test_run(), "_total"), "no readable local named `_total` at this stop")
+    assert_eq(snapshot_test_error(snapshot_test_run(), "total[1{c1}]"), "nested debugger evaluation is unavailable until the paused backend publishes child facts")
     // Outer trimming removes Unicode White_Space: U+0085 is trimmed away, so
     // the remaining root is evaluated rather than refused.
-    nel: snapshot_mod.evaluate_snapshot(debug_snapshot_test_run(), "{c1}total{c1}") !! panic("NEL is outer whitespace: {err.message}")
+    nel: snapshot_mod.evaluate_snapshot(snapshot_test_run(), "{c1}total{c1}") !! panic("NEL is outer whitespace: {err.message}")
     assert_eq(nel.expression, "total")
 }
 
 #Test("evaluate_snapshot_bounds_the_trimmed_expression_to_16_kib") {
-    at_limit: debug_snapshot_test_repeat(U8{97}, 16384)
+    at_limit: snapshot_test_repeat(U8{97}, 16384)
     // Within the bound the grammar accepts the root, so the lookup itself fails.
-    assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), at_limit), "no readable local named `{at_limit}` at this stop")
+    assert_eq(snapshot_test_error(snapshot_test_run(), at_limit), "no readable local named `{at_limit}` at this stop")
     // Outer whitespace is trimmed before the byte bound.
-    assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), " {at_limit}\n"), "no readable local named `{at_limit}` at this stop")
-    over: debug_snapshot_test_repeat(U8{97}, 16385)
-    assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), over), "only bounded read-only Jet local paths can be evaluated")
+    assert_eq(snapshot_test_error(snapshot_test_run(), " {at_limit}\n"), "no readable local named `{at_limit}` at this stop")
+    over: snapshot_test_repeat(U8{97}, 16385)
+    assert_eq(snapshot_test_error(snapshot_test_run(), over), "only bounded read-only Jet local paths can be evaluated")
 }
 
 #Test("evaluate_snapshot_reports_unknown_and_unreadable_locals") {
-    assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), "missing"), "no readable local named `missing` at this stop")
+    assert_eq(snapshot_test_error(snapshot_test_run(), "missing"), "no readable local named `missing` at this stop")
     // Lookup is exact: a case-different name is a different local.
-    assert_eq(debug_snapshot_test_error(debug_snapshot_test_run(), "Total"), "no readable local named `Total` at this stop")
-    assert_eq(debug_snapshot_test_value_error("Int", "<optimized out>"), "local `probe` has no readable value at this stop")
-    assert_eq(debug_snapshot_test_value_error("String", " <Unavailable> "), "local `probe` has no readable value at this stop")
+    assert_eq(snapshot_test_error(snapshot_test_run(), "Total"), "no readable local named `Total` at this stop")
+    assert_eq(snapshot_test_value_error("Int", "<optimized out>"), "local `probe` has no readable value at this stop")
+    assert_eq(snapshot_test_value_error("String", " <Unavailable> "), "local `probe` has no readable value at this stop")
 }
 
 #Test("evaluate_snapshot_reads_the_first_matching_local") {
@@ -151,68 +151,68 @@ debug_snapshot_test_value_error: fn(type_name: String, value: String) -> String 
 }
 
 #Test("debug_values_parse_bool_and_i64_exactly") {
-    assert_eq(debug_snapshot_test_value("Bool", "true"), snapshot_mod.Value.Bool{value: true})
-    assert_eq(debug_snapshot_test_value(" Bool ", " false "), snapshot_mod.Value.Bool{value: false})
-    assert_eq(debug_snapshot_test_value_error("Bool", "True"), "local `probe` has an invalid Bool value")
-    assert_eq(debug_snapshot_test_value_error("Bool", "1"), "local `probe` has an invalid Bool value")
-    assert_eq(debug_snapshot_test_value("I64", "-9223372036854775808"), snapshot_mod.Value.Int{value: -9223372036854775808})
-    assert_eq(debug_snapshot_test_value("U64", "9223372036854775807"), snapshot_mod.Value.Int{value: 9223372036854775807})
-    assert_eq(debug_snapshot_test_value("U8", "+7"), snapshot_mod.Value.Int{value: 7})
-    assert_eq(debug_snapshot_test_value("I32", "007"), snapshot_mod.Value.Int{value: 7})
+    assert_eq(snapshot_test_value("Bool", "true"), snapshot_mod.Value.Bool{value: true})
+    assert_eq(snapshot_test_value(" Bool ", " false "), snapshot_mod.Value.Bool{value: false})
+    assert_eq(snapshot_test_value_error("Bool", "True"), "local `probe` has an invalid Bool value")
+    assert_eq(snapshot_test_value_error("Bool", "1"), "local `probe` has an invalid Bool value")
+    assert_eq(snapshot_test_value("I64", "-9223372036854775808"), snapshot_mod.Value.Int{value: -9223372036854775808})
+    assert_eq(snapshot_test_value("U64", "9223372036854775807"), snapshot_mod.Value.Int{value: 9223372036854775807})
+    assert_eq(snapshot_test_value("U8", "+7"), snapshot_mod.Value.Int{value: 7})
+    assert_eq(snapshot_test_value("I32", "007"), snapshot_mod.Value.Int{value: 7})
     // The scalar names are the language's own: a host spelling is no scalar.
-    assert_eq(debug_snapshot_test_value_error("i64", "7"), "local `probe` has a value shape the safe debugger cannot publish")
+    assert_eq(snapshot_test_value_error("i64", "7"), "local `probe` has a value shape the safe debugger cannot publish")
     unavailable: "local `probe` has an unavailable Int value"
-    assert_eq(debug_snapshot_test_value_error("U64", "18446744073709551615"), unavailable)
-    assert_eq(debug_snapshot_test_value_error("Int", "9223372036854775808"), unavailable)
-    assert_eq(debug_snapshot_test_value_error("Int", "1.0"), unavailable)
-    assert_eq(debug_snapshot_test_value_error("Int", "0x10"), unavailable)
-    assert_eq(debug_snapshot_test_value_error("Int", "-"), unavailable)
+    assert_eq(snapshot_test_value_error("U64", "18446744073709551615"), unavailable)
+    assert_eq(snapshot_test_value_error("Int", "9223372036854775808"), unavailable)
+    assert_eq(snapshot_test_value_error("Int", "1.0"), unavailable)
+    assert_eq(snapshot_test_value_error("Int", "0x10"), unavailable)
+    assert_eq(snapshot_test_value_error("Int", "-"), unavailable)
 }
 
 #Test("debug_values_publish_exact_finite_float_bits") {
-    assert_eq(debug_snapshot_test_value("Float", "1.5"), snapshot_mod.Value.FloatBits{bits: 4609434218613702656})
+    assert_eq(snapshot_test_value("Float", "1.5"), snapshot_mod.Value.FloatBits{bits: 4609434218613702656})
     // Negative values keep the full u64 sign-bit pattern.
-    assert_eq(debug_snapshot_test_value("F64", "-2.5"), snapshot_mod.Value.FloatBits{bits: 13836183955189006336})
+    assert_eq(snapshot_test_value("F64", "-2.5"), snapshot_mod.Value.FloatBits{bits: 13836183955189006336})
     unavailable: "local `probe` has an unavailable Float value"
     rejected: [String]{"inf", "-inf", "NaN", "1e400", "one"}
-    loop raw in rejected { assert_eq(debug_snapshot_test_value_error("F32", raw), unavailable) }
+    loop raw in rejected { assert_eq(snapshot_test_value_error("F32", raw), unavailable) }
 }
 
 #Test("debug_values_unit_text_and_unit_shape_fallthrough") {
-    assert_eq(debug_snapshot_test_value("Unit", ""), snapshot_mod.Value.Unit)
-    assert_eq(debug_snapshot_test_value("Unit", "()"), snapshot_mod.Value.Unit)
+    assert_eq(snapshot_test_value("Unit", ""), snapshot_mod.Value.Unit)
+    assert_eq(snapshot_test_value("Unit", "()"), snapshot_mod.Value.Unit)
     // A Unit type with other text falls through to the shape arms.
-    assert_eq(debug_snapshot_test_value("Unit", "[1]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 1})
-    assert_eq(debug_snapshot_test_value_error("Unit", "nothing"), "local `probe` has a value shape the safe debugger cannot publish")
-    assert_eq(debug_snapshot_test_value("String", "plain"), snapshot_mod.Value.Text{text: "plain"})
-    cr: debug_snapshot_test_text([U8]{U8{13}})
-    assert_eq(debug_snapshot_test_value("String", "\"a\\nb\\tc\\rd\\\\e\\\"f\""), snapshot_mod.Value.Text{text: "a\nb\tc{cr}d\\e\"f"})
+    assert_eq(snapshot_test_value("Unit", "[1]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 1})
+    assert_eq(snapshot_test_value_error("Unit", "nothing"), "local `probe` has a value shape the safe debugger cannot publish")
+    assert_eq(snapshot_test_value("String", "plain"), snapshot_mod.Value.Text{text: "plain"})
+    cr: snapshot_test_text([U8]{U8{13}})
+    assert_eq(snapshot_test_value("String", "\"a\\nb\\tc\\rd\\\\e\\\"f\""), snapshot_mod.Value.Text{text: "a\nb\tc{cr}d\\e\"f"})
     // Unknown escapes drop the backslash; a dangling one is kept.
-    assert_eq(debug_snapshot_test_value("Char", "\"\\é\\q\""), snapshot_mod.Value.Text{text: "éq"})
-    assert_eq(debug_snapshot_test_value("Char", "\"x\\\""), snapshot_mod.Value.Text{text: "x\\"})
+    assert_eq(snapshot_test_value("Char", "\"\\é\\q\""), snapshot_mod.Value.Text{text: "éq"})
+    assert_eq(snapshot_test_value("Char", "\"x\\\""), snapshot_mod.Value.Text{text: "x\\"})
     // A lone quote is not a quoted pair.
-    assert_eq(debug_snapshot_test_value("String", "\""), snapshot_mod.Value.Text{text: "\""})
-    assert_eq(debug_snapshot_test_value("String", "\"\""), snapshot_mod.Value.Text{text: ""})
+    assert_eq(snapshot_test_value("String", "\""), snapshot_mod.Value.Text{text: "\""})
+    assert_eq(snapshot_test_value("String", "\"\""), snapshot_mod.Value.Text{text: ""})
 }
 
 #Test("debug_values_publish_aggregate_shape_and_top_level_length") {
-    assert_eq(debug_snapshot_test_value("[Int]", "[1, [2, 3], {{a: 4}}, (5, 6)]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 4})
-    assert_eq(debug_snapshot_test_value("[Int]", "[]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 0})
-    assert_eq(debug_snapshot_test_value("[Int]", "[   ]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 0})
-    assert_eq(debug_snapshot_test_value("Point", "{{x: 1, y: 2}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Record, length: 2})
+    assert_eq(snapshot_test_value("[Int]", "[1, [2, 3], {{a: 4}}, (5, 6)]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 4})
+    assert_eq(snapshot_test_value("[Int]", "[]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 0})
+    assert_eq(snapshot_test_value("[Int]", "[   ]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 0})
+    assert_eq(snapshot_test_value("Point", "{{x: 1, y: 2}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Record, length: 2})
     // Comma counting is shape-only: quoted commas still count, unbalanced closers saturate.
-    assert_eq(debug_snapshot_test_value("Label", "{{text: \"a,b\"}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Record, length: 2})
-    assert_eq(debug_snapshot_test_value("[Int]", "[)), 1, 2]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 3})
-    assert_eq(debug_snapshot_test_value("SyncMap<String, Int>", "{{\"a\": 1}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Record, length: 1})
-    assert_eq(debug_snapshot_test_value("Table", "HashMap {{a: 1, b: 2}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Map, length: 1})
+    assert_eq(snapshot_test_value("Label", "{{text: \"a,b\"}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Record, length: 2})
+    assert_eq(snapshot_test_value("[Int]", "[)), 1, 2]"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.List, length: 3})
+    assert_eq(snapshot_test_value("SyncMap<String, Int>", "{{\"a\": 1}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Record, length: 1})
+    assert_eq(snapshot_test_value("Table", "HashMap {{a: 1, b: 2}}"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Map, length: 1})
     // A Map opener without its closer keeps the whole raw text, opener included.
-    assert_eq(debug_snapshot_test_value("Map", "[a, b"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Map, length: 1})
-    assert_eq(debug_snapshot_test_value("Map", "a, b"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Map, length: 2})
-    assert_eq(debug_snapshot_test_value("Pair", "(1, 2)"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Variant, length: 2})
-    assert_eq(debug_snapshot_test_value("Option", "Some(1, 2)"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Variant, length: 1})
+    assert_eq(snapshot_test_value("Map", "[a, b"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Map, length: 1})
+    assert_eq(snapshot_test_value("Map", "a, b"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Map, length: 2})
+    assert_eq(snapshot_test_value("Pair", "(1, 2)"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Variant, length: 2})
+    assert_eq(snapshot_test_value("Option", "Some(1, 2)"), snapshot_mod.Value.Aggregate{kind: snapshot_mod.AggregateKind.Variant, length: 1})
     shape: "local `probe` has a value shape the safe debugger cannot publish"
     unpublishable: [String]{"opaque", "[", "]", "{{", "Some(1", "(1) x"}
-    loop raw in unpublishable { assert_eq(debug_snapshot_test_value_error("Widget", raw), shape) }
+    loop raw in unpublishable { assert_eq(snapshot_test_value_error("Widget", raw), shape) }
 }
 
 #Test("render_snapshot_locals_orders_by_name_stably") {

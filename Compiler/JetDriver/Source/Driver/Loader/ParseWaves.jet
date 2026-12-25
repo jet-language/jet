@@ -127,7 +127,7 @@ PARSE_LONG_BYTES: 1048576
 
 // Rank a bounded window, not the whole load: the earliest outstanding
 // merge can never be starved by heavy jobs from subsequent imports.
-priv jet_driver_parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String) {
+priv parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String) {
     loop stream.next_issue < stream.slots.len() && stream.outstanding < 2 * stream.threads {
         if stream.issue_order.len() == 0 {
             first: stream.next_issue
@@ -142,11 +142,11 @@ priv jet_driver_parse_stream_refill: fn(stream: ^ParseStream, jobs: Sender<share
         position: stream.issue_order.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
         stream.next_issue += 1
         if stream.slots[position].early { skip }
-        jet_driver_parse_stream_issue(^stream, jobs, inc_dir, position)
+        parse_stream_issue(^stream, jobs, inc_dir, position)
     }
 }
 
-priv jet_driver_parse_stream_issue: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String, position: Int) {
+priv parse_stream_issue: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, inc_dir: String, position: Int) {
     job: stream.slots[position].source.pop() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
     stream.slots[position].source = [shared4.ParseJob]{}
     lex_threads: if stream.slots[position].weight >= PARSE_LONG_BYTES { stream.threads } else { 1 }
@@ -204,7 +204,7 @@ parse_stream_answer: fn(done: Sender<shared4.ParseStreamed>, streamed: ^^shared4
 
 // Merge a contiguous prefix only. Even parser-created ids are assigned in
 // file order, independent of worker completion and rewrite order.
-priv jet_driver_parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, compilation_names: ^names_mod.NameTable) {
+priv parse_stream_flush_merges: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, compilation_names: ^names_mod.NameTable) {
     loop stream.next_merge < stream.slots.len() {
         pos: stream.next_merge
         if stream.slots[pos].parsed.len() == 0 { break }
@@ -226,7 +226,7 @@ parse_stream_uncharge: fn(stream: ^ParseStream, position: Int) {
 }
 
 // A reply below the cursor is a completed rewrite, never a second parse.
-priv jet_driver_parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, compilation_names: ^names_mod.NameTable, answer: ^^shared4.ParseStreamed) {
+priv parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<shared4.ParseStreamJob>, request: shared4.CompileRequest, compilation_names: ^names_mod.NameTable, answer: ^^shared4.ParseStreamed) {
     streamed: answer.move()
     if streamed.failure == .Val(failure) { threads.compiler_threads_failed(failure) }
     stream.outstanding -= 1
@@ -237,9 +237,9 @@ priv jet_driver_parse_stream_accept: fn(stream: ^ParseStream, jobs: Sender<share
     if position < stream.next_merge {
         parse_stream_uncharge(^stream, position)
     } else {
-        jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names)
+        parse_stream_flush_merges(^stream, jobs, ^compilation_names)
     }
-    jet_driver_parse_stream_refill(^stream, jobs, request.incremental_dir)
+    parse_stream_refill(^stream, jobs, request.incremental_dir)
 }
 
 shared4: module {
@@ -381,9 +381,9 @@ parse_stream_send: fn(
         loop long in stream.next_issue..<stream.slots.len() {
             if stream.slots[long].weight < PARSE_LONG_BYTES || stream.slots[long].source.len() == 0 { skip }
             stream.slots[long].early = true
-            jet_driver_parse_stream_issue(^stream, jobs, request.incremental_dir, long)
+            parse_stream_issue(^stream, jobs, request.incremental_dir, long)
         }
-        jet_driver_parse_stream_refill(^stream, jobs, request.incremental_dir)
+        parse_stream_refill(^stream, jobs, request.incremental_dir)
     }
     if !parallel {
         loop position in first..<stream.slots.len() { stream.slots[position].local = true }
@@ -419,7 +419,7 @@ parse_stream_take: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, finish
     if parsed == None {
         loop stream.slots[position].parsed.len() == 0 || position >= stream.next_merge {
             streamed: finished.receive() !! threads.compiler_threads_failed(TaskFailure.Canceled)
-            jet_driver_parse_stream_accept(^stream, jobs, request, ^compilation_names, ^^streamed)
+            parse_stream_accept(^stream, jobs, request, ^compilation_names, ^^streamed)
         }
         parsed = stream.slots[position].parsed.pop()
     }
@@ -427,7 +427,7 @@ parse_stream_take: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, finish
     ^taken: parsed.move() ?? threads.compiler_threads_failed(TaskFailure.Canceled)
     if stream.slots[position].local {
         taken.parsed = remap_mod.ast_merge_late_names_with_items(^compilation_names, taken.parsed.move(), ^taken.dropped)
-        jet_driver_parse_stream_flush_merges(^stream, jobs, ^compilation_names)
+        parse_stream_flush_merges(^stream, jobs, ^compilation_names)
     }
     if taken.inc_source_text != "" {
         owned_names: replace(^compilation_names, names_mod.name_table_compilation())
@@ -441,7 +441,7 @@ parse_stream_take: fn(stream: ^ParseStream, jobs: Sender<ParseStreamJob>, finish
         limit: stream.outstanding
         loop _ in 0..<limit {
             streamed: finished.try_receive() ?? break
-            jet_driver_parse_stream_accept(^stream, jobs, request, ^compilation_names, ^^streamed)
+            parse_stream_accept(^stream, jobs, request, ^compilation_names, ^^streamed)
         }
     }
     if request.trace_sink == .Val(sink) {

@@ -239,7 +239,7 @@ rename_formats: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables,
     formats
 }
 
-priv sema_checked_stored_field_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, type_markers: [foundation.Marker], field: foundation.Field) -> declarations_mod.TShapeFieldNames {
+priv checked_stored_field_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, type_markers: [foundation.Marker], field: foundation.Field) -> declarations_mod.TShapeFieldNames {
     style: shared3.rename_case(ast_names, tables, own, type_markers)
     rename: shared3.marker_with_hook(ast_names, field.serde_markers, marker_hooks.MarkerHook.Rename)
     written: foundation.ast_over_name_text(ast_names, own, field.name)
@@ -629,7 +629,7 @@ foreign_handle_source_matches: fn(handles: [shared3.ForeignHandle], facts: share
     false
 }
 
-priv sema_checked_foreign_nominal_type_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, generated: Bool, handles: [shared3.ForeignHandle], seen: ^[U32]) -> Bool {
+priv checked_foreign_nominal_type_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, generated: Bool, handles: [shared3.ForeignHandle], seen: ^[U32]) -> Bool {
     key: nominal.symbol.id.id
     if seen.contains(key) { return false }
     seen.push(key)
@@ -642,7 +642,7 @@ priv sema_checked_foreign_nominal_type_seen: fn(type_delta: ^[foundation.Interne
                 if !shared3.foreign_struct_c_layout(definition.layout) { false } else {
                     loop field in definition.fields {
                         ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                        if !sema_checked_foreign_type_seen(^type_delta, graph, ty_id, nominal_module, generated, handles, ^seen) {
+                        if !checked_foreign_type_seen(^type_delta, graph, ty_id, nominal_module, generated, handles, ^seen) {
                             break false
                         }
                     } ?? true
@@ -656,11 +656,11 @@ priv sema_checked_foreign_nominal_type_seen: fn(type_delta: ^[foundation.Interne
                         ok: if variant.payload == {
                             .Single(ty, _) -> {
                                 _tid_954: foundation.types_intern_syntax(graph.interner, ^type_delta, ty)
-                                sema_checked_foreign_type_seen(^type_delta, graph, _tid_954, nominal_module, payload_generated, payload_handles, ^seen)
+                                checked_foreign_type_seen(^type_delta, graph, _tid_954, nominal_module, payload_generated, payload_handles, ^seen)
                             }
                             .Named(fields) -> (loop field in fields {
                                 field_tid: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                if !sema_checked_foreign_type_seen(^type_delta, graph, field_tid, nominal_module, payload_generated, payload_handles, ^seen) {
+                if !checked_foreign_type_seen(^type_delta, graph, field_tid, nominal_module, payload_generated, payload_handles, ^seen) {
                                     break false
                                 }
                             } ?? true)
@@ -672,11 +672,11 @@ priv sema_checked_foreign_nominal_type_seen: fn(type_delta: ^[foundation.Interne
             }
             .Distinct(definition) -> {
                 base_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
-                sema_checked_foreign_type_seen(^type_delta, graph, base_id, nominal_module, generated, handles, ^seen)
+                checked_foreign_type_seen(^type_delta, graph, base_id, nominal_module, generated, handles, ^seen)
             }
             .TypeAlias(definition) -> {
                 target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
-                sema_checked_foreign_type_seen(^type_delta, graph, target_id, nominal_module, generated, handles, ^seen)
+                checked_foreign_type_seen(^type_delta, graph, target_id, nominal_module, generated, handles, ^seen)
             }
             .Func(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> false
         }
@@ -689,32 +689,32 @@ foreign_builtin_type: fn(name: String) -> Bool {
     name == "Int" || name == "Float" || name == "Bool" || name == "String" || name == "Char" || name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "U8" || name == "U16" || name == "U32" || name == "U64" || name == "F32"
 }
 
-priv sema_checked_foreign_type_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, generated: Bool, handles: [shared3.ForeignHandle], seen: ^[U32]) -> Bool {
+priv checked_foreign_type_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, generated: Bool, handles: [shared3.ForeignHandle], seen: ^[U32]) -> Bool {
     qualified: shared3.qualify_type(^type_delta, graph, ty, caller_module)
     if foundation.types_view(graph.interner, type_delta, qualified) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 -> true
         // A C list crosses only as a generated binding's array.
-        .List(inner) -> generated && sema_checked_foreign_type_seen(^type_delta, graph, inner, caller_module, false, handles, ^seen)
+        .List(inner) -> generated && checked_foreign_type_seen(^type_delta, graph, inner, caller_module, false, handles, ^seen)
         .Option(_) | .FixedList(_, _) | .Map(_, _, _) | .Result(_, _) | .Shared(_) -> false
         .Fn(params, ret, effects, _, _, _) -> {
             bound: effects ?? return false
             if bound.len() != 0 { return false }
             loop parameter in params {
-                if !sema_checked_foreign_type_seen(^type_delta, graph, parameter, caller_module, generated, handles, ^seen) {
+                if !checked_foreign_type_seen(^type_delta, graph, parameter, caller_module, generated, handles, ^seen) {
                     return false
                 }
             }
-            if !foundation.type_is_none(ret) { sema_checked_foreign_type_seen(^type_delta, graph, ret, caller_module, generated, handles, ^seen) } else { true }
+            if !foundation.type_is_none(ret) { checked_foreign_type_seen(^type_delta, graph, ret, caller_module, generated, handles, ^seen) } else { true }
         }
-        .Apply(name, args) -> name == "Ptr" && args.len() == 1 && sema_checked_foreign_type_seen(^type_delta, graph, args[0], caller_module, false, handles, ^seen)
+        .Apply(name, args) -> name == "Ptr" && args.len() == 1 && checked_foreign_type_seen(^type_delta, graph, args[0], caller_module, false, handles, ^seen)
         .Named(_) | .Never -> {
             name: foundation.type_written_head(foundation.types_syntax(graph.interner, type_delta, qualified))
             if foreign_builtin_type(name) { return true }
             nominal_row: shared3.type_resolve_nominal_row(^type_delta, graph, qualified, caller_module) ?? return false
-            sema_checked_foreign_nominal_type_seen(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], generated, handles, ^seen)
+            checked_foreign_nominal_type_seen(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], generated, handles, ^seen)
         }
-        .Tagged(_, inner) -> sema_checked_foreign_type_seen(^type_delta, graph, inner, caller_module, generated, handles, ^seen)
-        .InlineRange(base, _, _) -> sema_checked_foreign_type_seen(^type_delta, graph, base, caller_module, generated, handles, ^seen)
+        .Tagged(_, inner) -> checked_foreign_type_seen(^type_delta, graph, inner, caller_module, generated, handles, ^seen)
+        .InlineRange(base, _, _) -> checked_foreign_type_seen(^type_delta, graph, base, caller_module, generated, handles, ^seen)
         .TraitObject(_) | .Tuple(_) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
@@ -723,7 +723,7 @@ priv sema_checked_foreign_type_seen: fn(type_delta: ^[foundation.InternerDelta],
 // bytes: a struct, of any layout, whose stored fields are machine integers,
 // floats, Bools or such structs. A C declaration that follows the struct's
 // `$layout` reads and writes those bytes in place.
-priv sema_checked_foreign_by_reference_struct_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, seen: ^[U32]) -> Bool {
+priv checked_foreign_by_reference_struct_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, seen: ^[U32]) -> Bool {
     qualified: shared3.qualify_type(^type_delta, graph, ty, caller_module)
     nominal_row: shared3.type_resolve_nominal_row(^type_delta, graph, qualified, caller_module) ?? return false
     if graph.modules[nominal_row.module_index].nominals[nominal_row.row].kind != shared3.RegistrationNominalKind.Struct {
@@ -740,7 +740,7 @@ priv sema_checked_foreign_by_reference_struct_seen: fn(type_delta: ^[foundation.
                 valid = loop field in definition.fields {
                     if field.computed != None { skip }
                     ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                    if !sema_checked_foreign_by_reference_field_seen(^type_delta, graph, ty_id, nominal.symbol.module_identity, ^seen) {
+                    if !checked_foreign_by_reference_field_seen(^type_delta, graph, ty_id, nominal.symbol.module_identity, ^seen) {
                         break false
                     }
                 } ?? true
@@ -753,17 +753,17 @@ priv sema_checked_foreign_by_reference_struct_seen: fn(type_delta: ^[foundation.
 
 foreign_by_reference_struct: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, seen: [foundation.SymbolID]) -> Bool {
     ^seen_ids: [loop entry in seen { entry.id }]
-    sema_checked_foreign_by_reference_struct_seen(^type_delta, graph, ty, caller_module, ^seen_ids)
+    checked_foreign_by_reference_struct_seen(^type_delta, graph, ty, caller_module, ^seen_ids)
 }
 
-priv sema_checked_foreign_by_reference_field_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, seen: ^[U32]) -> Bool {
+priv checked_foreign_by_reference_field_seen: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, seen: ^[U32]) -> Bool {
     qual_ty: shared3.qualify_type(^type_delta, graph, ty, caller_module)
     if foundation.types_view(graph.interner, type_delta, qual_ty) == {
         .IntN(_, bits) -> bits == 8 || bits == 16 || bits == 32 || bits == 64
         .Float | .Float32 | .Bool -> true
         .Named(name) -> if name == {
             "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" | "Float" | "F64" | "F32" | "Bool" -> true
-            else -> sema_checked_foreign_by_reference_struct_seen(^type_delta, graph, ty, caller_module, ^seen)
+            else -> checked_foreign_by_reference_struct_seen(^type_delta, graph, ty, caller_module, ^seen)
         }
         .Int | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
@@ -771,7 +771,7 @@ priv sema_checked_foreign_by_reference_field_seen: fn(type_delta: ^[foundation.I
 
 foreign_by_reference_field: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, seen: [foundation.SymbolID]) -> Bool {
     ^seen_ids: [loop entry in seen { entry.id }]
-    sema_checked_foreign_by_reference_field_seen(^type_delta, graph, ty, caller_module, ^seen_ids)
+    checked_foreign_by_reference_field_seen(^type_delta, graph, ty, caller_module, ^seen_ids)
 }
 
 // Whether `ty` is an integer-class scalar field supported in a <=16B by-value
@@ -1724,7 +1724,7 @@ member_type_names: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Re
     shared3.report_from_clauses_in_type(^type_delta, ty, span, module_row.source_bytes, graph, shared3.facts_table_empty(), module_index, generic_params, ^diagnostics)
 }
 
-priv sema_checked_item_types_name_nothing: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, nominal: shared3.RegistrationNominal, item: foundation.Item) -> Bool {
+priv checked_item_types_name_nothing: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_index: Int, nominal: shared3.RegistrationNominal, item: foundation.Item) -> Bool {
     ^unknown: [foundation.Diagnostic]{}
     generic_names: [loop param in nominal.generic_params { param.name.copy() }]
     if item == {
@@ -1806,8 +1806,8 @@ enum_fields2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AST
         if shared3.type_has_forbidden_never(graph.interner, ^type_delta, ty_id, false) {
             diagnostics.push(shared3.never_as_value(field.ty_span))
         }
-        sema_checked_validate_field_memo(graph.interner.names, own, field, ^diagnostics)
-        names: sema_checked_stored_field_names(graph.interner.names, tables, own, definition.serde_markers, field)
+        checked_validate_field_memo(graph.interner.names, own, field, ^diagnostics)
+        names: checked_stored_field_names(graph.interner.names, tables, own, definition.serde_markers, field)
         fields.push(field2(graph.interner.names, tables, own, field, ty, names))
     }
     loop variant in definition.variants {
@@ -1945,7 +1945,7 @@ usable_alignment: fn(alignment: Int, target_mode: Bool) -> Int {
     usable
 }
 
-priv sema_checked_validate_field_memo: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, field: foundation.Field, diagnostics: ^[foundation.Diagnostic]) {
+priv checked_validate_field_memo: fn(ast_names: names_mod.NameTable, own: foundation.ASTTables, field: foundation.Field, diagnostics: ^[foundation.Diagnostic]) {
     loop marker in field.serde_markers {
         if !shared3.marker_is_hook(marker, marker_hooks.MarkerHook.Memo) { skip }
         if field.computed == None || marker.args.len() != 0 {
@@ -1958,7 +1958,7 @@ priv sema_checked_validate_field_memo: fn(ast_names: names_mod.NameTable, own: f
 
 validate_field_policy: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, definition: foundation.StructDef, diagnostics: ^[foundation.Diagnostic]) {
     loop field in definition.fields {
-        sema_checked_validate_field_memo(ast_names, own, field, ^diagnostics)
+        checked_validate_field_memo(ast_names, own, field, ^diagnostics)
     }
     ^names: [String]{}
     ^spans: [foundation.Span]{}
@@ -2406,7 +2406,7 @@ shared_reaches: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Regis
     }
 }
 
-priv sema_checked_type_def_item: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, graph: shared3.RegistrationGraph, boxed: [U32:[String]], module_row: shared3.RegistrationModule, layout_engine: layout_mod.TargetLayoutEngine?, nominal: shared3.RegistrationNominal, definition: foundation.Item, diagnostics: ^[foundation.Diagnostic]) -> foundation.TTypeDef? {
+priv checked_type_def_item: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, graph: shared3.RegistrationGraph, boxed: [U32:[String]], module_row: shared3.RegistrationModule, layout_engine: layout_mod.TargetLayoutEngine?, nominal: shared3.RegistrationNominal, definition: foundation.Item, diagnostics: ^[foundation.Diagnostic]) -> foundation.TTypeDef? {
     if nominal.kind == shared3.RegistrationNominalKind.Trait { return None }
     name: nominal.symbol.name
     generic_params: generic_params2(^type_delta, graph, module_row, nominal.generic_params, ^diagnostics)
@@ -3006,14 +3006,14 @@ associated_of: fn(state: shared3.Coherence, owner_name: String, trait_name: Stri
     state.associated.get(slot)
 }
 
-priv sema_checked_associated_put: fn(ast_names: names_mod.NameTable, state: ^shared3.Coherence, owner: names_mod.Name, trait_name: names_mod.Name, row: Int, block: Int) {
+priv checked_associated_put: fn(ast_names: names_mod.NameTable, state: ^shared3.Coherence, owner: names_mod.Name, trait_name: names_mod.Name, row: Int, block: Int) {
     slot: names_mod.name_pair_slot(^state.pairs, ast_names.texts[Int{owner.id}], ast_names.texts[Int{trait_name.id}])
     state.associated[slot] = AssociatedRef{row: row, block: block}
 }
 
 // Registration's AST uses the graph interner's names. Keep the applied
 // owner and base ids in that same interner/delta for the entire check.
-priv sema_checked_coherence_owner: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], state: ^shared3.Coherence, owner: names_mod.Name, params: [foundation.TypeParam]) {
+priv checked_coherence_owner: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], state: ^shared3.Coherence, owner: names_mod.Name, params: [foundation.TypeParam]) {
     state.local_types[owner.id] = true
     if state.owner_types.get(owner.id) != None { return }
     if params.len() == 0 {
@@ -3024,17 +3024,17 @@ priv sema_checked_coherence_owner: fn(type_table: foundation.Interner, type_delt
     }
 }
 
-priv sema_checked_coherence_item: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, state: ^shared3.Coherence, item_index: Int, item: foundation.Item) {
+priv checked_coherence_item: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, state: ^shared3.Coherence, item_index: Int, item: foundation.Item) {
     if item == {
         .Struct(value) -> {
-            sema_checked_coherence_owner(type_table, ^type_delta, ^state, value.name, value.type_params)
-            sema_checked_coherence_note_associated(ast_names, ^state, item_index, value.name, value.trait_impls)
+            checked_coherence_owner(type_table, ^type_delta, ^state, value.name, value.type_params)
+            checked_coherence_note_associated(ast_names, ^state, item_index, value.name, value.trait_impls)
         }
         .Enum(value) -> {
-            sema_checked_coherence_owner(type_table, ^type_delta, ^state, value.name, value.type_params)
-            sema_checked_coherence_note_associated(ast_names, ^state, item_index, value.name, value.trait_impls)
+            checked_coherence_owner(type_table, ^type_delta, ^state, value.name, value.type_params)
+            checked_coherence_note_associated(ast_names, ^state, item_index, value.name, value.trait_impls)
         }
-        .TypeAlias(value) -> sema_checked_coherence_owner(type_table, ^type_delta, ^state, value.name, value.type_params)
+        .TypeAlias(value) -> checked_coherence_owner(type_table, ^type_delta, ^state, value.name, value.type_params)
         .Distinct(value) -> {
             state.local_types[value.name.id] = true
             state.distinct_bases[value.name.id] = foundation.types_intern_syntax(type_table, ^type_delta, value.base)
@@ -3046,10 +3046,10 @@ priv sema_checked_coherence_item: fn(type_table: foundation.Interner, type_delta
     }
 }
 
-priv sema_checked_coherence_note_associated: fn(ast_names: names_mod.NameTable, state: ^shared3.Coherence, item_index: Int, owner: names_mod.Name, blocks: [foundation.TraitImplBlock]) {
+priv checked_coherence_note_associated: fn(ast_names: names_mod.NameTable, state: ^shared3.Coherence, item_index: Int, owner: names_mod.Name, blocks: [foundation.TraitImplBlock]) {
     loop (index, block) in blocks {
         if block.assoc_type_impls.len() > 0 {
-            sema_checked_associated_put(ast_names, ^state, owner, block.trait_name, item_index, index)
+            checked_associated_put(ast_names, ^state, owner, block.trait_name, item_index, index)
         }
     }
 }
@@ -3092,7 +3092,7 @@ coherence_operator_marker: fn(marker: items_mod.OperatorMarker?, trait_name: Str
 
 // Dispatch on a read parameter so neither the declaring item nor the
 // sibling's associated type syntax needs to leave the AST.
-priv sema_checked_coherence_inline_sibling: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, item: foundation.Item, block: Int, owned: foundation.OwnedTrait, owner_type: foundation.TypeID, rhs: foundation.TypeID, methods: [foundation.Func], associated: [foundation.NamedType], type_of: foundation.TypeID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic], defaults_unknown: Bool) -> Bool {
+priv checked_coherence_inline_sibling: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, item: foundation.Item, block: Int, owned: foundation.OwnedTrait, owner_type: foundation.TypeID, rhs: foundation.TypeID, methods: [foundation.Func], associated: [foundation.NamedType], type_of: foundation.TypeID, span: foundation.Span, diagnostics: ^[foundation.Diagnostic], defaults_unknown: Bool) -> Bool {
     if item == .Struct(value) {
         return shared3.owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, value.trait_impls[block].assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
     }
@@ -3168,7 +3168,7 @@ coherence_register: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         if source.block < 0 {
             shared3.owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, module_row.impls[source.row].declaration.assoc_type_impls, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
         } else {
-            sema_checked_coherence_inline_sibling(^type_delta, graph, module_row.program.items[source.row], source.block, owned, owner_type, rhs, methods, associated, type_of, span, ^diagnostics, defaults_unknown)
+            checked_coherence_inline_sibling(^type_delta, graph, module_row.program.items[source.row], source.block, owned, owner_type, rhs, methods, associated, type_of, span, ^diagnostics, defaults_unknown)
         }
     } else {
         shared3.owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, [foundation.NamedType]{}, type_of, span, ^diagnostics, defaults_unknown: defaults_unknown, decode_shape: graph.decode_shape)
@@ -3905,7 +3905,7 @@ declaration_facts: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
             }
             trait_row: trait_row2(^type_delta, graph, graph.modules[module_index], nominal)
             if trait_row == .Val(value) { traits.push(value) }
-            definition: sema_checked_type_def_item(^type_delta, tables, tables, graph, boxed, graph.modules[module_index], layout_engine, nominal, item, ^diagnostics)
+            definition: checked_type_def_item(^type_delta, tables, tables, graph, boxed, graph.modules[module_index], layout_engine, nominal, item, ^diagnostics)
             if definition == .Val(value) { type_defs.push(value) }
             if item == .UnitFamily(value) {
                 standard_unit_defs(graph.interner.names, graph.modules[module_index], names_mod.module_text(graph.module_table, graph.modules[module_index].module_identity), value, ^type_defs)
@@ -4007,7 +4007,7 @@ package_field_names: fn(names: ^declarations_mod.TShapeFieldNames, tables: found
 }
 
 field_shape_names: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, definition: foundation.StructDef, field: foundation.Field) -> declarations_mod.TShapeFieldNames {
-    sema_checked_stored_field_names(ast_names, tables, own, definition.serde_markers, field)
+    checked_stored_field_names(ast_names, tables, own, definition.serde_markers, field)
 }
 
 ForeignProviderInput: struct {
@@ -4107,7 +4107,7 @@ foreign_struct_c_layout: fn(layout: foundation.StructLayout?) -> Bool {
 
 foreign_type: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, ty: foundation.TypeID, caller_module: names_mod.ModuleID, generated: Bool, handles: [ForeignHandle], seen: [foundation.SymbolID]) -> Bool {
     ^seen_ids: [loop entry in seen { entry.id }]
-    sema_checked_foreign_type_seen(^type_delta, graph, ty, caller_module, generated, handles, ^seen_ids)
+    checked_foreign_type_seen(^type_delta, graph, ty, caller_module, generated, handles, ^seen_ids)
 }
 
 // What a call of the C import registered under `target` asks the native
@@ -4384,7 +4384,7 @@ variant_wire_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTabl
 // (sema_checked_unusable_bodies).
 member_types_name_nothing: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, module_index: Int, nominal: RegistrationNominal) -> Bool {
     if nominal.source == .SourceAST(item) {
-        return sema_checked_item_types_name_nothing(^type_delta, graph, module_index, nominal, item)
+        return checked_item_types_name_nothing(^type_delta, graph, module_index, nominal, item)
     }
     false
 }
@@ -4583,7 +4583,7 @@ shared_witness: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationG
 
 type_def: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, graph: RegistrationGraph, boxed: [U32:[String]], module_row: RegistrationModule, layout_engine: layout_mod.TargetLayoutEngine?, nominal: RegistrationNominal, diagnostics: ^[foundation.Diagnostic]) -> foundation.TTypeDef? {
     if nominal.source == .SourceAST(definition) {
-        return sema_checked_type_def_item(^type_delta, tables, own, graph, boxed, module_row, layout_engine, nominal, definition, ^diagnostics)
+        return checked_type_def_item(^type_delta, tables, own, graph, boxed, module_row, layout_engine, nominal, definition, ^diagnostics)
     }
     None
 }
@@ -4622,7 +4622,7 @@ Coherence: struct {
 coherence_state: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, module_row: RegistrationModule) -> Coherence {
     ^state: Coherence{operator_rhs: [[foundation.TypeID]]{}}
     loop item_index in 0..<module_row.program.items.len() {
-        sema_checked_coherence_item(type_table, ^type_delta, ast_names, ^state, item_index, module_row.program.items[item_index])
+        checked_coherence_item(type_table, ^type_delta, ast_names, ^state, item_index, module_row.program.items[item_index])
     }
     loop nominal_index in 0..<module_row.nominals.len() {
         if module_row.nominals[nominal_index].kind == RegistrationNominalKind.Tag {
@@ -4634,7 +4634,7 @@ coherence_state: fn(type_table: foundation.Interner, type_delta: ^[foundation.In
     }
     loop (row, implementation) in module_row.impls {
         if implementation.declaration.assoc_type_impls.len() > 0 && implementation.declaration.trait_name != names_mod.name_empty() {
-            sema_checked_associated_put(ast_names, ^state, implementation.declaration.type_name, implementation.declaration.trait_name, row, -1)
+            checked_associated_put(ast_names, ^state, implementation.declaration.type_name, implementation.declaration.trait_name, row, -1)
         }
     }
     state

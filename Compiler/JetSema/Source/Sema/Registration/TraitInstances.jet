@@ -112,12 +112,12 @@ TraitMade: struct {
     definition: foundation.TraitDef,
 }
 
-priv SemaTraitRewritePart: struct {
-    jobs: [SemaTraitRewriteJob],
+priv TraitRewritePart: struct {
+    jobs: [TraitRewriteJob],
     names: names_mod.NameTable,
 }
 
-priv SemaTraitRewriteJob: struct {
+priv TraitRewriteJob: struct {
     program: foundation.Program,
     late_names: [String],
     diagnostics: [foundation.Diagnostic],
@@ -126,10 +126,10 @@ priv SemaTraitRewriteJob: struct {
 // The rewrite stores type syntax, not the temporary TypeIDs used to
 // construct it. Only minted names and diagnostics cross the worker boundary.
 // `kept` is the worker's private name table, handed back for the next step.
-priv sema_trait_rewrite_part: fn(type_table: foundation.Interner, names: names_mod.NameTable, kept: ^^names_mod.NameTable, part: ^^[SemaTraitRewriteJob]) -> SemaTraitRewritePart {
+priv trait_rewrite_part: fn(type_table: foundation.Interner, names: names_mod.NameTable, kept: ^^names_mod.NameTable, part: ^^[TraitRewriteJob]) -> TraitRewritePart {
     ^jobs: part.move()
     ^local_names: kept.move()
-    if jobs.len() == 0 { return SemaTraitRewritePart{jobs: jobs.move(), names: local_names.move()} }
+    if jobs.len() == 0 { return TraitRewritePart{jobs: jobs.move(), names: local_names.move()} }
     names_mod.name_table_follow(^local_names, names)
     base: names_mod.name_count(names)
     ^delta: [foundation.InternerDelta]{}
@@ -143,26 +143,26 @@ priv sema_trait_rewrite_part: fn(type_table: foundation.Interner, names: names_m
             names_mod.name_table_truncate(^local_names, base)
         }
     }
-    SemaTraitRewritePart{jobs: jobs.move(), names: local_names.move()}
+    TraitRewritePart{jobs: jobs.move(), names: local_names.move()}
 }
 
-priv sema_trait_rewrite_parts: fn(type_table: foundation.Interner, names: names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], order: [Int], bounds: [Int], at: Int, spare: ^[names_mod.NameTable], done: ^[[SemaTraitRewriteJob]]) Err! {
-    ^part: [SemaTraitRewriteJob]{}
+priv trait_rewrite_parts: fn(type_table: foundation.Interner, names: names_mod.NameTable, inputs: ^[shared3.RegistrationModuleInput], order: [Int], bounds: [Int], at: Int, spare: ^[names_mod.NameTable], done: ^[[TraitRewriteJob]]) Err! {
+    ^part: [TraitRewriteJob]{}
     part.try_reserve(bounds[at + 1] - bounds[at]) !! ()
     loop pos in bounds[at]..<bounds[at + 1] {
         index: order[pos]
-        part.push(SemaTraitRewriteJob{program: replace(^inputs[index].program, items_mod.ast_program()), late_names: [String]{}, diagnostics: [foundation.Diagnostic]{}})
+        part.push(TraitRewriteJob{program: replace(^inputs[index].program, items_mod.ast_program()), late_names: [String]{}, diagnostics: [foundation.Diagnostic]{}})
     }
     kept: spare.pop() ?? names_mod.name_table_sized(2)
     if at == 0 {
-        last: sema_trait_rewrite_part(type_table, names, ^^kept, ^^part)
+        last: trait_rewrite_part(type_table, names, ^^kept, ^^part)
         spare.push(last.names.move())
         done.push(last.jobs.move())
         return
     }
     sema_trait_rewrite_group: #Task(.Group) {
-        head: #Task sema_trait_rewrite_part(type_table, names, ^^kept, ^^part)
-        sema_trait_rewrite_parts(type_table, names, ^inputs, order, bounds, at - 1, ^spare, ^done)!
+        head: #Task trait_rewrite_part(type_table, names, ^^kept, ^^part)
+        trait_rewrite_parts(type_table, names, ^inputs, order, bounds, at - 1, ^spare, ^done)!
         joined: threads_mod.compiler_threads_joined(head)
         spare.push(joined.names.move())
         done.push(joined.jobs.move())
@@ -177,7 +177,7 @@ rewrite_inputs2: fn(type_table: foundation.Interner, type_delta: ^[foundation.In
 
 // With no local template the only template visible here is Prelude Emit.
 // Include bare references too: the instance pass diagnoses missing arguments.
-priv sema_trait_emit_params: fn(params: [foundation.TypeParam]) -> Bool {
+priv trait_emit_params: fn(params: [foundation.TypeParam]) -> Bool {
     loop param in params {
         loop bound in param.bounds {
             if bound == "Emit" || bound.starts_with("Emit<") { return true }
@@ -186,8 +186,8 @@ priv sema_trait_emit_params: fn(params: [foundation.TypeParam]) -> Bool {
     false
 }
 
-priv sema_trait_emit_function: fn(function: foundation.Func) -> Bool {
-    if sema_trait_emit_params(function.type_params) { return true }
+priv trait_emit_function: fn(function: foundation.Func) -> Bool {
+    if trait_emit_params(function.type_params) { return true }
     if function.declared_effects == .Val(entries) {
         loop entry in entries {
             if entry.name.starts_with("Emit<") || entry.name.starts_with("!Emit<") { return true }
@@ -196,11 +196,11 @@ priv sema_trait_emit_function: fn(function: foundation.Func) -> Bool {
     false
 }
 
-priv sema_trait_emit_blocks: fn(names: names_mod.NameTable, blocks: [foundation.TraitImplBlock]) -> Bool {
+priv trait_emit_blocks: fn(names: names_mod.NameTable, blocks: [foundation.TraitImplBlock]) -> Bool {
     loop block in blocks {
         written: names_mod.ast_name_text(names, block.trait_name)
         if written == "Emit" || written.starts_with("Emit<") { return true }
-        loop method in block.methods { if sema_trait_emit_function(method) { return true } }
+        loop method in block.methods { if trait_emit_function(method) { return true } }
     }
     false
 }
@@ -750,12 +750,12 @@ priv(package) sema_trait_instances_rewrite_rows: fn(type_table: foundation.Inter
         return
     }
     base: names_mod.name_count(ast_names)
-    ^done: [[SemaTraitRewriteJob]]{}
+    ^done: [[TraitRewriteJob]]{}
     done.try_reserve(workers) !! ()
     ^bounds: [Int]{}
     schedule: registration_lpt(weights, workers, ^bounds)
     order: [loop pos in schedule { rows[pos] }]
-    sema_trait_rewrite_parts(type_table, ast_names, ^inputs, order, bounds, workers - 1, ^spare, ^done)!
+    trait_rewrite_parts(type_table, ast_names, ^inputs, order, bounds, workers - 1, ^spare, ^done)!
     // Parts return in lane order. Restore programs by row immediately;
     // only the small name and diagnostic lists need ordered publication.
     ^late: [loop _ in 0..<rows.len() { [String]{} }]
@@ -793,17 +793,17 @@ priv(package) sema_trait_instance_header: fn(names: names_mod.NameTable, item: f
                 if base == "Emit" || base.starts_with("Emit<") { return true }
             }
             loop method in definition.methods {
-                if sema_trait_emit_params(method.type_params) { return true }
+                if trait_emit_params(method.type_params) { return true }
             }
         }
-        .Func(function) -> { return sema_trait_emit_function(function) }
+        .Func(function) -> { return trait_emit_function(function) }
         .Struct(definition) -> {
-            if sema_trait_emit_blocks(names, definition.trait_impls) || sema_trait_emit_params(definition.type_params) { return true }
-            loop method in definition.methods { if sema_trait_emit_function(method) { return true } }
+            if trait_emit_blocks(names, definition.trait_impls) || trait_emit_params(definition.type_params) { return true }
+            loop method in definition.methods { if trait_emit_function(method) { return true } }
         }
         .Enum(definition) -> {
-            if sema_trait_emit_blocks(names, definition.trait_impls) || sema_trait_emit_params(definition.type_params) { return true }
-            loop method in definition.methods { if sema_trait_emit_function(method) { return true } }
+            if trait_emit_blocks(names, definition.trait_impls) || trait_emit_params(definition.type_params) { return true }
+            loop method in definition.methods { if trait_emit_function(method) { return true } }
         }
         .Impl(definition) -> {
             if definition.derive != None { return false }
@@ -811,8 +811,8 @@ priv(package) sema_trait_instance_header: fn(names: names_mod.NameTable, item: f
                 written: names_mod.ast_name_text(names, definition.trait_name)
                 if written == "Emit" || written.starts_with("Emit<") { return true }
             }
-            if sema_trait_emit_params(definition.type_params) { return true }
-            loop method in definition.methods { if sema_trait_emit_function(method) { return true } }
+            if trait_emit_params(definition.type_params) { return true }
+            loop method in definition.methods { if trait_emit_function(method) { return true } }
         }
         .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
     }

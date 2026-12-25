@@ -179,7 +179,7 @@ ownership_crossing_named_type: fn(type_delta: [foundation.InternerDelta], ty: fo
     }
     resolved: shared3.type_graph_resolve_named(^walk.type_delta, graph, name, caller)
     if foundation.types_kind(graph.interner, walk.type_delta, resolved) == foundation.TypeKind.TraitObject {
-        return Val(sema_ownership_crossing_trait_problem(graph.interner, walk.type_delta, resolved))
+        return Val(ownership_crossing_trait_problem(graph.interner, walk.type_delta, resolved))
     }
     // A Core type the caller never names (`session: browser.connect(…)`
     // gives a `Browser`) has no nominal row in the caller's scope; its
@@ -236,7 +236,7 @@ ownership_crossing_core_row_parts: fn(type_table: foundation.Interner, type_delt
     core_modules.core_record_literal_fields(name)
 }
 
-priv sema_ownership_crossing_trait_problem: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> shared3.SendabilityProblem {
+priv ownership_crossing_trait_problem: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> shared3.SendabilityProblem {
     bounds: [loop index in 0..<foundation.types_child_count(table, delta, ty) {
         type_i_ds.types_name_text(table, delta, names_mod.Name{id: type_i_ds.types_child(table, delta, ty, index)})
     }]
@@ -245,7 +245,7 @@ priv sema_ownership_crossing_trait_problem: fn(table: foundation.Interner, delta
 
 // Only keep the child ID across recursion: resolving a nominal can grow
 // the walk's delta. A tuple stores alternating field names and types.
-priv sema_ownership_crossing_children: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, kind: foundation.TypeKind, crossing: shared3.SendCrossing, taken: Bool, strict_callable: Bool, cell_only: Bool, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: shared3.CheckContext, walk: ^CrossingWalk) -> shared3.SendabilityProblem? {
+priv ownership_crossing_children: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, kind: foundation.TypeKind, crossing: shared3.SendCrossing, taken: Bool, strict_callable: Bool, cell_only: Bool, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: shared3.CheckContext, walk: ^CrossingWalk) -> shared3.SendabilityProblem? {
     table: program.registration_graph.interner
     loop index in 0..<foundation.types_child_count(table, walk.type_delta, ty) {
         if !foundation.type_child_is_type(kind, index) { skip }
@@ -284,7 +284,7 @@ ownership_crossing_type_inner: fn(type_delta: [foundation.InternerDelta], ty: fo
         // as its type says.
         .Fn -> if {
             cell_only -> {
-                problem: sema_ownership_crossing_children(type_delta, ty, kind, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+                problem: ownership_crossing_children(type_delta, ty, kind, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
                 if problem != None { return problem }
                 return_ty: type_i_ds.types_a_type(table, walk.type_delta, ty)
                 if !foundation.type_is_none(return_ty) {
@@ -342,7 +342,7 @@ ownership_crossing_type_inner: fn(type_delta: [foundation.InternerDelta], ty: fo
                 if !cell_only && builtin_carriers.builtin_carrier_declares(leaf, marker_hooks.MarkerHook.Local) {
                     return Val(ownership_crossing_new_problem(shared3.SendProblemKind.DeclaredLocal{key: leaf}))
                 }
-                return sema_ownership_crossing_children(type_delta, ty, kind, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
+                return ownership_crossing_children(type_delta, ty, kind, crossing, true, strict_callable, cell_only, environment, program, context, ^walk)
             }
             graph: program.registration_graph
             nominal_row: shared3.type_resolve_nominal_row_at(^walk.type_delta, graph, ty, shared3.scope_caller_row(environment, graph)) ?? {
@@ -350,8 +350,8 @@ ownership_crossing_type_inner: fn(type_delta: [foundation.InternerDelta], ty: fo
             }
             return ownership_crossing_named(type_delta, ty, graph.modules[nominal_row.module_index].nominals[nominal_row.row], crossing, strict_callable, cell_only, environment, program, context, ^walk)
         }
-        .TraitObject -> if cell_only { None } else { Val(sema_ownership_crossing_trait_problem(table, walk.type_delta, ty)) }
-        .Tuple | .Union -> sema_ownership_crossing_children(type_delta, ty, kind, crossing, kind == foundation.TypeKind.Tuple || closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
+        .TraitObject -> if cell_only { None } else { Val(ownership_crossing_trait_problem(table, walk.type_delta, ty)) }
+        .Tuple | .Union -> ownership_crossing_children(type_delta, ty, kind, crossing, kind == foundation.TypeKind.Tuple || closure_taken, strict_callable, cell_only, environment, program, context, ^walk)
         .Tagged | .Case | .Quantity -> {
             if kind == foundation.TypeKind.Quantity && cell_only { return None }
             inner: if kind == foundation.TypeKind.Case { type_i_ds.types_b_type(table, walk.type_delta, ty) } else { type_i_ds.types_a_type(table, walk.type_delta, ty) }
@@ -418,7 +418,7 @@ priv crossing_note_sendable: fn(key: Int) {
 }
 
 // Do not fork the delta or allocate a finished set for a ground scalar.
-priv sema_ownership_crossing_leaf: fn(kind: foundation.TypeKind) -> Bool {
+priv ownership_crossing_leaf: fn(kind: foundation.TypeKind) -> Bool {
     if kind == {
         .Int | .Float | .Bool | .String | .Char | .IntN | .Float32 | .Measure -> true
         .List | .Map | .Shared | .Option | .Result | .Fn | .Named | .Never | .Apply | .TraitObject | .Tuple | .FixedList | .InlineRange | .Tagged | .Union | .Case | .Quantity -> false
@@ -541,7 +541,7 @@ ownership_crossing_strict_callable: fn(crossing: SendCrossing) -> Bool {
 }
 
 ownership_crossing_problem: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, crossing: SendCrossing, closure_taken: Bool, environment: ScopeEnvironment, program: ProgramTables, scopes: ScopeTable, context: CheckContext) -> SendabilityProblem? {
-    if sema_ownership_crossing_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, ty)) { return None }
+    if ownership_crossing_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, ty)) { return None }
     strict_callable: ownership_crossing_strict_callable(crossing)
     cell_only: crossing == SendCrossing.SharedStorage
     key: crossing_sendable_key(type_delta, ty, crossing, closure_taken, environment, program, context)
@@ -567,7 +567,7 @@ CrossingBodyWalk: struct {
 // other walk is dropped: what it finished may reach its problem, or an
 // instantiation it assumed sendable.
 ownership_crossing_body_problem: fn(type_delta: [foundation.InternerDelta], ty: foundation.TypeID, crossing: SendCrossing, closure_taken: Bool, environment: ScopeEnvironment, program: ProgramTables, context: ^CheckContext) -> SendabilityProblem? {
-    if sema_ownership_crossing_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, ty)) { return None }
+    if ownership_crossing_leaf(foundation.types_kind(program.registration_graph.interner, type_delta, ty)) { return None }
     key: crossing_sendable_key(type_delta, ty, crossing, closure_taken, environment, program, context)
     if crossing_known_sendable(key) { return None }
     ^walk: ownership_crossing_walk_new(type_delta, context)

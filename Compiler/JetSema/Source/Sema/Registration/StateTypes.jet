@@ -41,7 +41,7 @@ owner_named: fn(owners: StateTypeOwners, name: String) -> StateTypeOwner? {
     owners.owners[names.name_index(found)].copy()
 }
 
-priv sema_state_types_visible_owner: fn(local: StateTypeOwners, global: StateTypeOwners, name: String) -> StateTypeOwner? {
+priv state_types_visible_owner: fn(local: StateTypeOwners, global: StateTypeOwners, name: String) -> StateTypeOwner? {
     if owner_named(local, name) == .Val(owner) { return Val(owner) }
     owner_named(global, name)
 }
@@ -68,15 +68,15 @@ group_put: fn(groups: ^[StateTypeGroup], name: String, members: [String]) {
 
 fn_names_owner: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], function: foundation.Func, local: StateTypeOwners, global: StateTypeOwners) -> Bool {
     loop param in function.params {
-        if sema_state_types_split_visible(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, param.ty), local, global) != None { return true }
+        if state_types_split_visible(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, param.ty), local, global) != None { return true }
     }
     if function.return_type == .Val(ty) {
-        return sema_state_types_split_return(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty), local, global) != None
+        return state_types_split_return(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty), local, global) != None
     }
     false
 }
 
-priv sema_state_types_replace_item: fn(items: ^[foundation.Item], index: Int, replacement: ^^foundation.Item?) {
+priv state_types_replace_item: fn(items: ^[foundation.Item], index: Int, replacement: ^^foundation.Item?) {
     updated: replacement ?? return
     items[index] = updated
 }
@@ -86,7 +86,7 @@ rewrite_fn: fn(type_table: foundation.Interner, type_delta: ^[foundation.Interne
     ^params: [foundation.Param]{}
     loop position in 0..<function.params.len() {
         ^param: function.params[position].copy()
-        if sema_state_types_split_visible(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, param.ty), local, global) == .Val(found) {
+        if state_types_split_visible(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, param.ty), local, global) == .Val(found) {
             interned_name_226_0: names.name_intern(^ast_names, found.owner)
             updated.state_types.push(foundation.StateTypeUse{position: position, owner: interned_name_226_0, states: found.states.copy(), span: param.ty_span.copy()})
             param.ty = foundation.types_syntax(type_table, type_delta, foundation.types_make(type_table, ^type_delta, foundation.TypeView.Named{name: found.owner.copy()}))
@@ -95,7 +95,7 @@ rewrite_fn: fn(type_table: foundation.Interner, type_delta: ^[foundation.Interne
     }
     updated.params = params.move()
     if function.return_type == .Val(ty) {
-        if sema_state_types_split_return(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty), local, global) == .Val(found) {
+        if state_types_split_return(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty), local, global) == .Val(found) {
             span: function.return_type_span.copy() ?? function.name_span
             interned_name_235_0: names.name_intern(^ast_names, found.owner)
             updated.state_types.push(foundation.StateTypeUse{position: -1, owner: interned_name_235_0, states: found.states.copy(), span: span})
@@ -107,9 +107,9 @@ rewrite_fn: fn(type_table: foundation.Interner, type_delta: ^[foundation.Interne
 }
 
 // The success type of a result: `Order.Draft` in `Order.Draft E!`.
-priv sema_state_types_split_return: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, local: StateTypeOwners, global: StateTypeOwners) -> StateTypeFound? {
-    if foundation.types_view(type_table, type_delta, ty) == .Result(ok, _) { return sema_state_types_split_visible(type_table, type_delta, ok, local, global) }
-    sema_state_types_split_visible(type_table, type_delta, ty, local, global)
+priv state_types_split_return: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, local: StateTypeOwners, global: StateTypeOwners) -> StateTypeFound? {
+    if foundation.types_view(type_table, type_delta, ty) == .Result(ok, _) { return state_types_split_visible(type_table, type_delta, ok, local, global) }
+    state_types_split_visible(type_table, type_delta, ty, local, global)
 }
 
 // The owner and states a state type names.
@@ -123,15 +123,15 @@ StateTypeFound: struct {
 // one of the same owner. A group expands to its members; a name that is
 // neither a state nor a group is kept as written.
 split2: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, owners: StateTypeOwners) -> StateTypeFound? {
-    sema_state_types_split_visible(type_table, type_delta, ty, owners, shared3.owners3())
+    state_types_split_visible(type_table, type_delta, ty, owners, shared3.owners3())
 }
 
-priv sema_state_types_split_visible: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, local: StateTypeOwners, global: StateTypeOwners) -> StateTypeFound? {
+priv state_types_split_visible: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, local: StateTypeOwners, global: StateTypeOwners) -> StateTypeFound? {
     if foundation.types_view(type_table, type_delta, ty) == .Named(name) {
         parts: name.split(".").to_list()
         if parts.len() < 2 { return None }
         owner_name: ([loop index in 0..<(parts.len() - 1) { parts[index].copy() }]).join(".")
-        owner: sema_state_types_visible_owner(local, global, owner_name) ?? return None
+        owner: state_types_visible_owner(local, global, owner_name) ?? return None
         ^states: [String]{}
         expand4(owner, parts[parts.len() - 1], ^states)
         return Val(StateTypeFound{owner: owner_name, states: states})
@@ -141,7 +141,7 @@ priv sema_state_types_split_visible: fn(type_table: foundation.Interner, type_de
         ^owner_name: ""
         ^states: [String]{}
         loop member in members {
-            found: sema_state_types_split_visible(type_table, type_delta, member, local, global) ?? return None
+            found: state_types_split_visible(type_table, type_delta, member, local, global) ?? return None
             if owner_name != "" && owner_name != found.owner { return None }
             owner_name = found.owner.copy()
             loop state in found.states {
@@ -277,7 +277,7 @@ rewrite_items_in_place: fn(type_table: foundation.Interner, type_delta: ^[founda
             }
             .Test(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Module(_) | .Comptime(_) -> {}
         }
-        sema_state_types_replace_item(^items, index, ^^replacement)
+        state_types_replace_item(^items, index, ^^replacement)
     }
 }
 }

@@ -20,10 +20,10 @@ use {
 // Fixture checker that resolves `items` on line 2 (`    items.f`) to the
 // unannotated local binding on line 1 (`    items: [1, 2, 3]`), matching
 // keep-going when an incomplete dot access traps the enclosing function body.
-LSPBuiltinDocChecker: struct {
+BuiltinDocChecker: struct {
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
-            ^checked: fixture.LSPFixtureChecker{}.check(entry, overlays)
+            ^checked: fixture.FixtureChecker{}.check(entry, overlays)
             ^index: checked.index.copy() ?? return checked
             ^source: ""
             loop overlay in overlays {
@@ -42,11 +42,11 @@ LSPBuiltinDocChecker: struct {
         }
 
         stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
-            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+            fixture.FixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
         sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
-            fixture.LSPFixtureChecker{}.sources(root)
+            fixture.FixtureChecker{}.sources(root)
         }
 
         canonical: fn(self, _path: String) -[FS]> String? { None }
@@ -54,20 +54,20 @@ LSPBuiltinDocChecker: struct {
 }
 
 #Test("builtin member completion offers shared semantic symbol docs on unannotated local") {
-    ^server: lsp.server2(LSPBuiltinDocChecker{})
+    ^server: lsp.server2(BuiltinDocChecker{})
     uri: "file:///w/lsp_shared_symbols.jet"
     source: "run: fn() {{\n    items: [1, 2, 3]\n    items.f\n}}\n"
-    fixture.lsp_test_open(^server, uri, source)
-    items: fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 2, 11)), "items"))
+    fixture.test_open(^server, uri, source)
+    items: fixture.test_rows(fixture.test_field(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 2, 11)), "items"))
     ^found: Dyn?{None}
     loop item in items {
-        if fixture.lsp_test_text(item, "label") == "filter" {
+        if fixture.test_text(item, "label") == "filter" {
             found = Val(item)
             break
         }
     }
     filter_item: found ?? panic("`filter` must be offered on `items.f`")
-    doc: fixture.lsp_test_text(fixture.lsp_test_field(filter_item, "documentation"), "value")
+    doc: fixture.test_text(fixture.test_field(filter_item, "documentation"), "value")
     assert(doc.contains("Keeps items where f(item) is true."), "shared summary missing: {doc}")
     assert(doc.contains("core.collections"), "owning core module missing: {doc}")
 }
@@ -82,33 +82,33 @@ LSPBuiltinDocChecker: struct {
     lsp_disc_files.write("{root}/.jet/discovery/index.jsonl", "{index_row}\n") !! panic("write index.jsonl: {err:Debug}")
     uri: "file://{root}/main.jet"
     source: "env.dev: module {{\n    env.dev: Env{{\n        packages: [default.postgres_16]\n        services: {{ db: Service{{ re }}, configured: Service{{ ready: false }} }}\n    }}\n}}\n"
-    ^server: fixture.lsp_test_server()
-    fixture.lsp_test_open(^server, uri, source)
+    ^server: fixture.test_server()
+    fixture.test_open(^server, uri, source)
 
-    pkg_items: fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 2, 31)), "items"))
+    pkg_items: fixture.test_rows(fixture.test_field(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 2, 31)), "items"))
     ^pkg_ok: false
     loop item in pkg_items {
-        if fixture.lsp_test_text(item, "label") == "postgres_16" && fixture.lsp_test_text(item, "detail").contains("package from default") {
+        if fixture.test_text(item, "label") == "postgres_16" && fixture.test_text(item, "detail").contains("package from default") {
             pkg_ok = true
         }
     }
     assert(pkg_ok, "expected postgres_16 with `package from default`")
 
-    opt_items: fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 3, 35)), "items"))
+    opt_items: fixture.test_rows(fixture.test_field(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 3, 35)), "items"))
     ^opt_ok: false
     loop item in opt_items {
-        if fixture.lsp_test_text(item, "label") == "ready" && fixture.lsp_test_text(fixture.lsp_test_field(item, "documentation"), "value").contains("Command polled until ready.") {
+        if fixture.test_text(item, "label") == "ready" && fixture.test_text(fixture.test_field(item, "documentation"), "value").contains("Command polled until ready.") {
             opt_ok = true
         }
     }
     assert(opt_ok, "expected ready option with docs")
 
-    pkg_hover: fixture.lsp_test_text(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(uri, 2, 29)), "contents"), "value")
+    pkg_hover: fixture.test_text(fixture.test_field(fixture.test_result(^server, "textDocument/hover", fixture.test_at(uri, 2, 29)), "contents"), "value")
     assert(pkg_hover.contains("postgres_16"), "package hover names package: {pkg_hover}")
     assert(pkg_hover.contains("16.4"), "package hover names version: {pkg_hover}")
     assert(pkg_hover.contains("maintainer liveness: not-applicable"), "package hover names liveness: {pkg_hover}")
 
-    opt_hover: fixture.lsp_test_text(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(uri, 3, 63)), "contents"), "value")
+    opt_hover: fixture.test_text(fixture.test_field(fixture.test_result(^server, "textDocument/hover", fixture.test_at(uri, 3, 63)), "contents"), "value")
     assert(opt_hover.contains("Environment option `ready`"), "option hover names option: {opt_hover}")
     assert(opt_hover.contains("Command polled until ready."), "option hover names docs: {opt_hover}")
 

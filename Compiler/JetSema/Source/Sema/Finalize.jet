@@ -248,7 +248,7 @@ body_comptime_open: fn(bodies: shared3.Bodies, stage: shared3.ComptimeDeclaratio
 // Both slices are in function order. Validate the old projection before
 // removing anything: a row with no unique owner must never be attributed
 // to a neighbour. A body can gain its first edge or lose its last one.
-priv sema_replace_owner_rows: fn<T>(held: ^[T], fresh: ^[T], owned: [Int:Bool], slots: [Int], before: [Int], after: [Int]) -> Bool {
+priv replace_owner_rows: fn<T>(held: ^[T], fresh: ^[T], owned: [Int:Bool], slots: [Int], before: [Int], after: [Int]) -> Bool {
     ^previous: -1
     ^at: 0
     loop slot in slots {
@@ -284,7 +284,7 @@ priv sema_replace_owner_rows: fn<T>(held: ^[T], fresh: ^[T], owned: [Int:Bool], 
     true
 }
 
-priv sema_module_signature_changed: fn(prior: shared3.GraphModuleResult, checked: shared3.GraphModuleResult) -> Bool {
+priv module_signature_changed: fn(prior: shared3.GraphModuleResult, checked: shared3.GraphModuleResult) -> Bool {
     if !prior.complete || !checked.complete { return false }
     slots: shared3.slots2(prior.functions)
     loop body in checked.functions {
@@ -455,8 +455,8 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     // stay populated even when ASTs are not retained so lowering and
     // package-level incremental planners always see real dep edges.
     scan_width: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), shared3.SIDE_MIN_MODULES_PER_THREAD, 0, 0)
-    ^ranges: [SemaFinalizeScan]{}
-    sema_finalize_scan_parts(final_graph, modules, 0, scan_width, ^ranges)!
+    ^ranges: [FinalizeScan]{}
+    finalize_scan_parts(final_graph, modules, 0, scan_width, ^ranges)!
     ^plan: Weights{}
     ^side_index: shared3.SideIndex{candidates: shared3.Candidates{ids: [U32:Int]{}, rows: [shared3.Candidate]{}, reached: [Bool]{}}}
     loop ranges.len() > 0 {
@@ -540,7 +540,7 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     field_caps: side_checked.type_caps.move()
     if trace_sink == .Val(sink) { sink.end("sema.side", liveness.facts.len()) }
     if trace_sink == .Val(sink) { sink.begin("sema.effects", "", -1, -1) }
-    root_denials: sema_finalize_root_denials(shared3.comptime_policy_for_package(stage.package_policies, final_graph.package_identity))
+    root_denials: finalize_root_denials(shared3.comptime_policy_for_package(stage.package_policies, final_graph.package_identity))
     package_denials: root_denials.package_denials
     organization_denials: root_denials.organization_denials
     organization_source: root_denials.organization_source
@@ -564,7 +564,7 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     // written; a file module's caps reach its file through the module graph,
     // and an erased generic-module template leaves its cap behind. A capped
     // type's function-typed fields fit its cap where they are declared.
-    sema_finalize_check_module_caps(final_graph, type_delta, field_caps, ^diagnostics)
+    finalize_check_module_caps(final_graph, type_delta, field_caps, ^diagnostics)
     file_caps: shared3.effect_file_module_caps(^final_graph.interner.names, final_graph.modules, final_graph.edges)
     trait_caps: shared3.effect_trait_caps(^type_delta, final_graph)
     // The functions the build checked to run while compiling are prep code,
@@ -618,7 +618,7 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     ^effects: shared3.EffectGraphResult{diagnostics: [foundation.Diagnostic]{}, complete: true, symbols: types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}}
     if {
         walk_inputs.beside -> {
-            beside: sema_finalize_effects_and_walk(^type_delta, ^modules, final_graph, walk_inputs, effect_inputs, ^^effect_prepared, ^^effect_symbols, ^^field_caps, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed, trace_sink)!
+            beside: finalize_effects_and_walk(^type_delta, ^modules, final_graph, walk_inputs, effect_inputs, ^^effect_prepared, ^^effect_symbols, ^^field_caps, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed, trace_sink)!
             effects = beside.effects.move()
             walked = beside.walked.move()
         }
@@ -677,7 +677,7 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     // callee, or a generic it passes the argument on to, moves it; or holds
     // a resource where one copies or takes a value of it out of a place
     // (GenericDuties.jet).
-    generic_reports: sema_finalize_generic_reports(modules, scan_width)
+    generic_reports: finalize_generic_reports(modules, scan_width)
     loop report in generic_reports {
         ^located: [foundation.Diagnostic]{report.diagnostic.copy()}
         if shared3.registration_module_index2(final_graph, modules[report.module_index].module_identity) == .Val(found_index) {
@@ -699,7 +699,7 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
         sink.end("sema.walks.reports", taint_reports.len())
         sink.begin("sema.walks.mark", "", -1, -1)
     }
-    sema_finalize_mark_modules(final_graph.interner, ^modules, walked.masked, walked.fixed, threads_mod.compiler_threads_partition(plan.effects, scan_width))
+    finalize_mark_modules(final_graph.interner, ^modules, walked.masked, walked.fixed, threads_mod.compiler_threads_partition(plan.effects, scan_width))
     if trace_sink == .Val(sink) {
         sink.end("sema.walks.mark", modules.len())
         sink.begin("sema.walks.core", "", -1, -1)
@@ -726,14 +726,14 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     if !shared3.target_capability_check(final_graph, modules, core_usage, ^diagnostics) { complete = false }
     // A Core import above the package's runtime ceiling is reported on the
     // the helpers those imports reach.
-    if !sema_finalize_check_runtime_ceilings(final_graph, stage.package_policies, core_usage, ^diagnostics) {
+    if !finalize_check_runtime_ceilings(final_graph, stage.package_policies, core_usage, ^diagnostics) {
         complete = false
     }
     // A UI host service needs its capability in the package's
     // `authority.needs` (E2937).
     ui_index: shared3.core_ui_index(final_graph, core_usage.modules)
     if ui_index.capabilities.len() > 0 {
-        if !sema_finalize_check_ui_capabilities(final_graph, modules, stage.package_policies, core_usage, ui_index, ^diagnostics) {
+        if !finalize_check_ui_capabilities(final_graph, modules, stage.package_policies, core_usage, ui_index, ^diagnostics) {
             complete = false
         }
     }
@@ -746,8 +746,8 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     ^comptime_body_sources: [shared3.ComptimeBodySource]{}
     ^generic_crossing_facts: [shared3.GenericCrossingFacts]{}
     if keep_flat_calls {
-        ^flat: [SemaFinalizeFlatFacts]{}
-        sema_finalize_flat_parts(modules, 0, scan_width, ^flat)!
+        ^flat: [FinalizeFlatFacts]{}
+        finalize_flat_parts(modules, 0, scan_width, ^flat)!
         loop flat.len() > 0 {
             ^part: flat.pop() ?? break
             foundation.compiler_transfer_rows<shared3.CallSiteFact>(^call_facts, ^part.calls)
@@ -806,8 +806,8 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
     // user's to act on and never reach user output. A lint inside a site
     // `#Allow` for it is the author's recorded decision (LintAllowances.jet).
     if trace_sink == .Val(sink) { sink.begin("sema.publish", "", -1, -1) }
-    ^published: [SemaFinalizePublished]{}
-    sema_finalize_publish_parts(final_graph, 0, scan_width, ^published)!
+    ^published: [FinalizePublished]{}
+    finalize_publish_parts(final_graph, 0, scan_width, ^published)!
     ^allowances: [shared3.LintAllowance]{}
     ^programs: [foundation.Program]{}
     loop published.len() > 0 {
@@ -822,7 +822,7 @@ program3: fn(type_delta: ^[foundation.InternerDelta], owned: ^^shared3.Registrat
         sink.progress("counters.sema.core_seal.stand_ins", stood_in, -1)
         if rerun != "" { sink.progress("counters.sema.core_seal.reruns.{rerun}", 1, -1) }
     }
-    reported: [loop diagnostic in diagnostics if !shared3.core_lint_dropped(diagnostic, own_check: final_graph.core_own_check) && !shared3.lint_allowed(diagnostic, allowances) && !shared3.synthetic_error_placeholder_diagnostic(diagnostic) && !sema_load_error_overlapped(diagnostic, final_graph) { diagnostic }]
+    reported: [loop diagnostic in diagnostics if !shared3.core_lint_dropped(diagnostic, own_check: final_graph.core_own_check) && !shared3.lint_allowed(diagnostic, allowances) && !shared3.synthetic_error_placeholder_diagnostic(diagnostic) && !load_error_overlapped(diagnostic, final_graph) { diagnostic }]
     diagnostics = reported
     shared3.crypto_misuse_precedence(^diagnostics)
     shared3.diagnostics2(final_graph, ^diagnostics)
@@ -882,7 +882,7 @@ Weights: struct {
     work: Int{0},
 }
 
-priv SemaFinalizeScan: struct {
+priv FinalizeScan: struct {
     first: Int,
     declarations: shared3.SideDeclarations,
     imports: [[shared3.RegistrationImport]]{[[shared3.RegistrationImport]]{}},
@@ -890,8 +890,8 @@ priv SemaFinalizeScan: struct {
     plan: Weights{Weights{}},
 }
 
-priv sema_finalize_scan_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], first: Int, last: Int) -> SemaFinalizeScan {
-    ^part: SemaFinalizeScan{first: first, declarations: shared3.side_declarations(graph, modules, first, last)}
+priv finalize_scan_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], first: Int, last: Int) -> FinalizeScan {
+    ^part: FinalizeScan{first: first, declarations: shared3.side_declarations(graph, modules, first, last)}
     loop index in first..<last {
         source: graph.modules[index]
         part.imports.push(source.imports.copy())
@@ -913,27 +913,27 @@ priv sema_finalize_scan_range: fn(graph: shared3.RegistrationGraph, modules: [sh
     part
 }
 
-priv sema_finalize_scan_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], part: Int, width: Int, ranges: ^[SemaFinalizeScan]) Err! {
+priv finalize_scan_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], part: Int, width: Int, ranges: ^[FinalizeScan]) Err! {
     first: part * modules.len() /% width
     last: (part + 1) * modules.len() /% width
     if part + 1 == width {
-        ranges.push(sema_finalize_scan_range(graph, modules, first, last))
+        ranges.push(finalize_scan_range(graph, modules, first, last))
         return
     }
     sema_scan_threads: #Task(.Group) {
-        head: #Task sema_finalize_scan_range(graph, modules, first, last)
-        sema_finalize_scan_parts(graph, modules, part + 1, width, ^ranges)!
+        head: #Task finalize_scan_range(graph, modules, first, last)
+        finalize_scan_parts(graph, modules, part + 1, width, ^ranges)!
         ranges.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
-priv SemaFinalizePublished: struct {
+priv FinalizePublished: struct {
     allowances: [shared3.LintAllowance]{[shared3.LintAllowance]{}},
     programs: [foundation.Program]{[foundation.Program]{}},
 }
 
-priv sema_finalize_publish_range: fn(graph: shared3.RegistrationGraph, first: Int, last: Int) -> SemaFinalizePublished {
-    ^part: SemaFinalizePublished{}
+priv finalize_publish_range: fn(graph: shared3.RegistrationGraph, first: Int, last: Int) -> FinalizePublished {
+    ^part: FinalizePublished{}
     loop index in first..<last {
         source: graph.modules[index]
         shared3.lint_allowances(graph.interner.names, source.program, source.source_segments, ^part.allowances)
@@ -947,16 +947,16 @@ priv sema_finalize_publish_range: fn(graph: shared3.RegistrationGraph, first: In
     part
 }
 
-priv sema_finalize_publish_parts: fn(graph: shared3.RegistrationGraph, part: Int, width: Int, ranges: ^[SemaFinalizePublished]) Err! {
+priv finalize_publish_parts: fn(graph: shared3.RegistrationGraph, part: Int, width: Int, ranges: ^[FinalizePublished]) Err! {
     first: part * graph.modules.len() /% width
     last: (part + 1) * graph.modules.len() /% width
     if part + 1 == width {
-        ranges.push(sema_finalize_publish_range(graph, first, last))
+        ranges.push(finalize_publish_range(graph, first, last))
         return
     }
     sema_publish_threads: #Task(.Group) {
-        head: #Task sema_finalize_publish_range(graph, first, last)
-        sema_finalize_publish_parts(graph, part + 1, width, ^ranges)!
+        head: #Task finalize_publish_range(graph, first, last)
+        finalize_publish_parts(graph, part + 1, width, ^ranges)!
         ranges.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -1018,7 +1018,7 @@ effect_pass: fn(type_delta: ^[foundation.InternerDelta], modules: ^[shared3.Grap
     shared3.effects_check_modules(^type_delta, ^modules, inputs, ^^prepared, package_denials, denial_modules, file_caps, trait_caps, graph.decls, ^^symbols, type_table, graph.module_table, prep_functions, threads, closed, organization_denials, organization_source, graph.core_seal, package_policies, expert_modules, graph.package_identity, graph.co_root_packages, heap_free: heap_free, entries: heap_entries, trace_sink: trace_sink, polymorph_depth: graph.build_facts.polymorph_depth, type_caps: ^^type_caps, registration_modules: graph.modules)!
 }
 
-priv SemaFinalizeEffectsAndWalk: struct {
+priv FinalizeEffectsAndWalk: struct {
     effects: shared3.EffectGraphResult,
     walked: Walked2,
 }
@@ -1026,7 +1026,7 @@ priv SemaFinalizeEffectsAndWalk: struct {
 // Runs `sema.effects` beside the tag dataflow walk. Taking `graph` and
 // `walk_inputs` as read parameters lets `#Task` borrow both by address rather
 // than deep-copying the registration graph before spawning.
-priv sema_finalize_effects_and_walk: fn(
+priv finalize_effects_and_walk: fn(
     type_delta: ^[foundation.InternerDelta],
     modules: ^[shared3.GraphModuleResult],
     graph: shared3.RegistrationGraph,
@@ -1049,7 +1049,7 @@ priv sema_finalize_effects_and_walk: fn(
     heap_entries: [String],
     closed: Bool,
     trace_sink: trace.CompilerTraceSink?,
-) -> SemaFinalizeEffectsAndWalk Err! {
+) -> FinalizeEffectsAndWalk Err! {
     walk_queue: shared3.CoreQueue{next: 0}
     ^extra_walked: [shared3.Walked4]{}
     ^effects: shared3.EffectGraphResult{diagnostics: [foundation.Diagnostic]{}, complete: true, symbols: types_mod.SymbolTable{ranges: [types_mod.SymbolKeys]{}}}
@@ -1069,7 +1069,7 @@ priv sema_finalize_effects_and_walk: fn(
     if extra_walked.len() > 0 {
         walk_keep(^^extra_walked, ^walked.found, ^walked.masked, ^walked.fixed)
     }
-    SemaFinalizeEffectsAndWalk{effects: effects.move(), walked: walked.move()}
+    FinalizeEffectsAndWalk{effects: effects.move(), walked: walked.move()}
 }
 
 // Walks every function, method, test and conversion body of each module
@@ -1077,7 +1077,7 @@ priv sema_finalize_effects_and_walk: fn(
 // threads that claim the modules heaviest first. A module's walk reads only
 // the graph's modules, the catalog and the coverage reports, and keeps its
 // reports, masked branches and fixed tags in the module's slot, so joined in
-// module order (sema_taint_join_reports, sema_mark_masked_branches) they
+// module order (sema_taint_join_reports, mark_masked_branches) they
 // read exactly as one thread's walk of every module in order. Reads the
 // graph and the inputs in place and writes neither.
 walk_all: fn(graph: shared3.RegistrationGraph, inputs: WalkInputs) -> Walked2 Err! {
@@ -1116,7 +1116,7 @@ walkers_extra: fn(graph: shared3.RegistrationGraph, inputs: WalkInputs, queue: s
     }
 }
 
-priv sema_finalize_generic_reports: fn(modules: [shared3.GraphModuleResult], width: Int) -> [shared3.GenericCrossingReport] {
+priv finalize_generic_reports: fn(modules: [shared3.GraphModuleResult], width: Int) -> [shared3.GenericCrossingReport] {
     if width == 1 {
         ^reports: shared3.validate2(modules)
         reports.extend(shared3.validate3(modules))
@@ -1141,14 +1141,14 @@ Walked2: struct {
 
 // Workers borrow the checked trees. Return only changed function slots,
 // never a vector of bodies or an owned copy of a checked module.
-priv SemaFinalizeMark: struct {
+priv FinalizeMark: struct {
     module_index: Int,
     function_index: Int,
     masked: [foundation.Span]{[foundation.Span]{}},
     fixed: Bool{false},
 }
 
-priv SemaMarkInterval: struct {
+priv MarkInterval: struct {
     start: Int,
     end: Int,
     index: Int,
@@ -1157,11 +1157,11 @@ priv SemaMarkInterval: struct {
 
 // Intervals can nest or have identical starts. The prefix maximum lets a
 // backward search stop only when no earlier function can enclose this site.
-priv sema_mark_masked_branches: fn(functions: [foundation.FnBody], masked: [foundation.Span], module_index: Int, marks: ^[SemaFinalizeMark]) {
+priv mark_masked_branches: fn(functions: [foundation.FnBody], masked: [foundation.Span], module_index: Int, marks: ^[FinalizeMark]) {
     ^ranges: [loop (index, function) in functions {
-        SemaMarkInterval{start: function.source_span.start, end: function.source_span.end, index: index, furthest: function.source_span.end}
+        MarkInterval{start: function.source_span.start, end: function.source_span.end, index: index, furthest: function.source_span.end}
     }]
-    ranges.sort_by(fn(left: SemaMarkInterval, right: SemaMarkInterval) { left.start <=> right.start })
+    ranges.sort_by(fn(left: MarkInterval, right: MarkInterval) { left.start <=> right.start })
     loop index in 1..<ranges.len() {
         previous: ranges[index - 1].furthest
         if previous > ranges[index].furthest { ranges[index].furthest = previous }
@@ -1182,7 +1182,7 @@ priv sema_mark_masked_branches: fn(functions: [foundation.FnBody], masked: [foun
             slot: slots.get(row.index) ?? marks.len()
             if slot == marks.len() {
                 slots[row.index] = slot
-                marks.push(SemaFinalizeMark{module_index: module_index, function_index: row.index})
+                marks.push(FinalizeMark{module_index: module_index, function_index: row.index})
             }
             marks[slot].masked.push(span.copy())
         }
@@ -1191,7 +1191,7 @@ priv sema_mark_masked_branches: fn(functions: [foundation.FnBody], masked: [foun
 
 // Classify each interned type once, not once per expression or function.
 // With no matching type even the linear scan of expression IDs disappears.
-priv sema_finalize_fixed_index: fn(interner: foundation.Interner, tags: [String]) -> [Bool] {
+priv finalize_fixed_index: fn(interner: foundation.Interner, tags: [String]) -> [Bool] {
     if tags.len() == 0 { return [Bool]{} }
     ^matches: [Bool]{false}
     ^any_fixed: false
@@ -1207,51 +1207,51 @@ priv sema_finalize_fixed_index: fn(interner: foundation.Interner, tags: [String]
     matches
 }
 
-priv sema_finalize_has_fixed: fn(function: foundation.FnBody, matches: [Bool]) -> Bool {
+priv finalize_has_fixed: fn(function: foundation.FnBody, matches: [Bool]) -> Bool {
     loop param in function.params { if matches[Int{param.ty.id}] { return true } }
     if matches[Int{function.ret.id}] { return true }
     loop row in function.tree.expr_types { if matches[Int{row.ty.id}] { return true } }
     false
 }
 
-priv sema_finalize_mark_range: fn(interner: foundation.Interner, modules: [shared3.GraphModuleResult], masked: [[foundation.Span]], fixed: [[String]], tags: [String], matches: [Bool], first: Int, last: Int) -> [SemaFinalizeMark] {
-    ^marks: [SemaFinalizeMark]{}
+priv finalize_mark_range: fn(interner: foundation.Interner, modules: [shared3.GraphModuleResult], masked: [[foundation.Span]], fixed: [[String]], tags: [String], matches: [Bool], first: Int, last: Int) -> [FinalizeMark] {
+    ^marks: [FinalizeMark]{}
     loop index in first..<last {
         if modules[index].functions.len() == 0 { skip }
-        if masked[index].len() > 0 { sema_mark_masked_branches(modules[index].functions, masked[index], index, ^marks) }
+        if masked[index].len() > 0 { mark_masked_branches(modules[index].functions, masked[index], index, ^marks) }
         if matches.len() == 0 || fixed[index].len() == 0 { skip }
         // The union is only a filter when modules see different tag sets.
         all_visible: loop tag in tags { if !fixed[index].contains(tag) { break false } } ?? true
         loop (slot, function) in modules[index].functions {
-            if !sema_finalize_has_fixed(function, matches) { skip }
+            if !finalize_has_fixed(function, matches) { skip }
             if !all_visible && !shared3.fixed_types(interner, function, fixed[index]) { skip }
-            marks.push(SemaFinalizeMark{module_index: index, function_index: slot, fixed: true})
+            marks.push(FinalizeMark{module_index: index, function_index: slot, fixed: true})
         }
     }
     marks
 }
 
-priv sema_finalize_mark_parts: fn(interner: foundation.Interner, modules: [shared3.GraphModuleResult], masked: [[foundation.Span]], fixed: [[String]], tags: [String], matches: [Bool], bounds: [Int], part: Int, ranges: ^[[SemaFinalizeMark]]) {
+priv finalize_mark_parts: fn(interner: foundation.Interner, modules: [shared3.GraphModuleResult], masked: [[foundation.Span]], fixed: [[String]], tags: [String], matches: [Bool], bounds: [Int], part: Int, ranges: ^[[FinalizeMark]]) {
     first: bounds[part]
     last: bounds[part + 1]
     if part + 2 == bounds.len() {
-        ranges.push(sema_finalize_mark_range(interner, modules, masked, fixed, tags, matches, first, last))
+        ranges.push(finalize_mark_range(interner, modules, masked, fixed, tags, matches, first, last))
         return
     }
     sema_mark_threads: #Task(.Group) {
-        head: #Task sema_finalize_mark_range(interner, modules, masked, fixed, tags, matches, first, last)
-        sema_finalize_mark_parts(interner, modules, masked, fixed, tags, matches, bounds, part + 1, ^ranges)
+        head: #Task finalize_mark_range(interner, modules, masked, fixed, tags, matches, first, last)
+        finalize_mark_parts(interner, modules, masked, fixed, tags, matches, bounds, part + 1, ^ranges)
         ranges.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
-priv sema_finalize_mark_modules: fn(interner: foundation.Interner, modules: ^[shared3.GraphModuleResult], masked: [[foundation.Span]], fixed: [[String]], bounds: [Int]) {
+priv finalize_mark_modules: fn(interner: foundation.Interner, modules: ^[shared3.GraphModuleResult], masked: [[foundation.Span]], fixed: [[String]], bounds: [Int]) {
     ^tags: [String]{}
     loop visible in fixed { loop tag in visible { shared3.add4(^tags, tag) } }
-    matches: sema_finalize_fixed_index(interner, tags)
+    matches: finalize_fixed_index(interner, tags)
     if matches.len() == 0 && !(loop spans in masked { if spans.len() > 0 { break true } } ?? false) { return }
-    ^ranges: [[SemaFinalizeMark]]{}
-    sema_finalize_mark_parts(interner, modules, masked, fixed, tags, matches, bounds, 0, ^ranges)
+    ^ranges: [[FinalizeMark]]{}
+    finalize_mark_parts(interner, modules, masked, fixed, tags, matches, bounds, 0, ^ranges)
     loop ranges.len() > 0 {
         rows: ranges.pop() ?? break
         loop row in rows.move() {
@@ -1551,11 +1551,11 @@ SideJoined: struct {
 // These indexes read declarations, not the library pass's new type IDs.
 // Borrow the frozen graph until all three tasks join; only the lead owns
 // the library delta and can subsequently publish it.
-priv sema_finalize_side_tables: fn(graph: shared3.RegistrationGraph, delta: ^[foundation.InternerDelta], table: ^shared3.StateTable, caps: ^[U32:shared3.EffectTypeCap], leaves: ^[shared3.EffectLeaf], library: ^[shared3.Effect2]) {
+priv finalize_side_tables: fn(graph: shared3.RegistrationGraph, delta: ^[foundation.InternerDelta], table: ^shared3.StateTable, caps: ^[U32:shared3.EffectTypeCap], leaves: ^[shared3.EffectLeaf], library: ^[shared3.Effect2]) {
     sema_side_table_threads: #Task(.Group) {
         states: #Task shared3.state_table_of(graph)
         declared: #Task shared3.effect_declared_leaves(graph)
-        types: #Task sema_finalize_type_caps(graph)
+        types: #Task finalize_type_caps(graph)
         library = shared3.effects3(^delta, graph)
         caps = threads_mod.compiler_threads_joined(types)
         leaves = threads_mod.compiler_threads_joined(declared)
@@ -1563,7 +1563,7 @@ priv sema_finalize_side_tables: fn(graph: shared3.RegistrationGraph, delta: ^[fo
     }
 }
 
-priv sema_finalize_type_caps: fn(graph: shared3.RegistrationGraph) -> [U32:shared3.EffectTypeCap] {
+priv finalize_type_caps: fn(graph: shared3.RegistrationGraph) -> [U32:shared3.EffectTypeCap] {
     shared3.effect_type_caps(graph.modules)
 }
 
@@ -1575,7 +1575,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     ^library: [shared3.Effect2]{}
     ^lib_delta: [foundation.InternerDelta]{}
     if threads_mod.compiler_threads_admit(threads, 4, modules.len(), shared3.SIDE_MIN_MODULES_PER_THREAD, 0, 0) == 4 {
-        sema_finalize_side_tables(owned, ^lib_delta, ^table, ^type_caps, ^leaves, ^library)
+        finalize_side_tables(owned, ^lib_delta, ^table, ^type_caps, ^leaves, ^library)
     } else {
         table = shared3.state_table_of(owned)
         type_caps = shared3.effect_type_caps(owned.modules)
@@ -1643,7 +1643,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     ^contexts: [loop _ in owned.modules { shared3.CoreModuleContext?{None} }]
     if split.len() > 0 {
         width: if workers < split.len() { workers } else { split.len() }
-        sema_finalize_core_contexts(owned, modules, split, 0, width, ^contexts)!
+        finalize_core_contexts(owned, modules, split, 0, width, ^contexts)!
     }
     inputs: SideInputs{table: table, type_caps: type_caps, library: library, leaves: leaves, source_bounds: source_bounds, jobs: jobs, split_contexts: contexts, order: order, claimers: claimers, index: index.move(), effect_bounds: effect_bounds, indexed: indexed}
     ^sides: [loop job in 0..<side_jobs2(parts) { side_new(job) }]
@@ -1682,7 +1682,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     starts.push(job)
     if pending.len() > 0 {
         width: if pending.len() < workers { pending.len() } else { workers }
-        sema_finalize_core_assemble_parts(owned, modules, inputs.split_contexts, core_rows, starts, pending, 0, width, ^ready)
+        finalize_core_assemble_parts(owned, modules, inputs.split_contexts, core_rows, starts, pending, 0, width, ^ready)
     }
     cores.try_reserve(ready.len()) !! ()
     loop result in ready.move() {
@@ -1692,7 +1692,7 @@ side_checks: fn(type_delta: ^[foundation.InternerDelta], graph: ^^shared3.Regist
     SideChecksResult{graph: owned.move(), incomplete: joined.incomplete, liveness: joined.liveness.move(), type_caps: out_type_caps.move()}
 }
 
-priv sema_finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], first: Int, last: Int) -> [shared3.CoreModuleUsageResult] {
+priv finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], first: Int, last: Int) -> [shared3.CoreModuleUsageResult] {
     ^scratch: [foundation.InternerDelta]{}
     ^results: [shared3.CoreModuleUsageResult]{}
     loop at in first..<last {
@@ -1711,16 +1711,16 @@ priv sema_finalize_core_assemble_range: fn(graph: shared3.RegistrationGraph, mod
     results
 }
 
-priv sema_finalize_core_assemble_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], part: Int, width: Int, ready: ^[shared3.CoreModuleUsageResult?]) {
+priv finalize_core_assemble_parts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], contexts: [shared3.CoreModuleContext?], rows: [CoreCollected2], starts: [Int], pending: [Int], part: Int, width: Int, ready: ^[shared3.CoreModuleUsageResult?]) {
     first: part * pending.len() /% width
     last: (part + 1) * pending.len() /% width
     ^results: [shared3.CoreModuleUsageResult]{}
     if part + 1 == width {
-        results = sema_finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last)
+        results = finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last)
     } else {
         sema_core_assembly_threads: #Task(.Group) {
-            head: #Task sema_finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last)
-            sema_finalize_core_assemble_parts(graph, modules, contexts, rows, starts, pending, part + 1, width, ^ready)
+            head: #Task finalize_core_assemble_range(graph, modules, contexts, rows, starts, pending, first, last)
+            finalize_core_assemble_parts(graph, modules, contexts, rows, starts, pending, part + 1, width, ^ready)
             results = threads_mod.compiler_threads_joined(head)
         }
     }
@@ -1783,13 +1783,13 @@ side_run: fn(type_delta: ^[foundation.InternerDelta], job: Int, graph: shared3.R
     side
 }
 
-priv sema_finalize_core_context_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], from: Int, to: Int) -> [shared3.CoreModuleContext] {
+priv finalize_core_context_range: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], from: Int, to: Int) -> [shared3.CoreModuleContext] {
     [loop i in from..<to { shared3.core_module_context(graph, graph.modules[split[i]], modules[split[i]].call_facts) }]
 }
 
 // Only the joining thread writes the dense slots. No worker ever waits
 // on another range's context lock while walking a large module.
-priv sema_finalize_core_contexts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], part: Int, width: Int, contexts: ^[shared3.CoreModuleContext?]) Err! {
+priv finalize_core_contexts: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], split: [Int], part: Int, width: Int, contexts: ^[shared3.CoreModuleContext?]) Err! {
     from: part * split.len() /% width
     to: (part + 1) * split.len() /% width
     if part + 1 == width {
@@ -1799,8 +1799,8 @@ priv sema_finalize_core_contexts: fn(graph: shared3.RegistrationGraph, modules: 
         return
     }
     sema_core_context_threads: #Task(.Group) {
-        head: #Task sema_finalize_core_context_range(graph, modules, split, from, to)
-        sema_finalize_core_contexts(graph, modules, split, part + 1, width, ^contexts)!
+        head: #Task finalize_core_context_range(graph, modules, split, from, to)
+        finalize_core_contexts(graph, modules, split, part + 1, width, ^contexts)!
         ^rows: threads_mod.compiler_threads_joined(head)
         loop rows.len() > 0 {
             index: split[from + rows.len() - 1]
@@ -1821,19 +1821,19 @@ core_job: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registratio
     CoreCollected2{job: job, collected: shared3.core_collected_empty(), assembled: Val(shared3.core_module_usage_assemble(graph.interner, ^type_delta, graph.interner.names, graph.module_table, graph.modules[module_index_value].program.tables, graph.modules[module_index_value], context, modules[module_index_value].exact_int_reachable, collected))}
 }
 
-priv SemaFinalizeEffectPart: struct {
+priv FinalizeEffectPart: struct {
     effect_inputs: [shared3.EffectModuleInput],
     effect_prepared: shared3.EffectPrepared,
 }
 
-priv SemaFinalizeEffectMerge: struct {
-    parts: [SemaFinalizeEffectPart],
-    result: SemaFinalizeEffectPart,
+priv FinalizeEffectMerge: struct {
+    parts: [FinalizeEffectPart],
+    result: FinalizeEffectPart,
 }
 
 // Move each cached caller index straight to its final slot. An ordered
 // map walk would materialize all the nested name tables and position lists.
-priv sema_finalize_side_effects: fn(owned: ^^[SemaFinalizeEffectPart], effect_inputs: ^[shared3.EffectModuleInput], effect_prepared: ^shared3.EffectPrepared) {
+priv finalize_side_effects: fn(owned: ^^[FinalizeEffectPart], effect_inputs: ^[shared3.EffectModuleInput], effect_prepared: ^shared3.EffectPrepared) {
     ^node_count: 0
     ^input_count: 0
     loop side in owned {
@@ -1864,7 +1864,7 @@ priv sema_finalize_side_effects: fn(owned: ^^[SemaFinalizeEffectPart], effect_in
 
 // Split the ordered job slots by consumer, moving only list headers.
 side_join: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], index: ^shared3.SideIndex, weights: [Int], bounds: [Int], sides: ^^[Side], diagnostics: ^[foundation.Diagnostic], effect_inputs: ^[shared3.EffectModuleInput], effect_prepared: ^shared3.EffectPrepared, taint: ^[shared3.Prepared]) -> SideJoined {
-    ^effects: [SemaFinalizeEffectPart]{}
+    ^effects: [FinalizeEffectPart]{}
     ^incomplete: false
     ^references: [shared3.SideReferences]{}
     ^catalogs: [shared3.Part2]{}
@@ -1873,7 +1873,7 @@ side_join: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrati
         if side.found { incomplete = true }
         declarations.extend(side.diagnostics.move())
         if side.effect_inputs.len() > 0 {
-            effects.push(SemaFinalizeEffectPart{effect_inputs: side.effect_inputs.move(), effect_prepared: side.effect_prepared.move()})
+            effects.push(FinalizeEffectPart{effect_inputs: side.effect_inputs.move(), effect_prepared: side.effect_prepared.move()})
         }
         loop row in side.reached_rows { index.candidates.reached[row] = true }
         references.extend(side.references.move())
@@ -1883,13 +1883,13 @@ side_join: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrati
         // One owner for each independent reduction; the remaining carriers
         // run verdicts. Only this thread appends diagnostics.
         verdicts: threads_mod.compiler_threads_partition(weights, bounds.len() - 3)
-        seed: SemaFinalizeEffectPart{effect_inputs: replace(^effect_inputs, [shared3.EffectModuleInput]{}), effect_prepared: replace(^effect_prepared, shared3.effect_prepared_empty())}
-        batch: SemaFinalizeEffectMerge{parts: effects.move(), result: seed.move()}
+        seed: FinalizeEffectPart{effect_inputs: replace(^effect_inputs, [shared3.EffectModuleInput]{}), effect_prepared: replace(^effect_prepared, shared3.effect_prepared_empty())}
+        batch: FinalizeEffectMerge{parts: effects.move(), result: seed.move()}
         ^joined: [SideJoined]{}
         sema_side_parallel: #Task(.Group) {
             merging: #Task ^^batch {
                 ^out: batch.result.move()
-                sema_finalize_side_effects(batch.parts.move(), ^out.effect_inputs, ^out.effect_prepared)
+                finalize_side_effects(batch.parts.move(), ^out.effect_inputs, ^out.effect_prepared)
                 out.move()
             }
             catalog: #Task ^^catalogs { shared3.prepare2(graph, weights, ^^catalogs) }
@@ -1903,7 +1903,7 @@ side_join: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrati
         }
         return threads_mod.compiler_threads_taken(^joined)
     }
-    sema_finalize_side_effects(^^effects, ^effect_inputs, ^effect_prepared)
+    finalize_side_effects(^^effects, ^effect_inputs, ^effect_prepared)
     if bounds.len() > 2 {
         // The taint catalog is independent of liveness. Give it one
         // carrier from the verdict budget; keep diagnostic order intact.
@@ -1930,7 +1930,7 @@ side_join: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrati
 // `found`, and every Core job row into its job's slot of `core_rows`. Every
 // thread reads the graph, the checked modules, the inputs and the queue in
 // place: none is written or moved before the group joins.
-priv sema_finalize_side_place: fn(claimed: ^SideClaimed, sides: ^[Side], found: ^[[foundation.Diagnostic]], core_rows: ^[CoreCollected2]) {
+priv finalize_side_place: fn(claimed: ^SideClaimed, sides: ^[Side], found: ^[[foundation.Diagnostic]], core_rows: ^[CoreCollected2]) {
     loop claimed.sides.len() > 0 {
         done: claimed.sides.pop() ?? break
         job: done.job
@@ -1953,14 +1953,14 @@ side_claimers: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModul
     }
     if from + 1 == workers {
         ^claimed: side_claimed(graph, modules, inputs, queue, from, trace_sink)!
-        sema_finalize_side_place(^claimed, ^sides, ^found, ^core_rows)
+        finalize_side_place(^claimed, ^sides, ^found, ^core_rows)
         return
     }
     sema_finalize_side_threads: #Task(.Group) {
         head: #Task side_claimed(graph, modules, inputs, queue, from, None)!
         side_claimers(graph, modules, inputs, queue, from + 1, workers, ^sides, ^found, ^core_rows, trace_sink)!
         ^claimed: threads_mod.compiler_threads_joined(head)
-        sema_finalize_side_place(^claimed, ^sides, ^found, ^core_rows)
+        finalize_side_place(^claimed, ^sides, ^found, ^core_rows)
     }
 }
 
@@ -2011,12 +2011,12 @@ side_claimed: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModule
     claimed
 }
 
-priv sema_finalize_root_denials: fn(root_policy: ^^shared3.RegistrationPackagePolicy?) -> {package_denials: [String], organization_denials: [String], organization_source: String} {
+priv finalize_root_denials: fn(root_policy: ^^shared3.RegistrationPackagePolicy?) -> {package_denials: [String], organization_denials: [String], organization_source: String} {
     policy: root_policy ?? return {package_denials: [String]{}, organization_denials: [String]{}, organization_source: ""}
     {package_denials: policy.authority_deny.copy() ?? [String]{}, organization_denials: policy.organization_deny.copy(), organization_source: policy.organization_source.copy()}
 }
 
-priv sema_load_error_overlapped: fn(diagnostic: foundation.Diagnostic, graph: shared3.RegistrationGraph) -> Bool {
+priv load_error_overlapped: fn(diagnostic: foundation.Diagnostic, graph: shared3.RegistrationGraph) -> Bool {
     span: diagnostic.span ?? return false
     path: diagnostic.source_path ?? return false
     loop module_row in graph.modules {
@@ -2042,7 +2042,7 @@ priv sema_load_error_overlapped: fn(diagnostic: foundation.Diagnostic, graph: sh
 // (`graph.modules[i]`, `modules[i]`) eligible for `TLocal.place_borrow`
 // instead of cloning each `SemaRegistrationModule` or `SemaGraphModuleResult`
 // out of `sema_finalize_program`'s mutable locals.
-priv sema_finalize_check_module_caps: fn(graph: shared3.RegistrationGraph, type_delta: [foundation.InternerDelta], field_caps: [U32:shared3.EffectTypeCap], diagnostics: ^[foundation.Diagnostic]) {
+priv finalize_check_module_caps: fn(graph: shared3.RegistrationGraph, type_delta: [foundation.InternerDelta], field_caps: [U32:shared3.EffectTypeCap], diagnostics: ^[foundation.Diagnostic]) {
     loop module_index_value in 0..<graph.modules.len() {
         graph_module: graph.modules[module_index_value]
         ^cap_diagnostics: [foundation.Diagnostic]{}
@@ -2056,7 +2056,7 @@ priv sema_finalize_check_module_caps: fn(graph: shared3.RegistrationGraph, type_
     }
 }
 
-priv sema_finalize_check_runtime_ceilings: fn(graph: shared3.RegistrationGraph, package_policies: [shared3.RegistrationPackagePolicy], core_usage: shared3.Result2, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+priv finalize_check_runtime_ceilings: fn(graph: shared3.RegistrationGraph, package_policies: [shared3.RegistrationPackagePolicy], core_usage: shared3.Result2, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     ^has_ceiling: false
     loop policy in package_policies {
         if policy.runtime_ceiling != None {
@@ -2107,7 +2107,7 @@ priv sema_finalize_check_runtime_ceilings: fn(graph: shared3.RegistrationGraph, 
     complete
 }
 
-priv sema_finalize_check_ui_capabilities: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], package_policies: [shared3.RegistrationPackagePolicy], core_usage: shared3.Result2, ui_index: shared3.CoreUIIndex, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+priv finalize_check_ui_capabilities: fn(graph: shared3.RegistrationGraph, modules: [shared3.GraphModuleResult], package_policies: [shared3.RegistrationPackagePolicy], core_usage: shared3.Result2, ui_index: shared3.CoreUIIndex, diagnostics: ^[foundation.Diagnostic]) -> Bool {
     ^complete: true
     loop mod_idx in 0..<modules.len() {
         usage_index: shared3.registration_module_index2(graph, modules[mod_idx].module_identity) ?? skip
@@ -2122,15 +2122,15 @@ priv sema_finalize_check_ui_capabilities: fn(graph: shared3.RegistrationGraph, m
     complete
 }
 
-priv SemaFinalizeFlatFacts: struct {
+priv FinalizeFlatFacts: struct {
     calls: [shared3.CallSiteFact]{[shared3.CallSiteFact]{}},
     requests: [shared3.ComptimeRequest]{[shared3.ComptimeRequest]{}},
     sources: [shared3.ComptimeBodySource]{[shared3.ComptimeBodySource]{}},
     crossings: [shared3.GenericCrossingFacts]{[shared3.GenericCrossingFacts]{}},
 }
 
-priv sema_finalize_flat_range: fn(modules: [shared3.GraphModuleResult], first: Int, last: Int) -> SemaFinalizeFlatFacts {
-    ^part: SemaFinalizeFlatFacts{}
+priv finalize_flat_range: fn(modules: [shared3.GraphModuleResult], first: Int, last: Int) -> FinalizeFlatFacts {
+    ^part: FinalizeFlatFacts{}
     loop index in first..<last {
         // Retained modules and the flat index each own their facts.
         loop fact in modules[index].call_facts { part.calls.push(fact.copy()) }
@@ -2141,16 +2141,16 @@ priv sema_finalize_flat_range: fn(modules: [shared3.GraphModuleResult], first: I
     part
 }
 
-priv sema_finalize_flat_parts: fn(modules: [shared3.GraphModuleResult], part: Int, width: Int, ranges: ^[SemaFinalizeFlatFacts]) Err! {
+priv finalize_flat_parts: fn(modules: [shared3.GraphModuleResult], part: Int, width: Int, ranges: ^[FinalizeFlatFacts]) Err! {
     first: part * modules.len() /% width
     last: (part + 1) * modules.len() /% width
     if part + 1 == width {
-        ranges.push(sema_finalize_flat_range(modules, first, last))
+        ranges.push(finalize_flat_range(modules, first, last))
         return
     }
     sema_flat_threads: #Task(.Group) {
-        head: #Task sema_finalize_flat_range(modules, first, last)
-        sema_finalize_flat_parts(modules, part + 1, width, ^ranges)!
+        head: #Task finalize_flat_range(modules, first, last)
+        finalize_flat_parts(modules, part + 1, width, ^ranges)!
         ranges.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -2735,36 +2735,36 @@ priv(package) sema_merge_body_owners: fn(result: ^GraphModuleResult, keys: [Stri
         held: [loop fact in result.call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }]
         before: [loop fact in old.call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }]
         after: [loop fact in fresh.call_facts { comptime_key_row(slots, fact.caller_key) ?? -1 }]
-        if !sema_replace_owner_rows<CallSiteFact>(^result.call_facts, ^fresh.call_facts, owned, held, before, after) { return false }
+        if !replace_owner_rows<CallSiteFact>(^result.call_facts, ^fresh.call_facts, owned, held, before, after) { return false }
     }
     if old.name_references != fresh.name_references {
         held: [loop fact in result.name_references { comptime_key_row(slots, fact.body) ?? -1 }]
         before: [loop fact in old.name_references { comptime_key_row(slots, fact.body) ?? -1 }]
         after: [loop fact in fresh.name_references { comptime_key_row(slots, fact.body) ?? -1 }]
-        if !sema_replace_owner_rows<NameReferenceFact>(^result.name_references, ^fresh.name_references, owned, held, before, after) { return false }
+        if !replace_owner_rows<NameReferenceFact>(^result.name_references, ^fresh.name_references, owned, held, before, after) { return false }
     }
     if old.failure_facts != fresh.failure_facts {
         held: [loop fact in result.failure_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
         before: [loop fact in old.failure_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
         after: [loop fact in fresh.failure_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        if !sema_replace_owner_rows<FunctionFailureFacts>(^result.failure_facts, ^fresh.failure_facts, owned, held, before, after) { return false }
+        if !replace_owner_rows<FunctionFailureFacts>(^result.failure_facts, ^fresh.failure_facts, owned, held, before, after) { return false }
     }
     if old.generic_crossing_facts != fresh.generic_crossing_facts {
         held: [loop fact in result.generic_crossing_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
         before: [loop fact in old.generic_crossing_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
         after: [loop fact in fresh.generic_crossing_facts { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        if !sema_replace_owner_rows<GenericCrossingFacts>(^result.generic_crossing_facts, ^fresh.generic_crossing_facts, owned, held, before, after) { return false }
+        if !replace_owner_rows<GenericCrossingFacts>(^result.generic_crossing_facts, ^fresh.generic_crossing_facts, owned, held, before, after) { return false }
     }
     if old.recorded_calls != fresh.recorded_calls {
         held: [loop fact in result.recorded_calls { comptime_key_row(slots, fact.function_key) ?? -1 }]
         before: [loop fact in old.recorded_calls { comptime_key_row(slots, fact.function_key) ?? -1 }]
         after: [loop fact in fresh.recorded_calls { comptime_key_row(slots, fact.function_key) ?? -1 }]
-        if !sema_replace_owner_rows<RecordedCall>(^result.recorded_calls, ^fresh.recorded_calls, owned, held, before, after) { return false }
+        if !replace_owner_rows<RecordedCall>(^result.recorded_calls, ^fresh.recorded_calls, owned, held, before, after) { return false }
     }
     held: [loop source in result.comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }]
     before: [loop source in old.comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }]
     after: [loop source in fresh.comptime_body_sources { comptime_key_row(slots, source.function_key) ?? -1 }]
-    if !sema_replace_owner_rows<ComptimeBodySource>(^result.comptime_body_sources, ^fresh.comptime_body_sources, owned, held, before, after) { return false }
+    if !replace_owner_rows<ComptimeBodySource>(^result.comptime_body_sources, ^fresh.comptime_body_sources, owned, held, before, after) { return false }
     loop fresh.functions.len() > 0 {
         body: fresh.functions.pop() ?? break
         slot: comptime_key_row(slots, body.key) ?? -1
@@ -2884,7 +2884,7 @@ dirty_modules2: fn(
             checked: replace(^rechecked[row], graph_module_result_empty())
             // Confirm a signature difference in the full module scope
             // before escalating. A declaration wave never retries.
-            if !declarations_changed && sema_module_signature_changed(bodies.modules[replace_modules[row]], checked) {
+            if !declarations_changed && module_signature_changed(bodies.modules[replace_modules[row]], checked) {
                 sema_take_wave_state(^bodies)
                 return dirty_modules2(^type_delta, ^^graph, dirty_modules, owners, true, post_demand, earlier_values, values, comptime_functions, host_hooks, ^core_cache, threads, trace_sink, ^bodies)!
             }

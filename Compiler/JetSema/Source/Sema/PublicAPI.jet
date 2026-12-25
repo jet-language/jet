@@ -257,7 +257,7 @@ spelled3: fn(spellings: Spellings, name: String) -> String? {
 // same name shadows the prelude member and keeps its
 // bare name, its own family row carrying its identity. A type an inline
 // module's lowering lifted reads as its source path (`bench.Report`).
-priv sema_public_api_unit_family_names: fn(ast_names: names_mod.NameTable, family: foundation.UnitFamilyDef) -> [String] {
+priv public_api_unit_family_names: fn(ast_names: names_mod.NameTable, family: foundation.UnitFamilyDef) -> [String] {
     ^names: [String]{}
     if family.family == names_mod.NAME_TIME && family.resolved_owner == Val("core.units") { return names }
     ^affine: false
@@ -284,7 +284,7 @@ spellings2: fn(ast_names: names_mod.NameTable, items: [foundation.Item], modules
         if item == {
             .UnitFamily(definition) -> {
                 if definition.resolved_owner != Val("core.units") {
-                    loop dname in sema_public_api_unit_family_names(ast_names, definition) {
+                    loop dname in public_api_unit_family_names(ast_names, definition) {
                         ^_: names_mod.name_intern(^local, dname)
                     }
                 }
@@ -314,7 +314,7 @@ spellings2: fn(ast_names: names_mod.NameTable, items: [foundation.Item], modules
     }
     loop item in items {
         if item == .UnitFamily(definition) && definition.resolved_owner == Val("core.units") && definition.resolved_dimension == .Val(dimension) {
-            loop dname in sema_public_api_unit_family_names(ast_names, definition) {
+            loop dname in public_api_unit_family_names(ast_names, definition) {
                 if names_mod.name_find(local, dname) == None {
                     respell(^units, dname, "{dname}[{foundation.dimension_identity(dimension)}]")
                 }
@@ -328,21 +328,21 @@ spellings2: fn(ast_names: names_mod.NameTable, items: [foundation.Item], modules
 // sema_public_api_spellings names in its public form.
 type5: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, units: Spellings) -> String {
     if units.spelled.len() <= 1 { return foundation.type_name(foundation.types_syntax(type_table, type_delta, ty)) }
-    sema_public_api_type_formatted(type_table, type_delta, ty, units)
+    public_api_type_formatted(type_table, type_delta, ty, units)
 }
 
-priv sema_public_api_marked_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, units: Spellings) -> String {
+priv public_api_marked_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, units: Spellings) -> String {
     if foundation.types_view(type_table, type_delta, ty) == {
         .Union(members) -> {
-            names: [loop member in members { sema_public_api_type_formatted(type_table, type_delta, member, units) }]
+            names: [loop member in members { public_api_type_formatted(type_table, type_delta, member, units) }]
             "({names.join(" | ")})"
         }
-        .Fn(_, _, _, _, _, _) | .Result(_, _) | .Tagged(_, _) -> "({sema_public_api_type_formatted(type_table, type_delta, ty, units)})"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Case(_, _) -> sema_public_api_type_formatted(type_table, type_delta, ty, units)
+        .Fn(_, _, _, _, _, _) | .Result(_, _) | .Tagged(_, _) -> "({public_api_type_formatted(type_table, type_delta, ty, units)})"
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .Case(_, _) -> public_api_type_formatted(type_table, type_delta, ty, units)
     }
 }
 
-priv sema_public_api_fn_param_names: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], params: [foundation.TypeID], param_contract: [foundation.CallContractRow]?, units: Spellings) -> String {
+priv public_api_fn_param_names: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], params: [foundation.TypeID], param_contract: [foundation.CallContractRow]?, units: Spellings) -> String {
     ^names: [String]{}
     contracts: param_contract.copy() ?? [foundation.CallContractRow]{}
     ^star_done: false
@@ -353,7 +353,7 @@ priv sema_public_api_fn_param_names: fn(type_table: foundation.Interner, type_de
             star_done = true
         }
         label: if i < contracts.len() { contracts[i].label.copy() } else { "" }
-        shown: sema_public_api_type_formatted(type_table, type_delta, param, units)
+        shown: public_api_type_formatted(type_table, type_delta, param, units)
         if label == "" { names.push(shown) } else { names.push("{label}: {shown}") }
         next_zone: if i + 1 < contracts.len() { contracts[i + 1].zone } else { foundation.ParamZone.Either }
         if zone == foundation.ParamZone.PositionalOnly && next_zone != foundation.ParamZone.PositionalOnly {
@@ -363,47 +363,47 @@ priv sema_public_api_fn_param_names: fn(type_table: foundation.Interner, type_de
     names.join(", ")
 }
 
-priv sema_public_api_type_formatted: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, units: Spellings) -> String {
+priv public_api_type_formatted: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, units: Spellings) -> String {
     if foundation.types_view(type_table, type_delta, ty) == {
         .Never -> spelled3(units, "Never") ?? "Never"
         .Named(name) -> spelled3(units, name) ?? name.copy()
         .Apply(name, args) -> if {
-            name == "Ptr" && args.len() == 1 -> "*{sema_public_api_type_formatted(type_table, type_delta, args[0], units)}"
+            name == "Ptr" && args.len() == 1 -> "*{public_api_type_formatted(type_table, type_delta, args[0], units)}"
             types_mod.compute_shape_dimensions(foundation.types_syntax(type_table, type_delta, ty)) != None -> foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))
             else -> {
-                shown: [loop arg in args { sema_public_api_type_formatted(type_table, type_delta, arg, units) }]
+                shown: [loop arg in args { public_api_type_formatted(type_table, type_delta, arg, units) }]
                 "{name}<{shown.join(", ")}>"
             }
         }
-        .List(inner) -> "[{sema_public_api_type_formatted(type_table, type_delta, inner, units)}]"
-        .Shared(inner) -> "Shared<{sema_public_api_type_formatted(type_table, type_delta, inner, units)}>"
-        .Option(inner) -> "{sema_public_api_marked_type(type_table, type_delta, inner, units)}?"
-        .Map(key, _, value) -> "[{sema_public_api_type_formatted(type_table, type_delta, key, units)}:{sema_public_api_type_formatted(type_table, type_delta, value, units)}]"
+        .List(inner) -> "[{public_api_type_formatted(type_table, type_delta, inner, units)}]"
+        .Shared(inner) -> "Shared<{public_api_type_formatted(type_table, type_delta, inner, units)}>"
+        .Option(inner) -> "{public_api_marked_type(type_table, type_delta, inner, units)}?"
+        .Map(key, _, value) -> "[{public_api_type_formatted(type_table, type_delta, key, units)}:{public_api_type_formatted(type_table, type_delta, value, units)}]"
         .Result(ok, err) -> {
-            if foundation.types_view(type_table, type_delta, ok) == (foundation.TypeView.Named{name: "Unit"}) { return "{sema_public_api_marked_type(type_table, type_delta, err, units)}!" }
-            if foundation.types_view(type_table, type_delta, err) != (foundation.TypeView.Named{name: "Err"}) { return "{sema_public_api_marked_type(type_table, type_delta, ok, units)} {sema_public_api_marked_type(type_table, type_delta, err, units)}!" }
-            sema_public_api_type_formatted(type_table, type_delta, ok, units)
+            if foundation.types_view(type_table, type_delta, ok) == (foundation.TypeView.Named{name: "Unit"}) { return "{public_api_marked_type(type_table, type_delta, err, units)}!" }
+            if foundation.types_view(type_table, type_delta, err) != (foundation.TypeView.Named{name: "Err"}) { return "{public_api_marked_type(type_table, type_delta, ok, units)} {public_api_marked_type(type_table, type_delta, err, units)}!" }
+            public_api_type_formatted(type_table, type_delta, ok, units)
         }
-        .FixedList(elem, len) -> "[{sema_public_api_type_formatted(type_table, type_delta, elem, units)}#{foundation.measure_expression(len)}]"
+        .FixedList(elem, len) -> "[{public_api_type_formatted(type_table, type_delta, elem, units)}#{foundation.measure_expression(len)}]"
         .Tagged(marker, inner) -> if marker == {
-            .User(name) -> "#{name} {sema_public_api_type_formatted(type_table, type_delta, inner, units)}"
-            .Internal(_) -> sema_public_api_type_formatted(type_table, type_delta, inner, units)
+            .User(name) -> "#{name} {public_api_type_formatted(type_table, type_delta, inner, units)}"
+            .Internal(_) -> public_api_type_formatted(type_table, type_delta, inner, units)
         }
         .Union(members) -> {
-            names: [loop member in members { sema_public_api_type_formatted(type_table, type_delta, member, units) }]
+            names: [loop member in members { public_api_type_formatted(type_table, type_delta, member, units) }]
             names.join(" | ")
         }
-        .Case(name, payload) -> "{name}({sema_public_api_type_formatted(type_table, type_delta, payload, units)})"
+        .Case(name, payload) -> "{name}({public_api_type_formatted(type_table, type_delta, payload, units)})"
         .Tuple(fields) -> {
             if fields.len() > 0 && fields[0].name == "" {
-                types: [loop field in fields { sema_public_api_type_formatted(type_table, type_delta, field.ty, units) }]
+                types: [loop field in fields { public_api_type_formatted(type_table, type_delta, field.ty, units) }]
                 return "({types.join(", ")})"
             }
-            names: [loop field in fields { "{field.name}: {sema_public_api_type_formatted(type_table, type_delta, field.ty, units)}" }]
+            names: [loop field in fields { "{field.name}: {public_api_type_formatted(type_table, type_delta, field.ty, units)}" }]
             "{{{names.join(", ")}}}"
         }
         .Fn(params, ret, effect_bound, param_contract, _, _) -> {
-            ^out: "fn({sema_public_api_fn_param_names(type_table, type_delta, params, param_contract, units)})"
+            ^out: "fn({public_api_fn_param_names(type_table, type_delta, params, param_contract, units)})"
             has_ret: if !foundation.type_is_none(ret) { !types_mod.type_is_unit_callable_return(foundation.types_syntax(type_table, type_delta, ret)) } else { false }
             ^unit_fallible: false
             if has_ret && !foundation.type_is_none(ret) {
@@ -417,7 +417,7 @@ priv sema_public_api_type_formatted: fn(type_table: foundation.Interner, type_de
                 }
                 has_ret && !unit_fallible -> { out = "{out} ->" }
             }
-            if has_ret && !foundation.type_is_none(ret) { out = "{out} {sema_public_api_type_formatted(type_table, type_delta, ret, units)}" }
+            if has_ret && !foundation.type_is_none(ret) { out = "{out} {public_api_type_formatted(type_table, type_delta, ret, units)}" }
             out
         }
         .Int | .Float | .Bool | .String | .Char | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> foundation.type_name(foundation.types_syntax(type_table, type_delta, ty))
@@ -470,17 +470,17 @@ params3: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDe
 }
 
 effects4: fn(effects: [String]) -> String {
-    sema_public_api_effects_owned([loop name in effects { name.copy() }])
+    public_api_effects_owned([loop name in effects { name.copy() }])
 }
 
-priv sema_public_api_effects_owned: fn(effects: ^^[String]) -> String {
+priv public_api_effects_owned: fn(effects: ^^[String]) -> String {
     ^sorted: effects
     sorted.sort()
     " -[{sorted.join(", ")}]>"
 }
 
-priv sema_public_api_declared_effects: fn(declared: [foundation.EffectRowEntry]) -> String {
-    sema_public_api_effects_owned([loop entry in declared { entry.name.copy() }])
+priv public_api_declared_effects: fn(declared: [foundation.EffectRowEntry]) -> String {
+    public_api_effects_owned([loop entry in declared { entry.name.copy() }])
 }
 
 // The solved effect row of the checked body this declaration produced, with
@@ -491,11 +491,11 @@ solved_effects: fn(function: foundation.Func, functions: [foundation.FnBody]) ->
         if body.source_span == function.span {
             ^row: if body.effects.maximal { [String]{"*"} } else { [loop name in body.effects.solved { name.copy() }] }
             memory_denials2(function, ^row)
-            return sema_public_api_effects_owned(row)
+            return public_api_effects_owned(row)
         }
     }
     if function.declared_effects == .Val(declared) {
-        return sema_public_api_declared_effects(declared)
+        return public_api_declared_effects(declared)
     }
     " -[*]>"
 }
@@ -557,13 +557,13 @@ view_provenance2: fn(function: foundation.Func, functions: [foundation.FnBody]) 
     "; views = {relations}"
 }
 
-priv sema_public_api_fn_signature: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, name: String, function: foundation.Func, functions: [foundation.FnBody], units: Spellings) -> String {
+priv public_api_fn_signature: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, name: String, function: foundation.Func, functions: [foundation.FnBody], units: Spellings) -> String {
     ret: if function.return_type == .Val(ty) { " {type5(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty), units)}" } else { "" }
     "fn {name}{type_params2(ast_names, function.type_params, units)}({params3(type_table, ^type_delta, ast_names, function.params, units)}){solved_effects(function, functions)}{ret}{view_provenance2(function, functions)}"
 }
 
 fn2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, name: ^^String, function: foundation.Func, functions: [foundation.FnBody], units: Spellings) -> public_api.APIItem {
-    signature: sema_public_api_fn_signature(type_table, ^type_delta, ast_names, name, function, functions, units)
+    signature: public_api_fn_signature(type_table, ^type_delta, ast_names, name, function, functions, units)
     public_api.APIItem{kind: "fn", name: name, signature: signature}
 }
 
@@ -599,7 +599,7 @@ cap2: fn(cap: foundation.ModuleCap?, name: String, rows: ^[public_api.APIItem]) 
 
 // Reads the evaluated `[U8]` command schema payload from the generated
 // `__jet_section_command_<Struct>` constant in `items`, if present.
-priv sema_public_api_command_inputs: fn(ast_names: names_mod.NameTable, items: [foundation.Item], struct_name: String) -> [schema_mod.CLIInputSchema] {
+priv public_api_command_inputs: fn(ast_names: names_mod.NameTable, items: [foundation.Item], struct_name: String) -> [schema_mod.CLIInputSchema] {
     const_name: "__jet_section_command_{struct_name}"
     loop item in items {
         if item == .Const(definition) && names_mod.ast_name_text(ast_names, definition.name) == const_name {
@@ -621,7 +621,7 @@ priv sema_public_api_command_inputs: fn(ast_names: names_mod.NameTable, items: [
 // from the struct's `__jet_section_command_<Struct>` metadata section.
 struct2: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], definition: foundation.StructDef, functions: [foundation.FnBody], name: ^^String, units: Spellings, rows: ^[public_api.APIItem]) {
     _: tables
-    cli_fields: sema_public_api_command_inputs(ast_names, items, names_mod.ast_name_text(ast_names, definition.name))
+    cli_fields: public_api_command_inputs(ast_names, items, names_mod.ast_name_text(ast_names, definition.name))
     ^hidden: false
     loop field in definition.fields {
         if !field.is_pub || !named3(names_mod.ast_name_text(ast_names, field.name)) {
@@ -674,7 +674,7 @@ enum3: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelt
 
 trait_method4: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, name: String, method: foundation.TraitMethodSig, units: Spellings) -> String {
     ret: if method.return_type == .Val(ty) { " {type5(type_table, type_delta, foundation.types_intern_syntax(type_table, ^type_delta, ty), units)}" } else { "" }
-    effects: if method.declared_effects == .Val(declared) { sema_public_api_declared_effects(declared) } else { "" }
+    effects: if method.declared_effects == .Val(declared) { public_api_declared_effects(declared) } else { "" }
     "{name}.{names_mod.ast_name_text(ast_names, method.name)}({params3(type_table, ^type_delta, ast_names, method.params, units)}){effects}{ret}"
 }
 
@@ -761,7 +761,7 @@ reexports2: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.Registrat
             reexports.push(Reexport{parent: "", name: "{binding.local}", target: target, signature: signature, span: import.declaration.span, public: true})
         }
     }
-    sema_public_api_inline_reexports(^type_delta, graph, result, module_index, graph.modules[module_index].program.items, "", true, ^reexports)
+    public_api_inline_reexports(^type_delta, graph, result, module_index, graph.modules[module_index].program.items, "", true, ^reexports)
     reexports
 }
 
@@ -778,7 +778,7 @@ reexport_target: fn(ast_names: names_mod.NameTable, declaration: foundation.Impo
 // The re-exports of each inline module among `items` (nested under the
 // inline module `parent`, reachable by dependents when `reachable`), depth
 // first: each public `name: path` row of its body that its surface bound.
-priv sema_public_api_inline_reexports: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, result: shared3.GraphResult, module_index: Int, items: [foundation.Item], parent: String, reachable: Bool, reexports: ^[Reexport]) -[]> {
+priv public_api_inline_reexports: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, result: shared3.GraphResult, module_index: Int, items: [foundation.Item], parent: String, reachable: Bool, reexports: ^[Reexport]) -[]> {
     module_row: graph.modules[module_index]
     loop item in items {
         if item == .Module(definition) && items_mod.ast_module_is_code(definition) {
@@ -797,17 +797,17 @@ priv sema_public_api_inline_reexports: fn(type_delta: ^[foundation.InternerDelta
                     if declaration.kind == {
                         .Unqualified(_, _, members, _, _) -> {
                             loop member in members {
-                                sema_public_api_inline_reexport(^type_delta, graph, result, module_index, surface, declaration, shared3.registration_import_local(graph.interner.names, member), shared3.graph_name_text(graph, member.original), path, public, ^reexports)
+                                public_api_inline_reexport(^type_delta, graph, result, module_index, surface, declaration, shared3.registration_import_local(graph.interner.names, member), shared3.graph_name_text(graph, member.original), path, public, ^reexports)
                             }
                         }
                         .Module(_, _) -> {
-                            sema_public_api_inline_reexport(^type_delta, graph, result, module_index, surface, declaration, shared3.graph_name_text(graph, declaration.alias), "", path, public, ^reexports)
+                            public_api_inline_reexport(^type_delta, graph, result, module_index, surface, declaration, shared3.graph_name_text(graph, declaration.alias), "", path, public, ^reexports)
                         }
                         .File(_, _) -> {}
                     }
                 }
             }
-            sema_public_api_inline_reexports(^type_delta, graph, result, module_index, body, path, public, ^reexports)
+            public_api_inline_reexports(^type_delta, graph, result, module_index, body, path, public, ^reexports)
         }
     }
 }
@@ -815,7 +815,7 @@ priv sema_public_api_inline_reexports: fn(type_delta: ^[foundation.InternerDelta
 // The re-export row of `local`, the name the inline module row at `surface`
 // binds to the member `original` of `declaration`, under the module `path`;
 // none when the binding names no function or value of a module row.
-priv sema_public_api_inline_reexport: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, result: shared3.GraphResult, module_index: Int, surface: Int, declaration: foundation.ImportDecl, local: ^^String, original: String, path: String, public: Bool, reexports: ^[Reexport]) -[]> {
+priv public_api_inline_reexport: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, result: shared3.GraphResult, module_index: Int, surface: Int, declaration: foundation.ImportDecl, local: ^^String, original: String, path: String, public: Bool, reexports: ^[Reexport]) -[]> {
     bound: shared3.inline_target_of(graph.modules[module_index].inline_bindings.modules[surface].reexports, local) ?? return
     found: inline_target(^type_delta, graph, module_index, bound) ?? return
     owner: shared3.registration_module_index2(graph, found.source_module_identity) ?? return
@@ -854,10 +854,10 @@ reexport_signature: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.R
     if graph.modules[owner].declarations[position] == .Func(function) {
         loop checked in result.modules {
             if checked.module_identity == graph.modules[owner].module_identity {
-                return Val(sema_public_api_fn_signature(graph.interner, ^type_delta, graph.interner.names, target, function, checked.functions, spellings_none()))
+                return Val(public_api_fn_signature(graph.interner, ^type_delta, graph.interner.names, target, function, checked.functions, spellings_none()))
             }
         }
-        return Val(sema_public_api_fn_signature(graph.interner, ^type_delta, graph.interner.names, target, function, [foundation.FnBody]{}, spellings_none()))
+        return Val(public_api_fn_signature(graph.interner, ^type_delta, graph.interner.names, target, function, [foundation.FnBody]{}, spellings_none()))
     }
     None
 }

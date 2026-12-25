@@ -214,7 +214,7 @@ stmt_call_return_views_for_element: fn(ast_names: names.NameTable, tables: found
 // A binding declared inside a rolled-back sub-expression scope (such as a
 // pipe step's hidden `<>` binding) is no longer in `scopes`, but its active
 // view facts and local provenance remain in `state` and `context`.
-priv sema_stmt_rolled_back_view_facts: fn(name: String, state: shared3.OwnershipState, context: shared3.CheckContext) -> [shared3.CallReturnViewFact] {
+priv stmt_rolled_back_view_facts: fn(name: String, state: shared3.OwnershipState, context: shared3.CheckContext) -> [shared3.CallReturnViewFact] {
     ^carrier_id_opt: foundation.SymbolID?{None}
     ^decl_index: state.declarations.len() - 1
     loop decl_index >= 0 {
@@ -266,7 +266,7 @@ stmt_local_view_facts_inner: fn(type_delta: [foundation.InternerDelta], type_tab
         .Ident -> {
             name: foundation.ast_over_expr_ident(tables, own, expr).name
             name_text: shared3.check_name_text(ast_names, context, name)
-            index: shared3.scope_resolve_index(scopes, name_text) ?? return sema_stmt_rolled_back_view_facts(name_text, state, context)
+            index: shared3.scope_resolve_index(scopes, name_text) ?? return stmt_rolled_back_view_facts(name_text, state, context)
             symbol: scopes.bindings[index].symbol
             ^result: [shared3.CallReturnViewFact]{}
             // Each projected field is spanned at the name it projects.
@@ -416,7 +416,7 @@ stmt_local_view_facts_inner: fn(type_delta: [foundation.InternerDelta], type_tab
             ^result: [shared3.CallReturnViewFact]{}
             if body == .Value(inner) {
                 if typed_head == .Val(head_ty) {
-                    if !sema_stmt_syntax_type_may_hold_view(head_ty) { return result }
+                    if !stmt_syntax_type_may_hold_view(head_ty) { return result }
                     if head_ty == .List(_) || head_ty == .FixedList(_, _) {
                         if !elements { return result }
                         stmt_local_view_facts_element(type_delta, type_table, ast_names, tables, ^own, inner, scopes, ^state, ^context, ^result)
@@ -530,7 +530,7 @@ stmt_local_view_facts_inner: fn(type_delta: [foundation.InternerDelta], type_tab
                     return [shared3.CallReturnViewFact]{shared3.CallReturnViewFact{slot: [String]{}, access: foundation.AccessConvention.Write, places: pin_places, sources: [foundation.ViewSourcePath]{}}}
                 }
             }
-            if allow_aggregate && args.len() > 0 && sema_stmt_is_enum_ctor(ast_names, tables, own, receiver, shared3.check_name_text(ast_names, context, method), scopes) {
+            if allow_aggregate && args.len() > 0 && stmt_is_enum_ctor(ast_names, tables, own, receiver, shared3.check_name_text(ast_names, context, method), scopes) {
                 ^result: [shared3.CallReturnViewFact]{}
                 loop (arg_index, arg) in args {
                     member: if arg.label == .Val(lbl) { shared3.check_name_text(ast_names, context, lbl.name) } else { "{arg_index}" }
@@ -643,7 +643,7 @@ stmt_local_view_facts_element: fn(type_delta: [foundation.InternerDelta], type_t
     }
 }
 
-priv sema_stmt_is_enum_ctor: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, receiver: foundation.ExprNode, method: String, scopes: shared3.ScopeTable) -> Bool {
+priv stmt_is_enum_ctor: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, receiver: foundation.ExprNode, method: String, scopes: shared3.ScopeTable) -> Bool {
     if !shared3.module_uppercase(method) { return false }
     kind: foundation.ast_over_expr_kind(tables, own, receiver)
     if kind == .Ident {
@@ -711,12 +711,12 @@ stmt_report_temporary_view_sources: fn(fact: shared3.CallReturnViewFact, diagnos
 
 // Whether `expr` stores a record literal (or a projection/carrier of one)
 // whose local views conflict with existing live views at a binding boundary.
-priv sema_stmt_has_record_view_source: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: shared3.ScopeTable, context: shared3.CheckContext) -> Bool {
+priv stmt_has_record_view_source: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: shared3.ScopeTable, context: shared3.CheckContext) -> Bool {
     if shared3.stmt_result_carrier(ast_names, tables, own, expr, scopes, context) == .Val(carrier) {
-        return sema_stmt_has_record_view_source(ast_names, tables, own, carrier.value, scopes, context)
+        return stmt_has_record_view_source(ast_names, tables, own, carrier.value, scopes, context)
     }
     if stmt_val_payload(tables, own, expr) == .Val(payload) {
-        return sema_stmt_has_record_view_source(ast_names, tables, own, payload, scopes, context)
+        return stmt_has_record_view_source(ast_names, tables, own, payload, scopes, context)
     }
     if foundation.ast_over_expr_kind(tables, own, expr) == {
         .StructLit -> true
@@ -728,48 +728,48 @@ priv sema_stmt_has_record_view_source: fn(ast_names: names.NameTable, tables: fo
         .Field -> {
             field_view: foundation.ast_over_expr_field(tables, own, expr)
             base: field_view.base
-            sema_stmt_has_record_view_source(ast_names, tables, own, base, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, base, scopes, context)
         }
         .OptField -> {
             opt_field_view: foundation.ast_over_expr_opt_field(tables, own, expr)
             base: opt_field_view.base
-            sema_stmt_has_record_view_source(ast_names, tables, own, base, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, base, scopes, context)
         }
         .Paren -> {
             paren_view: foundation.ast_over_expr_paren(tables, own, expr)
             value: paren_view.value
-            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Place -> {
             place_view: foundation.ast_over_expr_place(tables, own, expr)
             value: place_view.value
-            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Tainted -> {
             tainted_view: foundation.ast_over_expr_tainted(tables, own, expr)
             value: tainted_view.value
-            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Try -> {
             try_view: foundation.ast_over_expr_try(tables, own, expr)
             value: try_view.value
-            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
         }
         .Present -> {
             present_view: foundation.ast_over_expr_present(tables, own, expr)
             value: present_view.value
-            sema_stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, value, scopes, context)
         }
         .If -> {
             if_view: foundation.ast_over_expr_if(tables, own, expr)
-            sema_stmt_has_record_view_source(ast_names, tables, own, if_view.then_value, scopes, context) || sema_stmt_has_record_view_source(ast_names, tables, own, if_view.else_value, scopes, context)
+            stmt_has_record_view_source(ast_names, tables, own, if_view.then_value, scopes, context) || stmt_has_record_view_source(ast_names, tables, own, if_view.else_value, scopes, context)
         }
         .OrFallback -> {
             or_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
-            if sema_stmt_has_record_view_source(ast_names, tables, own, or_view.value, scopes, context) { return true }
+            if stmt_has_record_view_source(ast_names, tables, own, or_view.value, scopes, context) { return true }
             if or_view.fallback == {
-                .Value(inner) -> sema_stmt_has_record_view_source(ast_names, tables, own, inner, scopes, context)
-                .Block(_, tail, _) -> if tail == .Val(inner) { sema_stmt_has_record_view_source(ast_names, tables, own, inner, scopes, context) } else { false }
+                .Value(inner) -> stmt_has_record_view_source(ast_names, tables, own, inner, scopes, context)
+                .Block(_, tail, _) -> if tail == .Val(inner) { stmt_has_record_view_source(ast_names, tables, own, inner, scopes, context) } else { false }
                 .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> false
             }
         }
@@ -798,7 +798,7 @@ stmt_has_struct_view_source: fn(ast_names: names.NameTable, tables: foundation.A
                 .Fields(_) | .Elements(_) | .Entries(_) -> true
                 .Value(inner) -> {
                     if typed_lit_view.head == .Val(head_ty) {
-                        if !sema_stmt_syntax_type_may_hold_view(head_ty) { return false }
+                        if !stmt_syntax_type_may_hold_view(head_ty) { return false }
                         if head_ty == .List(_) || head_ty == .FixedList(_, _) { return true }
                         return stmt_has_struct_view_source(ast_names, tables, own, inner, scopes, context)
                     }
@@ -812,7 +812,7 @@ stmt_has_struct_view_source: fn(ast_names: names.NameTable, tables: foundation.A
             if method_view.method == names.NAME_MOVE && method_view.args.len() == 0 && method_view.type_args.len() == 0 {
                 return stmt_has_struct_view_source(ast_names, tables, own, method_view.receiver, scopes, context)
             }
-            method_view.args.len() > 0 && sema_stmt_is_enum_ctor(ast_names, tables, own, method_view.receiver, shared3.check_name_text(ast_names, context, method_view.method), scopes)
+            method_view.args.len() > 0 && stmt_is_enum_ctor(ast_names, tables, own, method_view.receiver, shared3.check_name_text(ast_names, context, method_view.method), scopes)
         }
         .Pipe -> {
             pipe_view: foundation.ast_over_expr_pipe(tables, own, expr)
@@ -915,7 +915,7 @@ stmt_copy_operand: fn(tables: foundation.ASTTables, own: foundation.ASTTables, e
     }
 }
 
-priv sema_stmt_map_index: fn(tree: foundation.Tree, index: Int) -> Bool {
+priv stmt_map_index: fn(tree: foundation.Tree, index: Int) -> Bool {
     if body_mod.kind_at(tree, index - tree.node_base) == .Index(_, _, kind, _, _, _) {
         return kind == .Map
     }
@@ -1088,26 +1088,26 @@ stmt_binding_type_is_view: fn(type_table: foundation.Interner, type_delta: [foun
 // Whether a written syntax type can hold a view. Plain scalars, `String`, and
 // collections of them hold none, so `[U8]{v}` and `[String]{v}` convert into
 // owned storage rather than carrying a view.
-priv sema_stmt_syntax_type_may_hold_view: fn(ty: foundation.Type) -> Bool {
+priv stmt_syntax_type_may_hold_view: fn(ty: foundation.Type) -> Bool {
     if ty == {
         .Int | .Float | .Float32 | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
-        .List(elem) -> sema_stmt_syntax_type_may_hold_view(elem)
-        .FixedList(elem, _) -> sema_stmt_syntax_type_may_hold_view(elem)
-        .Option(inner) -> sema_stmt_syntax_type_may_hold_view(inner)
-        .Shared(inner) -> sema_stmt_syntax_type_may_hold_view(inner)
-        .Tagged(_, inner) -> sema_stmt_syntax_type_may_hold_view(inner)
-        .Map(key, _, value) -> sema_stmt_syntax_type_may_hold_view(key) || sema_stmt_syntax_type_may_hold_view(value)
-        .Result(ok, err) -> sema_stmt_syntax_type_may_hold_view(ok) || sema_stmt_syntax_type_may_hold_view(err)
-        .Case(_, payload) -> sema_stmt_syntax_type_may_hold_view(payload)
+        .List(elem) -> stmt_syntax_type_may_hold_view(elem)
+        .FixedList(elem, _) -> stmt_syntax_type_may_hold_view(elem)
+        .Option(inner) -> stmt_syntax_type_may_hold_view(inner)
+        .Shared(inner) -> stmt_syntax_type_may_hold_view(inner)
+        .Tagged(_, inner) -> stmt_syntax_type_may_hold_view(inner)
+        .Map(key, _, value) -> stmt_syntax_type_may_hold_view(key) || stmt_syntax_type_may_hold_view(value)
+        .Result(ok, err) -> stmt_syntax_type_may_hold_view(ok) || stmt_syntax_type_may_hold_view(err)
+        .Case(_, payload) -> stmt_syntax_type_may_hold_view(payload)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_stmt_syntax_type_may_hold_view(field.ty) { return true }
+                if stmt_syntax_type_may_hold_view(field.ty) { return true }
             }
             false
         }
         .Union(members) -> {
             loop member in members {
-                if sema_stmt_syntax_type_may_hold_view(member) { return true }
+                if stmt_syntax_type_may_hold_view(member) { return true }
             }
             false
         }
@@ -1279,7 +1279,7 @@ stmt_call_return_views_for_expr: fn(ast_names: names.NameTable, tables: foundati
                 return stmt_call_return_views_for_expr(ast_names, tables, own, method_view.receiver, scopes, context)
             }
             variant_name: check_name_text(ast_names, context, method_view.method)
-            if args.len() > 0 && sema_stmt_is_enum_ctor(ast_names, tables, own, method_view.receiver, variant_name, scopes) {
+            if args.len() > 0 && stmt_is_enum_ctor(ast_names, tables, own, method_view.receiver, variant_name, scopes) {
                 ^result: [CallReturnViewFact]{}
                 loop (arg_index, arg) in args {
                     member: if arg.label == .Val(lbl) { check_name_text(ast_names, context, lbl.name) } else { "{arg_index}" }
@@ -1364,7 +1364,7 @@ stmt_call_return_views_for_expr: fn(ast_names: names.NameTable, tables: foundati
             }
             if body == .Value(inner) {
                 if typed_lit.head == .Val(head_ty) {
-                    if !sema_stmt_syntax_type_may_hold_view(head_ty) { return result }
+                    if !stmt_syntax_type_may_hold_view(head_ty) { return result }
                     if head_ty == .List(_) || head_ty == .FixedList(_, _) {
                         stmt_call_return_views_for_element(ast_names, tables, own, inner, scopes, context, ^result)
                         return result
@@ -1658,10 +1658,10 @@ stmt_binding_is_write_window: fn(state: OwnershipState, id: foundation.SymbolID)
 stmt_binds_map_slot: fn(statement: TStmt, tree: foundation.Tree) -> Bool {
     if statement == .Let(_, _, init, _) {
         if init.kind == .Flat(index) && body_mod.kind_at(tree, index - tree.node_base) == .Borrow(place, .Write) {
-            return sema_stmt_map_index(tree, place)
+            return stmt_map_index(tree, place)
         }
         if init.kind == .Borrow(place, access) {
-            if access == foundation.AccessConvention.Write && place.kind == .Flat(index) { return sema_stmt_map_index(tree, index) }
+            if access == foundation.AccessConvention.Write && place.kind == .Flat(index) { return stmt_map_index(tree, index) }
             if access == foundation.AccessConvention.Write && place.kind == .Index(_, _, kind, _, _, _) {
                 return kind == .Map
             }
@@ -1762,7 +1762,7 @@ stmt_record_binding_views: fn(type_delta: ^[foundation.InternerDelta], type_tabl
         }
     }
     init_kind: foundation.ast_over_expr_kind(tables, own, binding.init)
-    check_conflicts: sema_stmt_has_record_view_source(ast_names, tables, own, binding.init, scopes, context) || copied != None || init_kind == .If || init_kind == .OrFallback
+    check_conflicts: stmt_has_record_view_source(ast_names, tables, own, binding.init, scopes, context) || copied != None || init_kind == .If || init_kind == .OrFallback
     if may_hold_view && (check_conflicts || stmt_has_struct_view_source(ast_names, tables, own, binding.init, scopes, context)) {
         // A struct that stores a view is a new carrier of its places: it
         // conflicts with another live view of them as a window would. A

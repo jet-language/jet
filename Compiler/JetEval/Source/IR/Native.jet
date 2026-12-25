@@ -543,7 +543,7 @@ start2: fn(c: ^Child, session: shared.Session, stdout: Bool) -> Bool {
         c.stub_listing = stub_listing(c.stub)
     }
     session_host.x64_comptime_close(^c.child)
-    spawned: jet_eval_native_spawn(c, session, stdout)
+    spawned: native_spawn(c, session, stdout)
     c.child = spawned.move()
     c.failure = c.child.failure.copy()
     if c.failure != "" { return false }
@@ -553,7 +553,7 @@ start2: fn(c: ^Child, session: shared.Session, stdout: Bool) -> Bool {
 
 // A replacement session child needs every resident image for future batches.
 // A temporary lane only needs `replay`, at the same bound addresses.
-priv jet_eval_native_spawn: fn(c: Child, session: shared.Session, stdout: Bool, replay: [Int]?{None}) -> session_host.X64ComptimeChild {
+priv native_spawn: fn(c: Child, session: shared.Session, stdout: Bool, replay: [Int]?{None}) -> session_host.X64ComptimeChild {
     ^spawned: session_host.x64_comptime_spawn(c.stub, stdout, build_debug.debug_tracer())
     if spawned.failure != "" {
         session_host.x64_comptime_close(^spawned)
@@ -648,7 +648,7 @@ Fragments: struct {
 // Keying and decoding need the final IR but neither the child's address
 // space nor the selector's mutable tables. Leave cache publication until
 // after the join: every worker reads exactly the preceding batch's cache.
-priv JetEvalNativeProbe: struct {
+priv NativeProbe: struct {
     helper_end: Int,
     items: [Int:Bool],
     live: [Bool],
@@ -659,7 +659,7 @@ priv JetEvalNativeProbe: struct {
     frame: Int,
 }
 
-priv JetEvalNativeProbePart: struct {
+priv NativeProbePart: struct {
     keys: [incremental_x64.IRX64IncKey?]{[incremental_x64.IRX64IncKey?]{}},
     outputs: [shared3.IRX64FunctionResult?]{[shared3.IRX64FunctionResult?]{}},
     resident: [{row: Int, slot: Int}]{[{row: Int, slot: Int}]{}},
@@ -670,7 +670,7 @@ priv JetEvalNativeProbePart: struct {
 
 // A resident helper must not capture *any* batch binding. In particular
 // the incremental key covers a callee's ABI, not its transitive body.
-priv jet_eval_native_leaf: fn(compiled: shared3.IRX64FunctionResult) -> Bool {
+priv native_leaf: fn(compiled: shared3.IRX64FunctionResult) -> Bool {
     if compiled.function.code.len() <= 14 || compiled.function.zones.len() > 0 || compiled.uses.kinds.len() > 0 || compiled.local_relocs.len() > 0 { return false }
     loop reloc in compiled.function.relocs { if reloc.kind != emission.X64_RELOC_RUNTIME { return false } }
     true
@@ -679,7 +679,7 @@ priv jet_eval_native_leaf: fn(compiled: shared3.IRX64FunctionResult) -> Bool {
 // The binder expects a local symbol for every referenced function id.
 // jmp [rip+0] followed by the absolute destination preserves all argument
 // registers, the return address and the resident body's own step polls.
-priv jet_eval_native_forward: fn(m: shared3.Module, row: Int, residents: Residents, slot: Int) -> shared3.IRX64FunctionResult {
+priv native_forward: fn(m: shared3.Module, row: Int, residents: Residents, slot: Int) -> shared3.IRX64FunctionResult {
     f: m.functions[row]
     named: if {
         f.symbol.id != U32{0} -> f.symbol
@@ -693,8 +693,8 @@ priv jet_eval_native_forward: fn(m: shared3.Module, row: Int, residents: Residen
     shared3.IRX64FunctionResult{function: function, debug: debug, variables: [emission.X64DebugVariable]{}, errors: [String]{}, log: [String]{}, uses: shared3.IRX64Uses{}}
 }
 
-priv jet_eval_native_probe: fn(m: shared3.Module, fragments: Fragments, residents: Residents, probe: JetEvalNativeProbe, start: Int, end: Int) -> JetEvalNativeProbePart {
-    ^part: JetEvalNativeProbePart{}
+priv native_probe: fn(m: shared3.Module, fragments: Fragments, residents: Residents, probe: NativeProbe, start: Int, end: Int) -> NativeProbePart {
+    ^part: NativeProbePart{}
     config: incremental_x64.IRX64IncrementalConfig{}
     loop row in start..<end {
         if !probe.live[row] || row >= probe.helper_end || probe.items.has_key(row) {
@@ -709,7 +709,7 @@ priv jet_eval_native_probe: fn(m: shared3.Module, fragments: Fragments, resident
             part.reused += m.functions[row].op.len()
             part.keys.push(None)
             part.resident.push({row: row, slot: slot})
-            part.outputs.push(Val(jet_eval_native_forward(m, row, residents, slot)))
+            part.outputs.push(Val(native_forward(m, row, residents, slot)))
             skip
         }
         if fragments.rows.has_key(key.hash) {
@@ -728,19 +728,19 @@ priv jet_eval_native_probe: fn(m: shared3.Module, fragments: Fragments, resident
     part
 }
 
-priv jet_eval_native_probe_parts: fn(m: shared3.Module, fragments: Fragments, residents: Residents, probe: JetEvalNativeProbe, bounds: [Int], at: Int, parts: ^[JetEvalNativeProbePart]) {
+priv native_probe_parts: fn(m: shared3.Module, fragments: Fragments, residents: Residents, probe: NativeProbe, bounds: [Int], at: Int, parts: ^[NativeProbePart]) {
     if at + 2 == bounds.len() {
-        parts.push(jet_eval_native_probe(m, fragments, residents, probe, bounds[at], bounds[at + 1]))
+        parts.push(native_probe(m, fragments, residents, probe, bounds[at], bounds[at + 1]))
         return
     }
     jet_eval_probe_group: #Task(.Group) {
-        head: #Task jet_eval_native_probe(m, fragments, residents, probe, bounds[at], bounds[at + 1])
-        jet_eval_native_probe_parts(m, fragments, residents, probe, bounds, at + 1, ^parts)
+        head: #Task native_probe(m, fragments, residents, probe, bounds[at], bounds[at + 1])
+        native_probe_parts(m, fragments, residents, probe, bounds, at + 1, ^parts)
         parts.push(threads_mod.compiler_threads_joined(head))
     }
 }
 
-priv JetEvalNativeBinding: struct {
+priv NativeBinding: struct {
     hits: [{row: Int, slot: Int}]{[{row: Int, slot: Int}]{}},
     pending: [{row: Int, hash: String}]{[{row: Int, hash: String}]{}},
 }
@@ -748,7 +748,7 @@ priv JetEvalNativeBinding: struct {
 // Select only misses with the normal O0 selector. Use JetIR's canonical
 // post-inlining, post-tail-call key and relocation codec: a helper name is
 // not a proof of identical specialization, constants, layouts or callee ABI.
-priv jet_eval_native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.CompilerThreads, fragments: ^Fragments, residents: Residents, binding: ^JetEvalNativeBinding, helper_end: Int, entries: [Int], trace_sink: trace.CompilerTraceSink?) -> x64_module.IRX64Result {
+priv native_select_staged: fn(program: ^^shared3.Module, threads: threads_mod.CompilerThreads, fragments: ^Fragments, residents: Residents, binding: ^NativeBinding, helper_end: Int, entries: [Int], trace_sink: trace.CompilerTraceSink?) -> x64_module.IRX64Result {
     ^m: program.move()
     shared3.tail_calls(^m, threads)
     count: m.functions.len()
@@ -769,7 +769,7 @@ priv jet_eval_native_select_staged: fn(program: ^^shared3.Module, threads: threa
     ^bytes: 0
     // The synthetic entry roots every wrapper. Use the closed-program walk
     // after mandatory inlining and tail lowering, before even keying helpers.
-    probe: JetEvalNativeProbe{helper_end: helper_end, items: items.move(), live: shared3.x64_program_live(m, [String]{}, poll, trap, turn), poll: poll, trap: trap, turn: turn, plot: plot, frame: frame}
+    probe: NativeProbe{helper_end: helper_end, items: items.move(), live: shared3.x64_program_live(m, [String]{}, poll, trap, turn), poll: poll, trap: trap, turn: turn, plot: plot, frame: frame}
     loop row in 0..<count {
         if !probe.live[row] {
             weights.push(0)
@@ -781,8 +781,8 @@ priv jet_eval_native_select_staged: fn(program: ^^shared3.Module, threads: threa
     }
     readers: shared3.x64_admit(threads, count, ops + count, x64_module.X64_SELECT_NS_PER_INSTRUCTION)
     bounds: threads_mod.compiler_threads_partition(weights, readers)
-    ^parts: [JetEvalNativeProbePart]{}
-    jet_eval_native_probe_parts(m, fragments, residents, probe, bounds, 0, ^parts)
+    ^parts: [NativeProbePart]{}
+    native_probe_parts(m, fragments, residents, probe, bounds, 0, ^parts)
     loop parts.len() > 0 {
         part: parts.pop() ?? break
         helpers += part.helpers
@@ -824,7 +824,7 @@ priv jet_eval_native_select_staged: fn(program: ^^shared3.Module, threads: threa
             ^selected: compiled.move()
             bytes += selected.function.code.len()
             if pending_key.move() == .Val(key) && incremental_x64.x64_inc_encode(m, inputs.fast, selected, key) == .Val(encoded) {
-                if jet_eval_native_leaf(selected) { binding.pending.push({row: row, hash: key.hash.copy()}) }
+                if native_leaf(selected) { binding.pending.push({row: row, hash: key.hash.copy()}) }
                 fragments.rows[key.hash.copy()] = encoded.move()
             }
             if selected.uses.kinds.len() > 0 {
@@ -862,7 +862,7 @@ priv jet_eval_native_select_staged: fn(program: ^^shared3.Module, threads: threa
 
 // Publish only after a successful load, and only unambiguous symbols.
 // Bound replay memory by retaining whole images only within a session cap.
-priv jet_eval_native_publish: fn(program: ^Program, residents: ^Residents, binding: JetEvalNativeBinding, ids: [Int], trace_sink: trace.CompilerTraceSink?) {
+priv native_publish: fn(program: ^Program, residents: ^Residents, binding: NativeBinding, ids: [Int], trace_sink: trace.CompilerTraceSink?) {
     if binding.pending.len() > 0 && program.code.bytes.len() <= 33554432 - residents.bytes {
         ^counts: [loop _ in program.function_names { 0 }]
         loop id in ids { counts[id] += 1 }
@@ -1109,11 +1109,11 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
     code.fast_o0 = true
     // Each turn poll spends a step of the CALL's limit.
     code.step_count = true
-    ^binding: JetEvalNativeBinding{}
+    ^binding: NativeBinding{}
     ^compiled: if x64_inc.cache_dir != "" && x64_inc.compiler_identity != "" {
         incremental_x64.x64_compile_module_incremental(code, threads, [String]{}, None, x64_inc)
     } else if fragments.enabled && !watched && !program.runtime_execution && helper_end > item_rows.len() {
-        jet_eval_native_select_staged(code, threads, ^fragments, c.residents, ^binding, helper_end, item_rows, trace_sink)
+        native_select_staged(code, threads, ^fragments, c.residents, ^binding, helper_end, item_rows, trace_sink)
     } else {
         shared3.x64_compile_module_logged(code, threads, [String]{}, None, true)
     }
@@ -1229,7 +1229,7 @@ load_on: fn(program: ^Program, c: ^Child, session: shared.Session, batch_code: ^
     }
     loaded2(session, c.child.pid, program.listing)
     watch(program, c.child.pid)
-    jet_eval_native_publish(^program, ^c.residents, binding, symbol_ids, trace_sink)
+    native_publish(^program, ^c.residents, binding, symbol_ids, trace_sink)
     program.generation = c.generation
 }
 
@@ -1245,7 +1245,7 @@ loaded2: fn(session: shared.Session, pid: Int, listing: String) {
 // ComptimeServe puts the integer return register in DONE. Cross register
 // classes through a local word, as in ir_reinterpret and ir_f32_bitcast;
 // never numerically convert a float or expose uninitialized upper bytes.
-priv jet_eval_native_float_bits: fn(w: ^shared3.Function, value: Int, narrow: Bool, pointer: Int, word: Int) -> Int {
+priv native_float_bits: fn(w: ^shared3.Function, value: Int, narrow: Bool, pointer: Int, word: Int) -> Int {
     area: shared3.slot2(^w, pointer, shared3.SlotKind.Temp, -1, 0)
     ^_: shared3.emit2(^w, shared3.Op2.StackAddress, area, 8, 8, -1, 0)
     if narrow {
@@ -1315,7 +1315,7 @@ wrapper2: fn(code: ^shared3.Module, name: String, id: Int, params: [Int], result
                 if code.types[result].kind == .Float || code.types[result].kind == .Float32 {
                     word: shared3.word_row2(^code)
                     w.result = word
-                    returned = jet_eval_native_float_bits(^w, value, code.types[result].kind == .Float32, pointer, word)
+                    returned = native_float_bits(^w, value, code.types[result].kind == .Float32, pointer, word)
                 }
                 ^_: shared3.emit2(^w, shared3.Op2.Return, -1, returned, -1, -1, 0)
                 return w
@@ -1471,7 +1471,7 @@ batch_close: fn(batch: ^Batch) {
     give_back(session, false, lent)
 }
 
-priv jet_eval_native_state: fn(program: Program, config: shared.Config, span: foundation.Span) -> shared.IRState {
+priv native_state: fn(program: Program, config: shared.Config, span: foundation.Span) -> shared.IRState {
     shared.IRState{
         child: session_host.X64ComptimeChild{},
         pages: [[U8]]{},
@@ -1496,15 +1496,15 @@ priv jet_eval_native_state: fn(program: Program, config: shared.Config, span: fo
 // Each task owns one sealed child and only plain call data. In particular
 // it never borrows the session, config, trace sink, interner or query host.
 // Stop at the first frame: even a pure call may ask for a tracked input.
-priv jet_eval_native_fly: fn(job: ^^Flight) -> Flight {
+priv native_fly: fn(job: ^^Flight) -> Flight {
     ^flight: job.move()
     if flight.size >= 0 {
-        cell: jet_eval_native_cell(^flight.state, ^flight.cells, flight.size) ?? return flight
+        cell: native_cell(^flight.state, ^flight.cells, flight.size) ?? return flight
         flight.cell = cell
     }
-    ^frame: jet_eval_native_operands(flight.entry, flight.state.step_limit)
+    ^frame: native_operands(flight.entry, flight.state.step_limit)
     frame[1] = flight.cell
-    if jet_eval_native_issue(^flight.state, frame) {
+    if native_issue(^flight.state, frame) {
         flight.reply = session_host.x64_comptime_receive(^flight.state.child)
         if flight.reply == None { shared.ended(^flight.state) }
     }
@@ -1512,23 +1512,23 @@ priv jet_eval_native_fly: fn(job: ^^Flight) -> Flight {
 }
 
 // Pop in item order and join in reverse, leaving the first result on top.
-priv jet_eval_native_flights: fn(jobs: ^[Flight], done: ^[Flight]) {
+priv native_flights: fn(jobs: ^[Flight], done: ^[Flight]) {
     job: jobs.pop() ?? return
     if jobs.len() == 0 {
-        done.push(jet_eval_native_fly(^^job))
+        done.push(native_fly(^^job))
         return
     }
     jet_eval_call_group: #Task(.Group) {
-        head: #Task jet_eval_native_fly(^^job)
-        jet_eval_native_flights(^jobs, ^done)
+        head: #Task native_fly(^^job)
+        native_flights(^jobs, ^done)
         done.push(threads_mod.compiler_threads_joined(^^head))
     }
 }
 
-// jet_eval_native_publish prepends resident hits to the batch's functions
+// native_publish prepends resident hits to the batch's functions
 // in address order. Only leaves can be hits, so none needs another image.
 // Merge those PCs with the exclusive page ends as of this batch's load.
-priv jet_eval_native_replica_images: fn(images: [session_host.X64ComptimeCode], functions: [session_host.X64ComptimeFunction], count: Int, resident_image: Bool) -> [Int] {
+priv native_replica_images: fn(images: [session_host.X64ComptimeCode], functions: [session_host.X64ComptimeFunction], count: Int, resident_image: Bool) -> [Int] {
     past: if resident_image { count - 1 } else { count }
     ^replay: [Int]{}
     ^row: 0
@@ -1557,11 +1557,11 @@ priv jet_eval_native_replica_images: fn(images: [session_host.X64ComptimeCode], 
         session_host.X64ComptimeFunction{start: 8192, end: 8224, name: 2},
         entry,
     }
-    assert_eq(jet_eval_native_replica_images(images, functions, 4, true), [Int]{0, 2, 3})
-    assert_eq(jet_eval_native_replica_images(images, functions, 3, false), [Int]{0, 2})
-    assert_eq(jet_eval_native_replica_images(images, [session_host.X64ComptimeFunction]{entry}, 4, true), [Int]{3})
-    assert_eq(jet_eval_native_replica_images(images, [session_host.X64ComptimeFunction]{entry}, 3, false), [Int]{})
-    assert_eq(jet_eval_native_replica_images(images, [session_host.X64ComptimeFunction]{entry}, 0, false), [Int]{})
+    assert_eq(native_replica_images(images, functions, 4, true), [Int]{0, 2, 3})
+    assert_eq(native_replica_images(images, functions, 3, false), [Int]{0, 2})
+    assert_eq(native_replica_images(images, [session_host.X64ComptimeFunction]{entry}, 4, true), [Int]{3})
+    assert_eq(native_replica_images(images, [session_host.X64ComptimeFunction]{entry}, 3, false), [Int]{})
+    assert_eq(native_replica_images(images, [session_host.X64ComptimeFunction]{entry}, 0, false), [Int]{})
 }
 
 #Test("sealed replicas publish only leaves across A to B to C and never republish trampolines") {
@@ -1599,9 +1599,9 @@ priv jet_eval_native_replica_images: fn(images: [session_host.X64ComptimeCode], 
         }
         ^_: shared3.emit2(^root, shared3.Op2.Return, -1, -1, -1, -1, 0)
         m.entry = add(^m, root)
-        ^binding: JetEvalNativeBinding{}
+        ^binding: NativeBinding{}
         count: m.functions.len()
-        selected: jet_eval_native_select_staged(m, threads_mod.compiler_threads_single(), ^fragments, residents, ^binding, count, [Int]{}, None)
+        selected: native_select_staged(m, threads_mod.compiler_threads_single(), ^fragments, residents, ^binding, count, [Int]{}, None)
         assert(selected.errors.is_empty(), selected.errors.join("; "))
         assert_eq(selected.functions[batch.names.len()].relocs.len(), batch.names.len())
         assert_eq([loop item in binding.pending { item.row }], batch.pending)
@@ -1609,8 +1609,8 @@ priv jet_eval_native_replica_images: fn(images: [session_host.X64ComptimeCode], 
         loop hit in binding.hits {
             // Even apart from the probe withholding a pending key, a
             // forwarder must fail the leaf check on its own.
-            forward: jet_eval_native_forward(selected.program, hit.row, residents, hit.slot)
-            assert(!jet_eval_native_leaf(forward), "a trampoline is not a resident leaf")
+            forward: native_forward(selected.program, hit.row, residents, hit.slot)
+            assert(!native_leaf(forward), "a trampoline is not a resident leaf")
             targets.push(comptime_wire.x64_comptime_word(selected.functions[hit.row].code, 6))
         }
         assert_eq(targets, batch.targets)
@@ -1628,8 +1628,8 @@ priv jet_eval_native_replica_images: fn(images: [session_host.X64ComptimeCode], 
             program.code.bytes.extend(function.code.copy())
         }
         ids: [loop row in 0..<count { row }]
-        jet_eval_native_publish(^program, ^residents, binding, ids, None)
-        assert_eq(jet_eval_native_replica_images(residents.images, program.functions, program.resident_count, program.resident_image), batch.replay)
+        native_publish(^program, ^residents, binding, ids, None)
+        assert_eq(native_replica_images(residents.images, program.functions, program.resident_count, program.resident_image), batch.replay)
     }
     assert_eq([loop held in residents.ranges { held.start }], [Int]{0x1000, 0x2100, 0x2200, 0x4300})
 }
@@ -1654,9 +1654,9 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
     ^replay: [Int]?{None}
     loop !batch.limited && batch.idle.len() + 1 < calls.len() {
         if replay == None {
-            replay = Val(jet_eval_native_replica_images(batch.held[0].residents.images, program.functions, program.resident_count, program.resident_image))
+            replay = Val(native_replica_images(batch.held[0].residents.images, program.functions, program.resident_count, program.resident_image))
         }
-        ^child: jet_eval_native_spawn(batch.held[0], session, false, replay)
+        ^child: native_spawn(batch.held[0], session, false, replay)
         if child.failure == "" && !program.resident_image {
             failure: session_host.x64_comptime_load(^child, program.code)
             if failure == "" {
@@ -1679,7 +1679,7 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
         item: first + offset
         row: program.results[item]
         size: if row >= 0 && program.types.types[row].kind == .Aggregate { program.sizes[item] } else { -1 }
-        ^state: jet_eval_native_state(program, config, call.span)
+        ^state: native_state(program, config, call.span)
         state.step_limit = call.fuel
         lane: if offset == 0 {
             Lane{child: replace(^batch.held[0].child, session_host.X64ComptimeChild{}), cells: program.cells.copy()}
@@ -1688,7 +1688,7 @@ batch_wave: fn(batch: ^Batch, program: Program, config: shared.Config, first: In
         jobs.push(Flight{item: item, entry: program.entries[item], size: size, primary: offset == 0, state: state.move(), cells: lane.cells.move()})
     }
     jobs.reverse()
-    jet_eval_native_flights(^jobs, ^batch.flights)
+    native_flights(^jobs, ^batch.flights)
 }
 
 run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.TComptimeValue], config: ^shared.Config, span: foundation.Span, column: foundation.TComptimeValue{foundation.TComptimeValue.Unit}) -> shared.IRResult {
@@ -1699,9 +1699,9 @@ run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.T
         ^running: flight.state.move()
         running.effect_call = config.effect_call.copy()
         value: if flight.reply != None {
-            jet_eval_native_decode(^running, ^program.types, program.layouts, ^config, program.results[item], flight.cell, flight.reply)
+            native_decode(^running, ^program.types, program.layouts, ^config, program.results[item], flight.cell, flight.reply)
         } else { None }
-        jet_eval_native_settle(^running, program)
+        native_settle(^running, program)
         reusable: running.child.pid > 0 && !ir_failed(running) && running.stderr == ""
         if flight.primary {
             program.cells = flight.cells.move()
@@ -1716,10 +1716,10 @@ run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.T
         } else {
             session_host.x64_comptime_close(^running.child)
         }
-        return jet_eval_native_result(^running, program, ^^value)
+        return native_result(^running, program, ^^value)
     }
     if !sealed { batch_close(^batch) }
-    ^s: jet_eval_native_state(program, config, span)
+    ^s: native_state(program, config, span)
     if program.failure != "" {
         if {
             program.missing -> {
@@ -1762,10 +1762,10 @@ run_batched: fn(batch: ^Batch, program: ^Program, item: Int, args: [foundation.T
         batch.session = None
         give_back(session, program.runtime_execution, lent)
     }
-    jet_eval_native_result(^s, program, ^^value)
+    native_result(^s, program, ^^value)
 }
 
-priv jet_eval_native_result: fn(s: ^shared.IRState, program: Program, value: ^^foundation.TComptimeValue?) -> shared.IRResult {
+priv native_result: fn(s: ^shared.IRState, program: Program, value: ^^foundation.TComptimeValue?) -> shared.IRResult {
     stop_frames: if s.stop_addresses.len() > 0 && s.failure != None { resolve_stop_frames(s.stop_addresses, program.functions, program.function_names, program.function_files, program.function_lines) } else { [shared.StopFrame]{} }
     // Standard error no runtime stop read back is the evaluated code's own
     // output, an effect a comptime evaluation refuses.
@@ -1823,11 +1823,11 @@ run_call: fn(s: ^shared.IRState, program: ^Program, item: Int, args: [foundation
         build_debug.tell(build_debug.Event{kind: .Calling, pid: s.child.pid, steps: program.steps, limit: if s.step_limit < 0 { 9223372036854775807 } else { s.step_limit }, what: what2(program)})
     }
     value: call2(^s, ^program.types, program.layouts, program.params[item], program.sizes[item], program.entries[item], program.results[item], args, ^config, column, ^program.cells)
-    jet_eval_native_settle(^s, program)
+    native_settle(^s, program)
     value
 }
 
-priv jet_eval_native_settle: fn(s: ^shared.IRState, program: Program) {
+priv native_settle: fn(s: ^shared.IRState, program: Program) {
     if s.overflow_at >= 0 { overflow_name(^s, program) }
     session_host.x64_comptime_settle(^s.child)
     if s.child.stdout.len() > 0 {
@@ -1859,7 +1859,7 @@ Column: struct {
 
 // Walk fields by reference. Extracting a field as an owned value here
 // would copy the entire remaining subtree at each level.
-priv jet_eval_native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, pack: ^Column, object: Int, offset: Int, row: Int, value: foundation.TComptimeValue, allow_fallback: Bool{false}) -> Bool {
+priv native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, pack: ^Column, object: Int, offset: Int, row: Int, value: foundation.TComptimeValue, allow_fallback: Bool{false}) -> Bool {
     kind: types.types[row].kind
     if allow_fallback && kind == .Unit { return true }
     if kind == .Pointer && (value == .Present(_) || value == .Failed(_)) {
@@ -1880,7 +1880,7 @@ priv jet_eval_native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module
             inner_row: pack.payloads[row]
             box: build_static.static_box2(^pack.data, types.types[inner_row].size)
             shared3.static_put(^pack.data, object, offset, build_static.static_box_word(box), 8)
-            return jet_eval_native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, payload, allow_fallback)
+            return native_column_store(^s, ^types, p, ^pack, box, build_static.STATIC_BOX_HEADER, inner_row, payload, allow_fallback)
         }
     }
     if allow_fallback && kind == .Pointer { return false }
@@ -1940,7 +1940,7 @@ priv jet_eval_native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module
         shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: index}, 8)
         loop (position, member) in members {
             if member.boxed { return false }
-            if !jet_eval_native_column_store(^s, ^types, p, ^pack, object, offset + member.offset, member.ty, args[position].value, allow_fallback) { return false }
+            if !native_column_store(^s, ^types, p, ^pack, object, offset + member.offset, member.ty, args[position].value, allow_fallback) { return false }
         }
         return true
     }
@@ -1964,7 +1964,7 @@ priv jet_eval_native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module
             shared3.static_put(^pack.data, object, offset, shared3.StaticWord{word: items.len()}, 8)
             shared3.static_put(^pack.data, object, offset + 16, shared3.StaticWord{word: 0, target: buffer, local: true}, 8)
             loop (index, item) in items {
-                if !jet_eval_native_column_store(^s, ^types, p, ^pack, buffer, index * stride, element_row, item, allow_fallback) { return false }
+                if !native_column_store(^s, ^types, p, ^pack, buffer, index * stride, element_row, item, allow_fallback) { return false }
             }
         }
         return true
@@ -2015,9 +2015,9 @@ priv jet_eval_native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module
             if member.boxed {
                 wrapper: build_static.static_box2(^pack.data, types.types[member.ty].size)
                 shared3.static_put(^pack.data, object, at, build_static.static_box_word(wrapper), 8)
-                if !jet_eval_native_column_store(^s, ^types, p, ^pack, wrapper, build_static.STATIC_BOX_HEADER, member.ty, fields[fi].value, allow_fallback) { return false }
+                if !native_column_store(^s, ^types, p, ^pack, wrapper, build_static.STATIC_BOX_HEADER, member.ty, fields[fi].value, allow_fallback) { return false }
             } else {
-                if !jet_eval_native_column_store(^s, ^types, p, ^pack, object, at, member.ty, fields[fi].value, allow_fallback) { return false }
+                if !native_column_store(^s, ^types, p, ^pack, object, at, member.ty, fields[fi].value, allow_fallback) { return false }
             }
         }
         return true
@@ -2025,7 +2025,7 @@ priv jet_eval_native_column_store: fn(s: ^shared.IRState, types: ^shared3.Module
     false
 }
 
-priv jet_eval_native_column_commit: fn(s: ^shared.IRState, pack: ^Column) -> Int? {
+priv native_column_commit: fn(s: ^shared.IRState, pack: ^Column) -> Int? {
     ^starts: [Int]{}
     ^total: 0
     loop part in pack.data.bytes {
@@ -2065,28 +2065,28 @@ priv jet_eval_native_column_commit: fn(s: ^shared.IRState, pack: ^Column) -> Int
 // Lay the objects out in a single child allocation, then relocate and send
 // them together. Local relocations refer to objects; the others are strings
 // in the private data table, never rows of the already loaded module.
-priv jet_eval_native_column_word: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, row: Int, column: foundation.TComptimeValue) -> Int? {
+priv native_column_word: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, row: Int, column: foundation.TComptimeValue) -> Int? {
     ^pack: Column{data: shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}, texts: shared3.module_new()}
     root: shared3.static_new(^pack.data, types.types[row].size)
-    if types.types[row].kind != .Aggregate || !jet_eval_native_column_store(^s, ^types, p, ^pack, root, 0, row, column) {
+    if types.types[row].kind != .Aggregate || !native_column_store(^s, ^types, p, ^pack, root, 0, row, column) {
         if !ir_failed(s) { shared.ir_host_unwritable(types, p, ^s, column, shared3.row_ty2(types, p, row)) }
         return None
     }
-    jet_eval_native_column_commit(^s, ^pack)
+    native_column_commit(^s, ^pack)
 }
 
 // Bulk-pack an aggregate host constant into one contiguous frozen allocation
 // in child memory, returning None without failing `s` when any nested value
 // requires the general per-field host-store fallback.
-priv jet_eval_native_pack_aggregate: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, row: Int, value: foundation.TComptimeValue) -> Int? {
+priv native_pack_aggregate: fn(s: ^shared.IRState, types: ^shared3.Module, p: shared3.Program, row: Int, value: foundation.TComptimeValue) -> Int? {
     if types.types[row].kind != .Aggregate { return None }
     ^pack: Column{data: shared3.StaticBuild{bytes: [[U8]]{}, relocs: [[build_static.StaticReloc]]{}}, texts: shared3.module_new()}
     root: shared3.static_new(^pack.data, types.types[row].size)
-    if !jet_eval_native_column_store(^s, ^types, p, ^pack, root, 0, row, value, true) { return None }
-    jet_eval_native_column_commit(^s, ^pack)
+    if !native_column_store(^s, ^types, p, ^pack, root, 0, row, value, true) { return None }
+    native_column_commit(^s, ^pack)
 }
 
-priv jet_eval_native_host_constant_route: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, args: [Int], dst_row: Int, area: Int) -> Int? {
+priv native_host_constant_route: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, args: [Int], dst_row: Int, area: Int) -> Int? {
     if args.len() != 1 || dst_row < 0 {
         return shared.ir_primitive_shape(^s, "jet_comptime_host_constant")
     }
@@ -2096,7 +2096,7 @@ priv jet_eval_native_host_constant_route: fn(s: ^shared.IRState, types: ^shared3
         return None
     }
     if types.types[dst_row].kind == .Aggregate {
-        if jet_eval_native_pack_aggregate(^s, ^types, layouts, dst_row, layouts.constant_defs[at].value) == .Val(packed) {
+        if native_pack_aggregate(^s, ^types, layouts, dst_row, layouts.constant_defs[at].value) == .Val(packed) {
             return Val(packed)
         }
         if ir_failed(s) { return None }
@@ -2106,7 +2106,7 @@ priv jet_eval_native_host_constant_route: fn(s: ^shared.IRState, types: ^shared3
 
 // Consume disjoint slots, even on a retry or a stop. Large results and
 // calls beyond the original budget use ordinary individual allocations.
-priv jet_eval_native_cell: fn(s: ^shared.IRState, cells: ^Cells, size: Int) -> Int? {
+priv native_cell: fn(s: ^shared.IRState, cells: ^Cells, size: Int) -> Int? {
     if cells.capacity < size { return shared.alloc(^s, size, 8) }
     if cells.next == 0 {
         cells.next = shared.alloc(^s, cells.capacity, 8) ?? return None
@@ -2138,28 +2138,28 @@ call2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, 
     }
     // The entry takes five System V words (cell plus four padded arguments)
     // followed by the step limit. Fill the call frame in argument order.
-    ^operands: jet_eval_native_operands(entry, s.step_limit)
+    ^operands: native_operands(entry, s.step_limit)
     if has_column {
-        operands[2] = jet_eval_native_column_word(^s, ^types, layouts, rows[0], column) ?? return None
+        operands[2] = native_column_word(^s, ^types, layouts, rows[0], column) ?? return None
     } else {
         loop (index, value) in args {
             operands[2 + index] = shared.ir_host_store(^types, layouts, ^s, value, rows[index], 0) ?? return None
         }
     }
     cell: if row >= 0 && types.types[row].kind == .Aggregate {
-        jet_eval_native_cell(^s, ^cells, size) ?? return None
+        native_cell(^s, ^cells, size) ?? return None
     } else { 0 }
     operands[1] = cell
-    if !jet_eval_native_issue(^s, operands) { return None }
-    jet_eval_native_decode(^s, ^types, layouts, ^config, row, cell, None)
+    if !native_issue(^s, operands) { return None }
+    native_decode(^s, ^types, layouts, ^config, row, cell, None)
 }
 
-priv jet_eval_native_operands: fn(entry: Int, fuel: Int) -> [Int] {
+priv native_operands: fn(entry: Int, fuel: Int) -> [Int] {
     limit: if fuel < 0 { 9223372036854775807 } else { fuel }
     [Int]{entry, 0, 0, 0, 0, 0, limit}
 }
 
-priv jet_eval_native_issue: fn(s: ^shared.IRState, operands: [Int]) -> Bool {
+priv native_issue: fn(s: ^shared.IRState, operands: [Int]) -> Bool {
     // A stop above an admitted block left the child admitting: each call
     // starts as its item admits.
     if !shared.admit(^s) || !command(^s, comptime_wire.X64_COMPTIME_CALL, operands, [U8]{}) {
@@ -2169,7 +2169,7 @@ priv jet_eval_native_issue: fn(s: ^shared.IRState, operands: [Int]) -> Bool {
     true
 }
 
-priv jet_eval_native_decode: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, config: ^shared.Config, row: Int, cell: Int, first: [U8]?) -> foundation.TComptimeValue? {
+priv native_decode: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, config: ^shared.Config, row: Int, cell: Int, first: [U8]?) -> foundation.TComptimeValue? {
     word: serve(^s, ^types, layouts, ^config, row, cell, first) ?? return None
     if row < 0 || types.types[row].kind == .Unit { return Val(foundation.TComptimeValue.Unit) }
     value: shared.ir_data(^types, layouts, ^s, word, row) ?? return None
@@ -2192,7 +2192,7 @@ serve: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, 
             if row < 0 || types.types[row].kind == .Unit || types.types[row].kind == .Aggregate { return Val(cell) }
             // Only the low bytes of a narrow return are defined by the ABI.
             ty: types.types[row]
-            return Val(ir_bytes_value(reply, 8, shared.ir_width(ty), jet_eval_ir_signed(ty)))
+            return Val(ir_bytes_value(reply, 8, shared.ir_width(ty), ir_signed(ty)))
         }
         if kind == comptime_wire.X64_COMPTIME_HOST {
             answer: host2(^s, ^types, layouts, comptime_wire.x64_comptime_word(reply, 8), comptime_wire.x64_comptime_word(reply, 16), comptime_wire.x64_comptime_word(reply, 24), comptime_wire.x64_comptime_word(reply, 32), ^config)
@@ -2527,7 +2527,7 @@ host2: fn(s: ^shared.IRState, types: ^shared3.Module, layouts: shared3.Program, 
         }
         comptime_wire.X64_COMPTIME_HOST_FIELD -> shared.ir_host_field_route(^s, ^types, layouts, args, row, result)
         comptime_wire.X64_COMPTIME_HOST_INPUT -> ir_comptime_input_route(^s, types, layouts, args, row, ^config, result)
-        comptime_wire.X64_COMPTIME_HOST_CONSTANT -> jet_eval_native_host_constant_route(^s, ^types, layouts, args, row, result)
+        comptime_wire.X64_COMPTIME_HOST_CONSTANT -> native_host_constant_route(^s, ^types, layouts, args, row, result)
         comptime_wire.X64_COMPTIME_HOST_LITERAL -> shared.ir_host_literal_route(^s, ^types, layouts, args, row, result)
         comptime_wire.X64_COMPTIME_HOST_TRACE -> ir_debug_trace_route(^s, args)
         else -> shared.ir_primitive_shape(^s, "jet_comptime_host")
@@ -2616,7 +2616,7 @@ ir_comptime_input_read: fn(adapter: ^shared.ComptimeInputAdapter, builtin: Strin
 
 // SHM_TEXTS is one bounded packet, never a partial list. Leave all-inline
 // lists on the existing single-buffer path; they need no remote owners.
-priv jet_eval_ir_text_packet: fn(values: [foundation.TComptimeValue], limit: Int) -> [U8]? {
+priv ir_text_packet: fn(values: [foundation.TComptimeValue], limit: Int) -> [U8]? {
     table: values.len() * 8
     if table == 0 || table > limit { return None }
     ^payload: 0
@@ -2653,7 +2653,7 @@ priv jet_eval_ir_text_packet: fn(values: [foundation.TComptimeValue], limit: Int
         foundation.TComptimeValue.String{value: "1234567890123456789012345678901234567890"},
         foundation.TComptimeValue.String{value: "12345678901234567890123456789012345678901"},
     }
-    packet: jet_eval_ir_text_packet(values, 168) ?? [U8]{}
+    packet: ir_text_packet(values, 168) ?? [U8]{}
     assert_eq(packet.len(), 168)
     assert_eq(comptime_wire.x64_comptime_word(packet, 0), 0)
     assert_eq(comptime_wire.x64_comptime_word(packet, 8), 23)
@@ -2661,10 +2661,10 @@ priv jet_eval_ir_text_packet: fn(values: [foundation.TComptimeValue], limit: Int
     assert_eq(comptime_wire.x64_comptime_word(packet, 24), 40)
     assert_eq(comptime_wire.x64_comptime_word(packet, 32), 41)
     assert_eq(String.from_bytes_lossy(packet.slice(63, 87)), "1234567890123456789012é")
-    assert_eq(jet_eval_ir_text_packet(values, 167), None)
-    assert_eq(jet_eval_ir_text_packet([foundation.TComptimeValue]{}, 168), None)
-    assert_eq(jet_eval_ir_text_packet([foundation.TComptimeValue]{inline}, 168), None)
-    assert_eq(jet_eval_ir_text_packet([foundation.TComptimeValue]{compact, foundation.TComptimeValue.Unit}, 168), None)
+    assert_eq(ir_text_packet(values, 167), None)
+    assert_eq(ir_text_packet([foundation.TComptimeValue]{}, 168), None)
+    assert_eq(ir_text_packet([foundation.TComptimeValue]{inline}, 168), None)
+    assert_eq(ir_text_packet([foundation.TComptimeValue]{compact, foundation.TComptimeValue.Unit}, 168), None)
 }
 
 // The IR word of compile-time data of type row `row` of `types` (laid out
@@ -2683,7 +2683,7 @@ ir_store_data: fn(s: ^shared.IRState, types: shared3.Module, layouts: shared3.Pr
             return ir_list_header(^s, data, bytes.len(), target)
         }
         .List(values) -> {
-            if s.child.shm_texts && jet_eval_ir_text_packet(values, comptime_wire.X64_COMPTIME_SHM_SIZE - 8) == .Val(packet) {
+            if s.child.shm_texts && ir_text_packet(values, comptime_wire.X64_COMPTIME_SHM_SIZE - 8) == .Val(packet) {
                 forget(^s)
                 storage: session_host.x64_comptime_shm_text(^s.child, packet, count: values.len()) ?? {
                     lost(^s, "SHM_TEXTS")
@@ -2701,7 +2701,7 @@ ir_store_data: fn(s: ^shared.IRState, types: shared3.Module, layouts: shared3.Pr
             loop item in values {
                 if {
                     item == .String(text) -> {
-                        if !jet_eval_ir_append_text_value(^s, text, ^words) { return None }
+                        if !ir_append_text_value(^s, text, ^words) { return None }
                     }
                     else -> {
                         shared.ir_unsupported(^s, "a comptime input list of {item}")
@@ -2740,7 +2740,7 @@ ir_list_header: fn(s: ^shared.IRState, data: Int, length: Int, target: Int{0}) -
 // with the compact bit 48 over the block's payload); longer, owning a
 // runtime String of them (data, length, then the owned tag 0x80 over the
 // String's header).
-priv jet_eval_ir_append_text_value: fn(s: ^shared.IRState, text: String, value: ^[U8]) -> Bool {
+priv ir_append_text_value: fn(s: ^shared.IRState, text: String, value: ^[U8]) -> Bool {
     bytes: text.bytes()
     start: value.len()
     byte_len: bytes.len()
@@ -2906,7 +2906,7 @@ ir_inline: fn(word: Int) -> Bool {
     word >= IR_INLINE_MIN && word <= IR_INLINE_MAX
 }
 
-priv jet_eval_ir_signed: fn(ty: shared3.Type2) -> Bool {
+priv ir_signed: fn(ty: shared3.Type2) -> Bool {
     ty.kind == .Int || ty.kind == .Float || (ty.kind == .Word && ty.signed)
 }
 
@@ -3073,7 +3073,7 @@ ir_primitive_shape: fn(s: ^IRState, name: String) -> Int? {
 ir_store_text_value: fn(s: ^IRState, text: String, target: Int{0}) -> Int? {
     ^value: [U8]{}
     value.try_reserve(24) !! ()
-    if !jet_eval_ir_append_text_value(^s, text, ^value) { return None }
+    if !ir_append_text_value(^s, text, ^value) { return None }
     cell: if target != 0 { target } else { alloc(^s, 24, 8) ?? return None }
     if !put(^s, cell, value) { return None }
     Val(cell)

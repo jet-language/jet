@@ -145,17 +145,17 @@ Merge: struct {
 
 // Capture the read-only index, not the mutable owner of all the merge
 // tables. The other lane only drains interner deltas from the parts.
-priv ir_merge_graph_and_deltas: fn(g: Merge, out: ^shared3.Module, parts: ^[shared3.Module], remaps: ^[foundation.InternerRemap]) -> [Bool] {
+priv merge_graph_and_deltas: fn(g: Merge, out: ^shared3.Module, parts: ^[shared3.Module], remaps: ^[foundation.InternerRemap]) -> [Bool] {
     ^recursive: [Bool]{}
     ir_merge_graph_group: #Task(.Group) {
         graph: #Task merge_recursive(g)
-        remaps = ir_merge_deltas(^out, ^parts)
+        remaps = merge_deltas(^out, ^parts)
         recursive = threads.compiler_threads_joined(graph)
     }
     recursive
 }
 
-priv ir_merge_deltas: fn(out: ^shared3.Module, parts: ^[shared3.Module]) -> [foundation.InternerRemap] {
+priv merge_deltas: fn(out: ^shared3.Module, parts: ^[shared3.Module]) -> [foundation.InternerRemap] {
     ^part_remaps: [foundation.InternerRemap]{}
     loop p_idx in 0..<parts.len() {
         if parts[p_idx].type_delta.len() > 0 {
@@ -174,15 +174,15 @@ priv ir_merge_deltas: fn(out: ^shared3.Module, parts: ^[shared3.Module]) -> [fou
 
 // The walk has already deduplicated these names. Copy contiguous runs on
 // workers, then rebuild only the integer probe slots, in final id order.
-priv IRMergeNames: struct {
+priv MergeNames: struct {
     texts: [String]{[String]{}},
     bytes: [U8]{[U8]{}},
     ends: [Int]{[Int]{}},
     hashes: [Int]{[Int]{}},
 }
 
-priv ir_merge_name_run: fn(parts: [shared3.Module], g: Merge, start: Int, end: Int) -> IRMergeNames {
-    ^run: IRMergeNames{}
+priv merge_name_run: fn(parts: [shared3.Module], g: Merge, start: Int, end: Int) -> MergeNames {
+    ^run: MergeNames{}
     run.texts.try_reserve(end - start) !! ()
     run.ends.try_reserve(end - start) !! ()
     run.hashes.try_reserve(end - start) !! ()
@@ -200,16 +200,16 @@ priv ir_merge_name_run: fn(parts: [shared3.Module], g: Merge, start: Int, end: I
     run
 }
 
-priv ir_merge_name_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, count: Int, names: ^names_mod.NameTable) {
+priv merge_name_runs: fn(parts: [shared3.Module], g: Merge, workers: Int, count: Int, names: ^names_mod.NameTable) {
     start: g.name_part.len() * (count - 1) /% workers
     end: g.name_part.len() * count /% workers
-    ^run: IRMergeNames{}
+    ^run: MergeNames{}
     if count == 1 {
-        run = ir_merge_name_run(parts, g, start, end)
+        run = merge_name_run(parts, g, start, end)
     } else {
         ir_merge_names_group: #Task(.Group) {
-            last: #Task ir_merge_name_run(parts, g, start, end)
-            ir_merge_name_runs(parts, g, workers, count - 1, ^names)
+            last: #Task merge_name_run(parts, g, start, end)
+            merge_name_runs(parts, g, workers, count - 1, ^names)
             run = threads.compiler_threads_joined(last)
         }
     }
@@ -230,7 +230,7 @@ merge_rows: fn(out: ^shared3.Module, parts: ^[shared3.Module], g: Merge, roots: 
         out.names.texts.try_reserve(count) !! ()
         out.names.ends.try_reserve(count) !! ()
         out.names.hashes.try_reserve(count) !! ()
-        ir_merge_name_runs(parts, g, parts.len(), parts.len(), ^out.names)
+        merge_name_runs(parts, g, parts.len(), parts.len(), ^out.names)
         names_mod.name_table_grow(^out.names)
     } else {
         loop (row, part) in g.name_part {
@@ -576,7 +576,7 @@ merge_new: fn(parts: [shared3.Module], prepared: ^^[shared3.MergePrep], roots: [
 
 // Bound entries of a name column (`rows[id] >= 0`) with their precomputed
 // NameTable hashes, in table order (no sorting needed for hashed grouping).
-priv ir_merge_column_entries: fn(names: names_mod.NameTable, rows: [Int]) -> [MergeKeyEntry] {
+priv merge_column_entries: fn(names: names_mod.NameTable, rows: [Int]) -> [MergeKeyEntry] {
     ^entries: [MergeKeyEntry]{}
     if rows.len() > 0 { entries.try_reserve(rows.len()) !! () }
     loop id in 0..<rows.len() {
@@ -691,7 +691,7 @@ merge_unset: fn(count: Int) -> [Int] {
     rows
 }
 
-priv ir_merge_group_rehash: fn(slots: ^[Int], keys_len: Int, base: Int, hashes: [Int], mask: ^Int) {
+priv merge_group_rehash: fn(slots: ^[Int], keys_len: Int, base: Int, hashes: [Int], mask: ^Int) {
     new_cap: slots.len() * 2
     new_mask: new_cap - 1
     ^next: [loop _ in 0..<new_cap { 0 }]
@@ -741,7 +741,7 @@ merge_group: fn(runs: [[MergeKeyEntry]], groups: ^[[Int]], keys: ^[String], hash
                     slots[slot] = found + 1
                     used += 1
                     if used * 2 >= slots.len() {
-                        ir_merge_group_rehash(^slots, keys.len(), base, hashes, ^mask)
+                        merge_group_rehash(^slots, keys.len(), base, hashes, ^mask)
                     }
                     break
                 }
@@ -1237,9 +1237,9 @@ merge_with: fn(built: ^^[Module], prepared: ^^[MergePrep], roots: [MergeRoot], e
     ^recursive: [Bool]{}
     if trace_sink == .Val(sink) { sink.begin("ir.merge.deltas_graph", "", -1, -1) }
     if run_recursion && (g.has_entry_check || out.stop_points) {
-        recursive = ir_merge_graph_and_deltas(g, ^out, ^parts, ^part_remaps)
+        recursive = merge_graph_and_deltas(g, ^out, ^parts, ^part_remaps)
     } else {
-        part_remaps = ir_merge_deltas(^out, ^parts)
+        part_remaps = merge_deltas(^out, ^parts)
     }
     if trace_sink == .Val(sink) { sink.end("ir.merge.deltas_graph", part_remaps.len()) }
     dead: MergeDead{
@@ -1277,7 +1277,7 @@ merge_with: fn(built: ^^[Module], prepared: ^^[MergePrep], roots: [MergeRoot], e
 
 // Part `m`'s merge input (IRMergePrep), made on the thread that built it:
 // its hashed key entries (no sorting; a constant whose value is built at each
-// read (-1) shares no row, so `ir_merge_column_entries` leaves it out), every
+// read (-1) shares no row, so `merge_column_entries` leaves it out), every
 // spelling of its names by id, and its functions' uses (ir_merge_uses).
 merge_prepare: fn(m: Module) -> MergePrep {
     fn_count: m.functions.len()
@@ -1317,6 +1317,6 @@ merge_prepare: fn(m: Module) -> MergePrep {
     call_starts.push(calls.len())
     addr_starts.push(addrs.len())
     fixes.starts.push(fixes.sites.len())
-    MergePrep{function_names: function_names, helper_bodies: helper_bodies.move(), fixes: fixes.move(), types: ir_merge_column_entries(m.type_rows_keys, m.type_rows), names: names, texts: ir_merge_column_entries(m.data_rows_keys, m.data_rows), constants: ir_merge_column_entries(m.constant_rows_keys, m.constant_rows), use_starts: use_starts, uses: uses, call_starts: call_starts, calls: calls, addr_starts: addr_starts, addrs: addrs, has_entry_check: has_entry_check}
+    MergePrep{function_names: function_names, helper_bodies: helper_bodies.move(), fixes: fixes.move(), types: merge_column_entries(m.type_rows_keys, m.type_rows), names: names, texts: merge_column_entries(m.data_rows_keys, m.data_rows), constants: merge_column_entries(m.constant_rows_keys, m.constant_rows), use_starts: use_starts, uses: uses, call_starts: call_starts, calls: calls, addr_starts: addr_starts, addrs: addrs, has_entry_check: has_entry_check}
 }
 }

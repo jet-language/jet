@@ -12,7 +12,7 @@
 //
 // A call of a named function returns a value built from what the function can
 // reach: its arguments, module state, and the handlers of `#Effect` traits.
-// When none of these can lead to a `T` cell (sema_shared_cycle_may_lead), every
+// When none of these can lead to a `T` cell (shared_cycle_may_lead), every
 // `T` cell the result reaches was made by the call, so the result reaches no
 // cell that existed before it (a helper that builds a child, `make_child()`).
 // Every argument fills one parameter, so no default or script variable passes
@@ -237,7 +237,7 @@ shared_cycle_fresh: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
             if call.name == names.NAME_VAL && call.args.len() == 1 {
                 return shared_cycle_fresh(^type_delta, tables, own, call.args[0].expr, shared_cycle_option_inner(program.registration_graph.interner, type_delta, ty), owner, ^allowed, environment, program, ^scopes, state)
             }
-            if sema_shared_cycle_call_fresh(^type_delta, tables, own, value, owner, environment, program, ^scopes) { return true }
+            if shared_cycle_call_fresh(^type_delta, tables, own, value, owner, environment, program, ^scopes) { return true }
         }
         .EnumLit -> {
             enum_lit_view: foundation.ast_over_expr_enum_lit(tables, own, value)
@@ -374,7 +374,7 @@ shared_cycle_fresh_name: fn(type_delta: ^[foundation.InternerDelta], tables: fou
 
 // A call of a named function that can only return new cells relative to
 // `owner`: see the file comment.
-priv sema_shared_cycle_call_fresh: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, owner: foundation.SymbolID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable) -> Bool {
+priv shared_cycle_call_fresh: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode, owner: foundation.SymbolID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, scopes: ^shared3.ScopeTable) -> Bool {
     graph: program.registration_graph
     call_view: foundation.ast_over_expr_call(tables, own, value)
     call: call_view.call
@@ -394,7 +394,7 @@ priv sema_shared_cycle_call_fresh: fn(type_delta: ^[foundation.InternerDelta], t
     ^seen: [U32:Bool]{}
     loop parameter in graph.modules[module_row].functions[found].parameters {
         if parameter.variadic { return false }
-        if sema_shared_cycle_may_lead(^type_delta, graph, owner, symbol.module_identity, parameter.ty, ^seen) { return false }
+        if shared_cycle_may_lead(^type_delta, graph, owner, symbol.module_identity, parameter.ty, ^seen) { return false }
     }
     // A generic parameter's declared type names no cell: the argument's
     // own type shows what the call is given.
@@ -407,9 +407,9 @@ priv sema_shared_cycle_call_fresh: fn(type_delta: ^[foundation.InternerDelta], t
                 .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
             }
         }
-        if sema_shared_cycle_may_lead(^type_delta, graph, owner, environment.module_identity, probed, ^seen) { return false }
+        if shared_cycle_may_lead(^type_delta, graph, owner, environment.module_identity, probed, ^seen) { return false }
     }
-    !sema_shared_cycle_ambient(^type_delta, graph, owner, ^seen)
+    !shared_cycle_ambient(^type_delta, graph, owner, ^seen)
 }
 
 // True when module state or an `#Effect` trait's handler can hand a function
@@ -424,7 +424,7 @@ priv sema_shared_cycle_call_fresh: fn(type_delta: ^[foundation.InternerDelta], t
 // (`emit: fn(^self, item: T)`) passes a value to the handler, and anything the
 // handler links into it is a write into an existing cell, checked where the
 // handler makes it.
-priv sema_shared_cycle_ambient: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, seen: ^[U32:Bool]) -> Bool {
+priv shared_cycle_ambient: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, seen: ^[U32:Bool]) -> Bool {
     loop module_row in graph.modules {
         core: names.module_is_core(module_row.module_identity)
         loop constant in module_row.constants {
@@ -432,7 +432,7 @@ priv sema_shared_cycle_ambient: fn(type_delta: ^[foundation.InternerDelta], grap
                 if !core { return true }
                 skip
             }
-            if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, constant.ty, ^seen) { return true }
+            if shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, constant.ty, ^seen) { return true }
         }
         loop nominal in module_row.nominals {
             if nominal.kind != shared3.RegistrationNominalKind.Trait { skip }
@@ -445,15 +445,15 @@ priv sema_shared_cycle_ambient: fn(type_delta: ^[foundation.InternerDelta], grap
                         loop param in method.type_params { generic.push(shared3.graph_name_text(graph, param.name)) }
                         loop parameter in method.params {
                             parameter_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
-                            if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, parameter_ty, ^seen) { return true }
+                            if shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, parameter_ty, ^seen) { return true }
                             ^alone: false
                             if parameter.convention != foundation.AccessConvention.Write && foundation.types_view(graph.interner, type_delta, parameter_ty) == .Named(name) { alone = generic.contains(name) }
-                            if !alone && sema_shared_cycle_names_generic(graph.interner, type_delta, parameter_ty, generic) { return true }
+                            if !alone && shared_cycle_names_generic(graph.interner, type_delta, parameter_ty, generic) { return true }
                         }
                         if method.return_type == .Val(returned) {
                             returned_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, returned)
-                            if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, returned_ty, ^seen) { return true }
-                            if sema_shared_cycle_names_generic(graph.interner, type_delta, returned_ty, generic) { return true }
+                            if shared_cycle_may_lead(^type_delta, graph, owner, module_row.module_identity, returned_ty, ^seen) { return true }
+                            if shared_cycle_names_generic(graph.interner, type_delta, returned_ty, generic) { return true }
                         }
                     }
                 }
@@ -464,35 +464,35 @@ priv sema_shared_cycle_ambient: fn(type_delta: ^[foundation.InternerDelta], grap
 }
 
 // True when `ty` names one of the type parameters in `generic`.
-priv sema_shared_cycle_names_generic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic: [String]) -> Bool {
+priv shared_cycle_names_generic: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic: [String]) -> Bool {
     if generic.len() == 0 || foundation.type_is_none(ty) { return false }
     if foundation.types_view(type_table, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) | .TraitObject(_) | .Never -> false
         .Named(name) -> generic.contains(name)
-        .Shared(inner) | .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_shared_cycle_names_generic(type_table, type_delta, inner, generic)
-        .Map(first, _, second) | .Result(first, second) -> sema_shared_cycle_names_generic(type_table, type_delta, first, generic) || sema_shared_cycle_names_generic(type_table, type_delta, second, generic)
+        .Shared(inner) | .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> shared_cycle_names_generic(type_table, type_delta, inner, generic)
+        .Map(first, _, second) | .Result(first, second) -> shared_cycle_names_generic(type_table, type_delta, first, generic) || shared_cycle_names_generic(type_table, type_delta, second, generic)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_shared_cycle_names_generic(type_table, type_delta, field.ty, generic) { return true }
+                if shared_cycle_names_generic(type_table, type_delta, field.ty, generic) { return true }
             }
             false
         }
         .Union(members) -> {
             loop member in members {
-                if sema_shared_cycle_names_generic(type_table, type_delta, member, generic) { return true }
+                if shared_cycle_names_generic(type_table, type_delta, member, generic) { return true }
             }
             false
         }
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_shared_cycle_names_generic(type_table, type_delta, param, generic) { return true }
+                if shared_cycle_names_generic(type_table, type_delta, param, generic) { return true }
             }
-            sema_shared_cycle_names_generic(type_table, type_delta, ret, generic)
+            shared_cycle_names_generic(type_table, type_delta, ret, generic)
         }
         .Apply(name, args) -> {
             if generic.contains(name) { return true }
             loop arg in args {
-                if sema_shared_cycle_names_generic(type_table, type_delta, arg, generic) { return true }
+                if shared_cycle_names_generic(type_table, type_delta, arg, generic) { return true }
             }
             false
         }
@@ -505,55 +505,55 @@ priv sema_shared_cycle_names_generic: fn(type_table: foundation.Interner, type_d
 // field or case payload of a type that can. `seen` holds the nominals already
 // walked by this query: a walk that met one again returns false, since the
 // first walk of it answers for every path through it.
-priv sema_shared_cycle_may_lead: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
+priv shared_cycle_may_lead: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
     if foundation.type_is_none(ty) { return false }
     if foundation.types_view(graph.interner, type_delta, ty) == {
         .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> false
         .TraitObject(_) -> true
-        .Shared(inner) -> sema_shared_cycle_names_owner(^type_delta, graph, owner, caller, inner) || sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, inner, ^seen)
-        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, inner, ^seen)
-        .Map(first, _, second) | .Result(first, second) -> sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, first, ^seen) || sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, second, ^seen)
+        .Shared(inner) -> shared_cycle_names_owner(^type_delta, graph, owner, caller, inner) || shared_cycle_may_lead(^type_delta, graph, owner, caller, inner, ^seen)
+        .Option(inner) | .List(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Case(_, inner) -> shared_cycle_may_lead(^type_delta, graph, owner, caller, inner, ^seen)
+        .Map(first, _, second) | .Result(first, second) -> shared_cycle_may_lead(^type_delta, graph, owner, caller, first, ^seen) || shared_cycle_may_lead(^type_delta, graph, owner, caller, second, ^seen)
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, field.ty, ^seen) { return true }
+                if shared_cycle_may_lead(^type_delta, graph, owner, caller, field.ty, ^seen) { return true }
             }
             false
         }
         .Union(members) -> {
             loop member in members {
-                if sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, member, ^seen) { return true }
+                if shared_cycle_may_lead(^type_delta, graph, owner, caller, member, ^seen) { return true }
             }
             false
         }
         .Fn(params, ret, _, _, _, _) -> {
             loop param in params {
-                if sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, param, ^seen) { return true }
+                if shared_cycle_may_lead(^type_delta, graph, owner, caller, param, ^seen) { return true }
             }
-            sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, ret, ^seen)
+            shared_cycle_may_lead(^type_delta, graph, owner, caller, ret, ^seen)
         }
         .Apply(name, args) -> {
-            if name == "Shared.Weak" && args.len() == 1 && sema_shared_cycle_names_owner(^type_delta, graph, owner, caller, args[0]) { return true }
+            if name == "Shared.Weak" && args.len() == 1 && shared_cycle_names_owner(^type_delta, graph, owner, caller, args[0]) { return true }
             loop arg in args {
-                if sema_shared_cycle_may_lead(^type_delta, graph, owner, caller, arg, ^seen) { return true }
+                if shared_cycle_may_lead(^type_delta, graph, owner, caller, arg, ^seen) { return true }
             }
-            sema_shared_cycle_nominal_may_lead(^type_delta, graph, owner, caller, ty, ^seen)
+            shared_cycle_nominal_may_lead(^type_delta, graph, owner, caller, ty, ^seen)
         }
-        .Named(_) | .Never -> sema_shared_cycle_nominal_may_lead(^type_delta, graph, owner, caller, ty, ^seen)
+        .Named(_) | .Never -> shared_cycle_nominal_may_lead(^type_delta, graph, owner, caller, ty, ^seen)
     }
 }
 
 // True when `ty` names the nominal registered as `owner`.
-priv sema_shared_cycle_names_owner: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID) -> Bool {
+priv shared_cycle_names_owner: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID) -> Bool {
     row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, caller) ?? return false
     graph.modules[row.module_index].nominals[row.row].symbol.id.id == owner.id
 }
 
-// sema_shared_cycle_may_lead for a declared type: its fields, its cases'
+// shared_cycle_may_lead for a declared type: its fields, its cases'
 // payloads, a distinct type's base or an alias's target. A trait used as a
 // type can hold any value; a type with no declaration here (a builtin or
 // foreign handle, or a type parameter, whose argument the caller walks)
 // holds none of the program's cells.
-priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
+priv shared_cycle_nominal_may_lead: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, owner: foundation.SymbolID, caller: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
     row: shared3.type_resolve_nominal_row(^type_delta, graph, ty, caller) ?? return false
     key: graph.modules[row.module_index].nominals[row.row].symbol.id.id
     if seen.has_key(key) { return false }
@@ -567,7 +567,7 @@ priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[foundation.InternerDel
                 loop field in definition.fields {
                     if field.computed != None { skip }
                     field_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                    if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
+                    if shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
                 }
                 return false
             }
@@ -575,19 +575,19 @@ priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[foundation.InternerDel
                 loop field in definition.fields {
                     if field.computed != None { skip }
                     field_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                    if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
+                    if shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
                 }
                 loop variant in definition.variants {
                     if variant.payload == {
                         .Unit -> {}
                         .Single(payload, _) -> {
                             payload_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, payload)
-                            if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, payload_ty, ^seen) { return true }
+                            if shared_cycle_may_lead(^type_delta, graph, owner, module_identity, payload_ty, ^seen) { return true }
                         }
                         .Named(fields) -> {
                             loop field in fields {
                                 field_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                                if sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
+                                if shared_cycle_may_lead(^type_delta, graph, owner, module_identity, field_ty, ^seen) { return true }
                             }
                         }
                     }
@@ -596,12 +596,12 @@ priv sema_shared_cycle_nominal_may_lead: fn(type_delta: ^[foundation.InternerDel
             }
             .Distinct(definition) -> {
                 base_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
-                return sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, base_ty, ^seen)
+                return shared_cycle_may_lead(^type_delta, graph, owner, module_identity, base_ty, ^seen)
             }
             .TypeAlias(definition) -> {
                 if definition.choices.len() > 0 { return true }
                 target_ty: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
-                return sema_shared_cycle_may_lead(^type_delta, graph, owner, module_identity, target_ty, ^seen)
+                return shared_cycle_may_lead(^type_delta, graph, owner, module_identity, target_ty, ^seen)
             }
             .Trait(_) -> return true
             .Func(_) | .UnitFamily(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> return false
@@ -649,7 +649,7 @@ shared_cycle_check_stored: fn(type_delta: ^[foundation.InternerDelta], tables: f
 
 // `only_bound` checks only the arguments a statement binds ahead of the edit
 // (sema_shared_access_binds_first).
-priv sema_shared_cycle_check_call_filtered: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: foundation.ExprNode, args: [foundation.CallArg], only_bound: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+priv shared_cycle_check_call_filtered: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: foundation.ExprNode, args: [foundation.CallArg], only_bound: Bool, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
     ^first_index: -1
     ^last_index: -1
     loop (index, argument) in args {
@@ -725,7 +725,7 @@ shared_cycle_check_write: fn(type_delta: ^[foundation.InternerDelta], tables: fo
 // a statement bound ahead of the edit (SEMA_SHARED_HOISTED_RHS) were checked
 // there.
 shared_cycle_check_call: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, place: foundation.ExprNode, args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) {
-    sema_shared_cycle_check_call_filtered(^type_delta, tables, place, args, false, program, environment, ^check)
+    shared_cycle_check_call_filtered(^type_delta, tables, place, args, false, program, environment, ^check)
 }
 
 // E0221 for the arguments a writing call statement binds ahead of its edit
@@ -737,9 +737,9 @@ shared_cycle_check_hoisted_call: fn(type_delta: ^[foundation.InternerDelta], tab
         if foundation.ast_over_expr_kind(tables, check.tables_own, receiver) == .Place {
             place_view: foundation.ast_over_expr_place(tables, check.tables_own, receiver)
             value: place_view.value
-            sema_shared_cycle_check_call_filtered(^type_delta, tables, value, args, true, program, environment, ^check)
+            shared_cycle_check_call_filtered(^type_delta, tables, value, args, true, program, environment, ^check)
         } else {
-            sema_shared_cycle_check_call_filtered(^type_delta, tables, receiver, args, true, program, environment, ^check)
+            shared_cycle_check_call_filtered(^type_delta, tables, receiver, args, true, program, environment, ^check)
         }
     }
 }
@@ -760,7 +760,7 @@ shared_cycle_check_replace: fn(type_delta: ^[foundation.InternerDelta], tables: 
 
 // The initializer a `:` binding keeps for the checks above: one that builds a
 // new `Shared` cell (sema_shared_cycle_cell_init), a lambda, or a call
-// (sema_shared_cycle_call_fresh decides at the write).
+// (shared_cycle_call_fresh decides at the write).
 shared_cycle_kept_init: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, init: foundation.ExprNode) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, init) == .Lambda || foundation.ast_over_expr_kind(tables, own, init) == .Call { return true }
     shared_cycle_cell_init(ast_names, tables, own, init)

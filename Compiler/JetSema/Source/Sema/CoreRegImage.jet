@@ -63,14 +63,14 @@ CoreJCIHead: struct {
     total_size: Int,
 }
 
-priv sema_core_jci_put_u32: fn(out: ^[U8], value: Int) {
+priv core_jci_put_u32: fn(out: ^[U8], value: Int) {
     out.push(U8{value & 255})
     out.push(U8{(value >> 8) & 255})
     out.push(U8{(value >> 16) & 255})
     out.push(U8{(value >> 24) & 255})
 }
 
-priv sema_core_jci_put_u64: fn(out: ^[U8], value: U64) {
+priv core_jci_put_u64: fn(out: ^[U8], value: U64) {
     ^v: value
     loop _ in 0..<8 {
         out.push(U8{Int{v & U64{255}}})
@@ -78,16 +78,16 @@ priv sema_core_jci_put_u64: fn(out: ^[U8], value: U64) {
     }
 }
 
-priv sema_core_jci_put_i64: fn(out: ^[U8], value: Int) {
-    sema_core_jci_put_u64(^out, U64{value})
+priv core_jci_put_i64: fn(out: ^[U8], value: Int) {
+    core_jci_put_u64(^out, U64{value})
 }
 
-priv sema_core_jci_get_u32: fn(bytes: [U8], at: Int) -> Int {
+priv core_jci_get_u32: fn(bytes: [U8], at: Int) -> Int {
     if at < 0 || at + 4 > bytes.len() { return -1 }
     Int{bytes[at]} | (Int{bytes[at + 1]} << 8) | (Int{bytes[at + 2]} << 16) | (Int{bytes[at + 3]} << 24)
 }
 
-priv sema_core_jci_get_u64: fn(bytes: [U8], at: Int) -> U64 {
+priv core_jci_get_u64: fn(bytes: [U8], at: Int) -> U64 {
     if at < 0 || at + 8 > bytes.len() { return U64{0} }
     ^v: U64{0}
     loop k in 0..<8 {
@@ -96,12 +96,12 @@ priv sema_core_jci_get_u64: fn(bytes: [U8], at: Int) -> U64 {
     v
 }
 
-priv sema_core_jci_get_i64: fn(bytes: [U8], at: Int) -> Int {
+priv core_jci_get_i64: fn(bytes: [U8], at: Int) -> Int {
     if at < 0 || at + 8 > bytes.len() { return -1 }
-    Int{sema_core_jci_get_u64(bytes, at)}
+    Int{core_jci_get_u64(bytes, at)}
 }
 
-priv sema_core_jci_patch_i64: fn(out: ^[U8], at: Int, value: Int) {
+priv core_jci_patch_i64: fn(out: ^[U8], at: Int, value: Int) {
     ^v: U64{value}
     loop k in 0..<8 {
         out[at + k] = U8{Int{v & U64{255}}}
@@ -109,7 +109,7 @@ priv sema_core_jci_patch_i64: fn(out: ^[U8], at: Int, value: Int) {
     }
 }
 
-priv sema_core_jci_put_raw_string: fn(out: ^[U8], text: String) {
+priv core_jci_put_raw_string: fn(out: ^[U8], text: String) {
     ^tmp: body_codec_rows.body_codec_out()
     codec.body_codec_put_string(^tmp, text)
     out.extend(tmp.bytes.move())
@@ -117,7 +117,7 @@ priv sema_core_jci_put_raw_string: fn(out: ^[U8], text: String) {
 
 // Record-local offsets for pread, image offsets for a resident JCI. The
 // payload reader always receives the same byte buffer as its pool reader.
-priv sema_core_jci_spelling: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> foundation.Span? {
+priv core_jci_spelling: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> foundation.Span? {
     size: codec.body_codec_get_count(bytes, ^input, 1)
     if input.failed { return None }
     start: input.at
@@ -125,20 +125,20 @@ priv sema_core_jci_spelling: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> found
     Val(foundation.Span{start: start, end: input.at})
 }
 
-priv sema_core_jci_text: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> String? {
-    span: sema_core_jci_spelling(bytes, ^input) ?? return None
+priv core_jci_text: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> String? {
+    span: core_jci_spelling(bytes, ^input) ?? return None
     Val(String.from_bytes(bytes[span.start..<span.end]) !! return None)
 }
 
-priv sema_core_jci_get_raw_string: fn(bytes: [U8], at: ^Int, end: Int) -> String? {
+priv core_jci_get_raw_string: fn(bytes: [U8], at: ^Int, end: Int) -> String? {
     ^input: codec.BodyCodecIn{at: at, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}, name_table: names.name_table_sized(2)}
-    text: sema_core_jci_text(bytes, ^input) ?? return None
+    text: core_jci_text(bytes, ^input) ?? return None
     at = input.at
     Val(text)
 }
 
 // Encoded payload + pools of one Core registration module.
-priv SemaCoreJCIEncodedModule: struct {
+priv CoreJCIEncodedModule: struct {
     module_name: String,
     text_hash: U64,
     record: [U8],
@@ -146,21 +146,21 @@ priv SemaCoreJCIEncodedModule: struct {
 
 // Packs the local pools (symbols, decls with kinds, modules, type syntaxes,
 // strings) and the encoded payload bytes into one self-contained record.
-priv sema_core_jci_pack_record: fn(graph: shared3.RegistrationGraph, built: ^^codec.BodyCodecOut) -> [U8] {
+priv core_jci_pack_record: fn(graph: shared3.RegistrationGraph, built: ^^codec.BodyCodecOut) -> [U8] {
     ^encoded: built.move()
     ^rec: body_codec_rows.body_codec_out()
     // 1. Symbol keys (with compiler-builtin module rewritten to `<builtins>`).
     codec.body_codec_put_count(^rec, encoded.symbols.len())
     loop sym_id in encoded.symbols {
         key: types_mod.symbol_table_key(graph.symbols, sym_id)
-        codec.body_codec_put_string(^rec, sema_core_body_key_canonical(graph, key))
+        codec.body_codec_put_string(^rec, core_body_key_canonical(graph, key))
     }
     // 2. Declaration (key, kind) pairs so a reader can intern unseen decls.
     codec.body_codec_put_count(^rec, encoded.decls.len())
     loop decl_id in encoded.decls {
         key: types_mod.decl_table_key(graph.decls, graph.symbols, decl_id)
         kind: graph.decls.rows[decl_id.row].kind
-        codec.body_codec_put_string(^rec, sema_core_body_key_canonical(graph, key))
+        codec.body_codec_put_string(^rec, core_body_key_canonical(graph, key))
         shared3.body_codec_put_symbolkind(^rec, kind)
     }
     // 3. Module identity strings.
@@ -187,7 +187,7 @@ priv sema_core_jci_pack_record: fn(graph: shared3.RegistrationGraph, built: ^^co
 
 // Rewrites the compiler-builtin entry module prefix to `<builtins>` so symbol
 // keys are independent of the Core check's synthetic entry module name.
-priv sema_core_body_key_canonical: fn(graph: shared3.RegistrationGraph, key: String) -> String {
+priv core_body_key_canonical: fn(graph: shared3.RegistrationGraph, key: String) -> String {
     if graph.entry_module_identity.id == U32{0} { return "{key}" }
     entry_text: names.module_text(graph.module_table, graph.entry_module_identity)
     if entry_text == "" { return "{key}" }
@@ -197,7 +197,7 @@ priv sema_core_body_key_canonical: fn(graph: shared3.RegistrationGraph, key: Str
     "{part.head}:{shared3.BUILTIN_MODULE}:{part.tail}"
 }
 
-priv sema_core_jci_encode_one_module: fn(graph: shared3.RegistrationGraph, module_index: Int, shared_names: ^names.NameTable) -> SemaCoreJCIEncodedModule {
+priv core_jci_encode_one_module: fn(graph: shared3.RegistrationGraph, module_index: Int, shared_names: ^names.NameTable) -> CoreJCIEncodedModule {
     ^row: graph.modules[module_index].copy()
     text_hash: if row.source_bytes.len() > 0 {
         shared3.core_jci_text_hash(row.source_bytes)
@@ -231,21 +231,21 @@ priv sema_core_jci_encode_one_module: fn(graph: shared3.RegistrationGraph, modul
     out.names = replace(^shared_names, names.name_table_sized(2))
     shared3.body_codec_put_semaregistrationmodule(^out, row)
     shared_names = replace(^out.names, names.name_table_sized(2))
-    record: sema_core_jci_pack_record(graph, ^^out)
-    SemaCoreJCIEncodedModule{
+    record: core_jci_pack_record(graph, ^^out)
+    CoreJCIEncodedModule{
         module_name: "{names.module_text(graph.module_table, graph.modules[module_index].module_identity)}",
         text_hash: text_hash,
         record: record.move(),
     }
 }
 
-priv sema_core_jci_sort_modules: fn(rows: ^[SemaCoreJCIEncodedModule]) {
+priv core_jci_sort_modules: fn(rows: ^[CoreJCIEncodedModule]) {
     // Insertion sort over ~300 Core modules keeps moves explicit and minimal.
     ^i: 1
     loop i < rows.len() {
         ^j: i
         loop j > 0 && rows[j - 1].module_name > rows[j].module_name {
-            tmp: replace(^rows[j], SemaCoreJCIEncodedModule{module_name: "", text_hash: U64{0}, record: [U8]{}})
+            tmp: replace(^rows[j], CoreJCIEncodedModule{module_name: "", text_hash: U64{0}, record: [U8]{}})
             prev: replace(^rows[j - 1], ^^tmp)
             ^_: replace(^rows[j], ^^prev)
             j -= 1
@@ -258,7 +258,7 @@ priv sema_core_jci_sort_modules: fn(rows: ^[SemaCoreJCIEncodedModule]) {
 // pure Core module constants (`constants`) into one `"JTCR"` v3 `core.jci` image.
 core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.ComptimeItemValue]) -> [U8] {
     ^shared_names: graph.interner.names.copy()
-    ^encoded_modules: [SemaCoreJCIEncodedModule]{}
+    ^encoded_modules: [CoreJCIEncodedModule]{}
     ^seen_names: [String:Bool]{}
     loop idx in 0..<graph.modules.len() {
         row: graph.modules[idx]
@@ -266,11 +266,11 @@ core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.Compti
             mod_key: names.module_text(graph.module_table, row.module_identity)
             if mod_key != "" && !seen_names.has_key(mod_key) {
                 seen_names[mod_key] = true
-                encoded_modules.push(sema_core_jci_encode_one_module(graph, idx, ^shared_names))
+                encoded_modules.push(core_jci_encode_one_module(graph, idx, ^shared_names))
             }
         }
     }
-    sema_core_jci_sort_modules(^encoded_modules)
+    core_jci_sort_modules(^encoded_modules)
     // Encode settled pure Core module constants in one self-contained block.
     ^core_constants: [shared3.ComptimeItemValue]{}
     loop val in constants {
@@ -288,56 +288,56 @@ core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.Compti
             shared3.body_codec_put_semacomptimeitemvalue(^cout, cval)
         }
         shared_names = replace(^cout.names, names.name_table_sized(2))
-        const_block = sema_core_jci_pack_record(graph, ^^cout)
+        const_block = core_jci_pack_record(graph, ^^cout)
     }
     // Assemble the binary container: header -> directory table -> names -> records -> constants.
     ^bytes: [U8]{}
-    sema_core_jci_put_u32(^bytes, CORE_JCI_MAGIC)
-    sema_core_jci_put_u32(^bytes, CORE_JCI_VERSION)
-    sema_core_jci_put_raw_string(^bytes, shared3.core_jci_context(graph.target_machine, graph.build_facts))
-    sema_core_jci_put_u32(^bytes, encoded_modules.len())
+    core_jci_put_u32(^bytes, CORE_JCI_MAGIC)
+    core_jci_put_u32(^bytes, CORE_JCI_VERSION)
+    core_jci_put_raw_string(^bytes, shared3.core_jci_context(graph.target_machine, graph.build_facts))
+    core_jci_put_u32(^bytes, encoded_modules.len())
     const_off_patch: bytes.len()
-    sema_core_jci_put_i64(^bytes, 0)
-    sema_core_jci_put_i64(^bytes, const_block.len())
+    core_jci_put_i64(^bytes, 0)
+    core_jci_put_i64(^bytes, const_block.len())
     dir_off_patch: bytes.len()
-    sema_core_jci_put_i64(^bytes, 0)
+    core_jci_put_i64(^bytes, 0)
     header_end_patch: bytes.len()
-    sema_core_jci_put_i64(^bytes, 0)
+    core_jci_put_i64(^bytes, 0)
 
     dir_table_offset: bytes.len()
-    sema_core_jci_patch_i64(^bytes, dir_off_patch, dir_table_offset)
+    core_jci_patch_i64(^bytes, dir_off_patch, dir_table_offset)
     // Reserve 32 bytes per directory entry.
     loop _ in 0..<encoded_modules.len() {
-        sema_core_jci_put_i64(^bytes, 0)
-        sema_core_jci_put_u64(^bytes, U64{0})
-        sema_core_jci_put_i64(^bytes, 0)
-        sema_core_jci_put_i64(^bytes, 0)
+        core_jci_put_i64(^bytes, 0)
+        core_jci_put_u64(^bytes, U64{0})
+        core_jci_put_i64(^bytes, 0)
+        core_jci_put_i64(^bytes, 0)
     }
     // Contiguous module name section right after the directory table.
     ^name_offsets: [Int]{}
     name_offsets.try_reserve(encoded_modules.len()) !! ()
     loop mod_entry in encoded_modules {
         name_offsets.push(bytes.len())
-        sema_core_jci_put_raw_string(^bytes, mod_entry.module_name)
+        core_jci_put_raw_string(^bytes, mod_entry.module_name)
     }
-    sema_core_jci_patch_i64(^bytes, header_end_patch, bytes.len())
+    core_jci_patch_i64(^bytes, header_end_patch, bytes.len())
     // Contiguous module records section.
     loop idx in 0..<encoded_modules.len() {
         rec_off: bytes.len()
         rec_size: encoded_modules[idx].record.len()
         bytes.extend(foundation.compiler_take_rows<U8>(^encoded_modules[idx].record))
         entry_at: dir_table_offset + idx * CORE_JCI_DIR_ENTRY_BYTES
-        sema_core_jci_patch_i64(^bytes, entry_at, name_offsets[idx])
+        core_jci_patch_i64(^bytes, entry_at, name_offsets[idx])
         ^h: encoded_modules[idx].text_hash
         loop k in 0..<8 {
             bytes[entry_at + 8 + k] = U8{Int{h & U64{255}}}
             h = h >> U64{8}
         }
-        sema_core_jci_patch_i64(^bytes, entry_at + 16, rec_off)
-        sema_core_jci_patch_i64(^bytes, entry_at + 24, rec_size)
+        core_jci_patch_i64(^bytes, entry_at + 16, rec_off)
+        core_jci_patch_i64(^bytes, entry_at + 24, rec_size)
     }
     if const_block.len() > 0 {
-        sema_core_jci_patch_i64(^bytes, const_off_patch, bytes.len())
+        core_jci_patch_i64(^bytes, const_off_patch, bytes.len())
         bytes.extend(const_block)
     }
     bytes
@@ -349,16 +349,16 @@ core_jci_encode: fn(graph: shared3.RegistrationGraph, constants: [shared3.Compti
 core_jci_head: fn(bytes: [U8], total_size: Int{-1}) -> CoreJCIHead? {
     file_size: if total_size >= 0 { total_size } else { bytes.len() }
     if bytes.len() < 44 || file_size < bytes.len() { return None }
-    if sema_core_jci_get_u32(bytes, 0) != CORE_JCI_MAGIC { return None }
-    if sema_core_jci_get_u32(bytes, 4) != CORE_JCI_VERSION { return None }
+    if core_jci_get_u32(bytes, 0) != CORE_JCI_MAGIC { return None }
+    if core_jci_get_u32(bytes, 4) != CORE_JCI_VERSION { return None }
     ^at: 8
-    context: sema_core_jci_get_raw_string(bytes, ^at, bytes.len()) ?? return None
+    context: core_jci_get_raw_string(bytes, ^at, bytes.len()) ?? return None
     if at + 36 > bytes.len() { return None }
-    module_count: sema_core_jci_get_u32(bytes, at)
-    constants_offset: sema_core_jci_get_i64(bytes, at + 4)
-    constants_size: sema_core_jci_get_i64(bytes, at + 12)
-    dir_table_offset: sema_core_jci_get_i64(bytes, at + 20)
-    header_end_offset: sema_core_jci_get_i64(bytes, at + 28)
+    module_count: core_jci_get_u32(bytes, at)
+    constants_offset: core_jci_get_i64(bytes, at + 4)
+    constants_size: core_jci_get_i64(bytes, at + 12)
+    dir_table_offset: core_jci_get_i64(bytes, at + 20)
+    header_end_offset: core_jci_get_i64(bytes, at + 28)
     if module_count < 0 || dir_table_offset < at + 36 { return None }
     if dir_table_offset > file_size - module_count * CORE_JCI_DIR_ENTRY_BYTES { return None }
     dir_end: dir_table_offset + module_count * CORE_JCI_DIR_ENTRY_BYTES
@@ -395,16 +395,16 @@ core_jci_read: fn(bytes_in: ^^[U8]) -> shared3.CoreJCI? {
     Val(shared3.CoreJCI{bytes: bytes, head: head})
 }
 
-priv sema_core_jci_entry_name: fn(bytes: [U8], head: CoreJCIHead, position: Int) -> String? {
+priv core_jci_entry_name: fn(bytes: [U8], head: CoreJCIHead, position: Int) -> String? {
     entry_at: head.dir_table_offset + position * CORE_JCI_DIR_ENTRY_BYTES
-    ^name_at: sema_core_jci_get_i64(bytes, entry_at)
+    ^name_at: core_jci_get_i64(bytes, entry_at)
     if name_at < 0 || name_at >= head.header_end_offset { return None }
-    sema_core_jci_get_raw_string(bytes, ^name_at, head.header_end_offset)
+    core_jci_get_raw_string(bytes, ^name_at, head.header_end_offset)
 }
 
 // Size the open range once for the dictionary's worst case. The sealed
 // ranges and the existing row order (including row zero) never change.
-priv sema_core_jci_reserve_keys: fn(rows: ^types_mod.SymbolKeyRows, count: Int) {
+priv core_jci_reserve_keys: fn(rows: ^types_mod.SymbolKeyRows, count: Int) {
     if count == 0 { return }
     rows.texts.try_reserve(count) !! ()
     rows.hashes.try_reserve(count) !! ()
@@ -426,7 +426,7 @@ priv sema_core_jci_reserve_keys: fn(rows: ^types_mod.SymbolKeyRows, count: Int) 
 // As in symbol_find, closed ranges take precedence. For a new key the
 // unsuccessful open-range lookup already found its insertion slot. Keep
 // that slot and move the validated key, rather than rehashing and copying it.
-priv sema_core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> foundation.SymbolID? {
+priv core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> foundation.SymbolID? {
     if key.is_empty() { return Val(foundation.symbol_none()) }
     hash: names.name_text_hash(key)
     ^slot: hash & table.mask
@@ -461,38 +461,38 @@ priv sema_core_jci_symbol: fn(table: ^types_mod.SymbolTable, key: ^^String) -> f
     Val(foundation.SymbolID{id: id})
 }
 
-priv sema_core_jci_key: fn(bytes: [U8], pool: ^codec.BodyCodecIn, graph: ^shared3.RegistrationGraph) -> foundation.SymbolID? {
-    raw: sema_core_jci_text(bytes, ^pool) ?? return None
+priv core_jci_key: fn(bytes: [U8], pool: ^codec.BodyCodecIn, graph: ^shared3.RegistrationGraph) -> foundation.SymbolID? {
+    raw: core_jci_text(bytes, ^pool) ?? return None
     if raw.contains(shared3.BUILTIN_MODULE) {
         key: shared3.core_body_builtin_key(graph, raw) ?? raw
-        return sema_core_jci_symbol(^graph.symbols, ^^key)
+        return core_jci_symbol(^graph.symbols, ^^key)
     }
-    sema_core_jci_symbol(^graph.symbols, ^^raw)
+    core_jci_symbol(^graph.symbols, ^^raw)
 }
 
 // Read common syntax nodes straight into the interner. Children precede
 // the parent's name just as in type_intern_syntax. Leave all other variants
 // (including non-minimal tag encodings) to the generated reader.
-priv sema_core_jci_type: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^foundation.Interner) -> foundation.TypeID? {
+priv core_jci_type: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^foundation.Interner) -> foundation.TypeID? {
     if pool.at >= pool.end { return None }
     tag: Int{bytes[pool.at]}
     zero: U32{0}
     if tag == 11 {
         pool.at += 1
-        span: sema_core_jci_spelling(bytes, ^pool) ?? return None
+        span: core_jci_spelling(bytes, ^pool) ?? return None
         name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
         if name.id == names.NAME_UNIT.id { return Val(foundation.TYPE_ID_UNIT) }
         return Val(foundation.type_intern_scalar(^table, foundation.TypeKind.Named, name.id, zero, zero))
     }
     if tag == 12 {
         pool.at += 1
-        span: sema_core_jci_spelling(bytes, ^pool) ?? return None
+        span: core_jci_spelling(bytes, ^pool) ?? return None
         count: codec.body_codec_get_count(bytes, ^pool, 1)
         if pool.failed { return None }
         ^args: [U32]{}
         args.try_reserve(count) !! ()
         loop _ in 0..<count {
-            arg: sema_core_jci_type(bytes, ^pool, ^table) ?? return None
+            arg: core_jci_type(bytes, ^pool, ^table) ?? return None
             args.push(arg.id)
         }
         name: shared3.sema_core_intern_bytes(^table.names, bytes, span.start, span.end) ?? return None
@@ -500,7 +500,7 @@ priv sema_core_jci_type: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^found
     }
     if tag == 5 || tag == 8 {
         pool.at += 1
-        child: sema_core_jci_type(bytes, ^pool, ^table) ?? return None
+        child: core_jci_type(bytes, ^pool, ^table) ?? return None
         kind: if tag == 5 { foundation.TypeKind.List } else { foundation.TypeKind.Option }
         return Val(foundation.type_intern_scalar(^table, kind, child.id, zero, zero))
     }
@@ -512,16 +512,16 @@ priv sema_core_jci_type: fn(bytes: [U8], pool: ^codec.BodyCodecIn, table: ^found
 // Resolve each dictionary once, directly into the payload reader's dense
 // relocation vectors. No graph lookups or graph borrows in payload workers.
 // Resolve shared strings before dispatch for both registration and standalone jobs.
-priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3.RegistrationGraph, share_strings: Bool{false}) -> codec.BodyCodecIn? {
+priv core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^shared3.RegistrationGraph, share_strings: Bool{false}) -> codec.BodyCodecIn? {
     if start < 0 || end > bytes.len() || start >= end { return None }
     ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}}
     open: graph.symbols.ranges.len() - 1
     sym_count: codec.body_codec_get_count(bytes, ^pool, 1)
     if pool.failed { return None }
-    sema_core_jci_reserve_keys(^graph.symbols.ranges[open].keys, sym_count)
+    core_jci_reserve_keys(^graph.symbols.ranges[open].keys, sym_count)
     pool.symbols.try_reserve(sym_count) !! ()
     loop _ in 0..<sym_count {
-        id: sema_core_jci_key(bytes, ^pool, ^graph) ?? return None
+        id: core_jci_key(bytes, ^pool, ^graph) ?? return None
         pool.symbols.push(id)
     }
     // 2. Resolve/intern declaration (key, kind) rows.
@@ -531,10 +531,10 @@ priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^sh
     // writer publishes each new first occurrence directly, so duplicates in
     // this or later dictionaries reuse it without a per-record index pass.
     if decl_count > 0 && graph.decls.pending.len() > 0 { types_mod.decl_table_index(^graph.decls) }
-    sema_core_jci_reserve_keys(^graph.symbols.ranges[open].keys, decl_count)
+    core_jci_reserve_keys(^graph.symbols.ranges[open].keys, decl_count)
     pool.decls.try_reserve(decl_count) !! ()
     loop _ in 0..<decl_count {
-        sym_id: sema_core_jci_key(bytes, ^pool, ^graph) ?? return None
+        sym_id: core_jci_key(bytes, ^pool, ^graph) ?? return None
         kind: shared3.body_codec_get_symbolkind(bytes, ^pool)
         if pool.failed { return None }
         if types_mod.decl_table_find_symbol(graph.decls, sym_id) == .Val(found) {
@@ -552,7 +552,7 @@ priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^sh
     if pool.failed { return None }
     pool.modules.try_reserve(mod_count) !! ()
     loop _ in 0..<mod_count {
-        span: sema_core_jci_spelling(bytes, ^pool) ?? return None
+        span: core_jci_spelling(bytes, ^pool) ?? return None
         name: shared3.sema_core_intern_bytes(^graph.module_table.identities, bytes, span.start, span.end) ?? return None
         pool.modules.push(names.module_id_of(name, graph.module_table.identities.texts[names.name_index(name)]))
     }
@@ -561,7 +561,7 @@ priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^sh
     if pool.failed { return None }
     pool.types.try_reserve(type_count) !! ()
     loop _ in 0..<type_count {
-        id: sema_core_jci_type(bytes, ^pool, ^graph.interner) ?? return None
+        id: core_jci_type(bytes, ^pool, ^graph.interner) ?? return None
         pool.types.push(id)
     }
     // 5. Resolve names in pool order; retain immutable string handles only
@@ -571,7 +571,7 @@ priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^sh
     pool.names.try_reserve(str_count) !! ()
     if share_strings { pool.strings.try_reserve(str_count) !! () }
     loop _ in 0..<str_count {
-        span: sema_core_jci_spelling(bytes, ^pool) ?? return None
+        span: core_jci_spelling(bytes, ^pool) ?? return None
         name: shared3.sema_core_intern_bytes(^graph.interner.names, bytes, span.start, span.end) ?? return None
         pool.names.push(name)
         if share_strings { pool.strings.push(names.name_text(graph.interner.names, name)) }
@@ -600,8 +600,8 @@ priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^sh
     shared3.body_codec_put_symbol(^out, symbol)
     shared3.body_codec_put_symbol(^out, symbol)
     assert_eq(out.types.len(), 1)
-    record: sema_core_jci_pack_record(source, ^^out)
-    ^input: sema_core_jci_open_record(record, 0, record.len(), ^target, share_strings: true) ?? panic("invalid symbol record")
+    record: core_jci_pack_record(source, ^^out)
+    ^input: core_jci_open_record(record, 0, record.len(), ^target, share_strings: true) ?? panic("invalid symbol record")
     expected: foundation.type_intern_syntax(^target.interner, syntax)
     assert(original.id != expected.id)
     assert_eq(shared3.body_codec_get_symbol(record, ^input).ty.id, foundation.type_none().id)
@@ -645,7 +645,7 @@ priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^sh
     record.bytes.push(U8{0})
     ^expected: shared3.registration_graph_snapshot()
     loop _ in 0..<2 {
-        ^input: sema_core_jci_open_record(record.bytes, 1, record.bytes.len(), ^graph, share_strings: true) ?? panic("invalid test record")
+        ^input: core_jci_open_record(record.bytes, 1, record.bytes.len(), ^graph, share_strings: true) ?? panic("invalid test record")
         assert_eq(input.symbols[0].id, U32{1})
         loop i in 0..<256 {
             found: types_mod.symbol_find(graph.symbols, "key{i}") ?? panic("unindexed key")
@@ -664,21 +664,21 @@ priv sema_core_jci_open_record: fn(bytes: [U8], start: Int, end: Int, graph: ^sh
         assert_eq(codec.body_codec_get_string(record.bytes, ^input), "Leaf")
         assert(!input.failed && input.at == input.end)
     }
-    assert(sema_core_jci_open_record(record.bytes, 1, record.bytes.len() - 1, ^graph) == None)
+    assert(core_jci_open_record(record.bytes, 1, record.bytes.len() - 1, ^graph) == None)
 }
 
 // Decodes one pre-registered Core module from `jci` directly into `graph`.
 core_jci_decode_module: fn(jci: shared3.CoreJCI, records: shared3.Records?, entry: shared3.CoreJCIEntry, graph: ^shared3.RegistrationGraph) -> shared3.RegistrationModule? {
     job: shared3.sema_core_jci_open_job(jci, records, entry, ^graph, 0) ?? return None
-    sema_core_jci_decode_job(jci.bytes, ^^job)
+    core_jci_decode_job(jci.bytes, ^^job)
 }
 
-priv sema_core_jci_decode_job: fn(jci_bytes: [U8], job_in: ^^shared3.SemaCoreJCIDecodeJob) -> shared3.RegistrationModule? {
+priv core_jci_decode_job: fn(jci_bytes: [U8], job_in: ^^shared3.SemaCoreJCIDecodeJob) -> shared3.RegistrationModule? {
     ^scratch: [names.Name]{}
-    sema_core_jci_decode_reusing(jci_bytes, ^^job_in, ^scratch)
+    core_jci_decode_reusing(jci_bytes, ^^job_in, ^scratch)
 }
 
-priv sema_core_jci_decode_reusing: fn(jci_bytes: [U8], job_in: ^^shared3.SemaCoreJCIDecodeJob, scratch: ^[names.Name]) -> shared3.RegistrationModule? {
+priv core_jci_decode_reusing: fn(jci_bytes: [U8], job_in: ^^shared3.SemaCoreJCIDecodeJob, scratch: ^[names.Name]) -> shared3.RegistrationModule? {
     ^job: job_in.move()
     decoded: shared3.sema_core_jci_payload(jci_bytes, ^job, ^scratch)
     if !shared3.sema_core_jci_complete(job) { return None }
@@ -687,17 +687,17 @@ priv sema_core_jci_decode_reusing: fn(jci_bytes: [U8], job_in: ^^shared3.SemaCor
 
 // Only spawned workers need a return vector of whole modules. The calling
 // thread can decode directly into the final slots, including a serial batch.
-priv sema_core_jci_decode_local: fn(jci_bytes: [U8], jobs_in: ^^[shared3.SemaCoreJCIDecodeJob], out: ^[shared3.RegistrationModule?]) {
+priv core_jci_decode_local: fn(jci_bytes: [U8], jobs_in: ^^[shared3.SemaCoreJCIDecodeJob], out: ^[shared3.RegistrationModule?]) {
     ^jobs: jobs_in
     ^scratch: [names.Name]{}
     loop jobs.len() > 0 {
         job: jobs.pop() ?? break
         idx: job.index
-        out[idx] = sema_core_jci_decode_reusing(jci_bytes, ^^job, ^scratch)
+        out[idx] = core_jci_decode_reusing(jci_bytes, ^^job, ^scratch)
     }
 }
 
-priv sema_core_jci_decode_part: fn(jci_bytes: [U8], jobs_in: ^^[shared3.SemaCoreJCIDecodeJob]) -> [shared3.SemaCoreJCIDecodeDone] {
+priv core_jci_decode_part: fn(jci_bytes: [U8], jobs_in: ^^[shared3.SemaCoreJCIDecodeJob]) -> [shared3.SemaCoreJCIDecodeDone] {
     ^jobs: jobs_in
     ^scratch: [names.Name]{}
     ^done: [shared3.SemaCoreJCIDecodeDone]{}
@@ -705,29 +705,29 @@ priv sema_core_jci_decode_part: fn(jci_bytes: [U8], jobs_in: ^^[shared3.SemaCore
     loop jobs.len() > 0 {
         job: jobs.pop() ?? break
         idx: job.index
-        done.push(shared3.SemaCoreJCIDecodeDone{index: idx, module_row: sema_core_jci_decode_reusing(jci_bytes, ^^job, ^scratch)})
+        done.push(shared3.SemaCoreJCIDecodeDone{index: idx, module_row: core_jci_decode_reusing(jci_bytes, ^^job, ^scratch)})
     }
     done
 }
 
-priv sema_core_jci_decode_place: fn(done: ^[shared3.SemaCoreJCIDecodeDone], out: ^[shared3.RegistrationModule?]) {
+priv core_jci_decode_place: fn(done: ^[shared3.SemaCoreJCIDecodeDone], out: ^[shared3.RegistrationModule?]) {
     loop done.len() > 0 {
         item: done.pop() ?? break
         out[item.index] = item.module_row.move()
     }
 }
 
-priv sema_core_jci_decode_workers: fn(jci_bytes: [U8], parts: ^[[shared3.SemaCoreJCIDecodeJob]], out: ^[shared3.RegistrationModule?]) Err! {
+priv core_jci_decode_workers: fn(jci_bytes: [U8], parts: ^[[shared3.SemaCoreJCIDecodeJob]], out: ^[shared3.RegistrationModule?]) Err! {
     part: parts.pop() ?? return
     if parts.len() == 0 {
-        sema_core_jci_decode_local(jci_bytes, ^^part, ^out)
+        core_jci_decode_local(jci_bytes, ^^part, ^out)
         return
     }
     sema_jci_decode_threads: #Task(.Group) {
-        head: #Task ^^part { sema_core_jci_decode_part(jci_bytes, ^^part) }
-        sema_core_jci_decode_workers(jci_bytes, ^parts, ^out)!
+        head: #Task ^^part { core_jci_decode_part(jci_bytes, ^^part) }
+        core_jci_decode_workers(jci_bytes, ^parts, ^out)!
         ^done: threads_mod.compiler_threads_joined(head)
-        sema_core_jci_decode_place(^done, ^out)
+        core_jci_decode_place(^done, ^out)
     }
 }
 
@@ -755,11 +755,11 @@ core_jci_decode_batch: fn(jci: shared3.CoreJCI, records: shared3.Records?, entri
     if jobs.len() == 0 { return out }
     workers: threads_mod.compiler_threads_admit(threads, jobs.len(), total_bytes, shared3.CORE_JCI_MIN_BYTES_PER_THREAD, 0, 0)
     if workers <= 1 {
-        sema_core_jci_decode_local(jci.bytes, ^^jobs, ^out)
+        core_jci_decode_local(jci.bytes, ^^jobs, ^out)
         return out
     }
     ^parts: core_jci_decode_parts<shared3.SemaCoreJCIDecodeJob>(^jobs, weights, workers)
-    sema_core_jci_decode_workers(jci.bytes, ^parts, ^out)!
+    core_jci_decode_workers(jci.bytes, ^parts, ^out)!
     out
 }
 
@@ -831,7 +831,7 @@ core_jci_decode_constants: fn(jci: shared3.CoreJCI, records: shared3.Records?, g
     if records == .Val(source) {
         record: source.read(jci.head.constants_offset, jci.head.constants_size) ?? return None
         if record.len() != jci.head.constants_size { return None }
-        ^input: sema_core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true) ?? return None
+        ^input: core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true) ?? return None
         count: codec.body_codec_get_count(record, ^input, 1)
         ^values: [shared3.ComptimeItemValue]{}
         values.try_reserve(count) !! ()
@@ -843,7 +843,7 @@ core_jci_decode_constants: fn(jci: shared3.CoreJCI, records: shared3.Records?, g
         return Val(values)
     }
     if jci.head.constants_offset + jci.head.constants_size > jci.bytes.len() { return None }
-    ^input: sema_core_jci_open_record(jci.bytes, jci.head.constants_offset, jci.head.constants_offset + jci.head.constants_size, ^graph, share_strings: true) ?? return None
+    ^input: core_jci_open_record(jci.bytes, jci.head.constants_offset, jci.head.constants_offset + jci.head.constants_size, ^graph, share_strings: true) ?? return None
     count: codec.body_codec_get_count(jci.bytes, ^input, 1)
     ^values: [shared3.ComptimeItemValue]{}
     values.try_reserve(count) !! ()
@@ -862,23 +862,23 @@ core_jci_problem: fn(bytes: [U8]) -> String? {
     head: core_jci_head(bytes) ?? return Val("header or magic is invalid")
     ^prev_name: ""
     loop i in 0..<head.module_count {
-        name: sema_core_jci_entry_name(bytes, head, i) ?? return Val("directory entry {i} has an invalid module name")
+        name: core_jci_entry_name(bytes, head, i) ?? return Val("directory entry {i} has an invalid module name")
         if i > 0 && prev_name >= name {
             return Val("directory is not strictly sorted at entry {i} (`{prev_name}` >= `{name}`)")
         }
         entry_at: head.dir_table_offset + i * CORE_JCI_DIR_ENTRY_BYTES
-        rec_off: sema_core_jci_get_i64(bytes, entry_at + 16)
-        rec_size: sema_core_jci_get_i64(bytes, entry_at + 24)
+        rec_off: core_jci_get_i64(bytes, entry_at + 16)
+        rec_size: core_jci_get_i64(bytes, entry_at + 24)
         if rec_off < 0 || rec_size <= 0 || rec_off > bytes.len() - rec_size {
             return Val("directory entry {i} (`{name}`) points out of bounds")
         }
-        if sema_core_jci_check_record_framing(bytes, rec_off, rec_off + rec_size) == .Val(problem) {
+        if core_jci_check_record_framing(bytes, rec_off, rec_off + rec_size) == .Val(problem) {
             return Val("module `{name}`: {problem}")
         }
         prev_name = name
     }
     if head.constants_size > 0 {
-        if sema_core_jci_check_record_framing(bytes, head.constants_offset, head.constants_offset + head.constants_size) == .Val(problem) {
+        if core_jci_check_record_framing(bytes, head.constants_offset, head.constants_offset + head.constants_size) == .Val(problem) {
             return Val("constants block: {problem}")
         }
     }
@@ -887,7 +887,7 @@ core_jci_problem: fn(bytes: [U8]) -> String? {
 
 // Verifies that one self-contained record's 5 pools and payload framing decode
 // cleanly to exact end-of-record.
-priv sema_core_jci_check_record_framing: fn(bytes: [U8], start: Int, end: Int) -> String? {
+priv core_jci_check_record_framing: fn(bytes: [U8], start: Int, end: Int) -> String? {
     ^pool: codec.BodyCodecIn{at: start, end: end, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}}
     sym_count: codec.body_codec_get_count(bytes, ^pool, 1)
     loop _ in 0..<sym_count { ^_: codec.body_codec_get_string(bytes, ^pool) }
@@ -948,15 +948,15 @@ core_jci_find: fn(jci: CoreJCI?, module_name: String) -> CoreJCIEntry? {
         loop lo < hi {
             mid: lo + (hi - lo) /% 2
             entry_at: file.head.dir_table_offset + mid * CORE_JCI_DIR_ENTRY_BYTES
-            name_at: sema_core_jci_get_i64(file.bytes, entry_at)
+            name_at: core_jci_get_i64(file.bytes, entry_at)
             order: sema_core_key_order(file.bytes, name_at, file.head.header_end_offset, wanted) ?? return None
             if {
                 order == 0 -> {
                     entry: CoreJCIEntry{
                         position: mid,
-                        text_hash: sema_core_jci_get_u64(file.bytes, entry_at + 8),
-                        offset: sema_core_jci_get_i64(file.bytes, entry_at + 16),
-                        size: sema_core_jci_get_i64(file.bytes, entry_at + 24),
+                        text_hash: core_jci_get_u64(file.bytes, entry_at + 8),
+                        offset: core_jci_get_i64(file.bytes, entry_at + 16),
+                        size: core_jci_get_i64(file.bytes, entry_at + 24),
                     }
                     if !sema_core_jci_valid_entry(file.head, entry) { return None }
                     return Val(entry)
@@ -993,10 +993,10 @@ priv(package) sema_core_jci_open_job: fn(jci: CoreJCI, records: Records?, entry:
     input: if records == .Val(source) {
         record = source.read(entry.offset, entry.size) ?? return None
         if record.len() != entry.size { return None }
-        sema_core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true) ?? return None
+        core_jci_open_record(record, 0, record.len(), ^graph, share_strings: true) ?? return None
     } else {
         if entry.offset > jci.bytes.len() - entry.size { return None }
-        sema_core_jci_open_record(jci.bytes, entry.offset, entry.offset + entry.size, ^graph, share_strings: true) ?? return None
+        core_jci_open_record(jci.bytes, entry.offset, entry.offset + entry.size, ^graph, share_strings: true) ?? return None
     }
     Val(SemaCoreJCIDecodeJob{index: index, owned_bytes: record.move(), input: input.move()})
 }

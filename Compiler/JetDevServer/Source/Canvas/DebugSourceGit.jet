@@ -1,12 +1,12 @@
 // Canvas debugging: the devserver answers each debug request with the one
-// Canvas debug engine (JetCanvas CanvasDebugSession.jet), on the native,
+// Canvas debug engine (JetCanvas DebugSession.jet), on the native,
 // native-recorded and native-dump tiers, and keeps the paused stop of each
 // paused session for the devtools' paused evaluation (PausedEvaluate.jet).
 // Also the git helpers Canvas uses.
 use {
     canvas_files: core.files
     canvas_process: core.process
-    canvas_debug_session: jet_canvas.canvas_debug_session
+    debug_session: jet_canvas.debug_session
     sha256: jet_foundation.sha256
 }
 use {
@@ -17,7 +17,7 @@ use {
 
 // No sessions yet, each to be built by `jet`, the running `jet` itself.
 debug_sessions: fn(jet: String) -> shared4.DebugSessions {
-    shared4.DebugSessions{debugs: canvas_debug_session.debug_sessions(jet), adapters: [String:paused_debug_adapter.PausedDebugSessionAdapter]{}}
+    shared4.DebugSessions{debugs: debug_session.debug_sessions(jet), adapters: [String:paused_debug_adapter.PausedDebugSessionAdapter]{}}
 }
 
 debug_clear_host_session: fn(host: ^paused_evaluate.Host, id: String) {
@@ -34,7 +34,7 @@ MAX_DEBUG_CHILD_OUTPUT_BYTES: 67108864
 // paused, by id. The devserver serves Canvas requests on one task, so the
 // store is plain state mutated through `^self`.
 DebugSessions: struct {
-    debugs: canvas_debug_session.DebugSessions,
+    debugs: debug_session.DebugSessions,
     adapters: [String:paused_debug_adapter.PausedDebugSessionAdapter],
 
     // Answer `request`, a debug request about the entry `path` whose source
@@ -43,9 +43,9 @@ DebugSessions: struct {
     // stop a request moved or stopped ends, a run that pauses gives its
     // session the adapter of its new stop, and a session the request ended
     // ends its adapter, stale when the source changed under it.
-    answer: fn(^self, host: ^paused_evaluate.Host, debug_host: canvas_debug_session.DebugHost, state: Shared<canvas.HostState>, path: String, source_id: String, request: String) -> String canvas_debug_session.DebugError! {
+    answer: fn(^self, host: ^paused_evaluate.Host, debug_host: debug_session.DebugHost, state: Shared<canvas.HostState>, path: String, source_id: String, request: String) -> String debug_session.DebugError! {
         requested: shared4.json_string_field(request, "session_id")
-        answered: if canvas_debug_session.debug_payload(^self.debugs, debug_host, state, path, source_id, request) == {
+        answered: if debug_session.debug_payload(^self.debugs, debug_host, state, path, source_id, request) == {
             .Ok(found) -> found
             .Err(failure) -> {
                 if requested == .Val(id) && !self.debugs.sessions.has_key(id) {
@@ -70,23 +70,23 @@ DebugSessions: struct {
                 .Err(_) -> None
             }
             source: paused_debug_adapter.PausedDebugSource{source_id: session.source_id.copy(), revision: session.revision.copy(), build_id: build_id, world_id: None}
-            identity: paused_evaluate.SessionIdentity.new(answered.id, session.source_id, session.revision, snapshot.pause_id(), snapshot.frame_id()) !! return Err(canvas_debug_session.debug_error("execution", err.message))
+            identity: paused_evaluate.SessionIdentity.new(answered.id, session.source_id, session.revision, snapshot.pause_id(), snapshot.frame_id()) !! return Err(debug_session.debug_error("execution", err.message))
             scope_id: "scope-{answered.id}"
-            authority: paused_debug_adapter.paused_debugger_authority(scope_id) !! return Err(canvas_debug_session.debug_error("execution", err.message))
-            adapter: paused_debug_adapter.paused_debug_session_adapter(identity, source, scope_id, snapshot, authority) !! return Err(canvas_debug_session.debug_error("execution", err.message))
+            authority: paused_debug_adapter.paused_debugger_authority(scope_id) !! return Err(debug_session.debug_error("execution", err.message))
+            adapter: paused_debug_adapter.paused_debug_session_adapter(identity, source, scope_id, snapshot, authority) !! return Err(debug_session.debug_error("execution", err.message))
             self.adapters[answered.id] = adapter
         }
         Ok(answered.document.copy())
     }
 
-    paused_adapter: fn(self, identity: paused_evaluate.SessionIdentity) -> paused_debug_adapter.PausedDebugSessionAdapter canvas_debug_session.DebugError! {
-        session: self.debugs.sessions.get(identity.session_id) ?? return Err(canvas_debug_session.debug_error("session", "debug session is no longer live; start a new session"))
+    paused_adapter: fn(self, identity: paused_evaluate.SessionIdentity) -> paused_debug_adapter.PausedDebugSessionAdapter debug_session.DebugError! {
+        session: self.debugs.sessions.get(identity.session_id) ?? return Err(debug_session.debug_error("session", "debug session is no longer live; start a new session"))
         if session.source_id != identity.source_id || session.revision != identity.source_revision {
-            return Err(canvas_debug_session.debug_error("conflict", "paused request source identity is stale"))
+            return Err(debug_session.debug_error("conflict", "paused request source identity is stale"))
         }
-        adapter: self.adapters.get(identity.session_id) ?? return Err(canvas_debug_session.debug_error("session", "debug session has no live paused facts"))
+        adapter: self.adapters.get(identity.session_id) ?? return Err(debug_session.debug_error("session", "debug session has no live paused facts"))
         if adapter.identity != identity || !adapter.is_paused() {
-            return Err(canvas_debug_session.debug_error("conflict", "paused request identity does not match the live debug stop"))
+            return Err(debug_session.debug_error("conflict", "paused request identity does not match the live debug stop"))
         }
         Ok(adapter)
     }
@@ -118,16 +118,16 @@ DebugSessions: struct {
         adapter.stale(^host)
     }
 
-    cancel_paused_session: fn(^self, host: ^paused_evaluate.Host, id: String, reason: String) canvas_debug_session.DebugError! {
+    cancel_paused_session: fn(^self, host: ^paused_evaluate.Host, id: String, reason: String) debug_session.DebugError! {
         ^adapter: self.adapters.remove(id) ?? {
             debug_clear_host_session(^host, id)
             return Ok()
         }
-        adapter.cancel(^host, reason) !! return Err(canvas_debug_session.debug_error("execution", err.message))
+        adapter.cancel(^host, reason) !! return Err(debug_session.debug_error("execution", err.message))
         Ok()
     }
 
-    cancel_all_paused_sessions: fn(^self, host: ^paused_evaluate.Host, reason: String) canvas_debug_session.DebugError! {
+    cancel_all_paused_sessions: fn(^self, host: ^paused_evaluate.Host, reason: String) debug_session.DebugError! {
         ^ids: [String]{}
         loop entry in self.adapters { ids.push(entry.key.copy()) }
         loop id in ids { self.cancel_paused_session(^host, id, reason) !! return Err(err) }
@@ -188,7 +188,7 @@ git_output: fn(root: String, args: [String]) -> String? {
 
 untracked_diff: fn(rel: String, src: String) -> String {
     ^pieces: [String]{"--- /dev/null\n+++ b/{rel}\n"}
-    loop line in canvas_debug_session.debug_lines(src) { pieces.push("+{line}\n") }
+    loop line in debug_session.debug_lines(src) { pieces.push("+{line}\n") }
     pieces.join("")
 }
 }

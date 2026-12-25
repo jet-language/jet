@@ -406,7 +406,7 @@ call_collections_literal_remove_mode: fn(ast_names: names.NameTable, tables: fou
 call_collections_one_shot_source: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> Bool {
     if foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, value.ty)) == .Apply(name, _) && name == "Stream" { return true }
     // A Core cursor is an adapter over its source, like any other.
-    if sema_call_collections_cursor_read(type_table, type_delta, value, SemaCollectionsCursorRead.OneShot, program, environment) == .Holds(holds) { return holds }
+    if call_collections_cursor_read(type_table, type_delta, value, CollectionsCursorRead.OneShot, program, environment) == .Holds(holds) { return holds }
     if value.kind == .HandleMethod(_, _, _) { return collections.sema_collection_is_iter(type_table, type_delta, value.ty) }
     if value.kind == .BuiltinMethod(receiver, _, _) {
         return collections.sema_collection_is_iter(type_table, type_delta, receiver.ty) && call_collections_one_shot_source(type_table, type_delta, receiver, program, environment)
@@ -418,8 +418,8 @@ call_collections_one_shot_source: fn(type_table: foundation.Interner, type_delta
 }
 
 // What a reader of the Core cursor an Iter runs asks of its constructor
-// call (sema_call_collections_cursor_read).
-priv SemaCollectionsCursorRead: enum {
+// call (call_collections_cursor_read).
+priv CollectionsCursorRead: enum {
     // Whether its source hands out each item only once (E0456).
     OneShot,
     // Whether it provably never ends (E0457).
@@ -432,7 +432,7 @@ priv SemaCollectionsCursorRead: enum {
 // A cursor read's answer: whether OneShot or Endless holds, or Fill's
 // builtin. Unread when the Iter runs no constructor the read knows, or Fill
 // does not apply.
-priv SemaCollectionsCursorAnswer: enum {
+priv CollectionsCursorAnswer: enum {
     Unread,
     Holds(yes: Bool),
     Filled(value: shared3.TExpr),
@@ -442,13 +442,13 @@ priv SemaCollectionsCursorAnswer: enum {
 // reader unwraps the cursor's constructor call. sema_iter_cursor_value keeps
 // an ordinary infallible constructor's failure contract in a `.Try` around
 // the call, and leaves the call bare only when its payload is its own type;
-// both are the same constructor, as sema_iter_stage reads them.
-priv sema_call_collections_cursor_read: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, read: SemaCollectionsCursorRead, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> SemaCollectionsCursorAnswer {
+// both are the same constructor, as iter_stage reads them.
+priv call_collections_cursor_read: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, read: CollectionsCursorRead, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> CollectionsCursorAnswer {
     if value.kind == .HandleMethod(cursor, op, flags) && op == .IteratorIter(_) {
-        if cursor.kind == .Try(call, _, _) { return sema_call_collections_constructor_read(type_table, type_delta, value, call, flags, read, program, environment) }
-        return sema_call_collections_constructor_read(type_table, type_delta, value, cursor, flags, read, program, environment)
+        if cursor.kind == .Try(call, _, _) { return call_collections_constructor_read(type_table, type_delta, value, call, flags, read, program, environment) }
+        return call_collections_constructor_read(type_table, type_delta, value, cursor, flags, read, program, environment)
     }
-    SemaCollectionsCursorAnswer.Unread
+    CollectionsCursorAnswer.Unread
 }
 
 // `read` of the constructor `call` the cursor Iter `value` runs, which lends
@@ -458,53 +458,53 @@ priv sema_call_collections_cursor_read: fn(type_table: foundation.Interner, type
 // `dedup`, `intersperse`, `intersperse_with`), 3 replayable unknown-length
 // early-stop (`take_while`), 4 replayable 1-to-1 (`map`), 5 non-replayable
 // transparent 1-to-1 (`scan`). Counted, window, filter_map and flat_map
-// cursors lend none (sema_call_collections_counted_member).
-priv sema_call_collections_constructor_read: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, call: shared3.TExpr, flags: [shared3.TExpr], read: SemaCollectionsCursorRead, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> SemaCollectionsCursorAnswer {
+// cursors lend none (call_collections_counted_member).
+priv call_collections_constructor_read: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, call: shared3.TExpr, flags: [shared3.TExpr], read: CollectionsCursorRead, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> CollectionsCursorAnswer {
     if call.kind == .Call(_, _, inputs) && inputs.len() > 0 {
         if flags.len() == 1 {
             flag: if flags[0].kind == .IntLit(v, _) { v } else { -1 }
             if read == {
                 .OneShot -> {
-                    if flag == 5 { return SemaCollectionsCursorAnswer.Holds{yes: true} }
-                    return SemaCollectionsCursorAnswer.Holds{yes: call_collections_one_shot_source(type_table, type_delta, inputs[0].value, program, environment)}
+                    if flag == 5 { return CollectionsCursorAnswer.Holds{yes: true} }
+                    return CollectionsCursorAnswer.Holds{yes: call_collections_one_shot_source(type_table, type_delta, inputs[0].value, program, environment)}
                 }
                 .Endless -> {
                     if flag == 0 || flag == 2 || flag == 4 || flag == 5 {
-                        return SemaCollectionsCursorAnswer.Holds{yes: call_collections_endless_source(type_table, type_delta, inputs[0].value, program, environment)}
+                        return CollectionsCursorAnswer.Holds{yes: call_collections_endless_source(type_table, type_delta, inputs[0].value, program, environment)}
                     }
-                    return SemaCollectionsCursorAnswer.Holds{yes: false}
+                    return CollectionsCursorAnswer.Holds{yes: false}
                 }
-                .Fill(_) -> return SemaCollectionsCursorAnswer.Unread
+                .Fill(_) -> return CollectionsCursorAnswer.Unread
             }
         }
-        member: sema_call_collections_counted_member(call, flags, program, environment) ?? return SemaCollectionsCursorAnswer.Unread
+        member: call_collections_counted_member(call, flags, program, environment) ?? return CollectionsCursorAnswer.Unread
         if read == {
             // These cursors hand their source items on once. None has a
             // position from which to restart the source.
-            .OneShot -> return SemaCollectionsCursorAnswer.Holds{yes: true}
+            .OneShot -> return CollectionsCursorAnswer.Holds{yes: true}
             // `drop_last(n)`, chunks, windows, filter_map and flat_map drain the
             // source, as does the first round of `repeat(n)` with a count of at
             // least 1; `cycle(n)` stops at its count.
             .Endless -> {
                 ^pulls: member == "drop_last_source" || member == "chunks_source" || member == "windows_source" || member == "filter_map_option_source" || member == "filter_map_result_source" || member == "flat_map_source"
                 if member == "repeat_source" && inputs[1].value.kind == .IntLit(rounds, _) { pulls = rounds > 0 }
-                return SemaCollectionsCursorAnswer.Holds{yes: pulls && call_collections_endless_source(type_table, type_delta, inputs[0].value, program, environment)}
+                return CollectionsCursorAnswer.Holds{yes: pulls && call_collections_endless_source(type_table, type_delta, inputs[0].value, program, environment)}
             }
             .Fill(result) -> {
-                if member != "cycle_source" || !(foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, result)) == .List(_)) { return SemaCollectionsCursorAnswer.Unread }
+                if member != "cycle_source" || !(foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, result)) == .List(_)) { return CollectionsCursorAnswer.Unread }
                 if inputs[0].value.kind == .BuiltinMethod(list, operation, _) && operation == .ListLazy && foundation.types_view(type_table, type_delta, shared3.expr_unwrap_tag(type_table, type_delta, list.ty)) == .List(item) && call_collections_fill_scalar(type_table, type_delta, item) {
-                    return SemaCollectionsCursorAnswer.Filled{value: shared3.tree_node(type_table, type_delta, value.ty, shared3.TExprKind.BuiltinMethod{receiver: inputs[0].value.copy(), operation: foundation.TBuiltinOp.IterCycle, args: [shared3.TExpr]{inputs[1].value.copy()}}, value.span)}
+                    return CollectionsCursorAnswer.Filled{value: shared3.tree_node(type_table, type_delta, value.ty, shared3.TExprKind.BuiltinMethod{receiver: inputs[0].value.copy(), operation: foundation.TBuiltinOp.IterCycle, args: [shared3.TExpr]{inputs[1].value.copy()}}, value.span)}
                 }
-                return SemaCollectionsCursorAnswer.Unread
+                return CollectionsCursorAnswer.Unread
             }
         }
     }
-    SemaCollectionsCursorAnswer.Unread
+    CollectionsCursorAnswer.Unread
 }
 
 // The Core cursor constructors that take a source and one argument and lend
 // no extent flags. Match the registered declaration itself.
-priv sema_call_collections_counted_member: fn(call: shared3.TExpr, flags: [shared3.TExpr], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> String? {
+priv call_collections_counted_member: fn(call: shared3.TExpr, flags: [shared3.TExpr], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> String? {
     if flags.len() == 0 && call.kind == .Call(callee, _, inputs) && inputs.len() == 2 {
         graph: program.registration_graph
         identity: shared3.call_core_module_identity(environment, program, "core.collections.iter") ?? return None
@@ -551,7 +551,7 @@ priv call_collections_callback_takes: fn(type_table: foundation.Interner, type_d
 // so only a count that reads places and literals (sema_stmt_pure_place)
 // and so cannot change `xs` fills. None for any other source.
 call_collections_filled_cycle: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], source: shared3.TExpr, result: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, context: shared3.CheckContext) -> shared3.TExpr? {
-    if sema_call_collections_cursor_read(type_table, type_delta, source, SemaCollectionsCursorRead.Fill{result: result}, program, environment) == .Filled(filled) {
+    if call_collections_cursor_read(type_table, type_delta, source, CollectionsCursorRead.Fill{result: result}, program, environment) == .Filled(filled) {
         if filled.kind == .BuiltinMethod(_, _, args) && !(args.len() == 1 && shared3.stmt_pure_place(args[0], context)) { return None }
         return Val(filled)
     }
@@ -681,7 +681,7 @@ call_collections_full_drain: fn(law: collections.CollectionLaw, method: String) 
 // source ends. `take` and `take_while` stop early, a fallible callback can
 // end the pull, and an Iter held in a name is not followed.
 call_collections_endless_source: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> Bool {
-    if sema_call_collections_cursor_read(type_table, type_delta, value, SemaCollectionsCursorRead.Endless, program, environment) == .Holds(holds) { return holds }
+    if call_collections_cursor_read(type_table, type_delta, value, CollectionsCursorRead.Endless, program, environment) == .Holds(holds) { return holds }
     if value.kind == .BuiltinMethod(receiver, operation, args) {
         if operation == .IterCycle { return args.len() == 0 && call_collections_nonempty_list_source(receiver) }
         return false

@@ -97,7 +97,7 @@ stmt_for_in_method_key: fn(implementation: TraitImpl, name: String) -> String? {
 
 // Runtime handles have no nominal row. Resolve the registered target key
 // only among the Core source owners used by method lookup.
-priv sema_stmt_for_in_handle_identity: fn(graph: shared3.RegistrationGraph, handle_name: String) -> String? {
+priv stmt_for_in_handle_identity: fn(graph: shared3.RegistrationGraph, handle_name: String) -> String? {
     owners: shared3.registration_source_impl_owners(graph, handle_name) ?? return None
     loop owner in owners {
         loop implementation in graph.modules[owner].impls {
@@ -164,7 +164,7 @@ stmt_for_in_trait_impl: fn(type_delta: ^[foundation.InternerDelta], graph: share
 // Both a cursor walked directly and the result of Iterable.iter use the
 // same next signature. Qualify in the impl's module, then project through
 // the actual owner arguments in the caller's generic environment.
-priv sema_iterator_facts_at: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, environment: shared3.ScopeEnvironment, ty: foundation.TypeID, owner: shared3.RegistrationRowRef?) -> shared3.IteratorFacts? {
+priv iterator_facts_at: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, environment: shared3.ScopeEnvironment, ty: foundation.TypeID, owner: shared3.RegistrationRowRef?) -> shared3.IteratorFacts? {
     identity: if owner == .Val(row) { graph.modules[row.module_index].nominals[row.row].identity_key.copy() } else { foundation.type_identity_key(foundation.types_syntax(graph.interner, type_delta, ty)) }
     iterator: stmt_for_in_trait_impl(^type_delta, graph, "Iterator", identity) ?? return None
     next_key: stmt_for_in_method_key(iterator, "next") ?? return None
@@ -1261,7 +1261,7 @@ iterator_facts: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTabl
     }
     if !nominal_shape { return None }
     row: type_resolve_nominal_row_at(^type_delta, graph, ty, scope_caller_row(environment, graph)) ?? return None
-    sema_iterator_facts_at(^type_delta, graph, environment, ty, Val(row))
+    iterator_facts_at(^type_delta, graph, environment, ty, Val(row))
 }
 
 // A loop over a value that is its own Iterator: the loop advances it in
@@ -1295,7 +1295,7 @@ stmt_for_in_iterable_fact: fn(type_delta: ^[foundation.InternerDelta], tables: f
         }
     } else if foundation.types_view(graph.interner, type_delta, collection_type) == .Apply(handle_name, handle_args) {
         if runtime_handles.RUNTIME_GENERIC_HANDLES.contains(handle_name) && handle_args.len() == 1 {
-            collection_identity = sema_stmt_for_in_handle_identity(graph, handle_name) ?? return None
+            collection_identity = stmt_for_in_handle_identity(graph, handle_name) ?? return None
             owner_param_names.push("T")
         }
     }
@@ -1319,7 +1319,7 @@ stmt_for_in_iterable_fact: fn(type_delta: ^[foundation.InternerDelta], tables: f
     }
     if !iter_shape { return None }
     iter_row: type_resolve_nominal_row_at(^type_delta, graph, iter_type_id, iterable.module_index)
-    iterator: sema_iterator_facts_at(^type_delta, graph, environment, iter_type_id, iter_row) ?? return None
+    iterator: iterator_facts_at(^type_delta, graph, environment, iter_type_id, iter_row) ?? return None
     iter_key: stmt_for_in_method_key(iterable, "iter") ?? return None
     stmt_for_in_step_fact(^type_delta, tables, program, environment, ^check, collection_identity, iterator.identity, iter_key, iterator.next_key, iterator.item, iterator.error, span, loop_span, failure_mark)
 }

@@ -373,7 +373,7 @@ body_run: fn(view: shared3.Module, work: BodyWork, options: shared3.Options, lin
     if work.strength && shared3.opt_strength(view, ^f) > 0 {
         if options.verify { ^_: shared3.lint2(view, lint, f, "strength", ^report) }
     }
-    if work.strip_mine && ir_opt_strip_candidate(f) && shared3.opt_strip_mine_with(view, ^f, work.poll, work.trap, work.turn) > 0 {
+    if work.strip_mine && opt_strip_candidate(f) && shared3.opt_strip_mine_with(view, ^f, work.poll, work.trap, work.turn) > 0 {
         if options.verify { ^_: shared3.lint2(view, lint, f, "stripmine", ^report) }
     }
     if work.lint { shared3.function_cached(view, lint, f, pass, ^data_cache, ^found) }
@@ -387,7 +387,7 @@ body_run: fn(view: shared3.Module, work: BodyWork, options: shared3.Options, lin
 // Before paying for whole-body slot facts, require a possible counted
 // loop (ir_opt_strip_mine_find). A Nop can change the header on compaction,
 // so defer those bodies to the full pass. LICM and strength ran first.
-priv ir_opt_strip_candidate: fn(f: shared3.Function) -> Bool {
+priv opt_strip_candidate: fn(f: shared3.Function) -> Bool {
     loop (at, op) in f.op {
         if op == .Nop { return true }
         if op != .Loop || at + 1 >= f.op.len() { skip }
@@ -405,7 +405,7 @@ report_rows: fn(report: shared3.Report) -> Bool {
 
 // Both lists are in function ID order. Only a rewritten body can have
 // lost its last loop; compact the index in place, retaining that order.
-priv ir_opt_refresh_loops: fn(functions: [shared3.Function], ids: ^[Int], changed: [Int]) {
+priv opt_refresh_loops: fn(functions: [shared3.Function], ids: ^[Int], changed: [Int]) {
     ^next: 0
     ^kept: 0
     loop pos in 0..<ids.len() {
@@ -497,20 +497,20 @@ lend_rows: fn(to_keys: ^names_mod.NameTable, to: ^[Int], from_keys: ^names_mod.N
     foundation.compiler_transfer_rows<Int>(^to, ^from)
 }
 
-priv ir_opt_enqueue: fn(live: ^[Bool], work: ^[Int], id: Int) {
+priv opt_enqueue: fn(live: ^[Bool], work: ^[Int], id: Int) {
     if id < 0 || id >= live.len() || live[id] { return }
     live[id] = true
     work.push(id)
 }
 
-priv ir_opt_program_root: fn(f: shared3.Function) -> Bool {
+priv opt_program_root: fn(f: shared3.Function) -> Bool {
     f.asm || f.toolchain_entry || f.host_symbol != names_mod.name_empty() || f.frame_bound >= 0 || shared3.marked2(f)
 }
 
 // Same roots as ir_x64_program_live with no log names. Preparation has
 // exposed direct and glue calls; keep address edges separate so they never
 // count as inline sites or form dependencies in the direct-call DAG.
-priv ir_opt_program_live: fn(m: shared3.Module, calls: shared3.Calls, ids: IROptPassIds) -> [Bool] {
+priv opt_program_live: fn(m: shared3.Module, calls: shared3.Calls, ids: OptPassIds) -> [Bool] {
     count: calls.start.len() - 1
     ^live: [Bool]{}
     ^head: [Int]{}
@@ -527,24 +527,24 @@ priv ir_opt_program_live: fn(m: shared3.Module, calls: shared3.Calls, ids: IROpt
         head[edge.caller] = next.len() - 1
     }
     ^work: [Int]{}
-    ir_opt_enqueue(^live, ^work, m.entry)
-    loop row in m.kept { ir_opt_enqueue(^live, ^work, row) }
-    loop hook in m.hooks { ir_opt_enqueue(^live, ^work, hook.function) }
-    ir_opt_enqueue(^live, ^work, ids.poll)
-    ir_opt_enqueue(^live, ^work, ids.trap)
-    ir_opt_enqueue(^live, ^work, ids.turn)
+    opt_enqueue(^live, ^work, m.entry)
+    loop row in m.kept { opt_enqueue(^live, ^work, row) }
+    loop hook in m.hooks { opt_enqueue(^live, ^work, hook.function) }
+    opt_enqueue(^live, ^work, ids.poll)
+    opt_enqueue(^live, ^work, ids.trap)
+    opt_enqueue(^live, ^work, ids.turn)
     loop ty in m.types {
         if ty.drop != names_mod.name_empty() {
-            if shared3.named_function(m, ty.drop) == .Val(row) { ir_opt_enqueue(^live, ^work, row) }
+            if shared3.named_function(m, ty.drop) == .Val(row) { opt_enqueue(^live, ^work, row) }
         }
     }
-    loop id in calls.roots { ir_opt_enqueue(^live, ^work, id) }
+    loop id in calls.roots { opt_enqueue(^live, ^work, id) }
     loop work.len() > 0 {
         id: work.pop() ?? break
-        loop k in calls.start[id]..<calls.start[id + 1] { ir_opt_enqueue(^live, ^work, calls.to[k]) }
+        loop k in calls.start[id]..<calls.start[id + 1] { opt_enqueue(^live, ^work, calls.to[k]) }
         ^at: head[id]
         loop at >= 0 {
-            ir_opt_enqueue(^live, ^work, calls.addresses[at].target)
+            opt_enqueue(^live, ^work, calls.addresses[at].target)
             at = next[at]
         }
     }
@@ -619,7 +619,7 @@ serial2: fn(view: shared3.Module, bodies: shared3.Cells, keys: [String], recursi
     }
 }
 
-priv IROptPassIds: struct {
+priv OptPassIds: struct {
     routes: shared3.Routes,
     poll: Int,
     trap: Int,
@@ -629,13 +629,13 @@ priv IROptPassIds: struct {
     summary_cap: Int,
 }
 
-priv ir_opt_pass_ids: fn(m: shared3.Module, options: shared3.Options) -> IROptPassIds {
+priv opt_pass_ids: fn(m: shared3.Module, options: shared3.Options) -> OptPassIds {
     summary_cap: if {
         options.level >= 2 && enabled2(options, "once") -> shared3.ONCE_O2
         options.level >= 2 -> shared3.CALLEE_O2
         else -> shared3.CALLEE_O1
     }
-    IROptPassIds{
+    OptPassIds{
         routes: shared3.routes2(m),
         poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2,
         trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2,
@@ -652,7 +652,7 @@ priv ir_opt_pass_ids: fn(m: shared3.Module, options: shared3.Options) -> IROptPa
 serial_flat: fn(view: shared3.Module, functions: ^[shared3.Function], keys: [String], glue: [Int], recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, ids: [Int], report: ^shared3.Report, live: [Bool]) {
     count: functions.len()
     if count == 0 { return }
-    pass_ids: ir_opt_pass_ids(view, options)
+    pass_ids: opt_pass_ids(view, options)
     collections.compiler_apply_order<shared3.Function>(^functions, ids)
     functions.reverse()
     ^bodies: shared3.Cells{slot: ([loop _ in 0..<count { -1 }]), cells: [Shared<[shared3.Function]>]{}, flat: [shared3.Function]{}, summaries: [shared3.OptCalleeSummary]{}}
@@ -668,7 +668,7 @@ serial_flat: fn(view: shared3.Module, functions: ^[shared3.Function], keys: [Str
             skip
         }
         ^may_loop: false
-        optimized: ir_opt_function_with(view, bodies, keys, glue, ^^body, recursive, sites, options, lint, pass_ids, ^scratch, ^report, ^may_loop)
+        optimized: opt_function_with(view, bodies, keys, glue, ^^body, recursive, sites, options, lint, pass_ids, ^scratch, ^report, ^may_loop)
         summary: if options.inline == .Marked || recursive[id] || sites[id] == 0 { shared3.opt_callee_summary_none() } else { shared3.opt_callee_summary(view, optimized, pass_ids.poll, pass_ids.trap, pass_ids.turn, pass_ids.trace_name, pass_ids.summary_cap) }
         bodies.slot[id] = bodies.flat.len()
         bodies.flat.push(optimized)
@@ -721,7 +721,7 @@ only_frees: fn(f: shared3.Function, routes: [Int]) -> Bool {
     true
 }
 
-// The functions of one thread of ir_opt_prepare, in order, the direct calls
+// The functions of one thread of opt_prepare, in order, the direct calls
 // its rewrite made, and the direct Calls it found in them
 // (ir_opt_calls_of): per function how many, then all of them in function
 // order.
@@ -732,7 +732,7 @@ Part: struct {
     calls: [Int],
 }
 
-priv IROptPrepareScanPart: struct {
+priv OptPrepareScanPart: struct {
     prepared: [shared3.Capabilities],
     dirty_ids: [Int],
     call_counts: [Int],
@@ -752,7 +752,7 @@ Address: struct {
 // calls directly for clean functions (no CallIndirect or qualifying Drop) and
 // extracting only dirty functions for rewrite: zero IRFunction moves for clean
 // bodies, bit-identical to the single-threaded walk.
-priv ir_opt_prepare: fn(functions: ^[shared3.Function], weights: [Int], glue: [Int], light: [Bool], routines: [names_mod.Name], threads: threads_mod.CompilerThreads, workers: Int, calls: ^shared3.Calls, ids: IROptPassIds, prepared: ^[shared3.Capabilities]) -> Int {
+priv opt_prepare: fn(functions: ^[shared3.Function], weights: [Int], glue: [Int], light: [Bool], routines: [names_mod.Name], threads: threads_mod.CompilerThreads, workers: Int, calls: ^shared3.Calls, ids: OptPassIds, prepared: ^[shared3.Capabilities]) -> Int {
     count: functions.len()
     if workers <= 1 {
         calls.start.try_reserve(count + 1) !! ()
@@ -760,7 +760,7 @@ priv ir_opt_prepare: fn(functions: ^[shared3.Function], weights: [Int], glue: [I
         loop id in 0..<count {
             direct += prepare_function(^functions[id], glue, light, routines)
             calls.start.push(calls.to.len())
-            if ir_opt_program_root(functions[id]) { calls.roots.push(id) }
+            if opt_program_root(functions[id]) { calls.roots.push(id) }
             loop (at, op) in functions[id].op {
                 if op != .FunctionAddress && op != .Call { skip }
                 target: functions[id].a[at]
@@ -776,7 +776,7 @@ priv ir_opt_prepare: fn(functions: ^[shared3.Function], weights: [Int], glue: [I
         return direct
     }
     bounds: threads_mod.compiler_threads_partition(weights, workers)
-    ^scanned: ir_opt_prepare_scan_ranges(functions, glue, light, routines, count, bounds, 0, ids)
+    ^scanned: opt_prepare_scan_ranges(functions, glue, light, routines, count, bounds, 0, ids)
     prepared.try_reserve(count) !! ()
     ^dirty_ids: [Int]{}
     ^dirty_weights: [Int]{}
@@ -866,19 +866,19 @@ priv ir_opt_prepare: fn(functions: ^[shared3.Function], weights: [Int], glue: [I
     direct
 }
 
-priv ir_opt_prepare_scan_ranges: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, bounds: [Int], at: Int, ids: IROptPassIds) -> [IROptPrepareScanPart] {
+priv opt_prepare_scan_ranges: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, bounds: [Int], at: Int, ids: OptPassIds) -> [OptPrepareScanPart] {
     parts: bounds.len() - 1
-    ^done: [IROptPrepareScanPart]{}
+    ^done: [OptPrepareScanPart]{}
     if at >= parts { return done }
     start: bounds[at]
     end: bounds[at + 1]
     if at == parts - 1 {
-        done.push(ir_opt_prepare_scan_range(functions, glue, light, routines, count, start, end, ids))
+        done.push(opt_prepare_scan_range(functions, glue, light, routines, count, start, end, ids))
         return done
     }
     ir_opt_prepare_scan_group: #Task(.Group) {
-        head: #Task ir_opt_prepare_scan_range(functions, glue, light, routines, count, start, end, ids)
-        rest: ir_opt_prepare_scan_ranges(functions, glue, light, routines, count, bounds, at + 1, ids)
+        head: #Task opt_prepare_scan_range(functions, glue, light, routines, count, start, end, ids)
+        rest: opt_prepare_scan_ranges(functions, glue, light, routines, count, bounds, at + 1, ids)
         done.try_reserve(parts - at) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -886,7 +886,7 @@ priv ir_opt_prepare_scan_ranges: fn(functions: [shared3.Function], glue: [Int], 
     done
 }
 
-priv ir_opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, start: Int, end: Int, ids: IROptPassIds) -> IROptPrepareScanPart {
+priv opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], light: [Bool], routines: [names_mod.Name], count: Int, start: Int, end: Int, ids: OptPassIds) -> OptPrepareScanPart {
     ^prepared: [shared3.Capabilities]{}
     prepared.try_reserve(end - start) !! ()
     has_glue: glue.len() > 0
@@ -897,7 +897,7 @@ priv ir_opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], l
     ^roots: [Int]{}
     call_counts.try_reserve(end - start) !! ()
     loop id in start..<end {
-        if ir_opt_program_root(functions[id]) { roots.push(id) }
+        if opt_program_root(functions[id]) { roots.push(id) }
         ^caps: shared3.Capabilities{}
         in_glue: has_glue && functions[id].source_file == names_mod.name_empty() && routines.contains(functions[id].name)
         ^dirty: false
@@ -952,7 +952,7 @@ priv ir_opt_prepare_scan_range: fn(functions: [shared3.Function], glue: [Int], l
             call_counts.push(calls.len() - before)
         }
     }
-    IROptPrepareScanPart{prepared: prepared.move(), dirty_ids: dirty_ids.move(), call_counts: call_counts.move(), calls: calls.move(), addresses: addresses.move(), roots: roots.move()}
+    OptPrepareScanPart{prepared: prepared.move(), dirty_ids: dirty_ids.move(), call_counts: call_counts.move(), calls: calls.move(), addresses: addresses.move(), roots: roots.move()}
 }
 
 prepare_function: fn(f: ^shared3.Function, glue: [Int], light: [Bool], routines: [names_mod.Name]) -> Int {
@@ -1117,13 +1117,13 @@ function4: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], f: ^^sha
     glue: if enabled2(options, "glue") { glue_table(m) } else { [Int]{} }
     ^scratch: shared3.opt_scratch()
     ^may_loop: false
-    ir_opt_function_with(m, bodies, keys, glue, ^^f, recursive, sites, options, lint, ir_opt_pass_ids(m, options), ^scratch, ^report, ^may_loop)
+    opt_function_with(m, bodies, keys, glue, ^^f, recursive, sites, options, lint, opt_pass_ids(m, options), ^scratch, ^report, ^may_loop)
 }
 
 // After inlining, allow small acyclic leaves as well as straight-line
 // wrappers. A loop is the only back edge in structured IR. The caller
 // excludes direct calls and aggregate rewrites from the wider budget.
-priv ir_opt_tiny: fn(f: shared3.Function, leaf: Bool{false}) -> Bool {
+priv opt_tiny: fn(f: shared3.Function, leaf: Bool{false}) -> Bool {
     short: f.op.len() < 20
     if !short && (!leaf || f.op.len() > 64) { return false }
     ^straight: short
@@ -1146,7 +1146,7 @@ priv ir_opt_tiny: fn(f: shared3.Function, leaf: Bool{false}) -> Bool {
     true
 }
 
-priv ir_opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], glue: [Int], f: ^^shared3.Function, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, pass_ids: IROptPassIds, scratch: ^shared3.OptScratch, report: ^shared3.Report, may_loop: ^Bool, prepared: shared3.Capabilities{shared3.Capabilities{}}) -> shared3.Function {
+priv opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [String], glue: [Int], f: ^^shared3.Function, recursive: [Bool], sites: [Int], options: shared3.Options, lint: shared3.Context2, pass_ids: OptPassIds, scratch: ^shared3.OptScratch, report: ^shared3.Report, may_loop: ^Bool, prepared: shared3.Capabilities{shared3.Capabilities{}}) -> shared3.Function {
     level: options.level
     ^body: f.move()
     ^checking: options.verify && shared3.lint2(m, lint, body, "prepare", ^report)
@@ -1185,7 +1185,7 @@ priv ir_opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [S
     scratch.converge = level != 1 || effect_specialized
     small_budget: level == 1 && !effect_specialized && !caps.loops && !caps.find && !caps.push
     leaf: small_budget && !caps.direct && !caps.stack && !caps.boxes && !caps.finish
-    tiny_input: small_budget && ir_opt_tiny(out, leaf)
+    tiny_input: small_budget && opt_tiny(out, leaf)
     shared3.with2(m, ^out, ^scratch, ^report, tiny_input)
     if checking { checking = shared3.lint2(m, lint, out, "simplify", ^report) }
     if effect_specialized && options.inline != .Marked {
@@ -1234,7 +1234,7 @@ priv ir_opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [S
     // Inlining refreshes caps. Only loop-bearing bodies need an exact
     // post-simplify loop check; keep effect rewrites conservative too.
     may_loop = caps.loops || effect_specialized
-    tiny: small_budget && ((tiny_input && leaf) || ir_opt_tiny(out, leaf))
+    tiny: small_budget && ((tiny_input && leaf) || opt_tiny(out, leaf))
     if level >= 1 && (!tiny || options.verify || options.stress) {
         // The SSA form is built only from a body IR Lint passed. A body
         // versioning copies takes its round trip there, once
@@ -1260,7 +1260,7 @@ priv ir_opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [S
             before: report.lint.len()
             // If versioning left SSA to us it made no copies. Compaction
             // removes only Nops and repairs links, not range candidates.
-            ir_opt_ssa_with(m, ^out, options, lint, ^report, ^scratch, wanted)
+            opt_ssa_with(m, ^out, options, lint, ^report, ^scratch, wanted)
             if checking {
                 checking = report.lint.len() == before && shared3.lint2(m, lint, out, "ssa", ^report)
             }
@@ -1287,8 +1287,8 @@ priv ir_opt_function_with: fn(m: shared3.Module, bodies: shared3.Cells, keys: [S
     out
 }
 
-priv ir_opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, scratch: ^shared3.OptScratch, wanted: Bool?) {
-    if ir_opt_ssa_facts_with(m, ^f, options, lint, ^report, ^scratch.ssa, false, wanted) <= 0 {
+priv opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, scratch: ^shared3.OptScratch, wanted: Bool?) {
+    if opt_ssa_facts_with(m, ^f, options, lint, ^report, ^scratch.ssa, false, wanted) <= 0 {
         return
     }
     // The comparisons the ranges decided leave constant branches and Nops.
@@ -1316,10 +1316,10 @@ priv ir_opt_ssa_with: fn(m: shared3.Module, f: ^shared3.Function, options: share
 // checks a copy of `f` taken out of SSA; `f` stays as it is.
 ssa_facts: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, loops_only: Bool{false}, wanted: Bool?{None}) -> Int {
     ^s: shared3.empty2()
-    ir_opt_ssa_facts_with(m, ^f, options, lint, ^report, ^s, loops_only, wanted)
+    opt_ssa_facts_with(m, ^f, options, lint, ^report, ^s, loops_only, wanted)
 }
 
-priv ir_opt_ssa_facts_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, s: ^shared3.Ssa, loops_only: Bool, wanted: Bool?) -> Int {
+priv opt_ssa_facts_with: fn(m: shared3.Module, f: ^shared3.Function, options: shared3.Options, lint: shared3.Context2, report: ^shared3.Report, s: ^shared3.Ssa, loops_only: Bool, wanted: Bool?) -> Int {
     if f.op.len() == 0 { return 0 }
     if loops_only && !f.op.contains(shared3.Op2.Loop) { return 0 }
     ranges: enabled2(options, "range") && (wanted ?? shared3.range_wanted(m, f))
@@ -1398,7 +1398,7 @@ callee_edges: fn(calls: shared3.Calls, recursive: [Bool], callee_start: ^[Int], 
 // that auto-inlining can never inline (`asm`, host providers, `IR_LAST_OWNER`,
 // recursive callees), and all edges under `.Marked`. An entry wrapper
 // still needs an explicitly marked callee.
-priv ir_opt_scheduled_edges: fn(m: shared3.Module, functions: [shared3.Function], keys: [String], calls: shared3.Calls, recursive: [Bool], inline_mode: shared3.Inline, live: [Bool], callee_start: ^[Int], callees: ^[Int]) {
+priv opt_scheduled_edges: fn(m: shared3.Module, functions: [shared3.Function], keys: [String], calls: shared3.Calls, recursive: [Bool], inline_mode: shared3.Inline, live: [Bool], callee_start: ^[Int], callees: ^[Int]) {
     count: calls.start.len() - 1
     callee_start.try_reserve(count + 1) !! ()
     if inline_mode == .Marked {
@@ -1439,18 +1439,18 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     ^heavy: [Int]{}
     ir_opt_schedule_group: #Task(.Group) {
         priority: #Task threads_mod.compiler_threads_heaviest_first(weights)
-        ir_opt_scheduled_edges(m, functions, keys, calls, order.recursive, options.inline, live, ^callee_start, ^callees)
+        opt_scheduled_edges(m, functions, keys, calls, order.recursive, options.inline, live, ^callee_start, ^callees)
         heavy = threads_mod.compiler_threads_joined(priority)
     }
     ^ranks: ([loop _ in 0..<count { 0 }])
     loop pos in 0..<order.order.len() { ranks[order.order[pos]] = pos }
-    ^nodes: [IROptNode]{}
+    ^nodes: [OptNode]{}
     nodes.try_reserve(count) !! ()
     ^slot: [Int]{}
     slot.try_reserve(count) !! ()
     ^active: 0
     loop id in 0..<count {
-        nodes.push(IROptNode{pending: 0, next: -1})
+        nodes.push(OptNode{pending: 0, next: -1})
         nodes[id].pending.store(callee_start[id + 1] - callee_start[id])
         if id < live.len() && !live[id] {
             slot.push(-1)
@@ -1473,9 +1473,9 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
             callers[caller_start[callee]] = id
         }
     }
-    ^lanes: [IROptLane]{}
-    loop _ in 0..<(if workers > 1 { workers } else { 1 }) { lanes.push(IROptLane{head: -1}) }
-    queue: IROptReady{lanes: lanes.move(), nodes: nodes.move(), caller_start: caller_start.move(), callers: callers.move()}
+    ^lanes: [OptLane]{}
+    loop _ in 0..<(if workers > 1 { workers } else { 1 }) { lanes.push(OptLane{head: -1}) }
+    queue: OptReady{lanes: lanes.move(), nodes: nodes.move(), caller_start: caller_start.move(), callers: callers.move()}
     ^pos: heavy.len()
     ^lane: 0
     loop pos > 0 {
@@ -1483,7 +1483,7 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
         id: heavy[pos]
         if id < live.len() && !live[id] { skip }
         if callee_start[id] == callee_start[id + 1] {
-            ir_opt_ready_push(queue, lane, id)
+            opt_ready_push(queue, lane, id)
             lane += 1
             if lane == queue.lanes.len() { lane = 0 }
         }
@@ -1503,7 +1503,7 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
         published.push(Shared{Published{body: [shared3.Function]{body.move()}, summary: shared3.opt_callee_summary_none()}})
     }
     published.reverse()
-    pass_ids: ir_opt_pass_ids(m, options)
+    pass_ids: opt_pass_ids(m, options)
     ^flow: Flow{
         prepared: prepared.move(),
         view: shared3.lend2(^m),
@@ -1519,7 +1519,7 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
     ^all_text_ranks: [Int]{}
     ^all_dump_ranks: [Int]{}
     ^all_lint_ranks: [Int]{}
-    ^done: ir_opt_ready_threads(flow, keys, glue, order.recursive, ranks, options, queue, workers)
+    ^done: opt_ready_threads(flow, keys, glue, order.recursive, ranks, options, queue, workers)
     ^loops: ([loop _ in 0..<count { false }])
     loop part_idx in 0..<done.len() {
         loop id in done[part_idx].loop_ids { loops[id] = true }
@@ -1538,16 +1538,16 @@ scheduled: fn(m: ^shared3.Module, functions: ^[shared3.Function], keys: [String]
             body: parked.pop() ?? break
             functions.push(^^body)
         } else {
-            functions.push(ir_opt_published_take(flow.bodies.published[idx]))
+            functions.push(opt_published_take(flow.bodies.published[idx]))
             if loops[id] { loop_ids.push(id) }
         }
     }
-    ir_opt_sort_by_rank<shared3.OptInlined>(^sched_report.inlines, all_inline_ranks)
-    ir_opt_sort_by_rank<String>(^sched_report.reductions, all_reduction_ranks)
-    ir_opt_sort_by_rank<String>(^sched_report.steps, all_step_ranks)
-    ir_opt_sort_by_rank<String>(^sched_report.text_lengths, all_text_ranks)
-    ir_opt_sort_by_rank<String>(^sched_report.dumps, all_dump_ranks)
-    ir_opt_sort_by_rank<shared3.Finding>(^sched_report.lint, all_lint_ranks)
+    opt_sort_by_rank<shared3.OptInlined>(^sched_report.inlines, all_inline_ranks)
+    opt_sort_by_rank<String>(^sched_report.reductions, all_reduction_ranks)
+    opt_sort_by_rank<String>(^sched_report.steps, all_step_ranks)
+    opt_sort_by_rank<String>(^sched_report.text_lengths, all_text_ranks)
+    opt_sort_by_rank<String>(^sched_report.dumps, all_dump_ranks)
+    opt_sort_by_rank<shared3.Finding>(^sched_report.lint, all_lint_ranks)
     shared3.report_add(^report, ^sched_report)
 }
 
@@ -1558,16 +1558,16 @@ Flow: struct {
     bodies: shared3.Cells,
     sites: [Int],
     lint: shared3.Context2,
-    pass_ids: IROptPassIds,
+    pass_ids: OptPassIds,
 }
 
-priv IROptNode: struct {
+priv OptNode: struct {
     pending: Atomic<Int>,
     next: Atomic<Int>,
 }
 
 // Keep independent heads off the same cache line.
-priv IROptLane: struct {
+priv OptLane: struct {
     head: Atomic<Int>,
     pad0: Int{0},
     pad1: Int{0},
@@ -1578,14 +1578,14 @@ priv IROptLane: struct {
     pad6: Int{0},
 }
 
-priv IROptReady: struct {
-    lanes: [IROptLane],
-    nodes: [IROptNode],
+priv OptReady: struct {
+    lanes: [OptLane],
+    nodes: [OptNode],
     caller_start: [Int],
     callers: [Int],
 }
 
-priv ir_opt_ready_push: fn(queue: IROptReady, lane: Int, id: Int) {
+priv opt_ready_push: fn(queue: OptReady, lane: Int, id: Int) {
     loop {
         top: queue.lanes[lane].head.load()
         queue.nodes[id].next.store(top)
@@ -1593,7 +1593,7 @@ priv ir_opt_ready_push: fn(queue: IROptReady, lane: Int, id: Int) {
     }
 }
 
-priv ir_opt_ready_pop: fn(queue: IROptReady, lane: Int) -> Int {
+priv opt_ready_pop: fn(queue: OptReady, lane: Int) -> Int {
     loop {
         top: queue.lanes[lane].head.load()
         if top < 0 { return -1 }
@@ -1604,10 +1604,10 @@ priv ir_opt_ready_pop: fn(queue: IROptReady, lane: Int) -> Int {
 
 // Prefer newly unlocked callers on this worker; steal from every other
 // lane before retiring. A publisher always drains again after its pushes.
-priv ir_opt_ready_claim: fn(queue: IROptReady, seat: Int) -> Int {
+priv opt_ready_claim: fn(queue: OptReady, seat: Int) -> Int {
     ^lane: seat
     loop _ in 0..<queue.lanes.len() {
-        id: ir_opt_ready_pop(queue, lane)
+        id: opt_ready_pop(queue, lane)
         if id >= 0 { return id }
         lane += 1
         if lane == queue.lanes.len() { lane = 0 }
@@ -1615,19 +1615,19 @@ priv ir_opt_ready_claim: fn(queue: IROptReady, seat: Int) -> Int {
     -1
 }
 
-priv ir_opt_published_take: fn(cell: Shared<Published>) -> shared3.Function {
+priv opt_published_take: fn(cell: Shared<Published>) -> shared3.Function {
     ^permit: cell.guard_edit()
     threads_mod.compiler_threads_taken(^permit.value.body)
 }
 
-priv ir_opt_publish: fn(cell: Shared<Published>, body: ^^shared3.Function, summary: shared3.OptCalleeSummary) {
+priv opt_publish: fn(cell: Shared<Published>, body: ^^shared3.Function, summary: shared3.OptCalleeSummary) {
     ^permit: cell.guard_edit()
     permit.value.body.push(body)
     permit.value.summary = summary.copy()
 }
 
 // One scalar report per worker, merged stably by bottom-up rank.
-priv IROptReadyDone: struct {
+priv OptReadyDone: struct {
     report: shared3.Report,
     loop_ids: [Int],
     inline_ranks: [Int],
@@ -1638,22 +1638,22 @@ priv IROptReadyDone: struct {
     lint_ranks: [Int],
 }
 
-priv ir_opt_ready_threads: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: IROptReady, workers: Int) -> [IROptReadyDone] {
-    ^done: [IROptReadyDone]{}
+priv opt_ready_threads: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: OptReady, workers: Int) -> [OptReadyDone] {
+    ^done: [OptReadyDone]{}
     if workers <= 1 {
-        done.push(ir_opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, 0))
+        done.push(opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, 0))
         return done
     }
     ir_opt_ready_group: #Task(.Group) {
-        head: #Task ir_opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, workers - 1)
-        rest: ir_opt_ready_threads(flow, keys, glue, recursive, ranks, options, queue, workers - 1)
+        head: #Task opt_ready_worker(flow, keys, glue, recursive, ranks, options, queue, workers - 1)
+        rest: opt_ready_threads(flow, keys, glue, recursive, ranks, options, queue, workers - 1)
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
     }
     done
 }
 
-priv ir_opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: IROptReady, seat: Int) -> IROptReadyDone {
+priv opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive: [Bool], ranks: [Int], options: shared3.Options, queue: OptReady, seat: Int) -> OptReadyDone {
     ^part_report: shared3.report2(options.level)
     ^loop_ids: [Int]{}
     ^inline_ranks: [Int]{}
@@ -1664,10 +1664,10 @@ priv ir_opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive:
     ^lint_ranks: [Int]{}
     ^scratch: shared3.opt_scratch()
     loop {
-        id: ir_opt_ready_claim(queue, seat)
+        id: opt_ready_claim(queue, seat)
         if id < 0 { break }
         idx: flow.bodies.slot[id]
-        body: ir_opt_published_take(flow.bodies.published[idx])
+        body: opt_published_take(flow.bodies.published[idx])
         rank: ranks[id]
         inlines_before: part_report.inlines.len()
         reductions_before: part_report.reductions.len()
@@ -1676,15 +1676,15 @@ priv ir_opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive:
         dumps_before: part_report.dumps.len()
         lint_before: part_report.lint.len()
         ^may_loop: false
-        optimized: ir_opt_function_with(flow.view, flow.bodies, keys, glue, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id])
+        optimized: opt_function_with(flow.view, flow.bodies, keys, glue, ^^body, recursive, flow.sites, options, flow.lint, flow.pass_ids, ^scratch, ^part_report, ^may_loop, flow.prepared[id])
         first: queue.caller_start[id]
         limit: queue.caller_start[id + 1]
         summary: if first < limit { shared3.opt_callee_summary(flow.view, optimized, flow.pass_ids.poll, flow.pass_ids.trap, flow.pass_ids.turn, flow.pass_ids.trace_name, flow.pass_ids.summary_cap) } else { shared3.opt_callee_summary_none() }
         if may_loop && optimized.op.contains(shared3.Op2.Loop) { loop_ids.push(id) }
-        ir_opt_publish(flow.bodies.published[idx], ^^optimized, summary)
+        opt_publish(flow.bodies.published[idx], ^^optimized, summary)
         loop edge in first..<limit {
             caller: queue.callers[edge]
-            if queue.nodes[caller].pending.add(-1) == 1 { ir_opt_ready_push(queue, seat, caller) }
+            if queue.nodes[caller].pending.add(-1) == 1 { opt_ready_push(queue, seat, caller) }
         }
         loop _ in inlines_before..<part_report.inlines.len() { inline_ranks.push(rank) }
         loop _ in reductions_before..<part_report.reductions.len() { reduction_ranks.push(rank) }
@@ -1693,7 +1693,7 @@ priv ir_opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive:
         loop _ in dumps_before..<part_report.dumps.len() { dump_ranks.push(rank) }
         loop _ in lint_before..<part_report.lint.len() { lint_ranks.push(rank) }
     }
-    IROptReadyDone{
+    OptReadyDone{
         report: part_report,
         loop_ids: loop_ids.move(),
         inline_ranks: inline_ranks.move(),
@@ -1707,7 +1707,7 @@ priv ir_opt_ready_worker: fn(flow: Flow, keys: [String], glue: [Int], recursive:
 
 // Stably reorders `rows` in ascending `ranks` order without copying elements,
 // preserving intra-function row order for equal ranks.
-priv ir_opt_sort_by_rank: fn<T>(rows: ^[T], ranks: [Int]) {
+priv opt_sort_by_rank: fn<T>(rows: ^[T], ranks: [Int]) {
     count: rows.len()
     if count < 2 || ranks.len() != count { return }
     ^sorted: true
@@ -2273,28 +2273,28 @@ tarjan_visit: fn(t: ^Tarjan, calls: shared3.Calls, root: Int, work: ^[Int], edge
     ^f: shared3.function_new(^m, "wrapper", "test:wrapper", "", "test.jet", 1)
     loop _ in 0..<18 { ^_: shared3.emit2(^f, shared3.Op2.Nop, -1, -1, -1, -1, 1) }
     ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 1)
-    assert_eq(ir_opt_tiny(f), true)
+    assert_eq(opt_tiny(f), true)
     f.op[0] = shared3.Op2.Loop
-    assert_eq(ir_opt_tiny(f), false)
+    assert_eq(opt_tiny(f), false)
     f.op[0] = shared3.Op2.If
-    assert_eq(ir_opt_tiny(f), false)
-    assert_eq(ir_opt_tiny(f, true), true)
+    assert_eq(opt_tiny(f), false)
+    assert_eq(opt_tiny(f, true), true)
     f.op[1] = shared3.Op2.CallIndirect
-    assert_eq(ir_opt_tiny(f, true), false)
+    assert_eq(opt_tiny(f, true), false)
     f.op[1] = shared3.Op2.Loop
-    assert_eq(ir_opt_tiny(f, true), false)
+    assert_eq(opt_tiny(f, true), false)
     f.op[0] = shared3.Op2.Mul
     f.op[1] = shared3.Op2.Mul
-    assert_eq(ir_opt_tiny(f), false)
-    assert_eq(ir_opt_tiny(f, true), false)
+    assert_eq(opt_tiny(f), false)
+    assert_eq(opt_tiny(f, true), false)
     f.op[1] = shared3.Op2.Nop
     f.op[0] = shared3.Op2.Nop
     f.op[18] = shared3.Op2.Nop
     ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 1)
-    assert_eq(ir_opt_tiny(f), false)
-    assert_eq(ir_opt_tiny(f, true), true)
+    assert_eq(opt_tiny(f), false)
+    assert_eq(opt_tiny(f, true), true)
     loop _ in 0..<45 { ^_: shared3.emit2(^f, shared3.Op2.Nop, -1, -1, -1, -1, 1) }
-    assert_eq(ir_opt_tiny(f, true), false)
+    assert_eq(opt_tiny(f, true), false)
 }
 
 // cold_seed (marked cold) calls unknown, shared and callback, and takes
@@ -2326,14 +2326,14 @@ tarjan_visit: fn(t: ^Tarjan, calls: shared3.Calls, root: Int, work: ^[Int], edge
     functions.push(shared3.function_new(^m, "target", "test:cli.jet.target", "", "cli.jet", 7))
     ptr: shared3.slot2(^functions[5], word, shared3.SlotKind.Temp, -1, 0)
     ^_: shared3.emit2(^functions[5], shared3.Op2.FunctionAddress, ptr, 6, -1, -1, 6)
-    ids: ir_opt_pass_ids(m, shared3.options2(1))
-    scan: ir_opt_prepare_scan_range(functions, [Int]{}, [Bool]{}, [names_mod.Name]{}, functions.len(), 0, functions.len(), ids)
+    ids: opt_pass_ids(m, shared3.options2(1))
+    scan: opt_prepare_scan_range(functions, [Int]{}, [Bool]{}, [names_mod.Name]{}, functions.len(), 0, functions.len(), ids)
     calls: shared3.Calls{start: [Int]{0, 4, 5, 5, 6, 6, 6, 6}, to: scan.calls.move(), addresses: scan.addresses.move(), roots: scan.roots.move()}
     m.entry = 0
     foundation.compiler_transfer_rows<shared3.Function>(^m.functions, ^functions)
     expected: shared3.x64_program_live(m, [String]{}, ids.poll, ids.trap, ids.turn)
     foundation.compiler_transfer_rows<shared3.Function>(^functions, ^m.functions)
-    assert_eq(ir_opt_program_live(m, calls, ids), expected)
+    assert_eq(opt_program_live(m, calls, ids), expected)
     mark_cold(^functions, call_sites(calls), calls)
     cold: ([loop f in functions { f.cold }])
     assert_eq(cold, [Bool]{true, true, false, false, true, false, false})
@@ -2602,8 +2602,8 @@ optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerT
     routines: routines2(m)
     ^edges: Calls{start: [Int]{}, to: [Int]{}}
     ^prepared: [Capabilities]{}
-    ids: ir_opt_pass_ids(m, options)
-    report.direct_calls += ir_opt_prepare(^functions, weights, glue, light, routines, threads, workers, ^edges, ids, ^prepared)
+    ids: opt_pass_ids(m, options)
+    report.direct_calls += opt_prepare(^functions, weights, glue, light, routines, threads, workers, ^edges, ids, ^prepared)
     calls: edges.move()
     // Keep original IDs, signatures and module analyses intact. Only a
     // closed image may skip local passes; inlining and folding can remove
@@ -2616,13 +2616,13 @@ optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerT
         // SCCs and reachability read the same immutable edge columns.
         ir_opt_graph_group: #Task(.Group) {
             components: #Task bottom_up(calls)
-            if closed { live = ir_opt_program_live(m, calls, ids) }
+            if closed { live = opt_program_live(m, calls, ids) }
             sites = call_sites(calls)
             order = threads_mod.compiler_threads_joined(components)
         }
     } else {
         order = bottom_up(calls)
-        if closed { live = ir_opt_program_live(m, calls, ids) }
+        if closed { live = opt_program_live(m, calls, ids) }
         sites = call_sites(calls)
     }
     if closed && trace_sink == .Val(sink) {
@@ -2704,7 +2704,7 @@ optimize_module: fn(m: ^Module, options: Options, threads: threads_mod.CompilerT
     }
     if post_loops {
         if do_reduce && trace_sink == .Val(sink) { sink.begin("ir.opt.post_loops", "", -1, -1) }
-        if reduced.len() > 0 { ir_opt_refresh_loops(functions, ^loop_ids, reduced) }
+        if reduced.len() > 0 { opt_refresh_loops(functions, ^loop_ids, reduced) }
         post_loops2(^m, ^functions, loop_ids, keys, do_licm, do_strength, do_strip_mine, options, entry_lint, threads, ^report)
         if trace_sink == .Val(sink) { sink.end("ir.opt.post_loops", fn_count) }
     }
@@ -2796,7 +2796,7 @@ body_take: fn(cell: Shared<[Function]>) -> Function {
     threads_mod.compiler_threads_taken(^permit.value)
 }
 
-// The module's direct Calls of module functions after ir_opt_prepare:
+// The module's direct Calls of module functions after opt_prepare:
 // function f's callees, in instruction order (repeats kept), are
 // `to[start[f]..<start[f + 1]]`. The call graph (ir_opt_bottom_up), the call
 // counts (ir_opt_call_sites) and the schedule's edges (ir_opt_callee_edges)
@@ -2834,7 +2834,7 @@ lint2: fn(m: Module, lint: Context2, f: Function, pass: String, report: ^Report)
 // leaves the round trip as it came.
 ssa: fn(m: Module, f: ^Function, options: Options, lint: Context2, report: ^Report, wanted: Bool?{None}) {
     ^scratch: opt_scratch()
-    ir_opt_ssa_with(m, ^f, options, lint, ^report, ^scratch, wanted)
+    opt_ssa_with(m, ^f, options, lint, ^report, ^scratch, wanted)
 }
 
 // Instructions that do something (Nop and End excluded): the size inlining
@@ -3051,7 +3051,7 @@ text_at: fn(f: Function, facts: Facts, slot: Int, at: Int) -> Int? {
 // open constructs, so they stay valid as long as a pass removes a construct
 // only together with every Br inside it.
 
-priv ir_opt_remap_own_indices: fn(indices: [Int], old_to_new: [Int], old_n: Int) -> [Int] {
+priv opt_remap_own_indices: fn(indices: [Int], old_to_new: [Int], old_n: Int) -> [Int] {
     ^remapped: [Int]{}
     loop idx in indices {
         if idx >= 0 && idx < old_n && old_to_new[idx] < old_to_new[idx + 1] {
@@ -3061,7 +3061,7 @@ priv ir_opt_remap_own_indices: fn(indices: [Int], old_to_new: [Int], old_n: Int)
     remapped
 }
 
-priv ir_opt_has_own_meta: fn(f: shared3.Function) -> Bool {
+priv opt_has_own_meta: fn(f: shared3.Function) -> Bool {
     f.unsafe_ranges.len() > 0 || f.borrow_moves.len() > 0 || f.owned_loads.len() > 0
         || f.call_move_masks.len() > 0 || f.prefill_copies.len() > 0 || f.retire_stores.len() > 0
         || f.transfer_copies.len() > 0 || f.borrow_copies.len() > 0
@@ -3084,12 +3084,12 @@ priv(package) ir_opt_remap_own_meta: fn(f: ^Function, old_to_new: [Int], old_n: 
         }
         f.unsafe_ranges = ranges
     }
-    f.borrow_moves = ir_opt_remap_own_indices(f.borrow_moves, old_to_new, old_n)
-    f.owned_loads = ir_opt_remap_own_indices(f.owned_loads, old_to_new, old_n)
-    f.transfer_copies = ir_opt_remap_own_indices(f.transfer_copies, old_to_new, old_n)
-    f.prefill_copies = ir_opt_remap_own_indices(f.prefill_copies, old_to_new, old_n)
-    f.borrow_copies = ir_opt_remap_own_indices(f.borrow_copies, old_to_new, old_n)
-    f.retire_stores = ir_opt_remap_own_indices(f.retire_stores, old_to_new, old_n)
+    f.borrow_moves = opt_remap_own_indices(f.borrow_moves, old_to_new, old_n)
+    f.owned_loads = opt_remap_own_indices(f.owned_loads, old_to_new, old_n)
+    f.transfer_copies = opt_remap_own_indices(f.transfer_copies, old_to_new, old_n)
+    f.prefill_copies = opt_remap_own_indices(f.prefill_copies, old_to_new, old_n)
+    f.borrow_copies = opt_remap_own_indices(f.borrow_copies, old_to_new, old_n)
+    f.retire_stores = opt_remap_own_indices(f.retire_stores, old_to_new, old_n)
     if f.call_move_masks.len() > 0 {
         ^masks: [Int]{}
         ^i: 0
@@ -3121,7 +3121,7 @@ compact: fn(f: ^Function) {
     // Single pass: move kept rows down over Nops and recompute structural
     // indices simultaneously, then pop the freed tail.
     old_n: f.op.len()
-    has_own_meta: ir_opt_has_own_meta(f)
+    has_own_meta: opt_has_own_meta(f)
     ^old_to_new: [Int]{}
     if has_own_meta { old_to_new.try_reserve(old_n + 1) !! () }
     ^kept: 0
@@ -3184,7 +3184,7 @@ compact_facts: fn(f: ^Function, facts: ^Facts) {
     }
     count: facts.defs.len()
     old_n: f.op.len()
-    has_own_meta: ir_opt_has_own_meta(f)
+    has_own_meta: opt_has_own_meta(f)
     ^old_to_new: [Int]{}
     if has_own_meta { old_to_new.try_reserve(old_n + 1) !! () }
     ^kept: 0
@@ -3259,7 +3259,7 @@ drop_lists_expand: fn(f: ^Function) {
     }
     if top < 0 { return }
     old_n: f.op.len()
-    if ir_opt_has_own_meta(f) {
+    if opt_has_own_meta(f) {
         ^moved: [Int]{}
         moved.try_reserve(old_n + 1) !! ()
         ^next: 0

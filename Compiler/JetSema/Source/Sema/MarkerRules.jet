@@ -1126,7 +1126,7 @@ block_form_is_bare: fn(ast_names: names_mod.NameTable, registry: shared3.MarkerR
     registry.applied_rules[rule_index].sites.contains(shared3.site_name2(items_mod.RuleSite.File)) && registry.applied_rules[rule_index].sites.contains(shared3.site_name2(items_mod.RuleSite.Block))
 }
 
-priv sema_marker_rules_check_fields: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.Field], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
+priv marker_rules_check_fields: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.Field], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) {
     loop field in fields {
         ^_: check_rule_signatures(^type_delta, tables, field.serde_markers, program, environment, ^check)
     }
@@ -1137,12 +1137,12 @@ check_static_item: fn(type_delta: ^[foundation.InternerDelta], tables: foundatio
         .Struct(definition) -> {
             ^_: check_rule_signatures(^type_delta, tables, definition.type_markers, program, environment, ^check)
             ^_: check_rule_signatures(^type_delta, tables, definition.serde_markers, program, environment, ^check)
-            sema_marker_rules_check_fields(^type_delta, tables, definition.fields, program, environment, ^check)
+            marker_rules_check_fields(^type_delta, tables, definition.fields, program, environment, ^check)
         }
         .Enum(definition) -> {
             ^_: check_rule_signatures(^type_delta, tables, definition.type_markers, program, environment, ^check)
             ^_: check_rule_signatures(^type_delta, tables, definition.serde_markers, program, environment, ^check)
-            sema_marker_rules_check_fields(^type_delta, tables, definition.fields, program, environment, ^check)
+            marker_rules_check_fields(^type_delta, tables, definition.fields, program, environment, ^check)
             loop variant in definition.variants {
                 ^_: check_rule_signatures(^type_delta, tables, variant.serde_markers, program, environment, ^check)
             }
@@ -1309,7 +1309,7 @@ attach2: fn(markers: [foundation.Marker], target: foundation.Span, site: items_m
     }
 }
 
-priv sema_marker_rules_field_applications: fn(fields: [foundation.Field], applications: ^[foundation.AppliedRuleApplication]) {
+priv marker_rules_field_applications: fn(fields: [foundation.Field], applications: ^[foundation.AppliedRuleApplication]) {
     loop field in fields {
         attach2(field.serde_markers, field.name_span, items_mod.RuleSite.Field, ^applications)
     }
@@ -1326,7 +1326,7 @@ item_applications: fn(ast_names: names_mod.NameTable, item: foundation.Item, app
         }
         .Struct(definition) -> {
             attach2(definition.type_markers, definition.name_span, items_mod.RuleSite.Type, ^applications)
-            sema_marker_rules_field_applications(definition.fields, ^applications)
+            marker_rules_field_applications(definition.fields, ^applications)
             loop method in definition.methods {
                 function_applications(ast_names, method, items_mod.RuleSite.Method, ^applications)
             }
@@ -1339,7 +1339,7 @@ item_applications: fn(ast_names: names_mod.NameTable, item: foundation.Item, app
         }
         .Enum(definition) -> {
             attach2(definition.type_markers, definition.name_span, items_mod.RuleSite.Type, ^applications)
-            sema_marker_rules_field_applications(definition.fields, ^applications)
+            marker_rules_field_applications(definition.fields, ^applications)
             loop variant in definition.variants {
                 attach2(variant.serde_markers, variant.name_span, items_mod.RuleSite.Variant, ^applications)
             }
@@ -1402,12 +1402,12 @@ item_applications: fn(ast_names: names_mod.NameTable, item: foundation.Item, app
     }
 }
 
-priv SemaOwnedRuleApplications: struct {
+priv OwnedRuleApplications: struct {
     applications: [foundation.AppliedRuleApplication],
     owners: [Int],
 }
 
-priv sema_marker_rules_owned_item_applications: fn(ast_names: names_mod.NameTable, item: foundation.Item, next_owner: ^Int, applications: ^[foundation.AppliedRuleApplication], owners: ^[Int]) {
+priv marker_rules_owned_item_applications: fn(ast_names: names_mod.NameTable, item: foundation.Item, next_owner: ^Int, applications: ^[foundation.AppliedRuleApplication], owners: ^[Int]) {
     owner: next_owner
     next_owner += 1
     if item == .Module(code_module) && items_mod.ast_module_is_code(code_module) {
@@ -1415,7 +1415,7 @@ priv sema_marker_rules_owned_item_applications: fn(ast_names: names_mod.NameTabl
         attach2(code_module.markers, code_module.name_span, items_mod.RuleSite.Module, ^applications)
         loop _ in before..<applications.len() { owners.push(owner) }
         if code_module.body == .Val(body) {
-            loop nested in body { sema_marker_rules_owned_item_applications(ast_names, nested, ^next_owner, ^applications, ^owners) }
+            loop nested in body { marker_rules_owned_item_applications(ast_names, nested, ^next_owner, ^applications, ^owners) }
         }
         return
     }
@@ -1424,7 +1424,7 @@ priv sema_marker_rules_owned_item_applications: fn(ast_names: names_mod.NameTabl
     loop _ in before..<applications.len() { owners.push(owner) }
 }
 
-owned_applications: fn(ast_names: names_mod.NameTable, program: foundation.Program) -> SemaOwnedRuleApplications {
+owned_applications: fn(ast_names: names_mod.NameTable, program: foundation.Program) -> OwnedRuleApplications {
     ^applications: program.rule_facts.copy()
     ^owners: [loop _ in 0..<applications.len() { 0 }]
     ^keys: key_rows.KeyRows{}
@@ -1437,7 +1437,7 @@ owned_applications: fn(ast_names: names_mod.NameTable, program: foundation.Progr
     ^collected_owners: [Int]{}
     ^next_owner: 1
     loop item in program.items {
-        sema_marker_rules_owned_item_applications(ast_names, item, ^next_owner, ^collected, ^collected_owners)
+        marker_rules_owned_item_applications(ast_names, item, ^next_owner, ^collected, ^collected_owners)
     }
     loop (index, application) in collected {
         key: application_key(ast_names, ^keys, application)
@@ -1447,7 +1447,7 @@ owned_applications: fn(ast_names: names_mod.NameTable, program: foundation.Progr
         }
     }
     if program.applied_rules.len() == 0 {
-        return SemaOwnedRuleApplications{applications: applications, owners: owners}
+        return OwnedRuleApplications{applications: applications, owners: owners}
     }
     loop application in applications { ^_: shared3.first_application(ast_names, ^keys, application) }
     loop application in program.applied_rules {
@@ -1455,7 +1455,7 @@ owned_applications: fn(ast_names: names_mod.NameTable, program: foundation.Progr
         applications.push(application.copy())
         owners.push(0)
     }
-    SemaOwnedRuleApplications{applications: applications, owners: owners}
+    OwnedRuleApplications{applications: applications, owners: owners}
 }
 
 // Marker name and name span -> the first of `applications` there, by the
@@ -1483,12 +1483,12 @@ application_row_key: fn(ast_names: names_mod.NameTable, keys: ^key_rows.KeyRows,
 
 // The well-known prefix has the same IDs in every compilation. Resolve the
 // registry (including alternate spellings) once, not on every marker test.
-priv sema_marker_known_hooks: fn() -> [marker_hooks.MarkerHook?] {
+priv marker_known_hooks: fn() -> [marker_hooks.MarkerHook?] {
     names: names_mod.name_table_compilation()
     [loop index in 0..<names_mod.NAME_WELL_KNOWN_COUNT { marker_hooks.marker_hook_of_declaration(names.texts[index]) }]
 }
 
-priv SEMA_MARKER_KNOWN_HOOKS: #run sema_marker_known_hooks()
+priv MARKER_KNOWN_HOOKS: #run marker_known_hooks()
 
 // The compiler hook a marker application reaches (jet_foundation
 // MARKER_HOOKS). Registration binds every application that resolves to a
@@ -1498,7 +1498,7 @@ priv SEMA_MARKER_KNOWN_HOOKS: #run sema_marker_known_hooks()
 marker_hook: fn(marker: foundation.Marker) -> marker_hooks.MarkerHook? {
     if marker.declaration_module != None { return None }
     if Int{marker.name.id} >= names_mod.NAME_WELL_KNOWN_COUNT { return None }
-    hook: SEMA_MARKER_KNOWN_HOOKS[Int{marker.name.id}] ?? return None
+    hook: MARKER_KNOWN_HOOKS[Int{marker.name.id}] ?? return None
     marker_hooks.marker_hook_signed(hook, marker.negated)
 }
 
@@ -1550,7 +1550,7 @@ repeated_error: fn(ast_names: names_mod.NameTable, marker: foundation.Marker, fi
     diagnostic_mod.with_label(diagnostic, first.span, "first application span")
 }
 
-priv sema_marker_rules_collect_fields: fn(fields: [foundation.Field], markers: ^[foundation.Marker]) {
+priv marker_rules_collect_fields: fn(fields: [foundation.Field], markers: ^[foundation.Marker]) {
     loop field in fields {
         loop marker in field.serde_markers { markers.push(marker.copy()) }
     }
@@ -1563,7 +1563,7 @@ collect_function: fn(function: foundation.Func, markers: ^[foundation.Marker]) {
 collect_item: fn(item: foundation.Item, markers: ^[foundation.Marker]) {
     if item == .Struct(definition) {
         loop marker in definition.type_markers { markers.push(marker.copy()) }
-        sema_marker_rules_collect_fields(definition.fields, ^markers)
+        marker_rules_collect_fields(definition.fields, ^markers)
         loop function in definition.methods {
             collect_function(function, ^markers)
         }
@@ -1576,7 +1576,7 @@ collect_item: fn(item: foundation.Item, markers: ^[foundation.Marker]) {
     }
     if item == .Enum(definition) {
         loop marker in definition.type_markers { markers.push(marker.copy()) }
-        sema_marker_rules_collect_fields(definition.fields, ^markers)
+        marker_rules_collect_fields(definition.fields, ^markers)
         loop variant in definition.variants {
             loop marker in variant.serde_markers { markers.push(marker.copy()) }
         }
@@ -1612,7 +1612,7 @@ collect_item: fn(item: foundation.Item, markers: ^[foundation.Marker]) {
     }
 }
 
-priv sema_marker_rules_arg_reason_blank: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, marker: foundation.Marker, index: Int) -> Bool {
+priv marker_rules_arg_reason_blank: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, marker: foundation.Marker, index: Int) -> Bool {
     if index >= marker.args.len() { return true }
     if marker.args[index] == .Expr(expr) {
         literal: shared3.marked_literal_string(ast_names, tables, tables, expr) ?? return false
@@ -1621,7 +1621,7 @@ priv sema_marker_rules_arg_reason_blank: fn(ast_names: names_mod.NameTable, tabl
     false
 }
 
-priv sema_marker_rules_is_reason_lint: fn(member: String) -> Bool {
+priv marker_rules_is_reason_lint: fn(member: String) -> Bool {
     member == "RawReason" || member == "DropReason" || member == "AllowReason" || member == "ImpureReason" || member == "WaiveReason" || member == "NondeterministicReason" || member == "ScrubReason"
 }
 
@@ -1633,24 +1633,24 @@ escape_reason_checks: fn(ast_names: names_mod.NameTable, tables: foundation.ASTT
     name: names_mod.ast_name_text(ast_names, marker.name)
     if name == {
         marker_names.MARKER_WAIVE -> {
-            if sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
+            if marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
                 diagnostics.push(diagnostics_mod.diagnostic_from_registry("L3106", Val(marker.span), "This `#Waive` has no reason.", "Every waived trait law records, in one line, why the implementation may break it.", "Add the reason: `#Waive(Law, \"why this implementation may break the law\")`."))
             }
         }
         marker_names.MARKER_SCRUB -> {
-            if sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
+            if marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
                 diagnostics.push(diagnostics_mod.diagnostic_from_registry("L3108", Val(marker.span), "This `#Scrub` has no reason.", "Every scrubbed value tag records, in one line, why the result no longer carries the tagged data.", "Add the reason: `#Scrub(Secret, \"only the hash leaves this function\")`."))
             }
         }
         syntax_registry.MARKER_NONDETERMINISTIC -> {
             site_is_block: if application.site == .Val(site) { site == items_mod.RuleSite.Block } else { false }
-            if !site_is_block && sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 0) {
+            if !site_is_block && marker_rules_arg_reason_blank(ast_names, tables, marker, 0) {
                 diagnostics.push(diagnostics_mod.diagnostic_from_registry("L3107", Val(marker.span), "This `#Nondeterministic` block has no reason.", "Every nondeterministic block records, in one line, why its result is still reproducible.", "Add the reason: `#Nondeterministic(\"the order is sorted before it is read\") {{ … }}`."))
             }
         }
         marker_names.MARKER_IMPURE -> {
             site_is_block: if application.site == .Val(site) { site == items_mod.RuleSite.Block } else { false }
-            if !site_is_block && sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 0) {
+            if !site_is_block && marker_rules_arg_reason_blank(ast_names, tables, marker, 0) {
                 diagnostics.push(diagnostics_mod.diagnostic_from_registry("L3102", Val(marker.span), "This `#Impure` block has no reason.", "Every comptime effect gate records why ambient I/O is needed.", "Add the reason: `#Impure(\"reading build config\") {{ … }}`."))
             }
         }
@@ -1665,7 +1665,7 @@ allow_checks: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, m
     if !shared3.marker_is_hook(marker, marker_hooks.MarkerHook.Allow) {
         return
     }
-    if sema_marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
+    if marker_rules_arg_reason_blank(ast_names, tables, marker, 1) {
         diagnostics.push(diagnostics_mod.diagnostic_from_registry("L3103", Val(marker.span), "This `#Allow` has no reason.", "Every lint allowance records why the selected lint does not apply at this site.", "Add the reason slot: `#Allow(Jet.LintName, \"why this lint does not apply\")`."))
     }
     loop argument in marker.args {
@@ -1684,7 +1684,7 @@ allow_checks: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, m
                         unknown: shared3.error2("E0107", package_span, "nothing named `jet` exists here", "Jet's own diagnostics are named `Jet.Name`, so an `#Allow` names Jet's lint `Jet.{member_name}`", "write `Jet.{member_name}`")
                         diagnostics.push(diagnostic_mod.with_edit(unknown, foundation.TextEdit{span: package_span, new_text: "Jet"}))
                     }
-                    if names_mod.ast_name_text(ast_names, package) == "Jet" && sema_marker_rules_is_reason_lint(member_name) {
+                    if names_mod.ast_name_text(ast_names, package) == "Jet" && marker_rules_is_reason_lint(member_name) {
                         diagnostics.push(shared3.error2("E0355", foundation.Span{start: package_span.start, end: span.end}, "`#Allow` cannot suppress `Jet.{member_name}`", "escape-hatch reason checks audit the escape hatch itself and cannot be disabled with `#Allow`", "write the required reason string directly on the escape hatch"))
                     }
                 }
@@ -1712,7 +1712,7 @@ validate_sites: fn(ast_names: names_mod.NameTable, registry: shared3.MarkerRegis
 }
 
 // Whether `target` is the exact span of a top-level expression statement.
-priv sema_marker_rules_target_is_expr_stmt: fn(tables: foundation.ASTTables, target: foundation.Span) -> Bool {
+priv marker_rules_target_is_expr_stmt: fn(tables: foundation.ASTTables, target: foundation.Span) -> Bool {
     loop row in 0..<tables.stmt_tag.len() {
         node: foundation.StmtNode{id: tables.stmt_base + U32{row}}
         if foundation.ast_stmt_kind(tables, node) == .Expr {
@@ -1735,7 +1735,7 @@ user_site_error: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables
         return None
     }
     if site == items_mod.RuleSite.Expression && registry.marker_rules[user_index].sites.contains("Statement") {
-        if application.target == .Val(target) && sema_marker_rules_target_is_expr_stmt(tables, target) {
+        if application.target == .Val(target) && marker_rules_target_is_expr_stmt(tables, target) {
             return None
         }
     }

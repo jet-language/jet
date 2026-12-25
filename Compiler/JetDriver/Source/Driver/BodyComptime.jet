@@ -125,12 +125,12 @@ comptime_diagnostic_key: fn(diagnostic: foundation.Diagnostic) -> String {
 
 // The original checks are still a prefix unless a stale DSL row was
 // replaced. In that case the run saved them before its first replacement.
-priv jet_driver_prior_functions: fn(saved: [shared3.ComptimeFunctionResult], current: [shared3.ComptimeFunctionResult], count: Int) -> View<shared3.ComptimeFunctionResult> from saved | current {
+priv prior_functions: fn(saved: [shared3.ComptimeFunctionResult], current: [shared3.ComptimeFunctionResult], count: Int) -> View<shared3.ComptimeFunctionResult> from saved | current {
     if saved.len() > 0 { return saved[0..<count] }
     current[0..<count]
 }
 
-priv jet_driver_rollback_functions: fn(saved: ^[shared3.ComptimeFunctionResult], current: ^[shared3.ComptimeFunctionResult], count: Int) {
+priv rollback_functions: fn(saved: ^[shared3.ComptimeFunctionResult], current: ^[shared3.ComptimeFunctionResult], count: Int) {
     if saved.len() > 0 { return }
     loop current.len() > count { ^_: current.pop() }
     saved = foundation.compiler_take_rows<shared3.ComptimeFunctionResult>(^current)
@@ -188,7 +188,7 @@ pending_comptime_body_rows: fn(
 
 // Keep the staged prefix across retries. A failed subset is rolled back
 // before reaching this cursor, so only committed answers enter the set.
-priv jet_driver_open_body_rows: fn(
+priv open_body_rows: fn(
     modules: [shared3.GraphModuleResult], index: local_splice.Index2,
     values: [shared3.ComptimeItemValue], landing: ^shared4.Landing,
 ) -> [BodySourceRow] {
@@ -283,7 +283,7 @@ comptime_body_stage: fn(
 
 // Only this pass can have produced answers to its rule batches. Drain
 // the suffix in evaluation order and remap only the sites it produces.
-priv jet_driver_land_rules: fn(registration: ^shared3.RegistrationGraph, batches: [check_rules.CallRuleBatch], values: ^[shared3.ComptimeItemValue], first: Int) -> Bool {
+priv land_rules: fn(registration: ^shared3.RegistrationGraph, batches: [check_rules.CallRuleBatch], values: ^[shared3.ComptimeItemValue], first: Int) -> Bool {
     if batches.len() == 0 { return false }
     ^answers: [shared3.ComptimeItemValue]{}
     loop values.len() > first {
@@ -519,7 +519,7 @@ comptime_body_pass: fn(
     }
     run.values.extend(ahead.values.move())
     if run.values.len() <= earlier_count {
-        jet_driver_rollback_functions(^functions, ^run.functions, earlier_fn_count)
+        rollback_functions(^functions, ^run.functions, earlier_fn_count)
         values = run.values.move()
         comptime_precheck.graph_trail_undo(^registration, ^run.trail)
         // Keep-going can finish a batch with every pending item refused.
@@ -542,7 +542,7 @@ comptime_body_pass: fn(
     values = run.values.move()
     functions = run.functions.move()
     ^_: param_defaults.run_default_aliases_land(default_aliases, ^values)
-    rejected: jet_driver_land_rules(^registration, batches, ^values, earlier_count)
+    rejected: land_rules(^registration, batches, ^values, earlier_count)
     // A pass that ran only rules, none of which rejected a call or kept a
     // call's errors waiting, changes no checked body: the graph stands.
     if batches.len() > 0 && run_source_count == batches.len() && default_aliases.len() == 0 && ahead_count == 0 && !held && !rejected && current_graph.complete {
@@ -556,7 +556,7 @@ comptime_body_pass: fn(
     if request.recheck_verify { full_input = Val(current_graph) }
     trace_body_begin(request.trace_sink, "comptime.body.splice", body_sources, pass)
     ^td_splice: [foundation.InternerDelta]{}
-    prior_checks: jet_driver_prior_functions(earlier_functions, functions, earlier_fn_count)
+    prior_checks: prior_functions(earlier_functions, functions, earlier_fn_count)
     splice: local_splice.local_value_splice(^td_splice, registration, ^run.trail, ^current_graph, body_sources, earlier_count, prior_checks, ^values, functions, request.host_hooks, ^core_cache, request.compiler_threads, request.trace_sink)!
     shared4.trace_step_end(request.trace_sink, "comptime.body.splice", body_sources.len())
     registration = splice.graph.move()
@@ -818,7 +818,7 @@ trace_body_begin: fn(trace_sink: trace_mod.CompilerTraceSink?, name: String, bod
     }
 }
 
-priv JetDriverDirtyOwners: struct {
+priv DirtyOwners: struct {
     module_row: Int,
     keys: [String],
     accepted: Bool,
@@ -827,8 +827,8 @@ priv JetDriverDirtyOwners: struct {
 
 // Read the original checked bodies on workers. No site can be removed
 // until all of its owner's other sites have been classified.
-priv jet_driver_dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, end: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet) -> [JetDriverDirtyOwners] {
-    ^rows: [JetDriverDirtyOwners]{}
+priv dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, end: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet) -> [DirtyOwners] {
+    ^rows: [DirtyOwners]{}
     loop at in first..<end {
         m: ordered[at]
         ^keys: [String]{}
@@ -846,21 +846,21 @@ priv jet_driver_dirty_scan: fn(graph: shared3.RegistrationGraph, bodies: shared3
             accepted = true
         }
         if accepted || keys.len() > 0 {
-            rows.push(JetDriverDirtyOwners{module_row: m, keys: keys, accepted: accepted, dirty_keys: dirty_keys})
+            rows.push(DirtyOwners{module_row: m, keys: keys, accepted: accepted, dirty_keys: dirty_keys})
         }
     }
     rows
 }
 
-priv jet_driver_dirty_parts: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, ways: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, parts: ^[[JetDriverDirtyOwners]]) Err! {
+priv dirty_parts: fn(graph: shared3.RegistrationGraph, bodies: shared3.Bodies, ordered: [Int], first: Int, ways: Int, landed: shared3.ComptimeKeySet, host_sites: shared3.ComptimeKeySet, changed_rules: shared3.ComptimeKeySet, parts: ^[[DirtyOwners]]) Err! {
     end: first + (ordered.len() - first + ways - 1) /% ways
     if end >= ordered.len() {
-        parts.push(jet_driver_dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules))
+        parts.push(dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules))
         return
     }
     dirty_group: #Task(.Group) {
-        head: #Task jet_driver_dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules)
-        jet_driver_dirty_parts(graph, bodies, ordered, end, ways - 1, landed, host_sites, changed_rules, ^parts)!
+        head: #Task dirty_scan(graph, bodies, ordered, first, end, landed, host_sites, changed_rules)
+        dirty_parts(graph, bodies, ordered, end, ways - 1, landed, host_sites, changed_rules, ^parts)!
         parts.push(threads.compiler_threads_joined(^^head))
     }
 }
@@ -868,7 +868,7 @@ priv jet_driver_dirty_parts: fn(graph: shared3.RegistrationGraph, bodies: shared
 // Read the original checked rows, not the temporary batch: batching moves
 // the rule out of every pending site. Only a published answer can invalidate
 // a body; unheard rules and unlanded aliases stay pending.
-priv jet_driver_recheck_landed: fn(
+priv recheck_landed: fn(
     graph: ^^shared3.RegistrationGraph,
     bodies: ^shared3.Bodies,
     index: local_splice.Index2,
@@ -917,11 +917,11 @@ priv jet_driver_recheck_landed: fn(
     }
     ^ordered: [loop (m, _) in candidates { m }]
     ordered.sort()
-    ^parts: [[JetDriverDirtyOwners]]{}
+    ^parts: [[DirtyOwners]]{}
     tracing: if request.trace_sink == .Val(sink) { sink.functions() } else { false }
     if ordered.len() > 0 {
         ways: threads.compiler_threads_admit(request.compiler_threads, ordered.len(), ordered.len(), 1, 0, 0)
-        jet_driver_dirty_parts(graph, bodies, ordered, 0, ways, landed, host_sites, changed_rules, ^parts)!
+        dirty_parts(graph, bodies, ordered, 0, ways, landed, host_sites, changed_rules, ^parts)!
     }
     failures: if declarations.len() == 0 && !tracing {
         shared3.landed_local_failures(values, earlier_count, landed)
@@ -1294,7 +1294,7 @@ land_body_comptime: fn(
         body_impls += checked.declarations.impls.len()
     }
     loop landing.passes < 256 {
-        pending_rows: jet_driver_open_body_rows(bodies.modules, index, values, ^landing)
+        pending_rows: open_body_rows(bodies.modules, index, values, ^landing)
         if pending_rows.len() == 0 { break }
         ^pending: comptime_body_sources_at(bodies.modules, pending_rows)
         if request.eval_config.native == None { comptime_unheard(^pending) }
@@ -1360,7 +1360,7 @@ land_body_comptime: fn(
                 values = landed.move()
                 break
             }
-            registration = jet_driver_recheck_landed(registration, ^bodies, index, post_demand, old_values_len, landed, functions, request, host_hooks, ^core_cache, ^dirtied)!
+            registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, landed, functions, request, host_hooks, ^core_cache, ^dirtied)!
             values = landed.move()
             if dirtied { break }
             skip
@@ -1398,7 +1398,7 @@ land_body_comptime: fn(
         if run.soft_stop || !run.complete || run.values.len() <= old_values_len || has_errors2(run_diagnostics) {
             // A partial run must not publish a prefix of this frontier.
             loop run.values.len() > old_values_len { ^_: run.values.pop() }
-            jet_driver_rollback_functions(^functions, ^run.functions, old_fn_len)
+            rollback_functions(^functions, ^run.functions, old_fn_len)
             values = run.values.move()
             comptime_precheck.graph_trail_undo(^registration, ^run.trail)
             landing.stopped = true
@@ -1416,7 +1416,7 @@ land_body_comptime: fn(
         ^next_values: run.values.move()
         ^next_functions: run.functions.move()
         ^_: param_defaults.run_default_aliases_land(default_aliases, ^next_values)
-        ^_: jet_driver_land_rules(^registration, batches, ^next_values, old_values_len)
+        ^_: land_rules(^registration, batches, ^next_values, old_values_len)
         landing.staging = run.carried_staging.move()
         param_defaults.run_default_cache_merge(^landing.defaults, batch_primaries)
         comptime_diagnostics_add(^landed_diagnostics, run_diagnostics)
@@ -1425,7 +1425,7 @@ land_body_comptime: fn(
         }
         trace_step_end(request.trace_sink, "comptime.body.answers", next_values.len() - old_values_len)
         trace_step_begin(request.trace_sink, "comptime.body.dirty")
-        registration = jet_driver_recheck_landed(registration, ^bodies, index, post_demand, old_values_len, next_values, next_functions, request, host_hooks, ^core_cache, ^dirtied)!
+        registration = recheck_landed(registration, ^bodies, index, post_demand, old_values_len, next_values, next_functions, request, host_hooks, ^core_cache, ^dirtied)!
         trace_step_end(request.trace_sink, "comptime.body.dirty", next_values.len() - old_values_len)
         values = next_values.move()
         functions = next_functions.move()

@@ -25,7 +25,7 @@
 //               becomes branches on its two operands (ir_opt_short_circuits)
 //   common      `x = <op> a b` repeating an earlier `y = <op> a b` whose
 //               value still holds is `x = move y`; no comparison or `not`,
-//               which fuse into their branch (ir_opt_common)
+//               which fuse into their branch (opt_common)
 //   propagate   a slot written once by a Move/Copy of a slot written once
 //               reads its source directly
 //   address     an address written once by `p = offset t k` folds into its
@@ -86,7 +86,7 @@ opt_simplify: fn(m: shared3.Module, f: ^shared3.Function, report: ^shared3.Repor
     shared3.with2(m, ^f, ^scratch, ^report)
 }
 
-priv ir_opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: ^OptRound, report: ^shared3.Report, converge: Bool, tiny: Bool) {
+priv opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: ^OptRound, report: ^shared3.Report, converge: Bool, tiny: Bool) {
     // Bare returns and wrappers returning a literal, load or ordinary
     // call have no folding, cleanup or dead instruction to discover.
     if tiny {
@@ -123,7 +123,7 @@ priv ir_opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.
         work.earlier.clear()
         work.drops.clear()
         work.leaves.clear()
-        ^changed: ir_opt_fold(m, ^f, facts, fixed, scalars, leave, ^report, ^work)
+        ^changed: opt_fold(m, ^f, facts, fixed, scalars, leave, ^report, ^work)
         // A folded branch can introduce Br or Block; arithmetic folds
         // can introduce Copy or Move.
         if changed > 0 { work.copies = true }
@@ -132,21 +132,21 @@ priv ir_opt_sweeps: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.
         ^step: if work.negated { opt_fuse_compares(m, ^f, facts, ^report) } else { 0 }
         if step > 0 { shared3.facts_refill_counts(f, ^facts) }
         changed += step
-        step = ir_opt_common(m, ^f, ^facts, ^work, tiny)
+        step = opt_common(m, ^f, ^facts, ^work, tiny)
         if step > 0 { work.copies = true }
         changed += step
-        step = if work.transfers.len() > 0 { ir_opt_propagate(m, ^f, ^facts, ^report, work.transfers) } else { 0 }
+        step = if work.transfers.len() > 0 { opt_propagate(m, ^f, ^facts, ^report, work.transfers) } else { 0 }
         changed += step
         step = if work.offsets { opt_addresses(m, ^f, ^facts) } else { 0 }
         changed += step
-        changed += ir_opt_coalesce(^f, ^facts, ^report, ^work)
+        changed += opt_coalesce(^f, ^facts, ^report, ^work)
         report.simplify_drops += work.drops.len()
         report.simplify_earlier += work.earlier.len()
         if round == 0 || !fresh || changed > 0 {
-            changed += ir_opt_dead(m, ^f, ^facts, work, ^report)
+            changed += opt_dead(m, ^f, ^facts, work, ^report)
         }
-        ^reshaped: if facts.parent.len() > 1 { ir_opt_structure(^f, ^report, ^work.open) } else { 0 }
-        if work.blocks { reshaped += ir_opt_unwrap(^f, ^work.open, ^work.targeted) }
+        ^reshaped: if facts.parent.len() > 1 { opt_structure(^f, ^report, ^work.open) } else { 0 }
+        if work.blocks { reshaped += opt_unwrap(^f, ^work.open, ^work.targeted) }
         changed += reshaped
         fresh = reshaped == 0
         // A later round that changed nothing up to here finds the function
@@ -277,7 +277,7 @@ opt_fold_text: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts,
     true
 }
 
-priv ir_opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts, fixed: Int, scalars: Int, leave: Int, report: ^shared3.Report, work: ^OptRound) -> Int {
+priv opt_fold: fn(m: shared3.Module, f: ^shared3.Function, facts: shared3.Facts, fixed: Int, scalars: Int, leave: Int, report: ^shared3.Report, work: ^OptRound) -> Int {
     // Only folding an If reads the nesting. The folds before the first one
     // change no Block, Loop, If, Else or End, so it is taken there.
     ^nesting: OptNesting{end: [Int]{}, els: [Int]{}}
@@ -1011,7 +1011,7 @@ opt_short_blocks: fn(rows: ^OptRows, count: Int, c1: Int, line: Int) {
 // (the `r2 = r` an outer short circuit leaves between an inner one's End
 // and the branch on it).
 
-priv ir_opt_propagate: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report, transfers: [Int]) -> Int {
+priv opt_propagate: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report, transfers: [Int]) -> Int {
     count: f.slot_type.len()
     ^slot_map: [Int]{}
     slot_map.try_reserve(count) !! ()
@@ -1175,7 +1175,7 @@ opt_renamed: fn(slot_map: [Int], slot: Int) -> Int {
 // first already. The table keeps per (op, fields) the latest instruction,
 // so a twin in an arm the later one cannot see gives way to it.
 
-priv ir_opt_common: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: ^OptRound, tiny: Bool) -> Int {
+priv opt_common: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: ^OptRound, tiny: Bool) -> Int {
     work.common_heads.clear()
     work.common_keys.clear()
     work.common_sites.clear()
@@ -1220,7 +1220,7 @@ priv ir_opt_common: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.
         if shared3.x64_read_form(f.op[at]) == shared3.X64_READS_AB && !opt_holds(f, facts, f.b[at], twin, at) {
             skip
         }
-        ir_opt_redirect_read(^facts, f.a[at], y)
+        opt_redirect_read(^facts, f.a[at], y)
         if shared3.x64_read_form(f.op[at]) == shared3.X64_READS_AB {
             facts.uses[f.b[at]] = facts.uses[f.b[at]] - 1
         }
@@ -1235,7 +1235,7 @@ priv ir_opt_common: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.
     changed
 }
 
-// The table key of instruction `at` for ir_opt_common, -1 when it is no
+// The table key of instruction `at` for opt_common, -1 when it is no
 // candidate: its op's code and fields packed in 53 bits.
 opt_common_key: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, at: Int) -> Int {
     code: shared3.opt_common_code(f.op[at])
@@ -1265,7 +1265,7 @@ opt_holds: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, twin: Int, a
 // header's length through p is marked IR_LOAD_LENGTH first: its address no
 // longer names the List, and OptRange bounds the length by the mark.
 
-priv ir_opt_redirect_read: fn(facts: ^shared3.Facts, old: Int, replacement: Int) {
+priv opt_redirect_read: fn(facts: ^shared3.Facts, old: Int, replacement: Int) {
     facts.uses[old] = facts.uses[old] - 1
     facts.uses[replacement] = facts.uses[replacement] + 1
 }
@@ -1279,19 +1279,19 @@ opt_addresses: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts
             if def < 0 { skip }
             if op == .Load && shared3.range_length_load(m, f, at) { f.c[at] = shared3.LOAD_LENGTH }
             f.b[at] = f.b[at] + f.b[def]
-            ir_opt_redirect_read(^facts, f.a[at], f.a[def])
+            opt_redirect_read(^facts, f.a[at], f.a[def])
             f.a[at] = f.a[def]
             changed += 1
         } else if op == .CopyBytes {
             target: opt_address_def(f, facts, f.a[at], at)
             if target >= 0 && f.b[target] == 0 {
-                ir_opt_redirect_read(^facts, f.a[at], f.a[target])
+                opt_redirect_read(^facts, f.a[at], f.a[target])
                 f.a[at] = f.a[target]
                 changed += 1
             }
             source: opt_address_def(f, facts, f.b[at], at)
             if source >= 0 && f.b[source] == 0 {
-                ir_opt_redirect_read(^facts, f.b[at], f.a[source])
+                opt_redirect_read(^facts, f.b[at], f.a[source])
                 f.b[at] = f.a[source]
                 changed += 1
             }
@@ -1316,7 +1316,7 @@ opt_address_def: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, at: In
 // ---------------------------------------------------------------------------
 // Coalescing.
 
-priv ir_opt_coalesce: fn(f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report, work: ^OptRound) -> Int {
+priv opt_coalesce: fn(f: ^shared3.Function, facts: ^shared3.Facts, report: ^shared3.Report, work: ^OptRound) -> Int {
     ^changed: 0
     ^reads: [Int]{}
     ^retargeted: [Int]{}
@@ -1463,7 +1463,7 @@ opt_rotate: fn(f: ^shared3.Function, from: Int, to: Int) {
 
 // Follow the last read back to its producer. A slot enters the stack
 // once: either initially unread or on the transition from one read to zero.
-priv ir_opt_dead_remove: fn(f: ^shared3.Function, facts: ^shared3.Facts, at: Int, reads: ^[Int], pending: ^[Int]) {
+priv opt_dead_remove: fn(f: ^shared3.Function, facts: ^shared3.Facts, at: Int, reads: ^[Int], pending: ^[Int]) {
     shared3.x64_reads_into(f, at, ^reads)
     loop slot in reads {
         if slot < 0 || slot >= facts.uses.len() { skip }
@@ -1473,7 +1473,7 @@ priv ir_opt_dead_remove: fn(f: ^shared3.Function, facts: ^shared3.Facts, at: Int
     shared3.kill2(^f, at)
 }
 
-priv ir_opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: OptRound, report: ^shared3.Report) -> Int {
+priv opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Facts, work: OptRound, report: ^shared3.Report) -> Int {
     ^total: 0
     ^pending: [Int]{}
     ^reads: [Int]{}
@@ -1503,7 +1503,7 @@ priv ir_opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fa
                 if shared3.const_at(f, facts, slot, at) == None { skip }
             } else if opt_masked_at(f, facts, slot, at) == None { skip }
         } else { skip }
-        ir_opt_dead_remove(^f, ^facts, at, ^reads, ^pending)
+        opt_dead_remove(^f, ^facts, at, ^reads, ^pending)
         total += 1
     }
     loop {
@@ -1530,7 +1530,7 @@ priv ir_opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fa
         loop at >= 0 {
             report.dead_visited += 1
             if shared3.opt_removable(m, f, at) || opt_quiet_division(m, f, facts, at) {
-                ir_opt_dead_remove(^f, ^facts, at, ^reads, ^pending)
+                opt_dead_remove(^f, ^facts, at, ^reads, ^pending)
                 facts.defs[slot] = facts.defs[slot] - 1
                 total += 1
             } else if kept < at {
@@ -1551,7 +1551,7 @@ priv ir_opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fa
         loop at in work.leaves {
             report.dead_visited += 1
             if f.op[at] != .CallRuntime || f.dst[at] >= 0 { skip }
-            opened: ir_opt_empty_cleanup(f, facts, at, enter, ^closed)
+            opened: opt_empty_cleanup(f, facts, at, enter, ^closed)
             if opened < 0 || f.c[opened] != 0 { skip }
             token: f.dst[opened]
             facts.uses[token] = 0
@@ -1573,7 +1573,7 @@ priv ir_opt_dead: fn(m: shared3.Module, f: ^shared3.Function, facts: ^shared3.Fa
 // (route `enter`); else -1. Such a scope cleans nothing (a stop edge whose
 // drops the facts removed), and leaving it restores what entering it saved:
 // both calls go.
-priv ir_opt_empty_cleanup: fn(f: shared3.Function, facts: shared3.Facts, at: Int, enter: Int, closed: ^[Int]) -> Int {
+priv opt_empty_cleanup: fn(f: shared3.Function, facts: shared3.Facts, at: Int, enter: Int, closed: ^[Int]) -> Int {
     token: f.args[f.b[at]]
     if token < 0 || facts.uses[token] != 1 || facts.defs[token] != 1 { return -1 }
     ^opened: at - 1
@@ -1613,7 +1613,7 @@ opt_next_live: fn(f: shared3.Function, from: Int) -> Int {
     at
 }
 
-priv ir_opt_structure: fn(f: ^shared3.Function, report: ^shared3.Report, open: ^[Int]) -> Int {
+priv opt_structure: fn(f: ^shared3.Function, report: ^shared3.Report, open: ^[Int]) -> Int {
     ^changed: 0
     open.clear()
     ^at: 0
@@ -1664,7 +1664,7 @@ priv ir_opt_structure: fn(f: ^shared3.Function, report: ^shared3.Report, open: ^
 // A Block no Br targets is only nesting: it goes, and every Br inside it
 // that leaves past it counts one construct fewer. Mark all original targets
 // before killing anything, then translate old nesting levels in one walk.
-priv ir_opt_unwrap: fn(f: ^shared3.Function, open: ^[Int], targeted: ^[Bool]) -> Int {
+priv opt_unwrap: fn(f: ^shared3.Function, open: ^[Int], targeted: ^[Bool]) -> Int {
     open.clear()
     targeted.clear()
     targeted.try_reserve(f.op.len()) !! ()
@@ -2068,7 +2068,7 @@ opt_scratch: fn() -> OptScratch {
 
 with2: fn(m: Module, f: ^Function, scratch: ^OptScratch, report: ^Report, tiny: Bool{false}) {
     converge: scratch.converge
-    ir_opt_sweeps(m, ^f, ^scratch.facts, ^scratch.work, ^report, converge, tiny)
+    opt_sweeps(m, ^f, ^scratch.facts, ^scratch.work, ^report, converge, tiny)
 }
 
 opt_structural: fn(op: Op2) -> Bool {
@@ -2103,7 +2103,7 @@ opt_text_scalars: fn(bytes: [U8], start: Int, end: Int) -> Int {
     end - start - continuations
 }
 
-// ir_opt_common's code of `op`, 0 for none.
+// opt_common's code of `op`, 0 for none.
 opt_common_code: fn(op: Op2) -> Int {
     if op == {
         .Add -> 1

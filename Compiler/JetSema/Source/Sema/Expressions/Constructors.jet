@@ -23,12 +23,12 @@ use {
     views: jet_foundation.views
 }
 
-priv sema_expression_type_binding: fn(scopes: shared3.ScopeTable, name: String, hash: Int) -> Int? {
+priv expression_type_binding: fn(scopes: shared3.ScopeTable, name: String, hash: Int) -> Int? {
     index: shared3.scope_resolve_index(scopes, name, hash) ?? return None
     if scopes.bindings[index].symbol.kind == types_mod.SymbolKind.Type { Val(index) } else { None }
 }
 
-priv sema_expression_registered_type: fn(type_delta: ^[foundation.InternerDelta], scopes: shared3.ScopeTable, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, name: String, hash: Int) -> shared3.RegistrationResolvedSymbol? {
+priv expression_registered_type: fn(type_delta: ^[foundation.InternerDelta], scopes: shared3.ScopeTable, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, name: String, hash: Int) -> shared3.RegistrationResolvedSymbol? {
     graph: program.registration_graph
     def_mod: shared3.scope_effective_definition_module(environment, scopes)
     if def_mod != "" && !environment.site_names.contains(name) {
@@ -208,7 +208,7 @@ ExpressionResolvedType: struct {
     owner: types_mod.Symbol,
 }
 
-priv sema_expression_constructor_type: fn(shared: foundation.Interner, type_delta: ^[foundation.InternerDelta], name: String, args: [foundation.TypeID]) -> foundation.TypeID {
+priv expression_constructor_type: fn(shared: foundation.Interner, type_delta: ^[foundation.InternerDelta], name: String, args: [foundation.TypeID]) -> foundation.TypeID {
     if args.len() == 0 { return type_views.types_named(shared, ^type_delta, name) }
     head: type_views.types_intern_name(shared, ^type_delta, name)
     type_views.types_intern_row(shared, ^type_delta, foundation.TypeKind.Apply, head.id, U32{0}, U32{0}, [U32]{}, args)
@@ -250,7 +250,7 @@ expression_struct_type: fn(type_delta: ^[foundation.InternerDelta], type_name_va
         diagnostics.push(if unknown.code == "E0107" { shared3.error2("E0119", span, "there's no type called `{type_name_value}`", "struct literals need a struct type name", "define the struct first, or check the spelling") } else { unknown })
         return None
     }
-    ^ty: sema_expression_constructor_type(program.registration_graph.interner, ^type_delta, type_name_value, type_args)
+    ^ty: expression_constructor_type(program.registration_graph.interner, ^type_delta, type_name_value, type_args)
     if type_args.len() == 0 && !foundation.type_is_none(expected) {
         expected_ty: foundation.TypeID{id: expected.id}
         normalized_expected: shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, expected_ty)
@@ -303,7 +303,7 @@ atomic_field_initializer: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     Val(shared3.tree_node(program.registration_graph.interner, type_delta, field_ty, ^^kind, value_span))
 }
 
-priv sema_expression_struct_field_keyed: fn(type_delta: ^[foundation.InternerDelta], field: foundation.Field, owner: types_mod.Symbol, owner_key: String, names: [String], args: [foundation.TypeID], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext) -> shared3.StructFieldFact {
+priv expression_struct_field_keyed: fn(type_delta: ^[foundation.InternerDelta], field: foundation.Field, owner: types_mod.Symbol, owner_key: String, names: [String], args: [foundation.TypeID], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext) -> shared3.StructFieldFact {
     ty_id: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
     owner_type: shared3.expression_field_owner_type(^type_delta, environment, program, owner.module_identity, ty_id, names)
     field_ty: shared3.projection_substitute_type(^type_delta, program.registration_graph, shared3.type_module_row(program.registration_graph, environment.module_identity), owner_type, names, args, environment.generic_params)
@@ -318,7 +318,7 @@ priv sema_expression_struct_field_keyed: fn(type_delta: ^[foundation.InternerDel
     shared3.StructFieldFact{field_ty: field_ty, symbol: symbol, boxed: boxed, holds_view: holds_view}
 }
 
-priv sema_expression_struct_field_ref: fn(owner: foundation.SymbolID, fact: shared3.StructFieldFact) -> foundation.TFieldRef {
+priv expression_struct_field_ref: fn(owner: foundation.SymbolID, fact: shared3.StructFieldFact) -> foundation.TFieldRef {
     foundation.TFieldRef{owner: Val(owner), name: fact.symbol.name.copy(), ty: fact.field_ty, boxed: fact.boxed}
 }
 
@@ -331,7 +331,7 @@ expression_struct_field_facts: fn(type_delta: ^[foundation.InternerDelta], owner
     first: check.context.struct_field_facts.len()
     owner_key: shared3.program_symbol_key(program, owner.id)
     loop field in fields {
-        fact: sema_expression_struct_field_keyed(^type_delta, field, owner, owner_key, [String]{}, [foundation.TypeID]{}, environment, program, ^check.context)
+        fact: expression_struct_field_keyed(^type_delta, field, owner, owner_key, [String]{}, [foundation.TypeID]{}, environment, program, ^check.context)
         check.context.struct_field_facts.push(fact)
     }
     check.context.struct_field_fact_rows[owner.id.id] = first
@@ -342,8 +342,8 @@ expression_struct_field_facts: fn(type_delta: ^[foundation.InternerDelta], owner
 // against the field type with the owner's generic arguments substituted. Its
 // move is recorded at this point of the literal's evaluation order.
 expression_struct_field_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, field: foundation.Field, field_value: foundation.ExprNode, field_reference_span: foundation.Span, atomic_payload: Bool, owner: types_mod.Symbol, owner_key: String, names: [String], args: [foundation.TypeID], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TStructFieldValue? {
-    fact: sema_expression_struct_field_keyed(^type_delta, field, owner, owner_key, names, args, environment, program, ^check.context)
-    reference: sema_expression_struct_field_ref(owner.id, fact)
+    fact: expression_struct_field_keyed(^type_delta, field, owner, owner_key, names, args, environment, program, ^check.context)
+    reference: expression_struct_field_ref(owner.id, fact)
     use_site: shared3.name_reference(field_reference_span, fact.symbol, Val(types_mod.SymbolKind.Field))
     holds_view: fact.holds_view
     expression_struct_field_checked(^type_delta, tables, ^^reference, ^^use_site, holds_view, field_value, atomic_payload, program, environment, ^check)
@@ -443,8 +443,8 @@ expression_struct_field_inferred: fn(type_delta: ^[foundation.InternerDelta], ta
     result: shared3.infer_callable(^type_delta, program.registration_graph, ^inference, [foundation.TypeID]{declared}, foundation.type_none(), [foundation.TypeID]{checked.ty.copy()}, [foundation.TypeID]{}, overlay.ast_over_expr_span(tables, check.tables_own, field_value), ^check.diagnostics) ?? return None
     loop binding in result.substitutions { bindings.push(binding) }
     inferred_args: expression_struct_inferred_args(program.registration_graph.interner, ^type_delta, names, bindings)
-    fact: sema_expression_struct_field_keyed(^type_delta, field, owner, owner_key, names, inferred_args, environment, program, ^check.context)
-    reference: sema_expression_struct_field_ref(owner.id, fact)
+    fact: expression_struct_field_keyed(^type_delta, field, owner, owner_key, names, inferred_args, environment, program, ^check.context)
+    reference: expression_struct_field_ref(owner.id, fact)
     use_site: shared3.name_reference(field_reference_span, fact.symbol, Val(types_mod.SymbolKind.Field))
     holds_view: fact.holds_view
     expression_struct_field_finish(^type_delta, tables, ^^reference, ^^use_site, holds_view, ^^checked, field_value, true, program, environment, ^check)
@@ -588,7 +588,7 @@ expression_core_record_literal: fn(type_delta: ^[foundation.InternerDelta], tabl
     shared3.expr_expected_owned(^type_delta, ^^value, expected, environment, program, ^check.diagnostics)
 }
 
-priv sema_expression_struct_literal_checked: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, struct_name: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv expression_struct_literal_checked: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, struct_name: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     if inferred && as_trait == None && shared3.expression_brace_record(^type_delta, tables, fields, expected, program, environment, check) {
         members: [loop field in fields { foundation.TupleField{name: field.name, value: field.value} }]
         return shared3.expression_tuple(^type_delta, tables, members, span, expected, program, environment, ^check)
@@ -618,7 +618,7 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[foundation.Interne
         }
     }
     if !inferred && as_trait == None && spread_index < 0 {
-        if sema_expression_variant_path(^type_delta, struct_name, program, environment, ^check) == .Val(variant_head) {
+        if expression_variant_path(^type_delta, struct_name, program, environment, ^check) == .Val(variant_head) {
             enum_args: [loop field in fields { foundation.EnumLitArg.Named{label: field.name, expr: field.value} }]
             return shared3.expression_enum_literal(^type_delta, tables, variant_head.enum_name, type_args, variant_head.variant, enum_args, false, None, span, expected, program, environment, ^check)
         }
@@ -632,16 +632,16 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[foundation.Interne
     ^base_checked_opt: shared3.TExpr?{None}
     ^effective_expected: expected
     // A headless update literal with no struct expected takes its type from
-    // the base: a record base builds a record (sema_expression_record_update).
+    // the base: a record base builds a record (expression_record_update).
     if inferred && struct_name == "" && spread_index >= 0 {
         spread: fields[spread_index]
         expected_record: as_trait == None && !foundation.type_is_none(expected) && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, shared3.expr_expected_type(^type_delta, expected, environment, program))) == .Tuple(_)
         if foundation.type_is_none(expected) || expected_record {
             base_expected: if expected_record { expected } else { foundation.type_none() }
-            checked_base: sema_expression_update_base(^type_delta, tables, spread, base_expected, program, environment, ^check) ?? return None
+            checked_base: expression_update_base(^type_delta, tables, spread, base_expected, program, environment, ^check) ?? return None
             base_resolved: shared3.expr_expected_type(^type_delta, checked_base.ty, environment, program)
             if as_trait == None && foundation.types_view(program.registration_graph.interner, type_delta, shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, base_resolved)) == .Tuple(rows) {
-                return sema_expression_record_update(^type_delta, tables, fields, spread_index, spread, ^^checked_base, rows, span, expected, program, environment, ^check)
+                return expression_record_update(^type_delta, tables, fields, spread_index, spread, ^^checked_base, rows, span, expected, program, environment, ^check)
             }
             effective_expected = checked_base.ty.copy()
             base_checked_opt = Val(checked_base.move())
@@ -655,12 +655,12 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[foundation.Interne
     if shared3.scope_declaration_site(environment, program, owner.id) == .Val(site) {
         if site == .Local(index) {
             if environment.declarations[index].item == .Struct(definition) {
-                return sema_expression_struct_definition(^type_delta, tables, struct_name, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check, owner, result_ty, spread_index, ^^base_checked_opt, definition)
+                return expression_struct_definition(^type_delta, tables, struct_name, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check, owner, result_ty, spread_index, ^^base_checked_opt, definition)
             }
         }
         if site == .Nominal(module_index, row) {
             if program.registration_graph.modules[module_index].nominals[row].source == .SourceAST(item) && item == .Struct(definition) {
-                return sema_expression_struct_definition(^type_delta, tables, struct_name, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check, owner, result_ty, spread_index, ^^base_checked_opt, definition)
+                return expression_struct_definition(^type_delta, tables, struct_name, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check, owner, result_ty, spread_index, ^^base_checked_opt, definition)
             }
         }
     }
@@ -672,7 +672,7 @@ priv sema_expression_struct_literal_checked: fn(type_delta: ^[foundation.Interne
     None
 }
 
-priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, struct_name: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, owner: types_mod.Symbol, initial_ty: foundation.TypeID, spread_index: Int, initial_base: ^^shared3.TExpr?, struct_def: foundation.StructDef) -> shared3.TExpr? {
+priv expression_struct_definition: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, struct_name: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, owner: types_mod.Symbol, initial_ty: foundation.TypeID, spread_index: Int, initial_base: ^^shared3.TExpr?, struct_def: foundation.StructDef) -> shared3.TExpr? {
     ^result_ty: initial_ty
     ^base_checked_opt: initial_base.move()
     // Where the references of the fields written over the base start.
@@ -694,7 +694,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
         spread: fields[spread_index]
         if base_checked_opt == None {
             base_expected: if inferring { None } else { Val(result_ty) }
-            checked_base: sema_expression_update_base(^type_delta, tables, spread, base_expected ?? foundation.type_none(), program, environment, ^check) ?? return None
+            checked_base: expression_update_base(^type_delta, tables, spread, base_expected ?? foundation.type_none(), program, environment, ^check) ?? return None
             base_checked_opt = Val(checked_base)
             base_references = check.state.references.len()
         }
@@ -708,7 +708,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
                         .Named(name) -> name
                         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, result_ty))
                     }
-                    result_ty = sema_expression_constructor_type(program.registration_graph.interner, ^type_delta, head, args)
+                    result_ty = expression_constructor_type(program.registration_graph.interner, ^type_delta, head, args)
                     inferring = false
                 }
             }
@@ -809,7 +809,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
         ^checked: shared3.TStructFieldValue?{None}
         if facts >= 0 {
             // Project only the two result records before recursive checking can grow the cache.
-            reference: sema_expression_struct_field_ref(owner.id, check.context.struct_field_facts[facts + position])
+            reference: expression_struct_field_ref(owner.id, check.context.struct_field_facts[facts + position])
             use_site: shared3.name_reference(source.name_span, check.context.struct_field_facts[facts + position].symbol, Val(types_mod.SymbolKind.Field))
             holds_view: check.context.struct_field_facts[facts + position].holds_view
             checked = expression_struct_field_checked(^type_delta, tables, ^^reference, ^^use_site, holds_view, source.value, true, program, environment, ^check)
@@ -828,7 +828,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
     // The written fields read the base before it gives its value up.
     if spread_index >= 0 {
         base_checked: base_checked_opt.move() ?? return None
-        base_checked_opt = Val(sema_expression_update_base_take(^type_delta, tables, fields, spread_index, ^^base_checked, base_references, program, environment, ^check) ?? return None)
+        base_checked_opt = Val(expression_update_base_take(^type_delta, tables, fields, spread_index, ^^base_checked, base_references, program, environment, ^check) ?? return None)
     }
     if inferring {
         loop parameter in params {
@@ -843,7 +843,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
             .Named(name) -> name
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, result_ty))
         }
-        result_ty = sema_expression_constructor_type(program.registration_graph.interner, ^type_delta, head, args)
+        result_ty = expression_constructor_type(program.registration_graph.interner, ^type_delta, head, args)
         if spread_index >= 0 && base_checked_opt == .Val(base_checked) {
             spread: fields[spread_index]
             base_compatible: shared3.expr_expected_assignable(^type_delta, result_ty, base_checked.ty, environment, program) ?? return None
@@ -880,10 +880,10 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
         }
         if base_local_opt == .Val(base_local) {
             reference: if facts >= 0 {
-                sema_expression_struct_field_ref(owner.id, check.context.struct_field_facts[facts + index])
+                expression_struct_field_ref(owner.id, check.context.struct_field_facts[facts + index])
             } else {
-                fact: sema_expression_struct_field_keyed(^type_delta, field, owner, owner_key, names, args, environment, program, ^check.context)
-                sema_expression_struct_field_ref(owner.id, fact)
+                fact: expression_struct_field_keyed(^type_delta, field, owner, owner_key, names, args, environment, program, ^check.context)
+                expression_struct_field_ref(owner.id, fact)
             }
             boxed: reference.boxed
             taken: expr_spread_take(program.registration_graph.interner, ^check.context, result_ty, base_local, reference, span)
@@ -946,7 +946,7 @@ priv sema_expression_struct_definition: fn(type_delta: ^[foundation.InternerDelt
 // every other member moved out of the base. The base is evaluated once,
 // first, into a hidden local; written members follow in written order. A
 // member the base lacks, or one written twice, is E0303.
-priv sema_expression_record_update: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.ExprField], written_count: Int, spread: foundation.ExprField, checked_base: ^^shared3.TExpr, rows: [foundation.TypeIDTupleField], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv expression_record_update: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.ExprField], written_count: Int, spread: foundation.ExprField, checked_base: ^^shared3.TExpr, rows: [foundation.TypeIDTupleField], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     record_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Tuple{fields: rows.copy()})
     base_references: check.state.references.len()
     ^supplied: [Bool]{}
@@ -985,7 +985,7 @@ priv sema_expression_record_update: fn(type_delta: ^[foundation.InternerDelta], 
         members.push(shared3.TStructFieldValue{field: shared3.expression_tuple_field_ref(name, rows[found].ty), value: value, boxed: false})
     }
     // The written members read the base before it gives its value up.
-    given_base: sema_expression_update_base_take(^type_delta, tables, fields, written_count, ^^checked_base, base_references, program, environment, ^check) ?? return None
+    given_base: expression_update_base_take(^type_delta, tables, fields, written_count, ^^checked_base, base_references, program, environment, ^check) ?? return None
     ^base_local: checked_mod.generated_local("__jet_record_spread_{span.start}", spread.name_span, record_ty)
     base_local.generated = true
     loop (index, row) in rows {
@@ -1009,7 +1009,7 @@ priv sema_expression_record_update: fn(type_delta: ^[foundation.InternerDelta], 
 // only where `...base.copy()` is written, so a later use is E0209 (recorded
 // by sema_copy_site_record_move once the written fields are checked) and a
 // read parameter is E0120, as for any owned field.
-priv sema_expression_update_base: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, spread: foundation.ExprField, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv expression_update_base: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, spread: foundation.ExprField, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     shared3.copy_site_check_field(^type_delta, tables, spread.value, "the update literal", program, environment, ^check)
     checked: shared3.check_expression(^type_delta, tables, spread.value, expected, program, environment, ^check) ?? return None
     if !shared3.copy_site_check_guard_owned(^type_delta, tables, checked, program, environment, ^check, false) { return None }
@@ -1021,7 +1021,7 @@ priv sema_expression_update_base: fn(type_delta: ^[foundation.InternerDelta], ta
 // `references`) are checked; None when the move is invalid. Lowering
 // evaluates the base first, so one a written field reads keeps its value and
 // is copied.
-priv sema_expression_update_base_take: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.ExprField], spread_index: Int, value: ^^shared3.TExpr, references: Int, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv expression_update_base_take: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, fields: [foundation.ExprField], spread_index: Int, value: ^^shared3.TExpr, references: Int, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     source: fields[spread_index].value
     before: check.state.moved.len()
     if !shared3.copy_site_record_move(^type_delta, tables, source, "the update literal", program, environment, ^check) { return None }
@@ -2696,10 +2696,10 @@ expression_variant_head: fn(type_delta: ^[foundation.InternerDelta], head: found
         .Named(name) | .Apply(name, _) -> name
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> ""
     }
-    sema_expression_variant_path(^type_delta, path, program, environment, ^check)
+    expression_variant_path(^type_delta, path, program, environment, ^check)
 }
 
-priv sema_expression_variant_path: fn(type_delta: ^[foundation.InternerDelta], path: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> ExpressionVariantHead? {
+priv expression_variant_path: fn(type_delta: ^[foundation.InternerDelta], path: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> ExpressionVariantHead? {
     // The enum part is `Enum` or the module-alias-qualified `alias.Enum`; the
     // rest is the variant, a grouped case keeping its group (`Paint.Stroke`).
     // Each dot is tried from the left, cut in place with no part list.
@@ -3227,19 +3227,19 @@ shared3: module {
 // that name.
 expression_type_symbol: fn(type_delta: ^[foundation.InternerDelta], scopes: ^ScopeTable, environment: ScopeEnvironment, program: ProgramTables, name: String) -> types_mod.Symbol? {
     hash: names_mod.name_text_hash(name)
-    if sema_expression_type_binding(scopes, name, hash) == .Val(index) {
+    if expression_type_binding(scopes, name, hash) == .Val(index) {
         return Val(scope_binding_symbol(environment, scopes, index))
     }
-    resolved: sema_expression_registered_type(^type_delta, scopes, environment, program, name, hash) ?? return None
+    resolved: expression_registered_type(^type_delta, scopes, environment, program, name, hash) ?? return None
     Val(resolved_symbol2(program.registration_graph, resolved))
 }
 
 expression_type_symbol_id: fn(type_delta: ^[foundation.InternerDelta], scopes: ScopeTable, environment: ScopeEnvironment, program: ProgramTables, name: String) -> foundation.SymbolID? {
     hash: names_mod.name_text_hash(name)
-    if sema_expression_type_binding(scopes, name, hash) == .Val(index) {
+    if expression_type_binding(scopes, name, hash) == .Val(index) {
         return Val(scope_binding_symbol_id(environment, scopes, index))
     }
-    resolved: sema_expression_registered_type(^type_delta, scopes, environment, program, name, hash) ?? return None
+    resolved: expression_registered_type(^type_delta, scopes, environment, program, name, hash) ?? return None
     Val(resolved_id2(program.registration_graph, resolved))
 }
 
@@ -3368,7 +3368,7 @@ StructFieldFact: struct {
 }
 
 expression_struct_field_fact: fn(type_delta: ^[foundation.InternerDelta], field: foundation.Field, owner: types_mod.Symbol, names: [String], args: [foundation.TypeID], environment: ScopeEnvironment, program: ProgramTables, context: ^CheckContext) -> StructFieldFact {
-    sema_expression_struct_field_keyed(^type_delta, field, owner, program_symbol_key(program, owner.id), names, args, environment, program, ^context)
+    expression_struct_field_keyed(^type_delta, field, owner, program_symbol_key(program, owner.id), names, args, environment, program, ^context)
 }
 
 // The `VJPRun<G>` a `compute.vjp` transform builds (`type_args` is `[G]`).
@@ -3424,7 +3424,7 @@ expression_compiler_record_literal: fn(type_delta: ^[foundation.InternerDelta], 
 // built by a constructor head: a value of a type with `#Check` rules keeps
 // them (Refinement.jet).
 expression_struct_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, struct_name: String, type_args: [foundation.TypeID], fields: [foundation.ExprField], inferred: Bool, as_trait: String?, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
-    built: sema_expression_struct_literal_checked(^type_delta, tables, struct_name, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check)
+    built: expression_struct_literal_checked(^type_delta, tables, struct_name, type_args, fields, inferred, as_trait, span, expected, program, environment, ^check)
     if built == .Val(value) { check_construction(^type_delta, tables, value.ty, fields, span, program, environment, ^check) }
     built
 }
@@ -3863,7 +3863,7 @@ expression_enum_literal: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     }
     // The written spelling may be an import alias. The result carries the
     // actual declaration owner's type, just as its payload field types do.
-    declared_enum_ty: sema_expression_constructor_type(program.registration_graph.interner, ^type_delta, owner.name, generic_args)
+    declared_enum_ty: expression_constructor_type(program.registration_graph.interner, ^type_delta, owner.name, generic_args)
     enum_ty: expression_field_owner_type(^type_delta, environment, program, owner.module_identity, declared_enum_ty, generic_names)
     payload_rows: body_flat_enum_payload(program.registration_graph.interner, type_delta, payload, ^check.context.arena)
     value: node2(program.registration_graph.interner, ^check.context, enum_ty, foundation.NodeKind.EnumCtor{owner: owner.id.copy(), variant: variant_id, payload: payload_rows}, span)

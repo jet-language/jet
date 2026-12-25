@@ -11,7 +11,7 @@
 // frame would hide the entry's own from a backtrace), it doesn't read
 // `context.trace` (the trace names the reading function's own frame, on
 // every tier), it reserves no frame storage when the caller opens a
-// `#Context(allocator: a)` block (ir_opt_inline_reserves), and its stops name the
+// `#Context(allocator: a)` block (opt_inline_reserves), and its stops name the
 // caller's source file (selection
 // reports a stop at the function's file, so a callee whose arithmetic can
 // stop is inlined only into its own file). At O2
@@ -90,7 +90,7 @@ MARKED: 1000000000
 // g in the module; `once_called` takes the once-called ones (O2). `inline`
 // says which callees are taken: Auto by size, Marked every `#Inline(Always)`
 // one past the size limits and nothing else (ir_opt_inline_marked_module).
-priv ir_opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: shared3.Inline, report: ^shared3.Report) -> [Int] {
+priv opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: shared3.Inline, report: ^shared3.Report) -> [Int] {
     ^selected_sites: [Int]{}
     op_count: caller.op.len()
     ^start: 0
@@ -102,22 +102,22 @@ priv ir_opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: 
     // Only the O2 once-called exception tests the whole caller's size.
     ^grown: if once_called { shared3.size3(caller) } else { 0 }
     caller_entry_wrapper: if inline == .Marked { false } else { shared3.name2(m, caller.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX) }
-    opens_block: inline != .Marked && ir_opt_inline_opens_block(m, caller)
+    opens_block: inline != .Marked && opt_inline_opens_block(m, caller)
     loop at in start..<op_count {
         if caller.op[at] != .Call { skip }
         ^selected: false
         ^reason: ""
         ^name: names_mod.name_empty()
         if inline == .Marked {
-            weighed: ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, MARKED, true, false)
+            weighed: opt_inline_weigh_with(m, bodies, caller, at, recursive, MARKED, true, false)
             selected = weighed.cost >= 0
             name = weighed.name
             if selected { reason = "marked #Inline(Always)" }
         } else {
             callee_id: caller.a[at]
             once: once_called && callee_id >= 0 && callee_id < sites.len() && sites[callee_id] == 1
-            weighed: ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, if once { shared3.ONCE_O2 } else { limit }, false, caller_entry_wrapper)
-            cost: if opens_block && weighed.cost >= 0 && ir_opt_inline_reserves(bodies, callee_id) { -1 } else { weighed.cost }
+            weighed: opt_inline_weigh_with(m, bodies, caller, at, recursive, if once { shared3.ONCE_O2 } else { limit }, false, caller_entry_wrapper)
+            cost: if opens_block && weighed.cost >= 0 && opt_inline_reserves(bodies, callee_id) { -1 } else { weighed.cost }
             size: weighed.size
             name = weighed.name
             if cost >= 0 && once && cost > limit {
@@ -153,7 +153,7 @@ priv ir_opt_inline_select: fn(m: shared3.Module, bodies: shared3.Cells, caller: 
     selected_sites
 }
 
-priv ir_opt_inline_head: fn(caller: shared3.Function) -> shared3.Function {
+priv opt_inline_head: fn(caller: shared3.Function) -> shared3.Function {
     ^out: shared3.function_named(caller.name, caller.key, caller.symbol, caller.source_file, caller.line)
     out.inline_always = caller.inline_always
     out.symbol_hash = caller.symbol_hash
@@ -169,9 +169,9 @@ priv ir_opt_inline_head: fn(caller: shared3.Function) -> shared3.Function {
 
 // The marked sweep reads callers in place, so it must retain their rows.
 build3: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, inline: shared3.Inline, report: ^shared3.Report, poll_id: Int{-3}) -> shared3.Function? {
-    selected: ir_opt_inline_select(m, bodies, caller, recursive, sites, once_called, level, inline, ^report)
+    selected: opt_inline_select(m, bodies, caller, recursive, sites, once_called, level, inline, ^report)
     if selected.len() == 0 { return None }
-    ^out: ir_opt_inline_head(caller)
+    ^out: opt_inline_head(caller)
     out.inline_sites = caller.inline_sites.copy()
     out.slot_type = caller.slot_type.copy()
     out.slot_kind = caller.slot_kind.copy()
@@ -184,11 +184,11 @@ build3: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, r
     out.args = caller.args.copy()
     out.binds = caller.binds.copy()
     out.scattered = caller.scattered.copy()
-    ir_opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id)
+    opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id)
     Val(out)
 }
 
-priv ir_opt_inline_emit: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, selected_sites: [Int], out: ^shared3.Function, report: ^shared3.Report, poll_id: Int) {
+priv opt_inline_emit: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, selected_sites: [Int], out: ^shared3.Function, report: ^shared3.Report, poll_id: Int) {
     ^next: 0
     poll: if poll_id != -3 { poll_id } else { shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2 }
     // The stop point after a quiet site goes (its poll through its If's End).
@@ -229,7 +229,7 @@ Weighed: struct {
 
 // Whether `caller` opens a `#Context(allocator: a)` block, over an allocator
 // or an arena.
-priv ir_opt_inline_opens_block: fn(m: shared3.Module, caller: shared3.Function) -> Bool {
+priv opt_inline_opens_block: fn(m: shared3.Module, caller: shared3.Function) -> Bool {
     allocator: shared3.interned_name(m, "jet_ctx_push_allocator") ?? -2
     arena: shared3.interned_name(m, "jet_ctx_push_arena") ?? -2
     if allocator == -2 && arena == -2 { return false }
@@ -245,7 +245,7 @@ priv ir_opt_inline_opens_block: fn(m: shared3.Module, caller: shared3.Function) 
 // frame is younger than the block, so its containers grow from the block's
 // allocator. Spliced into the body that opens the block, they would sit in
 // the older frame and grow from the heap.
-priv ir_opt_inline_reserves: fn(bodies: shared3.Cells, callee_id: Int) -> Bool {
+priv opt_inline_reserves: fn(bodies: shared3.Cells, callee_id: Int) -> Bool {
     idx: bodies.slot[callee_id]
     if bodies.flat.len() > 0 { return bodies.flat[idx].op.contains(shared3.Op2.StackAddress) }
     if bodies.published.len() > 0 {
@@ -258,10 +258,10 @@ priv ir_opt_inline_reserves: fn(bodies: shared3.Cells, callee_id: Int) -> Bool {
 
 weigh2: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool) -> Weighed {
     entry_wrapper: if marked { false } else { shared3.name2(m, caller.key).ends_with(shared3.ENTRY_WRAPPER_SUFFIX) }
-    ir_opt_inline_weigh_with(m, bodies, caller, at, recursive, limit, marked, entry_wrapper)
+    opt_inline_weigh_with(m, bodies, caller, at, recursive, limit, marked, entry_wrapper)
 }
 
-priv ir_opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool, caller_entry_wrapper: Bool) -> Weighed {
+priv opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, caller: shared3.Function, at: Int, recursive: [Bool], limit: Int, marked: Bool, caller_entry_wrapper: Bool) -> Weighed {
     callee_id: caller.a[at]
     if caller.op[at] != .Call || callee_id < 0 || callee_id >= bodies.slot.len() || recursive[callee_id] || bodies.slot[callee_id] < 0 {
         return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
@@ -272,7 +272,7 @@ priv ir_opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, call
             return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
         }
         if idx < bodies.summaries.len() {
-            cost: ir_opt_inline_size_summary(m, bodies.flat[idx], bodies.summaries[idx], caller, at, limit, caller_entry_wrapper)
+            cost: opt_inline_size_summary(m, bodies.flat[idx], bodies.summaries[idx], caller, at, limit, caller_entry_wrapper)
             return Weighed{cost: cost, size: if cost >= 0 { bodies.summaries[idx].size } else { 0 }, name: bodies.flat[idx].name}
         }
         cost: size2(m, bodies.flat[idx], caller, at, limit)
@@ -283,7 +283,7 @@ priv ir_opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, call
         if ready.value.summary.forbidden || ready.value.body.len() == 0 || (marked && !ready.value.body[0].inline_always) {
             return Weighed{cost: -1, size: 0, name: names_mod.name_empty()}
         }
-        cost: ir_opt_inline_size_summary(m, ready.value.body[0], ready.value.summary, caller, at, limit, caller_entry_wrapper)
+        cost: opt_inline_size_summary(m, ready.value.body[0], ready.value.summary, caller, at, limit, caller_entry_wrapper)
         return Weighed{cost: cost, size: if cost >= 0 { ready.value.summary.size } else { 0 }, name: ready.value.body[0].name}
     }
     permit: bodies.cells[idx].guard_read()
@@ -294,7 +294,7 @@ priv ir_opt_inline_weigh_with: fn(m: shared3.Module, bodies: shared3.Cells, call
     Weighed{cost: cost, size: if cost >= 0 { shared3.size3(permit.value[0]) } else { 0 }, name: permit.value[0].name}
 }
 
-priv ir_opt_inline_size_summary: fn(m: shared3.Module, callee: shared3.Function, summary: shared3.OptCalleeSummary, caller: shared3.Function, at: Int, limit: Int, caller_entry_wrapper: Bool) -> Int {
+priv opt_inline_size_summary: fn(m: shared3.Module, callee: shared3.Function, summary: shared3.OptCalleeSummary, caller: shared3.Function, at: Int, limit: Int, caller_entry_wrapper: Bool) -> Int {
     if summary.forbidden || summary.cost > limit { return -1 }
     if !callee.inline_always {
         if caller_entry_wrapper || summary.writes_param { return -1 }
@@ -371,7 +371,7 @@ size2: fn(m: shared3.Module, callee: shared3.Function, caller: shared3.Function,
             return -1
         }
     }
-    cost: ir_opt_inline_cost_capped(m, callee, limit)
+    cost: opt_inline_cost_capped(m, callee, limit)
     if cost > limit { return -1 }
     trace_name: shared3.interned_name(m, "jet_rt_context_trace_into") ?? -2
     cross_file: callee.source_file != caller.source_file && !callee.inline_always
@@ -408,10 +408,10 @@ rows_fit: fn(m: shared3.Module, callee: shared3.Function, row: Int, wanted: Int)
 // pass through the code runs them, so a small checked helper costs what its
 // hot path does. ir_opt_inline_build caps the real growth they add.
 cost2: fn(m: shared3.Module, f: shared3.Function) -> Int {
-    ir_opt_inline_cost_capped(m, f, MARKED)
+    opt_inline_cost_capped(m, f, MARKED)
 }
 
-priv ir_opt_inline_cost_capped: fn(m: shared3.Module, f: shared3.Function, limit: Int) -> Int {
+priv opt_inline_cost_capped: fn(m: shared3.Module, f: shared3.Function, limit: Int) -> Int {
     poll: shared3.keyed_function(m, shared3.STOP_POLL_KEY) ?? -2
     trap: shared3.keyed_function(m, shared3.STOP_TRAP_KEY) ?? -2
     turn: shared3.keyed_function(m, shared3.STOP_TURN_KEY) ?? -2
@@ -650,7 +650,7 @@ opt_located: fn(m: shared3.Module, f: shared3.Function, at: Int, writes: ^[Int])
 
 // One dense index for parameter assignment, returned frame storage and
 // known divisors. -1 means unwritten, -2 means more than one write.
-priv ir_opt_inline_writes: fn(f: shared3.Function) -> [Int] {
+priv opt_inline_writes: fn(f: shared3.Function) -> [Int] {
     ^writes: ([loop _ in 0..<f.slot_type.len() { -1 }])
     loop k in 0..<f.op.len() {
         slot: shared3.x64_write(f, k)
@@ -667,7 +667,7 @@ opt_divisor: fn(f: shared3.Function, at: Int, writes: ^[Int]) -> Int? {
     if slot < f.param_count || slot >= f.slot_kind.len() || f.slot_kind[slot] != .Temp {
         return None
     }
-    if writes.len() == 0 { writes = ir_opt_inline_writes(f) }
+    if writes.len() == 0 { writes = opt_inline_writes(f) }
     site: writes[slot]
     if site < 0 || f.op[site] != .Const { return None }
     Val(f.a[site])
@@ -686,7 +686,7 @@ opt_splice: fn(m: shared3.Module, f: ^shared3.Function, caller: shared3.Function
     site_line: caller.code_line[at]
     f.frame_bound = shared3.frame_bound_add(f.frame_bound, callee.frame_bound)
     same_file: callee.source_file == caller.source_file
-    writes: ir_opt_inline_writes(callee)
+    writes: opt_inline_writes(callee)
     // This body is a new inline site in the call's own one; the callee's
     // sites nest in it, appended in order at a single fixed displacement.
     base: f.inline_sites.len() /% shared3.INLINE_SITE_WORDS + 1
@@ -1041,13 +1041,13 @@ test_module: fn(file: String, body: shared3.Op2, write_param: Bool, param: found
     ^m: test_module("marked.jet", shared3.Op2.StackAddress, false, foundation.TYPE_ID_INT, foundation.TYPE_ID_INT) ?? panic("no type rows")
     ^f: m.functions.pop() ?? panic("no f")
     g: m.functions.pop() ?? panic("no g")
-    assert(!ir_opt_inline_opens_block(m, f))
+    assert(!opt_inline_opens_block(m, f))
     push: shared3.intern_name(^m, "jet_ctx_push_allocator")
     ^_: shared3.emit2(^f, shared3.Op2.CallRuntime, -1, push, -1, -1, 4)
-    assert(ir_opt_inline_opens_block(m, f))
+    assert(opt_inline_opens_block(m, f))
     bodies: shared3.Cells{slot: [Int]{0, 1}, cells: [Shared<[shared3.Function]>]{Shared{[shared3.Function]{g.move()}}, Shared{[shared3.Function]{f.move()}}}}
-    assert(ir_opt_inline_reserves(bodies, 0))
-    assert(!ir_opt_inline_reserves(bodies, 1))
+    assert(opt_inline_reserves(bodies, 0))
+    assert(!opt_inline_reserves(bodies, 1))
 }
 
 #Test("A marked callee is inlined though it writes its parameter") {
@@ -1288,7 +1288,7 @@ OptStopFrameFn: struct {
     patches: [OptStopFramePatch],
 }
 
-priv ir_opt_inline_stop_frames_site_text: fn(m: shared3.Module, fi: Int, site: Int) -> String {
+priv opt_inline_stop_frames_site_text: fn(m: shared3.Module, fi: Int, site: Int) -> String {
     ^cur: site
     ^parts: [String]{}
     loop cur > 0 {
@@ -1311,7 +1311,7 @@ priv ir_opt_inline_stop_frames_site_text: fn(m: shared3.Module, fi: Int, site: I
     parts.join("")
 }
 
-priv ir_opt_inline_stop_frames_scan_range: fn(m: shared3.Module, stop_name: Int, from: Int, to: Int) -> [OptStopFrameFn] {
+priv opt_inline_stop_frames_scan_range: fn(m: shared3.Module, stop_name: Int, from: Int, to: Int) -> [OptStopFrameFn] {
     ^out: [OptStopFrameFn]{}
     loop fi in from..<to {
         if m.functions[fi].inline_sites.len() == 0 { skip }
@@ -1325,7 +1325,7 @@ priv ir_opt_inline_stop_frames_scan_range: fn(m: shared3.Module, stop_name: Int,
             text: if site_cache.get(site) == .Val(cached) {
                 cached.copy()
             } else {
-                built: ir_opt_inline_stop_frames_site_text(m, fi, site)
+                built: opt_inline_stop_frames_site_text(m, fi, site)
                 site_cache[site] = built.copy()
                 built
             }
@@ -1339,18 +1339,18 @@ priv ir_opt_inline_stop_frames_scan_range: fn(m: shared3.Module, stop_name: Int,
     out
 }
 
-priv ir_opt_inline_stop_frames_scan_parts: fn(m: shared3.Module, stop_name: Int, bounds: [Int], part: Int, workers: Int) -> [[OptStopFrameFn]] {
+priv opt_inline_stop_frames_scan_parts: fn(m: shared3.Module, stop_name: Int, bounds: [Int], part: Int, workers: Int) -> [[OptStopFrameFn]] {
     ^done: [[OptStopFrameFn]]{}
     if part >= workers { return done }
     from: bounds[part]
     to: bounds[part + 1]
     if part + 1 >= workers {
-        done.push(ir_opt_inline_stop_frames_scan_range(m, stop_name, from, to))
+        done.push(opt_inline_stop_frames_scan_range(m, stop_name, from, to))
         return done
     }
     ir_opt_stop_frames_group: #Task(.Group) {
-        head: #Task ir_opt_inline_stop_frames_scan_range(m, stop_name, from, to)
-        rest: ir_opt_inline_stop_frames_scan_parts(m, stop_name, bounds, part + 1, workers)
+        head: #Task opt_inline_stop_frames_scan_range(m, stop_name, from, to)
+        rest: opt_inline_stop_frames_scan_parts(m, stop_name, bounds, part + 1, workers)
         done.try_reserve(workers - part) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -1358,7 +1358,7 @@ priv ir_opt_inline_stop_frames_scan_parts: fn(m: shared3.Module, stop_name: Int,
     done
 }
 
-priv IROptStopFrameJob: struct {
+priv OptStopFrameJob: struct {
     fi: Int,
     patch_at: [Int],
     patch_desc: [Int],
@@ -1366,7 +1366,7 @@ priv IROptStopFrameJob: struct {
     patch_len: [Int],
 }
 
-priv ir_opt_inline_stop_frames_rewrite_part: fn(functions: ^^[shared3.Function], start_j: Int, jobs: [IROptStopFrameJob], pointer_row: Int, word_row: Int) -> [shared3.Function] {
+priv opt_inline_stop_frames_rewrite_part: fn(functions: ^^[shared3.Function], start_j: Int, jobs: [OptStopFrameJob], pointer_row: Int, word_row: Int) -> [shared3.Function] {
     ^out: functions.move()
     loop row in 0..<out.len() {
         j: start_j + row
@@ -1375,19 +1375,19 @@ priv ir_opt_inline_stop_frames_rewrite_part: fn(functions: ^^[shared3.Function],
     out
 }
 
-priv ir_opt_inline_stop_frames_rewrite_parts: fn(parts: ^[[shared3.Function]], bounds: [Int], jobs: [IROptStopFrameJob], pointer_row: Int, word_row: Int, at: Int) -> [[shared3.Function]] {
+priv opt_inline_stop_frames_rewrite_parts: fn(parts: ^[[shared3.Function]], bounds: [Int], jobs: [OptStopFrameJob], pointer_row: Int, word_row: Int, at: Int) -> [[shared3.Function]] {
     ^done: [[shared3.Function]]{}
     if at >= parts.len() { return done }
     if at == parts.len() - 1 {
-        done.push(ir_opt_inline_stop_frames_rewrite_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], jobs, pointer_row, word_row))
+        done.push(opt_inline_stop_frames_rewrite_part(foundation.compiler_take_rows<shared3.Function>(^parts[at]), bounds[at], jobs, pointer_row, word_row))
         return done
     }
     head_rows: foundation.compiler_take_rows<shared3.Function>(^parts[at])
     ir_opt_stop_frames_rewrite_group: #Task(.Group) {
         head: #Task ^^head_rows {
-            ir_opt_inline_stop_frames_rewrite_part(^^head_rows, bounds[at], jobs, pointer_row, word_row)
+            opt_inline_stop_frames_rewrite_part(^^head_rows, bounds[at], jobs, pointer_row, word_row)
         }
-        rest: ir_opt_inline_stop_frames_rewrite_parts(^parts, bounds, jobs, pointer_row, word_row, at + 1)
+        rest: opt_inline_stop_frames_rewrite_parts(^parts, bounds, jobs, pointer_row, word_row, at + 1)
         done.try_reserve(parts.len() - at) !! ()
         done.push(threads_mod.compiler_threads_joined(head))
         done.extend(^^rest)
@@ -1647,9 +1647,9 @@ OptInlined: struct {
 // columns are read from `caller`; the original slots and argument rows are
 // an unchanged prefix of `out` as each splice appends its own rows.
 auto: fn(m: Module, bodies: Cells, caller: ^Function, recursive: [Bool], sites: [Int], once_called: Bool, level: Int, report: ^Report, poll_id: Int) -> Bool {
-    selected: ir_opt_inline_select(m, bodies, caller, recursive, sites, once_called, level, Inline.Auto, ^report)
+    selected: opt_inline_select(m, bodies, caller, recursive, sites, once_called, level, Inline.Auto, ^report)
     if selected.len() == 0 { return false }
-    ^out: ir_opt_inline_head(caller)
+    ^out: opt_inline_head(caller)
     out.inline_sites = foundation.compiler_take_rows<Int>(^caller.inline_sites)
     out.call_sites = foundation.compiler_take_rows<Int>(^caller.call_sites)
     out.slot_type = foundation.compiler_take_rows<Int>(^caller.slot_type)
@@ -1662,7 +1662,7 @@ auto: fn(m: Module, bodies: Cells, caller: ^Function, recursive: [Bool], sites: 
     out.args = foundation.compiler_take_rows<Int>(^caller.args)
     out.binds = foundation.compiler_take_rows<Int>(^caller.binds)
     out.scattered = foundation.compiler_take_rows<Int>(^caller.scattered)
-    ir_opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id)
+    opt_inline_emit(m, bodies, caller, selected, ^out, ^report, poll_id)
     caller = out.move()
     true
 }
@@ -1825,14 +1825,14 @@ stop_frames: fn(m: ^Module, threads: threads_mod.CompilerThreads{threads_mod.com
     if total_ops == 0 { return }
     workers: threads_mod.compiler_threads_admit(threads, fn_count, total_ops, MIN_INSTRUCTIONS_PER_THREAD2, 0, 0)
     ^chunks: if workers <= 1 {
-        [[OptStopFrameFn]]{ir_opt_inline_stop_frames_scan_range(m, stop_name, 0, fn_count)}
+        [[OptStopFrameFn]]{opt_inline_stop_frames_scan_range(m, stop_name, 0, fn_count)}
     } else {
         bounds: threads_mod.compiler_threads_partition(weights, workers)
-        ir_opt_inline_stop_frames_scan_parts(m, stop_name, bounds, 0, workers)
+        opt_inline_stop_frames_scan_parts(m, stop_name, bounds, 0, workers)
     }
     ^pointer_row: -1
     ^word_row: -1
-    ^jobs: [IROptStopFrameJob]{}
+    ^jobs: [OptStopFrameJob]{}
     chunks.reverse()
     loop chunks.len() > 0 {
         ^chunk: chunks.pop() ?? break
@@ -1857,7 +1857,7 @@ stop_frames: fn(m: ^Module, threads: threads_mod.CompilerThreads{threads_mod.com
             }
             if pointer_row < 0 { pointer_row = pointer_row2(^m) }
             if word_row < 0 { word_row = word_row2(^m) }
-            jobs.push(IROptStopFrameJob{fi: entry.fi, patch_at: patch_at.move(), patch_desc: patch_desc.move(), patch_data: patch_data.move(), patch_len: patch_len.move()})
+            jobs.push(OptStopFrameJob{fi: entry.fi, patch_at: patch_at.move(), patch_desc: patch_desc.move(), patch_data: patch_data.move(), patch_len: patch_len.move()})
         }
     }
     job_count: jobs.len()
@@ -1898,7 +1898,7 @@ stop_frames: fn(m: ^Module, threads: threads_mod.CompilerThreads{threads_mod.com
         }
         parts.push(^^rows)
     }
-    ^done: ir_opt_inline_stop_frames_rewrite_parts(^parts, rw_bounds, jobs, pointer_row, word_row, 0)
+    ^done: opt_inline_stop_frames_rewrite_parts(^parts, rw_bounds, jobs, pointer_row, word_row, 0)
     ^put_j: 0
     loop at in 0..<done.len() {
         ^part_funcs: foundation.compiler_take_rows<Function>(^done[at])

@@ -27,7 +27,7 @@ raw_table_buf_header: fn(m: shared3.Module, p: shared3.Program, ty: foundation.T
 // Borrow the source header until Core returns a complete replica. During
 // in-place fixup `source` is the byte copy at `at`; a shared box can lend
 // its payload directly without publishing a second owner of its buffer.
-priv ir_copy_table_slots: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int, source: Int, element: foundation.TypeID) {
+priv copy_table_slots: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int, source: Int, element: foundation.TypeID) {
     role_row: shared3.core_role_row(p, "TableSlotsCopy") ?? return shared3.fail(^b, foundation.Span{start: 0, end: 0}, "Core TableSlotsCopy role absent from the program")
     was_fresh: b.fresh[source]
     b.fresh[source] = false
@@ -64,7 +64,7 @@ copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     }
     table_elem: table_slots_element(m, p, shared3.row_ty2(m, p, row))
     if !foundation.type_is_none(table_elem) {
-        return ir_copy_table_slots(^m, p, ^b, row, at, at, table_elem)
+        return copy_table_slots(^m, p, ^b, row, at, at, table_elem)
     }
     if shared3.counted_entry(^m, p, row) == .Val(entry) {
         // Ordinary collection buffers are uniquely owned (no COW sharing): a
@@ -92,7 +92,7 @@ copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
         alloc_sym: if m.user_values && shared3.move_list(m, p, row) { "jet_rt_alloc_value" } else { "jet_rt_alloc" }
         copied: shared3.runtime3(^m, ^b, alloc_sym, [Int]{bytes, align}, buffer_row)
         shared3.emit2(^b.f, shared3.Op2.Copy, replica, copied, -1, -1, b.line)
-        ir_copy_buffer(^m, p, ^b, row, entry, replica, data, bytes, length)
+        copy_buffer(^m, p, ^b, row, entry, replica, data, bytes, length)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, at, 16, replica, b.line)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, at, 8, length, b.line)
         shared3.end2(^b.f, b.line)
@@ -105,16 +105,16 @@ copy_fixup_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
             opened: shared3.box_shape_open(p, ^m, ^b, at, shape)
             // Only this case's successfully acquired prefix belongs to the
             // copy on a stop. The remaining bytes still alias the source.
-            ir_copy_members_fixup(^m, p, ^b, row, at, shape.members, false)
+            copy_members_fixup(^m, p, ^b, row, at, shape.members, false)
             if opened { shared3.end2(^b.f, b.line) }
         }
         return
     }
     members: shared3.inline_members(^m, p, row) ?? return
-    ir_copy_members_fixup(^m, p, ^b, row, at, members, share_members)
+    copy_members_fixup(^m, p, ^b, row, at, members, share_members)
 }
 
-priv ir_copy_members_fixup: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int, members: [shared3.Member], share_members: Bool) {
+priv copy_members_fixup: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, at: Int, members: [shared3.Member], share_members: Bool) {
     ^fixups: [shared3.Member]{}
     loop member in members {
         if member.boxed || shared3.copy_needs(^m, p, member.ty) { fixups.push(member) }
@@ -123,7 +123,7 @@ priv ir_copy_members_fixup: fn(m: ^shared3.Module, p: shared3.Program, b: ^share
     // at each fallible member. Use the same per-row helper as a nested
     // copy: it owns just the initialized prefix and the caller polls once.
     // A helper builds its own body with share_members off.
-    if share_members && m.stop_points && !b.stopping && fixups.len() > 1 && at >= 0 && b.f.slot_type[at] == row && ir_copy_repeats_poll(m, p, fixups) {
+    if share_members && m.stop_points && !b.stopping && fixups.len() > 1 && at >= 0 && b.f.slot_type[at] == row && copy_repeats_poll(m, p, fixups) {
         helper: copy_helper(^m, p, ^b, row)
         if helper < 0 { return }
         start: shared3.args2(^b.f, [Int]{at})
@@ -152,7 +152,7 @@ wrapper_copy: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, at
 
 // Count only unconditional polls in ir_copy_fixup_at. In particular, a
 // record of quiet scalar clones does not need a new helper or a poll.
-priv ir_copy_repeats_poll: fn(m: shared3.Module, p: shared3.Program, fixups: [shared3.Member]) -> Bool {
+priv copy_repeats_poll: fn(m: shared3.Module, p: shared3.Program, fixups: [shared3.Member]) -> Bool {
     ^seen: false
     loop member in fixups {
         if member.boxed { skip }
@@ -174,7 +174,7 @@ priv ir_copy_repeats_poll: fn(m: shared3.Module, p: shared3.Program, fixups: [sh
     false
 }
 
-priv ir_wrapper_release: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, wrapper: Int, row: Int) {
+priv wrapper_release: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, wrapper: Int, row: Int) {
     present: shared3.option_is_some(p, ^m, ^b, wrapper)
     shared3.open_if(^b.f, present, b.line)
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
@@ -354,7 +354,7 @@ box_free: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: I
 
 // A replica owns its allocation before the byte move can poll, but not
 // the borrowed words it copies. Its completed members get separate guards.
-priv ir_box_copy_bytes: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, shapes: [shared3.BoxShape], replica: Int, boxed: Int, bytes: Int, variable: Bool) -> Bool {
+priv box_copy_bytes: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, shapes: [shared3.BoxShape], replica: Int, boxed: Int, bytes: Int, variable: Bool) -> Bool {
     fix: shared3.ir_box_copy_needs(^m, p, shapes)
     needs_guard: fix || (variable && shared3.route_can_stop(m, "jet_rt_mem_move"))
     guarded: shared3.ir_guard_box_copy(^m, p, ^b, row, replica, needs_guard)
@@ -396,7 +396,7 @@ box_unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     bytes: shared3.box_size_slot(^m, p, ^a, row, boxed, sizes)
     replica: shared3.box_replica_sized(p, ^m, ^a, bytes, boxed, row)
     a.fresh[replica] = false
-    replica_guarded: ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
+    replica_guarded: box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
     loop shape in shapes {
         ^fixups: [shared3.Member]{}
         loop member in shape.members {
@@ -465,7 +465,7 @@ box_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     bytes: shared3.box_size_slot(^m, p, ^a, row, boxed, sizes)
     replica: shared3.box_alloc_sized(p, ^m, ^a, bytes, row)
     a.fresh[replica] = false
-    replica_guarded: ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
+    replica_guarded: box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
     loop shape in shapes {
         if !shared3.members_copy_needs(^m, p, shape.members) { skip }
         opened: shared3.box_shape_open(p, ^m, ^a, replica, shape)
@@ -618,7 +618,7 @@ unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
         align: shared3.word_const(^m, ^a, 8)
         replica = shared3.runtime3(^m, ^a, "jet_rt_alloc", [Int]{bytes, align}, buffer_row)
     }
-    ir_copy_buffer(^m, p, ^a, row, entry, replica, data, bytes, length)
+    copy_buffer(^m, p, ^a, row, entry, replica, data, bytes, length)
     shared3.emit2(^a.f, shared3.Op2.Store, -1, header, 16, replica, a.line)
     shared3.emit2(^a.f, shared3.Op2.Store, -1, header, 8, length, a.line)
     if a.error != "" {
@@ -771,7 +771,7 @@ close_part_rows: fn(m: ^shared3.Module, p: shared3.Program, row: Int) -> [Int] {
     parts
 }
 
-priv ir_observable_close_set: fn(m: ^shared3.Module, row: Int, mark: U8) {
+priv observable_close_set: fn(m: ^shared3.Module, row: Int, mark: U8) {
     if row < 0 { return }
     loop m.observable_close.len() <= row { m.observable_close.push(U8{0}) }
     m.observable_close[row] = mark
@@ -1166,7 +1166,7 @@ moved_bit: fn(b: ^shared3.Builder, root: Int, path: [shared3.PartStep]) -> Int {
 
 // Both a by-value copy and a uniqueness copy start with an empty owned
 // buffer. Publish a longer prefix only after that element's fixup succeeds.
-priv ir_copy_buffer: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, entry: Int, replica: Int, data: Int, bytes: Int, length: Int) {
+priv copy_buffer: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, entry: Int, replica: Int, data: Int, bytes: Int, length: Int) {
     fix: shared3.copy_needs(^m, p, entry)
     partial: shared3.ir_guard_buffer(^m, ^b, row, replica, length, fix)
     _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{replica, data, bytes}, -1)
@@ -1364,7 +1364,7 @@ wrapper_drop_helper: fn(m: ^Module, p: Program, b: ^Builder, ty_row: Int) -> Int
     a.stopping = true
     pointer_row: pointer_row2(^m)
     wrapper: new_slot(^a, pointer_row, SlotKind.Param, intern_name(^m, "wrapper"))
-    ir_wrapper_release(p, ^m, ^a, wrapper, ty_row)
+    wrapper_release(p, ^m, ^a, wrapper, ty_row)
     last_helper_finish(^m, ^b, a, id, helper_key)
 }
 
@@ -1376,7 +1376,7 @@ wrapper_drop: fn(p: Program, m: ^Module, b: ^Builder, at: Int, member: Member) {
     pointer_row: pointer_row2(^m)
     wrapper: temp2(m, ^b, pointer_row)
     emit2(^b.f, Op2.Load, wrapper, at, member.offset, -1, b.line)
-    ir_wrapper_release(p, ^m, ^b, wrapper, member.ty)
+    wrapper_release(p, ^m, ^b, wrapper, member.ty)
 }
 
 // The element row of a type row whose value is a counted buffer header,
@@ -1771,7 +1771,7 @@ box_hand_over: fn(m: ^Module, p: Program, b: ^Builder, boxed: Int, payload: Int,
         // owns them if cloning stops, so initialize the empty cell directly.
         _: runtime3(^m, ^b, TEXT_CLONE, [Int]{taken, payload}, -1)
     } else if !foundation.type_is_none(table_elem) {
-        ir_copy_table_slots(^m, p, ^b, row, taken, payload, table_elem)
+        copy_table_slots(^m, p, ^b, row, taken, payload, table_elem)
     } else if kind == .Aggregate {
         copied: emit2(^b.f, Op2.CopyBytes, -1, taken, payload, m.types[row].size, b.line)
         copy_fixup(^m, p, ^b, row, taken, copied)
@@ -2125,7 +2125,7 @@ has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
         if cached == U8{2} { return true }
     }
     if m.close_free.get(row) != None && close_method(m, p, row) < 0 {
-        ir_observable_close_set(^m, row, U8{1})
+        observable_close_set(^m, row, U8{1})
         return false
     }
     ^seen: [Int:Bool]{}
@@ -2138,7 +2138,7 @@ has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
         if cur >= 0 && cur < m.observable_close.len() {
             cached: m.observable_close[cur]
             if cached == U8{2} {
-                ir_observable_close_set(^m, row, U8{2})
+                observable_close_set(^m, row, U8{2})
                 return true
             }
             if cached == U8{1} { skip }
@@ -2158,14 +2158,14 @@ has_observable_close: fn(m: ^Module, p: Program, row: Int) -> Bool {
             skip
         }
         if close_method(m, p, cur) >= 0 || close_holds_handle(^m, p, cur) {
-            ir_observable_close_set(^m, row, U8{2})
+            observable_close_set(^m, row, U8{2})
             return true
         }
         visited.push(cur)
         loop next_row in close_part_rows(^m, p, cur) { pending.push(next_row) }
     }
-    ir_observable_close_set(^m, row, U8{1})
-    loop free in visited { ir_observable_close_set(^m, free, U8{1}) }
+    observable_close_set(^m, row, U8{1})
+    loop free in visited { observable_close_set(^m, free, U8{1}) }
     false
 }
 

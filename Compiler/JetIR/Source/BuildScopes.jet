@@ -13,7 +13,7 @@ use {
 // Open the block's one unwind frame at the first installation, not
 // before evaluating the operand or after polling the completed push. `opened`
 // is its id, 0 until then; it stands at `tx`, or an operand left one open.
-priv ir_context_open_frame: fn(b: ^shared3.Builder, tx: Int, opened: ^Int) {
+priv context_open_frame: fn(b: ^shared3.Builder, tx: Int, opened: ^Int) {
     if opened > 0 { return }
     if b.transactions.len() != tx {
         shared3.fail(^b, foundation.Span{start: 0, end: 0}, "a `#Context` operand changed the open frames")
@@ -29,14 +29,14 @@ context_arena: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID) 
 }
 
 // Resolved `core.mem.Allocator` method row and concrete owner type arguments.
-priv IRAllocatorMethod: struct {
+priv AllocatorMethod: struct {
     row: Int,
     args: [foundation.TypeID],
 }
 
 // Whether function row `row` is a candidate implementation of `core.mem.Allocator`
 // with `expected_params` explicit parameters (`allocate`: 2, `release`: 1).
-priv ir_allocator_method_matches_trait: fn(p: shared3.Program, row: Int, expected_params: Int) -> Bool {
+priv allocator_method_matches_trait: fn(p: shared3.Program, row: Int, expected_params: Int) -> Bool {
     if p.functions[row].params.len() != expected_params { return false }
     if p.functions[row].kind == .TraitMethod(_, _, _, trait_name, _) {
         return shared3.is_allocator_effect_trait(shared3.symbol_key2(p, trait_name))
@@ -45,27 +45,27 @@ priv ir_allocator_method_matches_trait: fn(p: shared3.Program, row: Int, expecte
 }
 
 // Finds the `core.mem.Allocator` method `method_name` for concrete type `concrete`.
-priv ir_allocator_find_method: fn(m: ^shared3.Module, p: shared3.Program, concrete: foundation.TypeID, method_name: String, expected_params: Int) -> IRAllocatorMethod? {
+priv allocator_find_method: fn(m: ^shared3.Module, p: shared3.Program, concrete: foundation.TypeID, method_name: String, expected_params: Int) -> AllocatorMethod? {
     slot: shared3.trait_method_slot(p.trait_methods, "Allocator", method_name)
     if slot <= 0 { return None }
     candidates: p.trait_methods.rows[slot]
     target_identity: shared3.trait_identity(m, p, concrete)
     loop row in candidates {
-        if !ir_allocator_method_matches_trait(p, row, expected_params) { skip }
+        if !allocator_method_matches_trait(p, row, expected_params) { skip }
         implementer: shared3.trait_any_implementer(p, row)
         if foundation.type_is_none(implementer) { skip }
         if shared3.trait_identity(m, p, implementer) == target_identity {
-            return Val(IRAllocatorMethod{row: row, args: [foundation.TypeID]{}})
+            return Val(AllocatorMethod{row: row, args: [foundation.TypeID]{}})
         }
     }
     head: shared3.trait_head_identity(m, p, concrete) ?? return None
     loop row in candidates {
-        if !ir_allocator_method_matches_trait(p, row, expected_params) { skip }
+        if !allocator_method_matches_trait(p, row, expected_params) { skip }
         implementer: shared3.trait_any_implementer(p, row)
         if foundation.type_is_none(implementer) { skip }
         if shared3.trait_implementer_head(m, p, implementer) == head {
             args: shared3.owner_args2(^m, p, p.functions[row], concrete) ?? [foundation.TypeID]{}
-            return Val(IRAllocatorMethod{row: row, args: args})
+            return Val(AllocatorMethod{row: row, args: args})
         }
     }
     None
@@ -75,12 +75,12 @@ priv ir_allocator_find_method: fn(m: ^shared3.Module, p: shared3.Program, concre
 // `core.mem.Allocator` type `concrete` at address `addr_slot`, writing a fresh
 // owned `Int` answer (allocated address or 0) into `answer`. It moves there: a
 // copy of an exact Int is an owner of its own, and the first would leak.
-priv ir_allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, concrete: foundation.TypeID, addr_slot: Int, op_word: Int, zero_word: Int, x: Int, y: Int, int_row: Int, answer: Int, span: foundation.Span) -> Bool {
-    alloc_target: ir_allocator_find_method(^m, p, concrete, "allocate", 2) ?? {
+priv allocator_emit_concrete_dispatch: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, concrete: foundation.TypeID, addr_slot: Int, op_word: Int, zero_word: Int, x: Int, y: Int, int_row: Int, answer: Int, span: foundation.Span) -> Bool {
+    alloc_target: allocator_find_method(^m, p, concrete, "allocate", 2) ?? {
         shared3.fail(^a, span, "missing core.mem.Allocator.allocate implementation for {shared3.type_name2(m, p, concrete)}")
         return false
     }
-    release_target: ir_allocator_find_method(^m, p, concrete, "release", 1) ?? {
+    release_target: allocator_find_method(^m, p, concrete, "release", 1) ?? {
         shared3.fail(^a, span, "missing core.mem.Allocator.release implementation for {shared3.type_name2(m, p, concrete)}")
         return false
     }
@@ -185,7 +185,7 @@ allocator_trampoline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
             boxed: shared3.load_at2(m, ^a, node, 48, pointer_row)
             shared3.address_at(^m, ^a, boxed, 8)
         }
-        _: ir_allocator_emit_concrete_dispatch(^m, p, ^a, concrete, addr_slot, op_word, zero_word, x, y, int_row, answer, span)
+        _: allocator_emit_concrete_dispatch(^m, p, ^a, concrete, addr_slot, op_word, zero_word, x, y, int_row, answer, span)
     } else {
         tag: shared3.load_word(p, ^m, ^a, node, 40)
         borrowed_cond: shared3.bool_op(p, ^m, ^a, shared3.Op2.Ne, tag, zero_word)
@@ -209,7 +209,7 @@ allocator_trampoline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
         if alloc_slot > 0 {
             loop row in p.trait_methods.rows[alloc_slot] {
                 if p.functions[row].generic_params.len() > 0 { skip }
-                if !ir_allocator_method_matches_trait(p, row, 2) { skip }
+                if !allocator_method_matches_trait(p, row, 2) { skip }
                 implementer: shared3.trait_any_implementer(p, row)
                 if foundation.type_is_none(implementer) { skip }
                 identity: shared3.trait_identity(m, p, implementer)
@@ -224,7 +224,7 @@ allocator_trampoline: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bui
             selected: shared3.bool_op(p, ^m, ^a, shared3.Op2.Eq, key_slot, expected_key)
             shared3.open_if(^a.f, selected, a.line)
             opened += 1
-            if !ir_allocator_emit_concrete_dispatch(^m, p, ^a, candidate, addr_slot, op_word, zero_word, x, y, int_row, answer, span) {
+            if !allocator_emit_concrete_dispatch(^m, p, ^a, candidate, addr_slot, op_word, zero_word, x, y, int_row, answer, span) {
                 break
             }
             shared3.else2(^a.f, a.line)
@@ -287,11 +287,11 @@ context_push_value: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     shared3.emit2(^b.f, shared3.Op2.Store, -1, node, 32, zero, b.line)
     shared3.store_at(^m, p, ^b, node, 40, value)
     if value >= 0 { b.fresh[value] = false }
-    ir_context_link(^m, ^b, node)
+    context_link(^m, ^b, node)
 }
 
 // jet_ctx_value_push links the node before the call's stop poll runs.
-priv ir_context_link: fn(m: ^shared3.Module, b: ^shared3.Builder, node: Int) {
+priv context_link: fn(m: ^shared3.Module, b: ^shared3.Builder, node: Int) {
     b.transactions[b.transactions.len() - 1].values += 1
     _: shared3.runtime3(^m, ^b, "jet_ctx_value_push", [Int]{node}, -1)
 }
@@ -322,7 +322,7 @@ context_push_effect_owned: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared
     shared3.emit2(^b.f, shared3.Op2.Store, -1, node, 40, zero, b.line)
     shared3.store_at(^m, p, ^b, node, 48, boxed)
     if boxed >= 0 { b.fresh[boxed] = false }
-    ir_context_link(^m, ^b, node)
+    context_link(^m, ^b, node)
     node
 }
 
@@ -352,7 +352,7 @@ context_push_effect_borrowed: fn(m: ^shared3.Module, p: shared3.Program, b: ^sha
     // where storing its own slot would hand it over.
     lent: shared3.address_at(^m, ^b, local_ptr, 0)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, node, 56, lent, b.line)
-    ir_context_link(^m, ^b, node)
+    context_link(^m, ^b, node)
     node
 }
 
@@ -642,7 +642,7 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
     ^opened: 0
     loop guard in guards {
         // Value blocks and marked functions share this catch guard
-        // (sema_marked_deadline_boundary). Its value is never read.
+        // (marked_deadline_boundary). Its value is never read.
         if guard.field == body_mod.CONTEXT_DEADLINE_CATCH_FIELD {
             catching = true
             skip
@@ -716,7 +716,7 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
             span: body_node_span(p, b, guard.value)
             ir_guard_release(^m, p, ^b, value, span)
             frame_id = fresh_temp(m, ^b, word_row)
-            ir_context_open_frame(^b, tx, ^opened)
+            context_open_frame(^b, tx, ^opened)
             if failed2(b) { return }
             b.transactions[tx].frame_id = frame_id
             ir_runtime_call(^m, ^b, "jet_ctx_push_frame", [Int]{value, file_text, line_word}, frame_id)
@@ -751,7 +751,7 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
         save = temp2(m, ^b, pointer_row)
         emit2(^b.f, Op2.StackAddress, save, 24, 8, -1, b.line)
         push: if guard.field == "deadline_at_ns" { "jet_ctx_push_deadline_at_ns" } else { "jet_ctx_push_deadline_after_ns" }
-        ir_context_open_frame(^b, tx, ^opened)
+        context_open_frame(^b, tx, ^opened)
         if failed2(b) { return }
         b.transactions[tx].deadline = save
         _: runtime3(^m, ^b, push, [Int]{nanos, save}, -1)
@@ -760,7 +760,7 @@ context_block: fn(m: ^Module, p: Program, b: ^Builder, guards: [foundation.Conte
     // their guards; only the prefix already linked belongs to the frame.
     framed: save >= 0 || keys.len() > 0 || effect_owned_keys.len() > 0 || effect_borrowed_keys.len() > 0 || arena >= 0 || frame_id >= 0
     if framed {
-        ir_context_open_frame(^b, tx, ^opened)
+        context_open_frame(^b, tx, ^opened)
         if failed2(b) { return }
     } else {
         scope_open(^b)

@@ -140,7 +140,7 @@ EffectsBatchConfig: struct {
 // and ELF offset once, pre-builds runtime interface rows once, pre-validates
 // toolchain Core rows once when unbound, and loads organization gate policy
 // once.
-priv jet_cli_batch_env_prepare: fn(anchor: String, color: Bool) -> Env2 {
+priv batch_env_prepare: fn(anchor: String, color: Bool) -> Env2 {
     toolchain_opt: shared5.named_toolchain(anchor)
     has_toolchain: toolchain_opt != None
     toolchain: toolchain_opt ?? ""
@@ -278,7 +278,7 @@ priv jet_cli_batch_env_prepare: fn(anchor: String, color: Bool) -> Env2 {
 }
 
 // Worker count and per-worker thread cap for `job_count` batch jobs.
-priv jet_cli_batch_parallelism: fn(env: Env2, threads: Int?, job_count: Int) -> {workers: Int, inner: Int} {
+priv batch_parallelism: fn(env: Env2, threads: Int?, job_count: Int) -> {workers: Int, inner: Int} {
     avail: if env.host.memory_available == .Val(bytes) { Val(bytes) } else { None }
     mem_width: shared5.native_test_width(env.host.host_cores, avail, WORKER_MEMORY)
     ^budget: if threads == .Val(n) { n } else { shared5.build_threads() ?? mem_width }
@@ -292,7 +292,7 @@ priv jet_cli_batch_parallelism: fn(env: Env2, threads: Int?, job_count: Int) -> 
 }
 
 // Whether `entry_path` selects the same toolchain tree that `env` verified.
-priv jet_cli_batch_same_toolchain: fn(env: Env2, entry_path: String) -> Bool {
+priv batch_same_toolchain: fn(env: Env2, entry_path: String) -> Bool {
     if shared5.named_toolchain(entry_path) == {
         .Val(tree) -> env.has_toolchain && tree == env.toolchain
         .None -> !env.has_toolchain
@@ -300,7 +300,7 @@ priv jet_cli_batch_same_toolchain: fn(env: Env2, entry_path: String) -> Bool {
 }
 
 // Appends the batch's pre-built `jet.runtime.<m>` interface rows into `into`.
-priv jet_cli_batch_append_runtime_interface: fn(env: Env2, into: ^[shared4.CoreSource]) {
+priv batch_append_runtime_interface: fn(env: Env2, into: ^[shared4.CoreSource]) {
     loop row in env.runtime_interface_rows {
         into.push(shared4.CoreSource{
             module_name: "{row.module_name}",
@@ -316,7 +316,7 @@ priv jet_cli_batch_append_runtime_interface: fn(env: Env2, into: ^[shared4.CoreS
 
 // Lends this jet's `core.bodies` part using the header and file offset `env`
 // already parsed once, avoiding per-target header parses and ELF reads.
-priv jet_cli_batch_lend_core_bodies: fn(env: Env2, request: ^shared4.CompileRequest) -> String? {
+priv batch_lend_core_bodies: fn(env: Env2, request: ^shared4.CompileRequest) -> String? {
     if request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return None }
     if env.core_bodies_size <= 0 { return None }
     if env.core_bodies_error == .Val(message) { return Val("{message}") }
@@ -335,7 +335,7 @@ priv jet_cli_batch_lend_core_bodies: fn(env: Env2, request: ^shared4.CompileRequ
 
 // Lends this jet's `core.jci` part using the 24KB header prefix and file offset
 // `env` already read once, never copying the full part into heap.
-priv jet_cli_batch_lend_core_jci: fn(env: Env2, request: ^shared4.CompileRequest) {
+priv batch_lend_core_jci: fn(env: Env2, request: ^shared4.CompileRequest) {
     if request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return }
     if env.core_jci_size <= 0 || env.core_jci_at < 0 || env.core_jci_header_bytes.len() == 0 { return }
     h: env.core_jci_head ?? return
@@ -347,7 +347,7 @@ priv jet_cli_batch_lend_core_jci: fn(env: Env2, request: ^shared4.CompileRequest
 // Compiles one entry inside a batch worker, reusing `env`'s pre-probed host
 // facts, Core binding, runtime interface rows, organization policy, opt-in
 // incremental session, and pre-parsed `core.bodies` header.
-priv jet_cli_batch_compile_entry: fn(
+priv batch_compile_entry: fn(
     env: Env2,
     file: String,
     color: Bool,
@@ -363,7 +363,7 @@ priv jet_cli_batch_compile_entry: fn(
         .Refused(output) -> return shared5.Compiled.Refused{output: output}
         .Held(snap) -> snap
     }
-    same_tree: jet_cli_batch_same_toolchain(env, snapshot.entry_path)
+    same_tree: batch_same_toolchain(env, snapshot.entry_path)
     bound: if same_tree { env.core_bound } else { shared5.verified_core_binding(shared5.named_toolchain(snapshot.entry_path)) }
     ^core_sources: [shared4.CoreSource]{}
     // A different checkout is verified independently above. Pin its
@@ -391,7 +391,7 @@ priv jet_cli_batch_compile_entry: fn(
                 })
             }
         }
-        jet_cli_batch_append_runtime_interface(env, ^core_sources)
+        batch_append_runtime_interface(env, ^core_sources)
     } else {
         if shared5.core_sources2(snapshot.entry_path) == {
             .Loaded(sources) -> core_sources = sources
@@ -444,11 +444,11 @@ priv jet_cli_batch_compile_entry: fn(
         if stand_ins {
             selected.host_hooks.core_seal = Val(shared5.CoreSealRead{})
         }
-        problem: if same_tree { jet_cli_batch_lend_core_bodies(env, ^selected) } else { shared5.core_bodies_lend(^selected) }
+        problem: if same_tree { batch_lend_core_bodies(env, ^selected) } else { shared5.core_bodies_lend(^selected) }
         if problem == .Val(message) {
             return shared5.Compiled.Refused{output: shared5.ice2(message)}
         }
-        if same_tree { jet_cli_batch_lend_core_jci(env, ^selected) } else { shared5.core_jci_attach(^selected) }
+        if same_tree { batch_lend_core_jci(env, ^selected) } else { shared5.core_jci_attach(^selected) }
     }
     ^result: shared5.compile_request_with_host(^^selected, env.host, None)!
     loop report in build_reports.move() { result.diagnostics.push(report) }
@@ -456,7 +456,7 @@ priv jet_cli_batch_compile_entry: fn(
 }
 
 // Combines per-target outcomes in exact input order; exit code is the highest.
-priv jet_cli_batch_combine_outputs: fn(outputs: ^^[verbs.VerbOutput?]) -> verbs.VerbOutput {
+priv batch_combine_outputs: fn(outputs: ^^[verbs.VerbOutput?]) -> verbs.VerbOutput {
     ^stdout: [String]{}
     ^stderr: [String]{}
     ^exit_code: verbs.EXIT_OK2
@@ -473,7 +473,7 @@ priv jet_cli_batch_combine_outputs: fn(outputs: ^^[verbs.VerbOutput?]) -> verbs.
 
 // Formats a spanless CLI error for one batch item: one `cli` JSON line when
 // `json` is true, else the standard human stderr report.
-priv jet_cli_batch_cli_error: fn(notice: String, code: String, what: String, why: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> verbs.VerbOutput {
+priv batch_cli_error: fn(notice: String, code: String, what: String, why: String, fix: String, color: Bool, json: Bool, exit_code: Int) -> verbs.VerbOutput {
     if json {
         return verbs.VerbOutput{stdout: shared5.fail_json(code, what, why, fix), stderr: "", exit_code: exit_code}
     }
@@ -482,7 +482,7 @@ priv jet_cli_batch_cli_error: fn(notice: String, code: String, what: String, why
 
 // Ensures a failed batch item emits one JSON line under `--json` even when
 // the underlying refusal or ICE only populated `stderr`.
-priv jet_cli_batch_ensure_json_line: fn(output: ^^verbs.VerbOutput, json: Bool, code: String) -> verbs.VerbOutput {
+priv batch_ensure_json_line: fn(output: ^^verbs.VerbOutput, json: Bool, code: String) -> verbs.VerbOutput {
     if !json || output.stdout.len() > 0 { return output }
     trimmed: output.stderr.trim()
     what: if trimmed != "" { trimmed } else { "Compilation failed" }
@@ -493,7 +493,7 @@ priv jet_cli_batch_ensure_json_line: fn(output: ^^verbs.VerbOutput, json: Bool, 
     }
 }
 
-priv jet_cli_explain_effects_claimers: fn(
+priv explain_effects_claimers: fn(
     claims: Receiver<EffectsBatchGroup>,
     env: Env2,
     config: EffectsBatchConfig,
@@ -503,8 +503,8 @@ priv jet_cli_explain_effects_claimers: fn(
 ) Err! {
     if from >= workers { return }
     effects_workers: #Task(.Group) {
-        head: #Task jet_cli_explain_effects_worker(claims, env, config)!
-        jet_cli_explain_effects_claimers(claims, env, config, from + 1, workers, ^outputs)!
+        head: #Task explain_effects_worker(claims, env, config)!
+        explain_effects_claimers(claims, env, config, from + 1, workers, ^outputs)!
         ^claimed: threads_mod.compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
@@ -514,7 +514,7 @@ priv jet_cli_explain_effects_claimers: fn(
     }
 }
 
-priv jet_cli_explain_effects_worker: fn(
+priv explain_effects_worker: fn(
     claims: Receiver<EffectsBatchGroup>,
     env: Env2,
     config: EffectsBatchConfig,
@@ -523,10 +523,10 @@ priv jet_cli_explain_effects_worker: fn(
     empty_settings: [build_options.BuildSettingOverride]{}
     loop {
         group: claims.receive() !! break
-        compiled: jet_cli_batch_compile_entry(env, group.entry_file, config.color, config.inner_threads, shared4.CompileMode.Doc, empty_settings, "", "", doc_core_on_demand: true)!
+        compiled: batch_compile_entry(env, group.entry_file, config.color, config.inner_threads, shared4.CompileMode.Doc, empty_settings, "", "", doc_core_on_demand: true)!
         if compiled.move() == {
             .Refused(refusal) -> {
-                base: jet_cli_batch_ensure_json_line(^^refusal, config.json, "E2105")
+                base: batch_ensure_json_line(^^refusal, config.json, "E2105")
                 loop item in group.items {
                     claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: "{base.stdout}", stderr: "{base.stderr}", exit_code: base.exit_code}})
                 }
@@ -541,7 +541,7 @@ priv jet_cli_explain_effects_worker: fn(
                             summaries: build_mod.summaries2(result.doc_modules, result.doc_name_ledger)
                             witnesses: build_mod.witnesses2(summaries, result.doc_modules, result.doc_name_ledger)
                             loop item in group.items {
-                                item_job: jet_cli_batch_effects_item_job(group.entry_file, item, config)
+                                item_job: batch_effects_item_job(group.entry_file, item, config)
                                 failed: shared5.check_failed(item_job, source, errors)
                                 report: shared5.report_with(result, item_job, summaries, witnesses)
                                 claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: report.stdout.move(), stderr: failed.stderr.move(), exit_code: failed.exit_code}})
@@ -555,7 +555,7 @@ priv jet_cli_explain_effects_worker: fn(
                         }
                     }
                     result.internal_problem == .Val(problem) -> {
-                        ice: jet_cli_batch_ensure_json_line(shared5.ice2(problem), config.json, "E2104")
+                        ice: batch_ensure_json_line(shared5.ice2(problem), config.json, "E2104")
                         loop item in group.items {
                             claimed.push(Outcome{index: item.index, output: verbs.VerbOutput{stdout: "{ice.stdout}", stderr: "{ice.stderr}", exit_code: ice.exit_code}})
                         }
@@ -564,7 +564,7 @@ priv jet_cli_explain_effects_worker: fn(
                         summaries: build_mod.summaries2(result.doc_modules, result.doc_name_ledger)
                         witnesses: build_mod.witnesses2(summaries, result.doc_modules, result.doc_name_ledger)
                         loop item in group.items {
-                            item_job: jet_cli_batch_effects_item_job(group.entry_file, item, config)
+                            item_job: batch_effects_item_job(group.entry_file, item, config)
                             report: shared5.report_with(result, item_job, summaries, witnesses)
                             claimed.push(Outcome{index: item.index, output: report})
                         }
@@ -576,7 +576,7 @@ priv jet_cli_explain_effects_worker: fn(
     claimed
 }
 
-priv jet_cli_batch_effects_item_job: fn(entry_file: String, item: EffectsBatchItem, config: EffectsBatchConfig) -> shared5.Job {
+priv batch_effects_item_job: fn(entry_file: String, item: EffectsBatchItem, config: EffectsBatchConfig) -> shared5.Job {
     shared5.Job{
         action: "explain-effects",
         file: "{entry_file}",
@@ -591,7 +591,7 @@ priv jet_cli_batch_effects_item_job: fn(entry_file: String, item: EffectsBatchIt
     }
 }
 
-priv jet_cli_check_batch_claimers: fn(
+priv check_batch_claimers: fn(
     claims: Receiver<CheckBatchItem>,
     env: Env2,
     config: CheckBatchConfig,
@@ -601,8 +601,8 @@ priv jet_cli_check_batch_claimers: fn(
 ) Err! {
     if from >= workers { return }
     check_workers: #Task(.Group) {
-        head: #Task jet_cli_check_batch_worker(claims, env, config)!
-        jet_cli_check_batch_claimers(claims, env, config, from + 1, workers, ^outputs)!
+        head: #Task check_batch_worker(claims, env, config)!
+        check_batch_claimers(claims, env, config, from + 1, workers, ^outputs)!
         ^claimed: threads_mod.compiler_threads_joined(head)
         loop claimed.len() > 0 {
             done: claimed.pop() ?? break
@@ -612,7 +612,7 @@ priv jet_cli_check_batch_claimers: fn(
     }
 }
 
-priv jet_cli_check_batch_worker: fn(
+priv check_batch_worker: fn(
     claims: Receiver<CheckBatchItem>,
     env: Env2,
     config: CheckBatchConfig,
@@ -624,17 +624,17 @@ priv jet_cli_check_batch_worker: fn(
         watch: batch_time.start()
         if shared5.core_test_path(item.file) == .Val(path) {
             checked: shared5.compile_core_file_check(item.file, item.source, path, config.color, config.quiet, Val(config.inner_threads), config.json, None)!
-            claimed.push(Outcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^checked, config.json, "E2105")})
+            claimed.push(Outcome{index: item.index, output: batch_ensure_json_line(^^checked, config.json, "E2105")})
             skip
         }
-        compiled: jet_cli_batch_compile_entry(env, item.file, config.color, config.inner_threads, shared4.CompileMode.Check, config.settings, config.profile, config.target_machine)!
+        compiled: batch_compile_entry(env, item.file, config.color, config.inner_threads, shared4.CompileMode.Check, config.settings, config.profile, config.target_machine)!
         if compiled.move() == {
             .Refused(refusal) -> {
-                claimed.push(Outcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^refusal, config.json, "E2105")})
+                claimed.push(Outcome{index: item.index, output: batch_ensure_json_line(^^refusal, config.json, "E2105")})
             }
             .Compiled(result, snapshot) -> {
                 out: shared5.check_root_outcome(item.file, item.source, result.diagnostics, result, snapshot, result.run_member_paths, true, config.color, config.quiet, false, config.json, config.verbose, config.style, watch.elapsed_millis(), selected, config.severity)
-                claimed.push(Outcome{index: item.index, output: jet_cli_batch_ensure_json_line(^^out, config.json, "E2104")})
+                claimed.push(Outcome{index: item.index, output: batch_ensure_json_line(^^out, config.json, "E2104")})
             }
         }
     }
@@ -677,11 +677,11 @@ explain_effects_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err!
         if colon >= 0 {
             written_line: target.slice((colon + 1)..<target.len())
             site_res: explain_marker_site(target) !! {
-                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", err.message, why3("E2104"), "correct the named argument or input, then run the command again", job.color, job.json, verbs.EXIT_USAGE2))
+                outputs[i] = Val(batch_cli_error("", "E2104", err.message, why3("E2104"), "correct the named argument or input, then run the command again", job.color, job.json, verbs.EXIT_USAGE2))
                 skip
             }
             parsed_line: Int.parse(written_line) !! {
-                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", "`:{written_line}` is not a line number", why3("E2104"), "write the line as a whole number", job.color, job.json, verbs.EXIT_USAGE2))
+                outputs[i] = Val(batch_cli_error("", "E2104", "`:{written_line}` is not a line number", why3("E2104"), "write the line as a whole number", job.color, job.json, verbs.EXIT_USAGE2))
                 skip
             }
             line = parsed_line
@@ -698,7 +698,7 @@ explain_effects_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err!
                 }
                 .Refused(plan) -> {
                     refused: execute(plan, finish: false)!
-                    outputs[i] = Val(jet_cli_batch_ensure_json_line(^^refused, job.json, "E2104"))
+                    outputs[i] = Val(batch_ensure_json_line(^^refused, job.json, "E2104"))
                     skip
                 }
             }
@@ -709,13 +709,13 @@ explain_effects_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err!
             }
         }
         source: batch_files.read(file) !! {
-            outputs[i] = Val(jet_cli_batch_cli_error(notice, "E2105", "can't find the file `{file}`", why3("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, verbs.EXIT_USER_ERROR2))
+            outputs[i] = Val(batch_cli_error(notice, "E2105", "can't find the file `{file}`", why3("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, verbs.EXIT_USER_ERROR2))
             skip
         }
         if line > 0 {
             lines: effects_line_count(source)
             if line > lines {
-                outputs[i] = Val(jet_cli_batch_cli_error("", "E2104", "line {line} is past the end of `{file}`, which has {lines} lines", why3("E2104"), "name a line from 1 to {lines}", job.color, job.json, verbs.EXIT_USAGE2))
+                outputs[i] = Val(batch_cli_error("", "E2104", "line {line} is past the end of `{file}`, which has {lines} lines", why3("E2104"), "name a line from 1 to {lines}", job.color, job.json, verbs.EXIT_USAGE2))
                 skip
             }
         }
@@ -742,8 +742,8 @@ explain_effects_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err!
         }
     }
     if groups.len() > 0 {
-        env: jet_cli_batch_env_prepare(groups[0].entry_file, job.color)
-        par: jet_cli_batch_parallelism(env, job.threads, groups.len())
+        env: batch_env_prepare(groups[0].entry_file, job.color)
+        par: batch_parallelism(env, job.threads, groups.len())
         config: EffectsBatchConfig{color: job.color, json: job.json, inner_threads: par.inner}
         { sender: tx, receiver: rx }: channel<EffectsBatchGroup>()
         loop group in groups.move() {
@@ -751,10 +751,10 @@ explain_effects_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err!
         }
         tx.close()
         batch_stack: #Task(.Group, stack: COMPILE_STACK_BYTES) {
-            jet_cli_explain_effects_claimers(rx, env, config, 0, par.workers, ^outputs)!
+            explain_effects_claimers(rx, env, config, 0, par.workers, ^outputs)!
         }
     }
-    outcome: jet_cli_batch_combine_outputs(^^outputs)
+    outcome: batch_combine_outputs(^^outputs)
     if finish { finish3(outcome) }
     outcome
 }
@@ -831,11 +831,11 @@ check_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err! {
         extension: source_extension(file)
         if extension != "" && extension != "jet" && batch_files.is_file(file) && !jet_script(file) {
             refused: execute(unhandled_extension(file, extension, "check", job.color), finish: false)!
-            outputs[i] = Val(jet_cli_batch_ensure_json_line(^^refused, job.json, "E2116"))
+            outputs[i] = Val(batch_ensure_json_line(^^refused, job.json, "E2116"))
             skip
         }
         source: batch_files.read(file) !! {
-            outputs[i] = Val(jet_cli_batch_cli_error("", "E2105", unread_file_what(file), why3("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, verbs.EXIT_USER_ERROR2))
+            outputs[i] = Val(batch_cli_error("", "E2105", unread_file_what(file), why3("E2105"), "check the spelling, or run jet from the folder that contains it", job.color, job.json, verbs.EXIT_USER_ERROR2))
             skip
         }
         if missing_project_context(file, source) == .Val(missing) {
@@ -850,8 +850,8 @@ check_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err! {
         items.push(CheckBatchItem{index: i, file: file, source: source})
     }
     if items.len() > 0 {
-        env: jet_cli_batch_env_prepare(items[0].file, job.color)
-        par: jet_cli_batch_parallelism(env, job.threads, items.len())
+        env: batch_env_prepare(items[0].file, job.color)
+        par: batch_parallelism(env, job.threads, items.len())
         config: CheckBatchConfig{
             color: job.color,
             quiet: job.quiet,
@@ -870,10 +870,10 @@ check_batch: fn(job: Job, finish: Bool{true}) -> verbs.VerbOutput Err! {
         }
         tx.close()
         batch_stack: #Task(.Group, stack: COMPILE_STACK_BYTES) {
-            jet_cli_check_batch_claimers(rx, env, config, 0, par.workers, ^outputs)!
+            check_batch_claimers(rx, env, config, 0, par.workers, ^outputs)!
         }
     }
-    outcome: jet_cli_batch_combine_outputs(^^outputs)
+    outcome: batch_combine_outputs(^^outputs)
     if finish { finish3(outcome) }
     outcome
 }

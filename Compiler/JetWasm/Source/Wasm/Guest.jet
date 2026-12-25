@@ -30,7 +30,7 @@ signature2: fn(c: component.Component, entry: component.CompImport) -> module_mo
     Ok(signature)
 }
 
-priv wasm_guest_inline_export: fn(instance: component.CoreInstance, name: String, sort: Int) -> Int {
+priv guest_inline_export: fn(instance: component.CoreInstance, name: String, sort: Int) -> Int {
     loop (k, label) in instance.export_names {
         if label == name && instance.export_sorts[k] == sort { return instance.export_indexes[k] }
     }
@@ -38,7 +38,7 @@ priv wasm_guest_inline_export: fn(instance: component.CoreInstance, name: String
 }
 
 // An in-range alias is not proof that the backing export is a memory.
-priv wasm_guest_memory: fn(c: component.Component, memory: Int) -> Bool {
+priv guest_memory: fn(c: component.Component, memory: Int) -> Bool {
     ^index: memory
     loop index >= 0 && index < c.core_memories.len() {
         item: c.core_memories[index]
@@ -49,7 +49,7 @@ priv wasm_guest_memory: fn(c: component.Component, memory: Int) -> Bool {
             export: wm.export_named(item.name) ?? return false
             return export.kind == module_mod.EXTERN_MEMORY && export.index < wm.memory_count()
         }
-        index = wasm_guest_inline_export(source, item.name, component.CORE_SORT_MEMORY)
+        index = guest_inline_export(source, item.name, component.CORE_SORT_MEMORY)
     }
     false
 }
@@ -74,7 +74,7 @@ binding2: fn(c: component.Component, instance: Int, name: String, expected: modu
             }
             return Ok(-1)
         }
-        found: wasm_guest_inline_export(source, key, component.CORE_SORT_FUNC)
+        found: guest_inline_export(source, key, component.CORE_SORT_FUNC)
         if found < 0 { break }
         item: c.core_funcs[found]
         if item.origin == component.ORIGIN_LOWER {
@@ -144,26 +144,26 @@ value_types: fn(c: component.Component) bytes_mod.Error! {
     binary: shared.to_binary(source) !! panic(err.render())
     guest: shared.load_component(binary) !! panic(err.render())
     assert_eq(guest.imports.len(), 1)
-    wasm_guest_expect_refusal(source.replace(`(import "read"`, `(import "other:host/read"`), "unknown host import")
+    guest_expect_refusal(source.replace(`(import "read"`, `(import "other:host/read"`), "unknown host import")
     declaration: `(import "read" (func $read (type $t)))`
     duplicate: `(import "read" (func $again (type $t)))`
-    wasm_guest_expect_refusal(source.replace(declaration, "{declaration} {duplicate}"), "duplicate host import")
-    wasm_guest_expect_refusal(source.replace("(result string)", "(result s64)"), "invalid host import signature")
-    wasm_guest_expect_refusal(source.replace(`"path" string`, `"path" s64`), "invalid host import signature")
-    wasm_guest_expect_refusal(source.replace(`"path" string`, `"other" string`), "invalid host import signature")
-    wasm_guest_expect_refusal(source.replace("(memory $m)", ""), "invalid host import memory")
-    wasm_guest_expect_refusal(source.replace(`$a "memory"`, `$a "alloc"`), "invalid host import memory")
-    wasm_guest_expect_refusal(source.replace("(memory $m)", "(memory $m) (memory $m)"), "duplicate canonical option")
-    wasm_guest_expect_refusal(source.replace("(memory $m)", "(memory $m) string-encoding=utf16"), "invalid host import memory")
-    wasm_guest_expect_refusal(source.replace(`(realloc (func $a "alloc"))`, ""), "missing host import realloc")
-    wasm_guest_expect_refusal(source.replace("(param i32 i32 i32 i32)", "(param i32)"), "invalid core export signature")
+    guest_expect_refusal(source.replace(declaration, "{declaration} {duplicate}"), "duplicate host import")
+    guest_expect_refusal(source.replace("(result string)", "(result s64)"), "invalid host import signature")
+    guest_expect_refusal(source.replace(`"path" string`, `"path" s64`), "invalid host import signature")
+    guest_expect_refusal(source.replace(`"path" string`, `"other" string`), "invalid host import signature")
+    guest_expect_refusal(source.replace("(memory $m)", ""), "invalid host import memory")
+    guest_expect_refusal(source.replace(`$a "memory"`, `$a "alloc"`), "invalid host import memory")
+    guest_expect_refusal(source.replace("(memory $m)", "(memory $m) (memory $m)"), "duplicate canonical option")
+    guest_expect_refusal(source.replace("(memory $m)", "(memory $m) string-encoding=utf16"), "invalid host import memory")
+    guest_expect_refusal(source.replace(`(realloc (func $a "alloc"))`, ""), "missing host import realloc")
+    guest_expect_refusal(source.replace("(param i32 i32 i32 i32)", "(param i32)"), "invalid core export signature")
     use_read: `(import "host" "read" (func (param i32 i32 i32)))`
-    wasm_guest_expect_refusal(source.replace(use_read, ""), "unbound host import")
+    guest_expect_refusal(source.replace(use_read, ""), "unbound host import")
     second: `(import "host" "read" (func (param i32 i32)))`
-    wasm_guest_expect_refusal(source.replace(use_read, "{use_read} {second}"), "invalid lowered host import signature")
+    guest_expect_refusal(source.replace(use_read, "{use_read} {second}"), "invalid lowered host import signature")
 }
 
-priv wasm_guest_expect_refusal: fn(text: String, reason: String) {
+priv guest_expect_refusal: fn(text: String, reason: String) {
     bytes: shared.to_binary(text) !! panic(err.render())
     if shared.load_component(bytes) == {
         .Ok(_) -> panic("guest admitted despite {reason}")
@@ -232,7 +232,7 @@ validate_guest: fn(c: component.Component) bytes_mod.Error! {
             return Err(bytes_mod.Error.new("a host lowering must name a direct function import", 0))
         }
         options: item.options
-        if options.encoding != component.ENCODING_UTF8 || !wasm_guest_memory(c, options.memory) {
+        if options.encoding != component.ENCODING_UTF8 || !guest_memory(c, options.memory) {
             return Err(bytes_mod.Error.new("invalid host import memory or encoding for `{target.name}`", 0))
         }
         if target.name == "read" || options.realloc >= 0 {

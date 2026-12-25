@@ -38,30 +38,30 @@ CoreLoweringSource: struct {
     key: String,
 }
 
-priv ir_core_lowering_source: fn(module_name: String, name: String) -> CoreLoweringSource {
+priv core_lowering_source: fn(module_name: String, name: String) -> CoreLoweringSource {
     key: types.symbol_key_text(types.SymbolKind.Function, "<corelib>/{module_name}", "", name)
     CoreLoweringSource{module_name: module_name.copy(), name: name.copy(), key: key}
 }
 
-priv IR_OBSERVER_NOTIFY: #run ir_core_lowering_source("core.reactive", "reactive_notify_key")
-priv IR_OBSERVER_TRACK: #run ir_core_lowering_source("core.reactive", "reactive_track_key")
-priv IR_OBSERVER_ACCESS_ENTER: #run ir_core_lowering_source("core.reactive", "reactive_access_enter")
-priv IR_OBSERVER_ACCESS_LEAVE: #run ir_core_lowering_source("core.reactive", "reactive_access_leave")
-priv IR_OBSERVER_LEAVE: #run ir_core_lowering_source("core.reactive", "reactive_observer_leave")
-priv IR_OBSERVER_CELL_EVENT: #run ir_core_lowering_source("core.reactive", "reactive_cell_event")
-priv IR_OBSERVER_UNTRACKED: #run ir_core_lowering_source("core.reactive", "reactive_untracked_enter")
-priv IR_OBSERVER_ROOTED: #run ir_core_lowering_source("core.reactive", "reactive_rooted")
+priv OBSERVER_NOTIFY: #run core_lowering_source("core.reactive", "reactive_notify_key")
+priv OBSERVER_TRACK: #run core_lowering_source("core.reactive", "reactive_track_key")
+priv OBSERVER_ACCESS_ENTER: #run core_lowering_source("core.reactive", "reactive_access_enter")
+priv OBSERVER_ACCESS_LEAVE: #run core_lowering_source("core.reactive", "reactive_access_leave")
+priv OBSERVER_LEAVE: #run core_lowering_source("core.reactive", "reactive_observer_leave")
+priv OBSERVER_CELL_EVENT: #run core_lowering_source("core.reactive", "reactive_cell_event")
+priv OBSERVER_UNTRACKED: #run core_lowering_source("core.reactive", "reactive_untracked_enter")
+priv OBSERVER_ROOTED: #run core_lowering_source("core.reactive", "reactive_rooted")
 
-OBSERVER_MODULE: #run { IR_OBSERVER_ROOTED.module_name.copy() }
+OBSERVER_MODULE: #run { OBSERVER_ROOTED.module_name.copy() }
 
-priv IR_OBSERVER_PREFIX: #run types.symbol_key_text(types.SymbolKind.Function, "<corelib>/{OBSERVER_MODULE}", "", "")
+priv OBSERVER_PREFIX: #run types.symbol_key_text(types.SymbolKind.Function, "<corelib>/{OBSERVER_MODULE}", "", "")
 
 // Source constructors are direct calls, unlike a block or UI render scope.
 OBSERVER_CONSTRUCTORS: #run {
     [CoreLoweringSource]{
-        ir_core_lowering_source("core.reactive", "derived"),
-        ir_core_lowering_source("core.reactive", "computed"),
-        ir_core_lowering_source("core.reactive", "autorun"),
+        core_lowering_source("core.reactive", "derived"),
+        core_lowering_source("core.reactive", "computed"),
+        core_lowering_source("core.reactive", "autorun"),
     }
 }
 
@@ -76,7 +76,7 @@ observer_access: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     word: shared3.word_row2(^m)
     bits: shared3.copy_word(m, ^b, shared, word)
     flag: shared3.word_const(^m, ^b, if staged { 1 } else { 0 })
-    observer_call(^m, p, ^b, IR_OBSERVER_ACCESS_ENTER, [Int]{bits, flag}, span)
+    observer_call(^m, p, ^b, OBSERVER_ACCESS_ENTER, [Int]{bits, flag}, span)
 }
 
 // A stopped callback still owes the Core frame, but has no output.
@@ -86,7 +86,7 @@ priv observer_abandon: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Bu
     word: shared3.word_row2(^m)
     saved: shared3.runtime3(^m, ^b, "jet_rt_cleanup_enter", [Int]{}, word)
     args: if access { [Int]{shared3.word_const(^m, ^b, 0)} } else { [Int]{} }
-    observer_call(^m, p, ^b, if access { IR_OBSERVER_ACCESS_LEAVE } else { IR_OBSERVER_LEAVE }, args, span)
+    observer_call(^m, p, ^b, if access { OBSERVER_ACCESS_LEAVE } else { OBSERVER_LEAVE }, args, span)
     _: shared3.runtime3(^m, ^b, "jet_rt_cleanup_leave", [Int]{saved}, -1)
     b.stopping = false
 }
@@ -109,7 +109,7 @@ priv observer_notify_access: fn(m: ^shared3.Module, p: shared3.Program, b: ^shar
 
 observer_finish: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, access: Bool, span: foundation.Span) {
     args: if access { [Int]{shared3.word_const(^m, ^b, 1)} } else { [Int]{} }
-    observer_call(^m, p, ^b, if access { IR_OBSERVER_ACCESS_LEAVE } else { IR_OBSERVER_LEAVE }, args, span)
+    observer_call(^m, p, ^b, if access { OBSERVER_ACCESS_LEAVE } else { OBSERVER_LEAVE }, args, span)
 }
 
 // Only the producer's success path owns the output. The leave hook can
@@ -207,22 +207,22 @@ CellMovedCapture: struct {
 // can be lowered inline without closure boxing or C-ABI `coll_call3`, whether
 // it may execute calls that require an inline owner pin, and whether it
 // contains explicit moves.
-priv ir_cell_inline_scan_exprs: fn(tree: foundation.Tree, work: ^[Int], may_call: ^Bool, has_move: ^Bool) -> Bool {
+priv cell_inline_scan_exprs: fn(tree: foundation.Tree, work: ^[Int], may_call: ^Bool, has_move: ^Bool) -> Bool {
     loop work.len() > 0 {
         id: work.pop() ?? break
         if id == -1 || id <= shared3.FIRST_NODE_ID { skip }
         idx: body_mod.node_index(tree, id)
         if idx < 0 || idx >= tree.nodes.len() { return false }
         if tree.nodes[idx].kind == .Wide(slot) {
-            if !ir_cell_inline_scan_kind(tree, ^work, ^may_call, ^has_move, tree.wide_nodes[slot]) { return false }
+            if !cell_inline_scan_kind(tree, ^work, ^may_call, ^has_move, tree.wide_nodes[slot]) { return false }
         } else {
-            if !ir_cell_inline_scan_kind(tree, ^work, ^may_call, ^has_move, body_mod.kind_at(tree, idx)) { return false }
+            if !cell_inline_scan_kind(tree, ^work, ^may_call, ^has_move, body_mod.kind_at(tree, idx)) { return false }
         }
     }
     true
 }
 
-priv ir_cell_inline_scan_kind: fn(tree: foundation.Tree, work: ^[Int], may_call: ^Bool, has_move: ^Bool, node_kind: foundation.NodeKind) -> Bool {
+priv cell_inline_scan_kind: fn(tree: foundation.Tree, work: ^[Int], may_call: ^Bool, has_move: ^Bool, node_kind: foundation.NodeKind) -> Bool {
     if node_kind == {
         .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .InlineBlock(_) | .Never(_, _) | .RequireStop(_, _, _) -> return false
         .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .OptMethodCall(_, _, _, _) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .HostCall(_) | .ClosureMethod(_, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .Drop(_) | .Close(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .DecodeUnder(_, _) | .Print(_) | .AllocNew(_, _) -> {
@@ -268,7 +268,7 @@ cell_inline_check: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
             }
         }
     }
-    if !ir_cell_inline_scan_exprs(shared3.builder_body(p, b.row)[0].tree, ^work, ^may_call, ^has_move) {
+    if !cell_inline_scan_exprs(shared3.builder_body(p, b.row)[0].tree, ^work, ^may_call, ^has_move) {
         return CellInlinePlan{eligible: false, may_call: false}
     }
     param_name: executable.source_params[0]
@@ -892,23 +892,23 @@ shared_expr_uses_slots: fn(p: shared3.Program, tree: foundation.Tree, work: ^[In
         idx: body_mod.node_index(tree, id)
         if idx < 0 || idx >= tree.nodes.len() { skip }
         if tree.nodes[idx].kind == .Wide(slot) {
-            if ir_shared_kind_uses_slots(p, tree, ^work, tree.wide_nodes[slot]) { return true }
+            if shared_kind_uses_slots(p, tree, ^work, tree.wide_nodes[slot]) { return true }
         } else {
-            if ir_shared_kind_uses_slots(p, tree, ^work, body_mod.kind_at(tree, idx)) { return true }
+            if shared_kind_uses_slots(p, tree, ^work, body_mod.kind_at(tree, idx)) { return true }
         }
     }
     false
 }
 
-priv ir_shared_kind_uses_slots: fn(p: shared3.Program, tree: foundation.Tree, work: ^[Int], node_kind: foundation.NodeKind) -> Bool {
-    if ir_slots_receiver(p, tree, node_kind) != None { return true }
+priv shared_kind_uses_slots: fn(p: shared3.Program, tree: foundation.Tree, work: ^[Int], node_kind: foundation.NodeKind) -> Bool {
+    if slots_receiver(p, tree, node_kind) != None { return true }
     body_mod.each_node_kind_child(tree, node_kind, fn(^work, child: Int) { work.push(child) })
     false
 }
 
 // The store whose slots a node reaches: of `slots[id]`, of the lookup in
 // `slots.get(id)?.field = v`, and of a method call on a store.
-priv ir_slots_receiver: fn(p: shared3.Program, tree: foundation.Tree, node_kind: foundation.NodeKind) -> Int? {
+priv slots_receiver: fn(p: shared3.Program, tree: foundation.Tree, node_kind: foundation.NodeKind) -> Int? {
     if node_kind == .PoolSlot(pool, _, _, _, _, _) { return Val(pool) }
     ^store: -1
     if node_kind == .Index(base, _, kind, _, _, _) && kind == .Get { store = base }
@@ -918,13 +918,13 @@ priv ir_slots_receiver: fn(p: shared3.Program, tree: foundation.Tree, node_kind:
 }
 
 // Whether `store` is a place under the callback's `param`.
-priv ir_shared_store_in: fn(p: shared3.Program, b: shared3.Builder, store: Int, param: String) -> Bool {
+priv shared_store_in: fn(p: shared3.Program, b: shared3.Builder, store: Int, param: String) -> Bool {
     store != -1 && (shared_is_param_root(p, b, store, param) || shared_root_field_key(p, b, store, param) != 0)
 }
 
 // The fields of the cell a callback reaches through `param` besides the stores
 // whose slots it reaches; no key & no wildcard when it reaches only slots.
-priv ir_shared_scan_past_slots: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, work: ^[Int], param: String) -> SharedFieldScan {
+priv shared_scan_past_slots: fn(p: shared3.Program, b: shared3.Builder, tree: foundation.Tree, work: ^[Int], param: String) -> SharedFieldScan {
     ^scan: SharedFieldScan{key: 0, wildcard: false}
     loop work.len() > 0 && !scan.wildcard {
         id: work.pop() ?? break
@@ -942,8 +942,8 @@ priv ir_shared_scan_past_slots: fn(p: shared3.Program, b: shared3.Builder, tree:
             shared_field_scan_note(^scan, reactive_field_key(member))
             skip
         }
-        store: ir_slots_receiver(p, tree, node.kind) ?? -1
-        told: ir_shared_store_in(p, b, store, param)
+        store: slots_receiver(p, tree, node.kind) ?? -1
+        told: shared_store_in(p, b, store, param)
         body_mod.each_expr_child(tree, node, fn(^work, child: Int) { if !told || child != store { work.push(child) } })
     }
     scan
@@ -967,8 +967,8 @@ priv shared_edit_holds_store: fn(p: shared3.Program, b: shared3.Builder, executa
             if shared3.lineage_holds_store(p, body_mod.type(p.interner, function[0].tree, id)) { return true }
             skip
         }
-        store: ir_slots_receiver(p, function[0].tree, node.kind) ?? -1
-        told: ir_shared_store_in(p, b, store, param)
+        store: slots_receiver(p, function[0].tree, node.kind) ?? -1
+        told: shared_store_in(p, b, store, param)
         body_mod.each_expr_child(function[0].tree, node, fn(^work, child: Int) { if !told || child != store { work.push(child) } })
     }
     false
@@ -985,7 +985,7 @@ shared_access_info: fn(_m: shared3.Module, p: shared3.Program, b: shared3.Builde
                 slots_reactive_collect_lambda(shared3.builder_body(p, b.row)[0].tree, executable, ^reached)
                 if executable.source_params.len() != 1 { return SharedAccessInfo{uses_slots: true, field_key: 0} }
                 holder: executable.source_params[0]
-                past: ir_shared_scan_past_slots(p, b, shared3.builder_body(p, b.row)[0].tree, ^reached, holder)
+                past: shared_scan_past_slots(p, b, shared3.builder_body(p, b.row)[0].tree, ^reached, holder)
                 key: if is_edit && past.key != 0 && shared_edit_holds_store(p, b, executable, holder) { 0 } else { past.key }
                 return SharedAccessInfo{uses_slots: true, field_key: key, cell_key: past.wildcard || past.key != 0}
             }
@@ -1193,7 +1193,7 @@ shared_untracked: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     out: shared3.out_slot(p, ^m, ^b, words)
     runtime: if confined { "jet_rt_native_cell_read" } else { "jet_rt_native_shared_read" }
     observed: if p.pools.known { p.pools.has_reactive } else { slots_reactive_has_roots(p) }
-    if observed { observer_call(^m, p, ^b, IR_OBSERVER_UNTRACKED, [Int]{}, span) }
+    if observed { observer_call(^m, p, ^b, OBSERVER_UNTRACKED, [Int]{}, span) }
     can_stop: shared_call_raw(^m, ^b, runtime, [Int]{shared, closure, invoke, out})
     result: shared_callback_result(^m, p, ^b, observed, false, can_stop, out, row, span)
     shared3.unguard_lent_handle_base(^b, callback_guard)
@@ -1264,14 +1264,14 @@ slots_reactive_walk_exprs: fn(p: shared3.Program, generics: names.NameTable, tre
         idx: body_mod.node_index(tree, id)
         if idx < 0 || idx >= tree.nodes.len() { skip }
         if tree.nodes[idx].kind == .Wide(slot) {
-            ir_slots_reactive_walk_kind(p, generics, tree, ^work, ^facts, ^pending_fns, tree.wide_nodes[slot])
+            slots_reactive_walk_kind(p, generics, tree, ^work, ^facts, ^pending_fns, tree.wide_nodes[slot])
         } else {
-            ir_slots_reactive_walk_kind(p, generics, tree, ^work, ^facts, ^pending_fns, body_mod.kind_at(tree, idx))
+            slots_reactive_walk_kind(p, generics, tree, ^work, ^facts, ^pending_fns, body_mod.kind_at(tree, idx))
         }
     }
 }
 
-priv ir_slots_reactive_walk_kind: fn(p: shared3.Program, generics: names.NameTable, tree: foundation.Tree, work: ^[Int], facts: ^shared3.PoolFacts, pending_fns: ^[Int], node_kind: foundation.NodeKind) {
+priv slots_reactive_walk_kind: fn(p: shared3.Program, generics: names.NameTable, tree: foundation.Tree, work: ^[Int], facts: ^shared3.PoolFacts, pending_fns: ^[Int], node_kind: foundation.NodeKind) {
     if node_kind == .HandleMethod(receiver, op, _) && op == .ReactiveEffectMethod {
         recv_ty: body_mod.type(p.interner, tree, receiver)
         is_effect: if type_views.type_view(p.interner, shared3.interner_untag(p.interner, recv_ty)) == .Named(name) {
@@ -1301,7 +1301,7 @@ priv ir_slots_reactive_walk_kind: fn(p: shared3.Program, generics: names.NameTab
         }
     } else if node_kind == .Call(callee, _, _) {
         row: shared3.decl_row(p, callee)
-        if row >= 0 && !p.functions[row].key.starts_with(IR_OBSERVER_PREFIX) { pending_fns.push(row) }
+        if row >= 0 && !p.functions[row].key.starts_with(OBSERVER_PREFIX) { pending_fns.push(row) }
     } else if node_kind == .MethodCall(receiver, method, _, _) {
         recv_ty: body_mod.type(p.interner, tree, receiver)
         el: shared3.slots_element_in(p.interner, recv_ty)
@@ -1312,13 +1312,13 @@ priv ir_slots_reactive_walk_kind: fn(p: shared3.Program, generics: names.NameTab
             facts.reactive_open = true
         } else if method.symbol.id != U32{0} {
             if shared3.function_row2(p, types.symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
-                if !p.functions[row].key.starts_with(IR_OBSERVER_PREFIX) { pending_fns.push(row) }
+                if !p.functions[row].key.starts_with(OBSERVER_PREFIX) { pending_fns.push(row) }
             }
         }
     } else if node_kind == .StaticCall(_, _, method, _, _) {
         if method.symbol.id != U32{0} {
             if shared3.function_row2(p, types.symbol_key(p.symbols, tree.symbols, method.symbol)) == .Val(row) {
-                if !p.functions[row].key.starts_with(IR_OBSERVER_PREFIX) { pending_fns.push(row) }
+                if !p.functions[row].key.starts_with(OBSERVER_PREFIX) { pending_fns.push(row) }
             }
         }
     } else if node_kind == .IndirectCall(_, _, _, _) {
@@ -1340,7 +1340,7 @@ slots_reactive_has_roots: fn(p: shared3.Program) -> Bool {
     false
 }
 
-priv ir_slots_slot_node_in: fn(tree: foundation.Tree, pool_node: Int, id_node: Int) -> Int? {
+priv slots_slot_node_in: fn(tree: foundation.Tree, pool_node: Int, id_node: Int) -> Int? {
     loop node in tree.nodes {
         if node.kind == .Wide(slot) && tree.wide_nodes[slot] == .PoolSlot(pool, id, _, _, _, _) && pool == pool_node && id == id_node {
             return Val(node.id)
@@ -1349,7 +1349,7 @@ priv ir_slots_slot_node_in: fn(tree: foundation.Tree, pool_node: Int, id_node: I
     None
 }
 
-priv ir_slots_call_node_in: fn(tree: foundation.Tree, receiver: Int) -> Int? {
+priv slots_call_node_in: fn(tree: foundation.Tree, receiver: Int) -> Int? {
     loop node in tree.nodes {
         if node.kind == .Wide(slot) && tree.wide_nodes[slot] == .MethodCall(held, _, _, _) && held == receiver { return Val(node.id) }
     }
@@ -1377,7 +1377,7 @@ slots_wraps_node: fn(p: shared3.Program, b: shared3.Builder, expr: Int, target: 
     false
 }
 
-priv ir_slots_parent_field_in: fn(tree: foundation.Tree, p: shared3.Program, b: shared3.Builder, child_node: Int) -> Int? {
+priv slots_parent_field_in: fn(tree: foundation.Tree, p: shared3.Program, b: shared3.Builder, child_node: Int) -> Int? {
     loop node in tree.nodes {
         if node.kind == .Wide(slot) && tree.wide_nodes[slot] == .Field(base, field) && slots_wraps_node(p, b, base, child_node) {
             return Val(reactive_field_key(field.name))
@@ -1505,8 +1505,8 @@ reactive_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, e
 
 shared3: module {
 OBSERVER_HOOKS: [CoreLoweringSource]{
-    IR_OBSERVER_NOTIFY, IR_OBSERVER_TRACK, IR_OBSERVER_ACCESS_ENTER, IR_OBSERVER_ACCESS_LEAVE,
-    IR_OBSERVER_LEAVE, IR_OBSERVER_CELL_EVENT, IR_OBSERVER_UNTRACKED, IR_OBSERVER_ROOTED,
+    OBSERVER_NOTIFY, OBSERVER_TRACK, OBSERVER_ACCESS_ENTER, OBSERVER_ACCESS_LEAVE,
+    OBSERVER_LEAVE, OBSERVER_CELL_EVENT, OBSERVER_UNTRACKED, OBSERVER_ROOTED,
 }
 
 observer_call_root: fn(key: String) -> Bool {
@@ -1519,7 +1519,7 @@ observer_call_root: fn(key: String) -> Bool {
 observer_key_call: fn(m: ^Module, p: Program, b: ^Builder, write: Bool, source: Int, slot: Int, field: Int, span: foundation.Span) {
     word: word_row2(^m)
     bits: copy_word(m, ^b, source, word)
-    hook: if write { IR_OBSERVER_NOTIFY } else { IR_OBSERVER_TRACK }
+    hook: if write { OBSERVER_NOTIFY } else { OBSERVER_TRACK }
     observer_call(^m, p, ^b, hook, [Int]{bits, slot, field}, span)
 }
 
@@ -1580,7 +1580,7 @@ shared_new: fn(m: ^Module, p: Program, b: ^Builder, inputs: [Int], shared_ty: fo
     b.fresh[owned] = false
     cell: runtime3(^m, ^b, "jet_rt_native_shared_new", [Int]{slot, meta, drop}, row)
     if cell >= 0 && reactive_type_tracked(m, p, inner) {
-        callback: function_row2(p, IR_OBSERVER_CELL_EVENT.key) ?? return fail_slot(^b, span, "missing Core cell publication hook")
+        callback: function_row2(p, OBSERVER_CELL_EVENT.key) ?? return fail_slot(^b, span, "missing Core cell publication hook")
         id: function_row_id(^m, p, callback, [foundation.TypeID]{}) ?? return fail_slot(^b, span, "Core cell publication hook")
         hook: lazy_address(^m, ^b, id)
         descriptor: load_at2(m, ^b, cell, 56, pointer_row)
@@ -2060,7 +2060,7 @@ slots_eval_source: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, span: 
 }
 
 observer_internal: fn(key: String) -> Bool {
-    key.starts_with(IR_OBSERVER_PREFIX)
+    key.starts_with(OBSERVER_PREFIX)
 }
 
 slots_reactive_root_stmt: fn(tree: foundation.Tree) -> Bool {
@@ -2192,17 +2192,17 @@ reactive_type_tracked: fn(m: Module, p: Program, ty: foundation.TypeID) -> Bool 
 
 slots_slot_node_id: fn(p: Program, b: Builder, pool_node: Int, id_node: Int) -> Int {
     if b.row != None {
-        if ir_slots_slot_node_in(builder_body(p, b.row)[0].tree, pool_node, id_node) == .Val(found) { return found }
+        if slots_slot_node_in(builder_body(p, b.row)[0].tree, pool_node, id_node) == .Val(found) { return found }
     }
-    ir_slots_slot_node_in(b.made, pool_node, id_node) ?? -1
+    slots_slot_node_in(b.made, pool_node, id_node) ?? -1
 }
 
 // The method call on the store at node `receiver`, -1 when none is found.
 slots_call_node_id: fn(p: Program, b: Builder, receiver: Int) -> Int {
     if b.row != None {
-        if ir_slots_call_node_in(builder_body(p, b.row)[0].tree, receiver) == .Val(found) { return found }
+        if slots_call_node_in(builder_body(p, b.row)[0].tree, receiver) == .Val(found) { return found }
     }
-    ir_slots_call_node_in(b.made, receiver) ?? -1
+    slots_call_node_in(b.made, receiver) ?? -1
 }
 
 slots_parent_field_key: fn(p: Program, b: Builder, child_node: Int) -> Int {
@@ -2212,9 +2212,9 @@ slots_parent_field_key: fn(p: Program, b: Builder, child_node: Int) -> Int {
         if field == .Val(name) { return reactive_field_key(name) }
     }
     if b.row != None {
-        if ir_slots_parent_field_in(builder_body(p, b.row)[0].tree, p, b, child_node) == .Val(found) { return found }
+        if slots_parent_field_in(builder_body(p, b.row)[0].tree, p, b, child_node) == .Val(found) { return found }
     }
-    ir_slots_parent_field_in(b.made, p, b, child_node) ?? 0
+    slots_parent_field_in(b.made, p, b, child_node) ?? 0
 }
 
 slots_same_local: fn(a: foundation.TLocal, b: foundation.TLocal) -> Bool {
@@ -2249,7 +2249,7 @@ reactive_rooted: fn(m: ^Module, p: Program, b: ^Builder, executable: foundation.
     closure_ty: lambda_function_type(^m, p, executable)
     body: lambda2(^m, p, ^b, closure_ty, executable, span)
     if failed2(b) || body < 0 { return -1 }
-    observer_call(^m, p, ^b, IR_OBSERVER_ROOTED, [Int]{body}, span)
+    observer_call(^m, p, ^b, OBSERVER_ROOTED, [Int]{body}, span)
     return -1
 }
 

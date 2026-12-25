@@ -53,9 +53,9 @@ states_generated_round_members: fn(binding: String, value: foundation.CtValue, o
     } else {
         return
     }
-    source: sema_states_text(sema_states_field(value, "source"))
+    source: states_text(states_field(value, "source"))
     if !source.contains("States") { return }
-    if sema_states_field(value, "errors") == .Val(errors) && errors == .List(rows) && rows.len() > 0 { return }
+    if states_field(value, "errors") == .Val(errors) && errors == .List(rows) && rows.len() > 0 { return }
     source_bytes: source.bytes()
     lexed: terminators.lex_generated(source_bytes)
     parsed: entry_mod.parse_lexed_with_source(^^lexed, source_bytes, parser.line_starts2(source_bytes))
@@ -64,11 +64,11 @@ states_generated_round_members: fn(binding: String, value: foundation.CtValue, o
 }
 
 // A written member's value name carries no binding.
-priv sema_states_written_value: fn(name: String) -> Bool {
+priv states_written_value: fn(name: String) -> Bool {
     name.starts_with(STATES_VALUE_PREFIX) && !name.contains(".")
 }
 
-priv sema_states_items_have_members: fn(items: [foundation.Item]) -> Bool {
+priv states_items_have_members: fn(items: [foundation.Item]) -> Bool {
     loop item in items {
         if item == .Struct(definition) && definition.state != None { return true }
         if item == .Enum(definition) && definition.state != None { return true }
@@ -79,7 +79,7 @@ priv sema_states_items_have_members: fn(items: [foundation.Item]) -> Bool {
 // Whether `States` in this module names something other than Core's
 // `States`: a declaration of its own, or an import binding the name from
 // elsewhere.
-priv sema_states_module_declares_states: fn(ast_names: names_mod.NameTable, items: [foundation.Item], imports: [foundation.ImportDecl]) -> Bool {
+priv states_module_declares_states: fn(ast_names: names_mod.NameTable, items: [foundation.Item], imports: [foundation.ImportDecl]) -> Bool {
     loop item in items {
         if shared3.registration_root_name(ast_names, item) == "States" { return true }
     }
@@ -99,7 +99,7 @@ priv sema_states_module_declares_states: fn(ast_names: names_mod.NameTable, item
 // member with no value at all was never evaluated (a compile that runs no
 // States round) and stays unread without a report; `Unit` marks one whose
 // evaluation stopped (E3634).
-priv sema_states_lower_member: fn(
+priv states_lower_member: fn(
     ast_names: ^names_mod.NameTable,
     state: ^foundation.StateDecl,
     values: [foundation.NamedCtValue],
@@ -128,39 +128,39 @@ priv sema_states_lower_member: fn(
     }
     base: state.raw_span.start
     ^error_count: 0
-    if sema_states_field(value, "errors") == .Val(errors) && errors == .List(rows) {
+    if states_field(value, "errors") == .Val(errors) && errors == .List(rows) {
         loop row in rows {
-            sema_states_report_error(row, base, at, ^diagnostics)
+            states_report_error(row, base, at, ^diagnostics)
             error_count += 1
         }
     }
-    shape: sema_states_present(sema_states_field(value, "shape")) ?? return
+    shape: states_present(states_field(value, "shape")) ?? return
     ^states: [foundation.NamedSpan]{}
     ^arrows: [foundation.StateArrow]{}
     ^groups: [foundation.StateGroup]{}
-    if sema_states_field(shape, "states") == .Val(list) && list == .List(rows) {
+    if states_field(shape, "states") == .Val(list) && list == .List(rows) {
         loop row in rows {
-            states.push(sema_states_name(^ast_names, row, base, at))
+            states.push(states_name(^ast_names, row, base, at))
         }
     }
-    if sema_states_field(shape, "arrows") == .Val(list) && list == .List(rows) {
+    if states_field(shape, "arrows") == .Val(list) && list == .List(rows) {
         loop row in rows {
-            from: sema_states_name(^ast_names, sema_states_field(row, "from") ?? foundation.CtValue.Unit, base, at)
+            from: states_name(^ast_names, states_field(row, "from") ?? foundation.CtValue.Unit, base, at)
             ^to: [foundation.NamedSpan]{}
-            if sema_states_field(row, "to") == .Val(targets) && targets == .List(target_rows) {
-                loop target in target_rows { to.push(sema_states_name(^ast_names, target, base, at)) }
+            if states_field(row, "to") == .Val(targets) && targets == .List(target_rows) {
+                loop target in target_rows { to.push(states_name(^ast_names, target, base, at)) }
             }
-            arrows.push(foundation.StateArrow{from: from, to: to, span: sema_states_span(sema_states_field(row, "span"), base, at)})
+            arrows.push(foundation.StateArrow{from: from, to: to, span: states_span(states_field(row, "span"), base, at)})
         }
     }
-    if sema_states_field(shape, "groups") == .Val(list) && list == .List(rows) {
+    if states_field(shape, "groups") == .Val(list) && list == .List(rows) {
         loop row in rows {
-            group_name: sema_states_name(^ast_names, sema_states_field(row, "name") ?? foundation.CtValue.Unit, base, at)
+            group_name: states_name(^ast_names, states_field(row, "name") ?? foundation.CtValue.Unit, base, at)
             ^members: [foundation.NamedSpan]{}
-            if sema_states_field(row, "members") == .Val(member_list) && member_list == .List(member_rows) {
-                loop member in member_rows { members.push(sema_states_name(^ast_names, member, base, at)) }
+            if states_field(row, "members") == .Val(member_list) && member_list == .List(member_rows) {
+                loop member in member_rows { members.push(states_name(^ast_names, member, base, at)) }
             }
-            groups.push(foundation.StateGroup{name: group_name, members: members, span: sema_states_span(sema_states_field(row, "span"), base, at)})
+            groups.push(foundation.StateGroup{name: group_name, members: members, span: states_span(states_field(row, "span"), base, at)})
         }
     }
     // A body whose errors left no state reads as no list: its owner reports
@@ -173,32 +173,32 @@ priv sema_states_lower_member: fn(
 }
 
 // One `DSLError` of a body, where it sits in the file.
-priv sema_states_report_error: fn(row: foundation.CtValue, base: Int, at: foundation.Span?, diagnostics: ^[foundation.Diagnostic]) {
-    span: sema_states_span(sema_states_field(row, "span"), base, at)
-    code: sema_states_text(sema_states_field(row, "code"))
-    message: sema_states_text(sema_states_field(row, "message"))
-    why: sema_states_text(sema_states_field(row, "why"))
-    fix: sema_states_text(sema_states_field(row, "fix"))
+priv states_report_error: fn(row: foundation.CtValue, base: Int, at: foundation.Span?, diagnostics: ^[foundation.Diagnostic]) {
+    span: states_span(states_field(row, "span"), base, at)
+    code: states_text(states_field(row, "code"))
+    message: states_text(states_field(row, "message"))
+    why: states_text(states_field(row, "why"))
+    fix: states_text(states_field(row, "fix"))
     reported: if code != "" && foundation.diagnostic_registry_row(code) != None { code } else { "E3632" }
     diagnostics.push(diagnostics_mod.diagnostic_from_registry(reported, Val(span), message, why, fix))
 }
 
 // A `StatesName` as a state name of the owner.
-priv sema_states_name: fn(ast_names: ^names_mod.NameTable, row: foundation.CtValue, base: Int, at: foundation.Span?) -> foundation.NamedSpan {
-    foundation.NamedSpan{name: names_mod.name_intern(^ast_names, sema_states_text(sema_states_field(row, "name"))), span: sema_states_span(sema_states_field(row, "span"), base, at)}
+priv states_name: fn(ast_names: ^names_mod.NameTable, row: foundation.CtValue, base: Int, at: foundation.Span?) -> foundation.NamedSpan {
+    foundation.NamedSpan{name: names_mod.name_intern(^ast_names, states_text(states_field(row, "name"))), span: states_span(states_field(row, "span"), base, at)}
 }
 
 // A `DSLSpan` (relative to the body) as a file span; a generated body's
 // spans all sit at `at`.
-priv sema_states_span: fn(value: foundation.CtValue?, base: Int, at: foundation.Span?) -> foundation.Span {
+priv states_span: fn(value: foundation.CtValue?, base: Int, at: foundation.Span?) -> foundation.Span {
     if at == .Val(fixed) { return fixed }
     inner: value.copy() ?? return foundation.Span{start: base, end: base}
-    start: sema_states_int(sema_states_field(inner, "start"))
-    end: sema_states_int(sema_states_field(inner, "end"))
+    start: states_int(states_field(inner, "start"))
+    end: states_int(states_field(inner, "end"))
     foundation.Span{start: base + start, end: base + end}
 }
 
-priv sema_states_field: fn(value: foundation.CtValue, name: String) -> foundation.CtValue? {
+priv states_field: fn(value: foundation.CtValue, name: String) -> foundation.CtValue? {
     if value == .Struct(_, fields) {
         loop field in fields {
             if field.name == name { return Val(field.value.copy()) }
@@ -208,7 +208,7 @@ priv sema_states_field: fn(value: foundation.CtValue, name: String) -> foundatio
 }
 
 // The value inside an optional: `Val(x)` evaluates to a present value.
-priv sema_states_present: fn(value: foundation.CtValue?) -> foundation.CtValue? {
+priv states_present: fn(value: foundation.CtValue?) -> foundation.CtValue? {
     inner: value.copy() ?? return None
     if inner == {
         .Present(present) -> Val(present.copy())
@@ -218,12 +218,12 @@ priv sema_states_present: fn(value: foundation.CtValue?) -> foundation.CtValue? 
     }
 }
 
-priv sema_states_text: fn(value: foundation.CtValue?) -> String {
+priv states_text: fn(value: foundation.CtValue?) -> String {
     if value == .Val(inner) && inner == .Str(text) { return text.copy() }
     ""
 }
 
-priv sema_states_int: fn(value: foundation.CtValue?) -> Int {
+priv states_int: fn(value: foundation.CtValue?) -> Int {
     if value == .Val(inner) && inner == .Int(number) { return number }
     0
 }
@@ -253,23 +253,23 @@ states_lower_inputs: fn(ast_names: ^names_mod.NameTable, inputs: ^[RegistrationM
             }
             if !valued { inputs[index].expanded_items.push(foundation.NamedCtValue{name: name.copy(), value: foundation.CtValue.Unit}) }
         }
-        if !sema_states_items_have_members(inputs[index].program.items) { skip }
-        local_states: sema_states_module_declares_states(ast_names, inputs[index].program.items, inputs[index].program.imports)
+        if !states_items_have_members(inputs[index].program.items) { skip }
+        local_states: states_module_declares_states(ast_names, inputs[index].program.items, inputs[index].program.imports)
         ^values: [foundation.NamedCtValue]{}
         ^kept: [foundation.NamedCtValue]{}
         loop entry in replace(^inputs[index].expanded_items, [foundation.NamedCtValue]{}) {
-            if sema_states_written_value(entry.name) { values.push(entry) } else { kept.push(entry) }
+            if states_written_value(entry.name) { values.push(entry) } else { kept.push(entry) }
         }
         inputs[index].expanded_items = kept.move()
         loop item_index in 0..<inputs[index].program.items.len() {
             if inputs[index].program.items[item_index].in_place() == .Struct(definition) {
                 if definition.state.in_place() == .Val(state) {
-                    sema_states_lower_member(^ast_names, ^state, values, "", local_states, None, ^diagnostics)
+                    states_lower_member(^ast_names, ^state, values, "", local_states, None, ^diagnostics)
                 }
             }
             if inputs[index].program.items[item_index].in_place() == .Enum(definition) {
                 if definition.state.in_place() == .Val(state) {
-                    sema_states_lower_member(^ast_names, ^state, values, "", local_states, None, ^diagnostics)
+                    states_lower_member(^ast_names, ^state, values, "", local_states, None, ^diagnostics)
                 }
             }
         }
@@ -283,12 +283,12 @@ states_lower_generated: fn(ast_names: ^names_mod.NameTable, items: ^[foundation.
     loop item_index in 0..<items.len() {
         if items[item_index].in_place() == .Struct(definition) {
             if definition.state.in_place() == .Val(state) {
-                sema_states_lower_member(^ast_names, ^state, values, binding, false, Val(at), ^diagnostics)
+                states_lower_member(^ast_names, ^state, values, binding, false, Val(at), ^diagnostics)
             }
         }
         if items[item_index].in_place() == .Enum(definition) {
             if definition.state.in_place() == .Val(state) {
-                sema_states_lower_member(^ast_names, ^state, values, binding, false, Val(at), ^diagnostics)
+                states_lower_member(^ast_names, ^state, values, binding, false, Val(at), ^diagnostics)
             }
         }
     }

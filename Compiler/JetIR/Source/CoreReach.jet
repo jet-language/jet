@@ -13,14 +13,14 @@ use {
     types: jet_foundation.types
 }
 
-priv ir_body_root: fn(p: shared3.Program, row: Int, seen: ^[Int:Bool], roots: ^[Int]) {
+priv body_root: fn(p: shared3.Program, row: Int, seen: ^[Int:Bool], roots: ^[Int]) {
     if seen.get(row) != None { return }
     seen[row] = true
     if p.functions[row].generic_params.len() > 0 || shared3.owner_binders(p, p.functions[row]).len() > 0 || shared3.intrinsic_of(p, p.functions[row].key) != None { return }
     roots.push(row)
 }
 
-priv ir_wave_visit: fn(stand_in: [Bool], slots: ^[Int], rows: ^[Int], row: Int) {
+priv wave_visit: fn(stand_in: [Bool], slots: ^[Int], rows: ^[Int], row: Int) {
     if row < 0 || row >= slots.len() || slots[row] >= 0 || stand_in[row] { return }
     slots[row] = rows.len()
     rows.push(row)
@@ -28,7 +28,7 @@ priv ir_wave_visit: fn(stand_in: [Bool], slots: ^[Int], rows: ^[Int], row: Int) 
 
 // Worker buffers contain function rows and negative trait slots. Expand a
 // slot only on the first ordered encounter, not once per caller or worker.
-priv ir_wave_method: fn(p: shared3.Program, tree: foundation.Tree, edges: ^[Int], method: foundation.TMethodRef) -> Int {
+priv wave_method: fn(p: shared3.Program, tree: foundation.Tree, edges: ^[Int], method: foundation.TMethodRef) -> Int {
     row: shared3.function_symbol_row(p, tree, method.symbol) ?? -1
     if row >= 0 { edges.push(row) }
     owner: method.trait_owner ?? return row
@@ -37,48 +37,48 @@ priv ir_wave_method: fn(p: shared3.Program, tree: foundation.Tree, edges: ^[Int]
     row
 }
 
-priv ir_wave_decl: fn(p: shared3.Program, id: foundation.DeclID, edges: ^[Int]) {
+priv wave_decl: fn(p: shared3.Program, id: foundation.DeclID, edges: ^[Int]) {
     row: shared3.decl_row(p, id)
     if row >= 0 { edges.push(row) }
 }
 
-priv ir_wave_edges: fn(p: shared3.Program, rows: [Int], start: Int, end: Int, edges: ^[Int]) {
+priv wave_edges: fn(p: shared3.Program, rows: [Int], start: Int, end: Int, edges: ^[Int]) {
     loop at in start..<end {
         row: rows[at]
         loop node in p.functions[row].tree.nodes { _: shared3.wave_node(p, p.functions[row].tree, node, ^edges) }
     }
 }
 
-priv ir_wave_edge_range: fn(p: shared3.Program, rows: [Int], start: Int, end: Int) -> [Int] {
+priv wave_edge_range: fn(p: shared3.Program, rows: [Int], start: Int, end: Int) -> [Int] {
     ^edges: [Int]{}
-    ir_wave_edges(p, rows, start, end, ^edges)
+    wave_edges(p, rows, start, end, ^edges)
     edges
 }
 
-priv ir_wave_edge_parts: fn(p: shared3.Program, rows: [Int], base: Int, bounds: [Int], part: Int) -> [[Int]] {
+priv wave_edge_parts: fn(p: shared3.Program, rows: [Int], base: Int, bounds: [Int], part: Int) -> [[Int]] {
     start: base + bounds[part]
     end: base + bounds[part + 1]
-    if part >= bounds.len() - 2 { return [[Int]]{ir_wave_edge_range(p, rows, start, end)} }
+    if part >= bounds.len() - 2 { return [[Int]]{wave_edge_range(p, rows, start, end)} }
     ^parts: [[Int]]{}
     ir_wave_edge_tasks: #Task(.Group) {
-        head: #Task ir_wave_edge_range(p, rows, start, end)
-        rest: ir_wave_edge_parts(p, rows, base, bounds, part + 1)
+        head: #Task wave_edge_range(p, rows, start, end)
+        rest: wave_edge_parts(p, rows, base, bounds, part + 1)
         parts.push(threads_mod.compiler_threads_joined(head))
         parts.extend(^^rest)
     }
     parts
 }
 
-priv ir_wave_expand: fn(stand_in: [Bool], traits: [[Int]], edges: [Int], start: Int, end: Int, slots: ^[Int], rows: ^[Int], seen: ^[Bool]) {
+priv wave_expand: fn(stand_in: [Bool], traits: [[Int]], edges: [Int], start: Int, end: Int, slots: ^[Int], rows: ^[Int], seen: ^[Bool]) {
     loop index in start..<end {
         edge: edges[index]
         if edge >= 0 {
-            ir_wave_visit(stand_in, ^slots, ^rows, edge)
+            wave_visit(stand_in, ^slots, ^rows, edge)
         } else {
             slot: -edge
             if seen[slot] { skip }
             seen[slot] = true
-            loop row in traits[slot] { ir_wave_visit(stand_in, ^slots, ^rows, row) }
+            loop row in traits[slot] { wave_visit(stand_in, ^slots, ^rows, row) }
         }
     }
 }
@@ -242,7 +242,7 @@ add2: fn(keys: ^[String], key: String) {
 // Tracking is program-wide: an observer can read a cell created in another
 // body. Follow the generated edges from the observer root, not from every
 // Shared/Cell operation (which by itself needs no observer machinery).
-priv ir_core_reach_observers: fn(keys: ^[String]) {
+priv core_reach_observers: fn(keys: ^[String]) {
     loop hook in shared3.OBSERVER_HOOKS {
         if !keys.contains(hook.key) { keys.push(hook.key.copy()) }
     }
@@ -317,13 +317,13 @@ encoding_reader_next_key: fn(table: foundation.Interner, functions: [foundation.
 // ordinary reachability walk retains their dependencies.
 one_stmt_keys: fn(interner: foundation.Interner, tree: foundation.Tree, statement: Int, functions: [foundation.FnBody], keys: ^[String]) {
     if tree.stmts[statement - tree.stmt_base] == .Wide(slot) {
-        ir_core_reach_stmt_kind_keys(interner, tree, tree.wide_stmts[slot], functions, ^keys)
+        core_reach_stmt_kind_keys(interner, tree, tree.wide_stmts[slot], functions, ^keys)
     } else {
-        ir_core_reach_stmt_kind_keys(interner, tree, body_mod.stmt2(tree, statement), functions, ^keys)
+        core_reach_stmt_kind_keys(interner, tree, body_mod.stmt2(tree, statement), functions, ^keys)
     }
 }
 
-priv ir_core_reach_stmt_kind_keys: fn(interner: foundation.Interner, tree: foundation.Tree, stmt: foundation.StmtKind, functions: [foundation.FnBody], keys: ^[String]) {
+priv core_reach_stmt_kind_keys: fn(interner: foundation.Interner, tree: foundation.Tree, stmt: foundation.StmtKind, functions: [foundation.FnBody], keys: ^[String]) {
     if stmt == {
         .ForIn(_, _, _, source, collection, _, method, _, _, _, body, _) -> {
             if method == .Val(kind) && (kind == .LinesFile || kind == .LinesStdin || kind == .LinesProcessStream) {
@@ -400,13 +400,13 @@ stmt_keys: fn(interner: foundation.Interner, tree: foundation.Tree, statements: 
 expr_keys: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, functions: [foundation.FnBody], symbols: types.SymbolTable, keys: ^[String], source_keys: ReachSources, decl_rows: [Int], targets: ^[Int]) {
     row: body_mod.node_index(tree, expression)
     if tree.nodes[row].kind == .Wide(slot) {
-        ir_core_reach_node_keys(interner, tree, tree.wide_nodes[slot], functions, symbols, ^keys, source_keys, decl_rows, ^targets)
+        core_reach_node_keys(interner, tree, tree.wide_nodes[slot], functions, symbols, ^keys, source_keys, decl_rows, ^targets)
     } else {
-        ir_core_reach_node_keys(interner, tree, body_mod.kind_at(tree, row), functions, symbols, ^keys, source_keys, decl_rows, ^targets)
+        core_reach_node_keys(interner, tree, body_mod.kind_at(tree, row), functions, symbols, ^keys, source_keys, decl_rows, ^targets)
     }
 }
 
-priv ir_core_reach_node_keys: fn(interner: foundation.Interner, tree: foundation.Tree, node_kind: foundation.NodeKind, functions: [foundation.FnBody], symbols: types.SymbolTable, keys: ^[String], source_keys: ReachSources, decl_rows: [Int], targets: ^[Int]) {
+priv core_reach_node_keys: fn(interner: foundation.Interner, tree: foundation.Tree, node_kind: foundation.NodeKind, functions: [foundation.FnBody], symbols: types.SymbolTable, keys: ^[String], source_keys: ReachSources, decl_rows: [Int], targets: ^[Int]) {
     // A failure read as `Err` calls its conversion routine by key, with no
     // call node, as a `!` does.
     if checked_mod.failure_into_err_node(tree, node_kind) == .Val(read) {
@@ -509,7 +509,7 @@ priv ir_core_reach_node_keys: fn(interner: foundation.Interner, tree: foundation
 function_keys: fn(interner: foundation.Interner, function: foundation.FnBody, functions: [foundation.FnBody], symbols: types.SymbolTable, source_keys: ReachSources, decl_rows: [Int], targets: ^[Int]) -> [String] {
     ^keys: [String]{}
     if source_keys.observers && shared3.observer_function_root(function, functions, decl_rows) {
-        ir_core_reach_observers(^keys)
+        core_reach_observers(^keys)
     }
     stmt_keys(interner, function.tree, function.body, functions, ^keys)
     ^pending: [Int]{}
@@ -579,13 +579,13 @@ CORE_MAP_ROLES: [String]{"MapNew", "MapLiteral", "MapIndex", "MapFind", "MapStar
 core_expr_roles: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, expression: Int, found: ^[String]) {
     row: body_mod.node_index(tree, expression)
     if tree.nodes[row].kind == .Wide(slot) {
-        ir_core_node_roles(interner, type_delta, tree, expression, tree.wide_nodes[slot], ^found)
+        core_node_roles(interner, type_delta, tree, expression, tree.wide_nodes[slot], ^found)
     } else {
-        ir_core_node_roles(interner, type_delta, tree, expression, body_mod.kind_at(tree, row), ^found)
+        core_node_roles(interner, type_delta, tree, expression, body_mod.kind_at(tree, row), ^found)
     }
 }
 
-priv ir_core_node_roles: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, expression: Int, node_kind: foundation.NodeKind, found: ^[String]) {
+priv core_node_roles: fn(interner: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, expression: Int, node_kind: foundation.NodeKind, found: ^[String]) {
     if node_kind == .Map(_) || node_kind == .MapLit(_) {
         loop role in CORE_MAP_ROLES {
             core_add_role(^found, Val(role.copy()))
@@ -643,7 +643,7 @@ core_add_role: fn(found: ^[String], role: ^^String?) {
 // queues each for lowering itself. Each key once, in tree order.
 named_function_keys: fn(tree: foundation.Tree, roots: [Int], body: [Int], decls: types.DeclTable, symbols: types.SymbolTable) -> [String] {
     ^keys: [String]{}
-    if shared3.observer_scope(tree) { ir_core_reach_observers(^keys) }
+    if shared3.observer_scope(tree) { core_reach_observers(^keys) }
     loop root in roots { named_function_tree(tree, root, ^keys, decls, symbols) }
     loop statement in body {
         ^walk_children_502: [Int]{}
@@ -669,14 +669,14 @@ named_function_keys: fn(tree: foundation.Tree, roots: [Int], body: [Int], decls:
 named_function_tree: fn(tree: foundation.Tree, expression: Int, keys: ^[String], decls: types.DeclTable, symbols: types.SymbolTable) {
     row: body_mod.node_index(tree, expression)
     if tree.nodes[row].kind == .Wide(slot) {
-        ir_named_function_node(tree, tree.wide_nodes[slot], ^keys, decls, symbols)
+        named_function_node(tree, tree.wide_nodes[slot], ^keys, decls, symbols)
     } else {
-        ir_named_function_node(tree, body_mod.kind_at(tree, row), ^keys, decls, symbols)
+        named_function_node(tree, body_mod.kind_at(tree, row), ^keys, decls, symbols)
     }
 }
 
 // Match a read parameter, not a temporary projected from the node array.
-priv ir_named_function_node: fn(tree: foundation.Tree, node_kind: foundation.NodeKind, keys: ^[String], decls: types.DeclTable, symbols: types.SymbolTable) {
+priv named_function_node: fn(tree: foundation.Tree, node_kind: foundation.NodeKind, keys: ^[String], decls: types.DeclTable, symbols: types.SymbolTable) {
     if checked_mod.failure_into_err_node(tree, node_kind) == .Val(read) {
         if !keys.contains(read.key) { keys.push(read.key.copy()) }
     }
@@ -687,7 +687,7 @@ priv ir_named_function_node: fn(tree: foundation.Tree, node_kind: foundation.Nod
         }
         .Call(callee, _, _) -> {
             key: types.decl_table_key(decls, symbols, callee)
-            if shared3.observer_call_root(key) { ir_core_reach_observers(^keys) }
+            if shared3.observer_call_root(key) { core_reach_observers(^keys) }
             if key.starts_with("function:") && !keys.contains(key) { keys.push(key) }
         }
         .GlobalShared(initializer, _) -> {
@@ -756,13 +756,13 @@ comptime_codec_targets: fn(interner: foundation.Interner, tree: foundation.Tree,
 comptime_codec_tree: fn(interner: foundation.Interner, tree: foundation.Tree, expression: Int, targets: ^[ComptimeCodecTarget]) {
     row: body_mod.node_index(tree, expression)
     if tree.nodes[row].kind == .Wide(slot) {
-        ir_comptime_codec_node(interner, tree, tree.wide_nodes[slot], ^targets)
+        comptime_codec_node(interner, tree, tree.wide_nodes[slot], ^targets)
     } else {
-        ir_comptime_codec_node(interner, tree, body_mod.kind_at(tree, row), ^targets)
+        comptime_codec_node(interner, tree, body_mod.kind_at(tree, row), ^targets)
     }
 }
 
-priv ir_comptime_codec_node: fn(interner: foundation.Interner, tree: foundation.Tree, node_kind: foundation.NodeKind, targets: ^[ComptimeCodecTarget]) {
+priv comptime_codec_node: fn(interner: foundation.Interner, tree: foundation.Tree, node_kind: foundation.NodeKind, targets: ^[ComptimeCodecTarget]) {
     if node_kind == {
         .HandleMethod(receiver, operation, _) -> {
             if operation == .DynDecode(target, _) {
@@ -1328,19 +1328,19 @@ body_roots: fn(p: Program, exports: [Int]) -> [Int] {
     if p.checks.keep {
         loop row in 0..<p.functions.len() {
             if p.checks.modules.get(p.functions[row].module_identity.id) != None {
-                ir_body_root(p, row, ^seen, ^roots)
+                body_root(p, row, ^seen, ^roots)
             }
         }
     }
     if p.checks.debug_views {
         loop row in p.trait_methods.rows[trait_method_slot(p.trait_methods, "DebugView", "debug_view")] {
-            ir_body_root(p, row, ^seen, ^roots)
+            body_root(p, row, ^seen, ^roots)
         }
     }
-    loop row in exports { ir_body_root(p, row, ^seen, ^roots) }
+    loop row in exports { body_root(p, row, ^seen, ^roots) }
     loop key in p.checks.roots {
         row: function_row2(p, key) ?? skip
-        ir_body_root(p, row, ^seen, ^roots)
+        body_root(p, row, ^seen, ^roots)
     }
     roots
 }
@@ -1360,15 +1360,15 @@ wave_node: fn(p: Program, tree: foundation.Tree, node: body_mod.NodeRow, edges: 
     } else if node.kind == .Wide(slot) {
         value: tree.wide_nodes[slot]
         if value == .Call(id, _, _) {
-            ir_wave_decl(p, id, ^edges)
+            wave_decl(p, id, ^edges)
         } else if value == .FnValue(kind) {
-            if kind == .NamedFn(target, _) && target == .Val(id) { ir_wave_decl(p, id, ^edges) }
+            if kind == .NamedFn(target, _) && target == .Val(id) { wave_decl(p, id, ^edges) }
         } else if value == .GlobalShared(id, _) {
-            ir_wave_decl(p, id, ^edges)
+            wave_decl(p, id, ^edges)
         } else if value == .MethodCall(_, method, _, _) {
-            return ir_wave_method(p, tree, ^edges, method)
+            return wave_method(p, tree, ^edges, method)
         } else if value == .StaticCall(_, _, method, _, _) {
-            return ir_wave_method(p, tree, ^edges, method)
+            return wave_method(p, tree, ^edges, method)
         }
     }
     -1
@@ -1401,12 +1401,12 @@ wave_replay: fn(stand_in: [Bool], traits: [[Int]], roots: [Int], runs: [WaveEdge
     loop (index, part) in runs {
         loop _ in 1..<part.starts.len() { owners.push(index) }
     }
-    loop root in roots { ir_wave_visit(stand_in, ^slots, ^rows, root) }
+    loop root in roots { wave_visit(stand_in, ^slots, ^rows, root) }
     ^at: 0
     loop at < rows.len() {
         part: owners[rows[at]]
         local: rows[at] - runs[part].base
-        ir_wave_expand(stand_in, traits, runs[part].edges, runs[part].starts[local], runs[part].starts[local + 1], ^slots, ^rows, ^seen)
+        wave_expand(stand_in, traits, runs[part].edges, runs[part].starts[local], runs[part].starts[local + 1], ^slots, ^rows, ^seen)
         at += 1
     }
     WaveReach{slots: slots, count: rows.len()}
@@ -1419,7 +1419,7 @@ wave_reach: fn(p: Program, roots: [Int], threads: threads_mod.CompilerThreads{th
     ^rows: [Int]{}
     ^seen: [loop _ in 0..<p.trait_methods.rows.len() { false }]
     stand_in: [loop function in p.functions { function.stand_in }]
-    loop root in roots { ir_wave_visit(stand_in, ^slots, ^rows, root) }
+    loop root in roots { wave_visit(stand_in, ^slots, ^rows, root) }
     ^at: 0
     ^weights: [Int]{}
     ^edges: [Int]{}
@@ -1435,11 +1435,11 @@ wave_reach: fn(p: Program, roots: [Int], threads: threads_mod.CompilerThreads{th
         workers: threads_mod.compiler_threads_admit(threads, end - at, total, BODY_SCAN_MIN_NODES_PER_THREAD, 0, 0)
         if workers <= 1 {
             edges.clear()
-            ir_wave_edges(p, rows, at, end, ^edges)
-            ir_wave_expand(stand_in, p.trait_methods.rows, edges, 0, edges.len(), ^slots, ^rows, ^seen)
+            wave_edges(p, rows, at, end, ^edges)
+            wave_expand(stand_in, p.trait_methods.rows, edges, 0, edges.len(), ^slots, ^rows, ^seen)
         } else {
-            parts: ir_wave_edge_parts(p, rows, at, threads_mod.compiler_threads_partition(weights, workers), 0)
-            loop run in parts { ir_wave_expand(stand_in, p.trait_methods.rows, run, 0, run.len(), ^slots, ^rows, ^seen) }
+            parts: wave_edge_parts(p, rows, at, threads_mod.compiler_threads_partition(weights, workers), 0)
+            loop run in parts { wave_expand(stand_in, p.trait_methods.rows, run, 0, run.len(), ^slots, ^rows, ^seen) }
         }
         at = end
     }

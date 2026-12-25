@@ -26,7 +26,7 @@ expr_empty_brace_collection: fn(type_delta: ^[foundation.InternerDelta], literal
 // Collect direct nominal dependencies instead of descending into them when
 // building the program table. Only the declaration's symbol crosses workers;
 // the caller's type arguments are always checked at the application site.
-priv SemaExprViewWalk: struct {
+priv ExprViewWalk: struct {
     collect: Bool{false},
     visited: [U64:Bool]{[U64:Bool]{}},
 }
@@ -36,11 +36,11 @@ priv SemaExprViewWalk: struct {
 // wrappers, struct fields, or enum shared fields and variant payloads.
 expr_type_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
     if foundation.type_is_none(ty) || shared3.expr_view_leaf(foundation.types_kind(graph.interner, type_delta, ty), ty) { return false }
-    ^walk: SemaExprViewWalk{}
-    sema_expr_walk_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
+    ^walk: ExprViewWalk{}
+    expr_walk_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
 }
 
-priv sema_expr_walk_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool], walk: ^SemaExprViewWalk) -> Bool {
+priv expr_walk_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool], walk: ^ExprViewWalk) -> Bool {
     if foundation.type_is_none(ty) || ty == foundation.TYPE_ID_UNIT { return false }
     kind: foundation.types_kind(graph.interner, type_delta, ty)
     if kind == {
@@ -54,10 +54,10 @@ priv sema_expr_walk_view: fn(type_delta: ^[foundation.InternerDelta], graph: sha
             loop index in 0..<foundation.types_child_count(graph.interner, type_delta, ty) {
                 if !foundation.type_child_is_type(kind, index) { skip }
                 child: type_i_ds.types_child_type(graph.interner, type_delta, ty, index)
-                if sema_expr_walk_view(^type_delta, graph, module_identity, child, ^seen, ^walk) { return true }
+                if expr_walk_view(^type_delta, graph, module_identity, child, ^seen, ^walk) { return true }
             }
             if kind == foundation.TypeKind.Apply && graph.mode == .Program {
-                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
+                return expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
             }
             return false
         }
@@ -66,49 +66,49 @@ priv sema_expr_walk_view: fn(type_delta: ^[foundation.InternerDelta], graph: sha
                 key: (U64{module_identity.id} << 32) | U64{ty.id}
                 if walk.visited.has_key(key) { return false }
                 walk.visited[key] = true
-                return sema_expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
+                return expr_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen, ^walk)
             }
             return false
         }
         .Option | .List | .Shared | .Tagged | .FixedList | .Quantity -> {
             inner: type_i_ds.types_a_type(graph.interner, type_delta, ty)
-            return sema_expr_walk_view(^type_delta, graph, module_identity, inner, ^seen, ^walk)
+            return expr_walk_view(^type_delta, graph, module_identity, inner, ^seen, ^walk)
         }
         .Result | .Map | .Case -> {
             // A case has a name in the first word, not a type.
             if kind != foundation.TypeKind.Case {
                 first: type_i_ds.types_a_type(graph.interner, type_delta, ty)
-                if sema_expr_walk_view(^type_delta, graph, module_identity, first, ^seen, ^walk) { return true }
+                if expr_walk_view(^type_delta, graph, module_identity, first, ^seen, ^walk) { return true }
             }
             second: type_i_ds.types_b_type(graph.interner, type_delta, ty)
-            return sema_expr_walk_view(^type_delta, graph, module_identity, second, ^seen, ^walk)
+            return expr_walk_view(^type_delta, graph, module_identity, second, ^seen, ^walk)
         }
         .Fn | .Int | .Float | .Bool | .String | .Char | .TraitObject | .IntN | .InlineRange | .Float32 | .Measure | .Never -> {}
     }
     false
 }
 
-priv sema_expr_nominal_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool], walk: ^SemaExprViewWalk) -> Bool {
+priv expr_nominal_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool], walk: ^ExprViewWalk) -> Bool {
     nominal_row: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
     id: graph.modules[nominal_row.module_index].nominals[nominal_row.row].symbol.id.id
     if seen.has_key(id) { return false }
     seen[id] = true
     if walk.collect { return false }
-    sema_expr_registered_holds_view(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], ^seen, ^walk)
+    expr_registered_holds_view(^type_delta, graph, graph.modules[nominal_row.module_index].nominals[nominal_row.row], ^seen, ^walk)
 }
 
 // Borrow the registered row, including its source item and method bodies.
-priv sema_expr_registered_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, seen: ^[U32:Bool], walk: ^SemaExprViewWalk) -> Bool {
+priv expr_registered_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, nominal: shared3.RegistrationNominal, seen: ^[U32:Bool], walk: ^ExprViewWalk) -> Bool {
     if nominal.kind == shared3.RegistrationNominalKind.TypeAlias || nominal.kind == shared3.RegistrationNominalKind.Distinct {
         if nominal.source == .SourceAST(item) {
             if item == {
                 .TypeAlias(definition) -> {
                     target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
-                    return sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen, ^walk)
+                    return expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen, ^walk)
                 }
                 .Distinct(definition) -> {
                     base_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
-                    return sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen, ^walk)
+                    return expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen, ^walk)
                 }
                 .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
@@ -117,7 +117,7 @@ priv sema_expr_registered_holds_view: fn(type_delta: ^[foundation.InternerDelta]
     }
     if nominal.kind == shared3.RegistrationNominalKind.Struct || nominal.kind == shared3.RegistrationNominalKind.Enum {
         loop field in nominal.fields {
-            if sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen, ^walk) {
+            if expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen, ^walk) {
                 return true
             }
         }
@@ -126,7 +126,7 @@ priv sema_expr_registered_holds_view: fn(type_delta: ^[foundation.InternerDelta]
         loop variant in nominal.variants {
             // Registration already interned the payload, including the
             // tuple of a named variant. Never rebuild it from syntax here.
-            if sema_expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, variant.payload_type, ^seen, ^walk) { return true }
+            if expr_walk_view(^type_delta, graph, nominal.symbol.module_identity, variant.payload_type, ^seen, ^walk) { return true }
         }
     }
     false
@@ -177,7 +177,7 @@ expr_can_hold_none: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.T
 // no struct, enum or distinct row for stay open.
 expr_nominal_can_hold_none: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> Bool {
     graph: program.registration_graph
-    if sema_expr_dyn_or_generic(graph.interner, type_delta, ty, environment.generic_params) { return true }
+    if expr_dyn_or_generic(graph.interner, type_delta, ty, environment.generic_params) { return true }
     row: shared3.type_resolve_nominal_row_at(^type_delta, graph, ty, shared3.scope_caller_row(environment, graph)) ?? return true
     kind: shared3.scope_nominal_kind(graph, row.module_index, row.row) ?? return true
     if kind == {
@@ -189,15 +189,15 @@ expr_nominal_can_hold_none: fn(type_delta: ^[foundation.InternerDelta], ty: foun
 
 // Only a bare name can be Dyn or a generic parameter. Borrow the spelling
 // for the comparison; ordinary Dyn checks have no parameters in scope here.
-priv sema_expr_dyn_or_generic: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic_params: [foundation.TGenericParam]{[foundation.TGenericParam]{}}) -> Bool {
+priv expr_dyn_or_generic: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID, generic_params: [foundation.TGenericParam]{[foundation.TGenericParam]{}}) -> Bool {
     if foundation.types_kind(table, type_delta, ty) != foundation.TypeKind.Named { return false }
     head: type_i_ds.types_a_name(table, type_delta, ty)
     local: type_i_ds.types_name_local(type_delta, head)
-    if local == 0 { return sema_expr_open_name(table.names.texts[Int{head.id}], generic_params) }
-    sema_expr_open_name(type_delta[0].names.texts[local], generic_params)
+    if local == 0 { return expr_open_name(table.names.texts[Int{head.id}], generic_params) }
+    expr_open_name(type_delta[0].names.texts[local], generic_params)
 }
 
-priv sema_expr_open_name: fn(name: String, generic_params: [foundation.TGenericParam]) -> Bool {
+priv expr_open_name: fn(name: String, generic_params: [foundation.TGenericParam]) -> Bool {
     name == core_heads.CORE_DYN || shared3.type_name_is_generic(generic_params, name)
 }
 
@@ -293,19 +293,19 @@ expr_mismatch_diagnostic: fn(type_delta: ^[foundation.InternerDelta], required: 
 
 // Follow only the contract and convention cells, not the parameter names,
 // defaults, effects or provenance. A local chain may have a shared tail.
-priv sema_expr_call_node: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], row: U32) -> foundation.TypeNode {
+priv expr_call_node: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], row: U32) -> foundation.TypeNode {
     if type_delta.len() == 0 { return type_nodes.type_node_at(table, table.nodes, type_nodes.type_node_base(table), row) }
     type_nodes.type_node_at(table, type_delta[0].nodes, type_nodes.delta_node_base(type_delta[0]), row)
 }
 
 // An erased function type carries no proof that it honors a strict
 // positional-only or label-only zone, so it can't cross into one (E0771).
-priv sema_expr_strict_zone_erased: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, contracts: U32, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
+priv expr_strict_zone_erased: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, offered: foundation.TypeID, contracts: U32, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> Bool {
     table: program.registration_graph.interner
-    if !sema_expr_contract_has_strict_zone(table, type_delta, contracts) { return false }
+    if !expr_contract_has_strict_zone(table, type_delta, contracts) { return false }
     // Only a strict-to-erased comparison needs a new signature. Drop the
     // contract link but keep every other metadata link and the parameter IDs.
-    ^metadata: sema_expr_call_node(table, type_delta, foundation.types_side(table, type_delta, required))
+    ^metadata: expr_call_node(table, type_delta, foundation.types_side(table, type_delta, required))
     metadata.second = U32{0}
     if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(table)) }
     side: if metadata.first == 0 && metadata.third == 0 && metadata.fourth == 0 {
@@ -323,30 +323,30 @@ priv sema_expr_strict_zone_erased: fn(type_delta: ^[foundation.InternerDelta], r
 // `required` and `offered`: a function value can't cross into a slot that
 // reads (or writes) a parameter it writes (or reads), since the call through
 // the slot passes that argument differently (E0227).
-priv sema_expr_write_access_erased: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, slot: U32, actual: U32) -> {index: Int, slot_writes: Bool}? {
+priv expr_write_access_erased: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], required: foundation.TypeID, slot: U32, actual: U32) -> {index: Int, slot_writes: Bool}? {
     ^left: slot
     ^right: actual
     loop index in 0..<foundation.types_child_count(table, type_delta, required) {
         if left == right { break }
-        wants: sema_expr_next_writes(table, type_delta, ^left)
-        has: sema_expr_next_writes(table, type_delta, ^right)
+        wants: expr_next_writes(table, type_delta, ^left)
+        has: expr_next_writes(table, type_delta, ^right)
         if wants != has { return Val({index: index, slot_writes: wants}) }
     }
     None
 }
 
 // An absent or exhausted convention column defaults to read.
-priv sema_expr_next_writes: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], cell: ^U32) -> Bool {
+priv expr_next_writes: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], cell: ^U32) -> Bool {
     if cell == 0 { return false }
-    node: sema_expr_call_node(table, type_delta, cell)
+    node: expr_call_node(table, type_delta, cell)
     cell = node.second
     type_nodes.type_node_convention(node.value) == foundation.AccessConvention.Write
 }
 
-priv sema_expr_contract_has_strict_zone: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], contracts: U32) -> Bool {
+priv expr_contract_has_strict_zone: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], contracts: U32) -> Bool {
     ^cell: contracts
     loop cell != 0 {
-        node: sema_expr_call_node(table, type_delta, cell)
+        node: expr_call_node(table, type_delta, cell)
         zone: type_nodes.type_node_zone(node.value)
         if zone == foundation.ParamZone.PositionalOnly || zone == foundation.ParamZone.LabelOnly { return true }
         cell = node.second
@@ -425,8 +425,8 @@ expr_nominal_view_facts: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
         loop nominal in owner.nominals {
             id: nominal.symbol.id.id
             ^dependencies: [U32:Bool]{}
-            ^walk: SemaExprViewWalk{collect: true}
-            direct: sema_expr_registered_holds_view(^type_delta, graph, nominal, ^dependencies, ^walk)
+            ^walk: ExprViewWalk{collect: true}
+            direct: expr_registered_holds_view(^type_delta, graph, nominal, ^dependencies, ^walk)
             facts[id] = direct
             if direct {
                 pending.push(id)
@@ -465,8 +465,8 @@ expr_program_nominal_view: fn(type_delta: ^[foundation.InternerDelta], program: 
     // Before program facts are installed, retain the cycle-safe local walk.
     ^seen: [U32:Bool]{}
     seen[id] = true
-    ^walk: SemaExprViewWalk{}
-    sema_expr_registered_holds_view(^type_delta, graph, graph.modules[row.module_index].nominals[row.row], ^seen, ^walk)
+    ^walk: ExprViewWalk{}
+    expr_registered_holds_view(^type_delta, graph, graph.modules[row.module_index].nominals[row.row], ^seen, ^walk)
 }
 
 // A plain `T` fills a slot whose checked type is `T?`. The slot
@@ -530,11 +530,11 @@ expr_expected_owned: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr,
     // A Dyn has no truthiness, and a wrappable value placed where a Dyn is
     // expected wraps into one. A literal map keeps its source order; any other
     // value goes through its Encode.
-    if required == foundation.TYPE_ID_BOOL && sema_expr_dyn_or_generic(table, type_delta, offered) {
+    if required == foundation.TYPE_ID_BOOL && expr_dyn_or_generic(table, type_delta, offered) {
         diagnostics.push(condition_error(owned.span))
         return None
     }
-    if sema_expr_dyn_or_generic(table, type_delta, required) && !sema_expr_dyn_or_generic(table, type_delta, offered) {
+    if expr_dyn_or_generic(table, type_delta, required) && !expr_dyn_or_generic(table, type_delta, offered) {
         if !wrappable(program.registration_graph.interner, type_delta, offered) {
             diagnostics.push(error2("E0172", owned.span, "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, offered))}` does not wrap into `Dyn` automatically", "only primitive data and recursively wrappable collections wrap automatically", "write `Dyn.from(value)` (the type must implement `Encode`)"))
             return None
@@ -554,11 +554,11 @@ expr_expected_owned: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr,
     if foundation.types_kind(table, type_delta, required) == foundation.TypeKind.Fn && foundation.types_kind(table, type_delta, offered) == foundation.TypeKind.Fn {
         slot: type_nodes.types_call_cursor(table, type_delta, required)
         actual: type_nodes.types_call_cursor(table, type_delta, offered)
-        if slot.has_contract && !actual.has_contract && sema_expr_strict_zone_erased(^type_delta, required, offered, slot.contracts, environment, program) {
+        if slot.has_contract && !actual.has_contract && expr_strict_zone_erased(^type_delta, required, offered, slot.contracts, environment, program) {
             diagnostics.push(error2("E0771", owned.span, "this needs {type_show(program.registration_graph.interner, type_delta, required)}, but the function value is {type_show(program.registration_graph.interner, type_delta, offered)}", "public labels and parameter zones are part of a function's callable type", "use `{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, required))}` here"))
             return None
         }
-        if sema_expr_write_access_erased(table, type_delta, required, slot.conventions, actual.conventions) == .Val(mismatch) {
+        if expr_write_access_erased(table, type_delta, required, slot.conventions, actual.conventions) == .Val(mismatch) {
             slot_access: if mismatch.slot_writes { "writes" } else { "reads" }
             value_access: if mismatch.slot_writes { "reads" } else { "writes" }
             param_index: mismatch.index
@@ -609,8 +609,8 @@ expr_never_success: fn(type_table: foundation.Interner, type_delta: [foundation.
 expr_call_flags: fn(table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Int {
     side: foundation.types_side(table, type_delta, ty)
     if side == 0 { return 0 }
-    call: sema_expr_call_node(table, type_delta, side).third
+    call: expr_call_node(table, type_delta, side).third
     if call == 0 { return 0 }
-    sema_expr_call_node(table, type_delta, call).value
+    expr_call_node(table, type_delta, call).value
 }
 }

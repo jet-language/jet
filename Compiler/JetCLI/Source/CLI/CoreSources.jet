@@ -36,7 +36,7 @@ core_bundle_build: fn() -> CoreBundle {
 // against JET_CLI_CORE_BUNDLE.
 CORE_MATCH_PARTS: 8
 
-priv jet_cli_core_tree_matches_mapped: fn(toolchain: String, rows: [foundation.OwnedRow]) -[FS.Read]> Bool {
+priv core_tree_matches_mapped: fn(toolchain: String, rows: [foundation.OwnedRow]) -[FS.Read]> Bool {
     ^built_in: [String:Int]{}
     loop (index, file) in shared5.CORE_BUNDLE.sources { built_in[file.path] = index }
     loop row in rows {
@@ -44,10 +44,10 @@ priv jet_cli_core_tree_matches_mapped: fn(toolchain: String, rows: [foundation.O
         text: cli_files.read(shared5.authority_path(toolchain, row.path)) !! return false
         if text != shared5.CORE_BUNDLE.sources[at].text { return false }
     }
-    jet_cli_core_assets_match(toolchain)
+    core_assets_match(toolchain)
 }
 
-priv jet_cli_core_sources_chunk: fn(toolchain: String, rows: [foundation.OwnedRow], start: Int, end: Int) -[FS.Read]> Bool {
+priv core_sources_chunk: fn(toolchain: String, rows: [foundation.OwnedRow], start: Int, end: Int) -[FS.Read]> Bool {
     loop index in start..<end {
         text: cli_files.read(shared5.authority_path(toolchain, rows[index].path)) !! return false
         if text != shared5.CORE_BUNDLE.sources[index].text { return false }
@@ -55,23 +55,23 @@ priv jet_cli_core_sources_chunk: fn(toolchain: String, rows: [foundation.OwnedRo
     true
 }
 
-priv jet_cli_core_sources_parallel: fn(toolchain: String, rows: [foundation.OwnedRow], bounds: [Int], at: Int) -[FS.Read]> Bool {
+priv core_sources_parallel: fn(toolchain: String, rows: [foundation.OwnedRow], bounds: [Int], at: Int) -[FS.Read]> Bool {
     last: bounds.len() - 2
     if at > last { return true }
     if at == last {
-        return jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
+        return core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
     }
     ^ok: false
     part_group: #Task(.Group) {
-        head: #Task jet_cli_core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
-        rest_ok: jet_cli_core_sources_parallel(toolchain, rows, bounds, at + 1)
+        head: #Task core_sources_chunk(toolchain, rows, bounds[at], bounds[at + 1])
+        rest_ok: core_sources_parallel(toolchain, rows, bounds, at + 1)
         head_ok: threads.compiler_threads_joined(head)
         ok = head_ok && rest_ok
     }
     ok
 }
 
-priv jet_cli_core_assets_match: fn(toolchain: String) -[FS.Read]> Bool {
+priv core_assets_match: fn(toolchain: String) -[FS.Read]> Bool {
     loop asset in shared5.CORE_BUNDLE.assets {
         bytes: cli_files.read_bytes(shared5.authority_path(toolchain, asset.path)) !! return false
         if bytes != asset.bytes { return false }
@@ -190,14 +190,14 @@ core_tree_matches: fn(toolchain: String) -> Bool {
             return false
         }
         if CORE_BUNDLE.sources[index].path != row.path {
-            return jet_cli_core_tree_matches_mapped(toolchain, rows)
+            return core_tree_matches_mapped(toolchain, rows)
         }
     }
     cores: cli_sys.cpu_count()
     ^parts: if cores < CORE_MATCH_PARTS { cores } else { CORE_MATCH_PARTS }
     if parts > rows.len() { parts = rows.len() }
     if parts <= 1 {
-        return jet_cli_core_sources_chunk(toolchain, rows, 0, rows.len()) && jet_cli_core_assets_match(toolchain)
+        return core_sources_chunk(toolchain, rows, 0, rows.len()) && core_assets_match(toolchain)
     }
     ^bounds: [Int]{}
     loop at in 0..<(parts + 1) {
@@ -206,8 +206,8 @@ core_tree_matches: fn(toolchain: String) -> Bool {
     ^sources_ok: false
     ^assets_ok: false
     match_group: #Task(.Group) {
-        assets_task: #Task jet_cli_core_assets_match(toolchain)
-        sources_ok = jet_cli_core_sources_parallel(toolchain, rows, bounds, 0)
+        assets_task: #Task core_assets_match(toolchain)
+        sources_ok = core_sources_parallel(toolchain, rows, bounds, 0)
         assets_ok = threads.compiler_threads_joined(assets_task)
     }
     sources_ok && assets_ok

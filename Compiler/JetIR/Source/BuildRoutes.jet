@@ -522,11 +522,11 @@ list_fill_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     shared3.emit2(^b.f, shared3.Op2.Copy, next, zero, -1, -1, b.line)
     shared3.end2(^b.f, b.line)
     shared3.count_close(p, ^m, ^b, index)
-    ir_list_move_span(^m, p, ^b, data, row, first, count)
+    list_move_span(^m, p, ^b, data, row, first, count)
 }
 
 // Only relocate elements already counted by the destination's cleanup.
-priv ir_list_move_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, data: Int, row: Int, first: Int, count: Int) {
+priv list_move_span: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, data: Int, row: Int, first: Int, count: Int) {
     if m.user_values && shared3.move_needs(^m, p, row) {
         stride: shared3.list_stride(m, row)
         saved: shared3.move_open(p, ^m, ^b, shared3.MOVE_ENTER_AT, data)
@@ -791,7 +791,7 @@ list_extend: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, lis
             list_retire(p, ^m, ^b, source, row, capacity)
             if m.user_values && shared3.move_needs(^m, p, row) {
                 elements: shared3.load_word(p, ^m, ^b, list, 16)
-                ir_list_move_span(^m, p, ^b, elements, row, list_len, source_len)
+                list_move_span(^m, p, ^b, elements, row, list_len, source_len)
             }
             shared3.end2(^b.f, b.line)
         }
@@ -5019,7 +5019,7 @@ record_handles: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     align: shared3.word_const(^m, ^b, 8)
     buffer: shared3.runtime3(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
     zero: shared3.word_const(^m, ^b, 0)
-    state: ir_record_buffer_guard(p, ^m, ^b, atom, buffer, bytes, zero)
+    state: record_buffer_guard(p, ^m, ^b, atom, buffer, bytes, zero)
     releases.push(RouteRelease{slot: state, atom: atom.copy(), guard: b.statement_guards.len() - 1})
     walk: shared3.walk_open(p, ^m, ^b, list, item_row)
     made: shared3.record_out(^m, p, ^b, item, walk.item, span)
@@ -5045,7 +5045,7 @@ record_handles_bytes: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Bui
 
 // [buffer, bytes, first, end] owns just the initialized handle interval.
 // Inputs grow a prefix; results shrink the tail as record.in takes handles.
-priv ir_record_buffer_guard: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, atom: String, buffer: Int, bytes: Int, count: Int) -> Int {
+priv record_buffer_guard: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, atom: String, buffer: Int, bytes: Int, count: Int) -> Int {
     key: "#record.buffer.release<{atom}>"
     ^glue: shared3.keyed_function(m, key) ?? -1
     if glue < 0 {
@@ -5157,13 +5157,13 @@ route_enum_tag: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID,
 // A fieldless enum goes into a route as a tag, but an owned handle result
 // comes back as a record. Read its tag before releasing the record. The
 // schema check guarantees identical discriminant order on the two sides.
-priv ir_route_tag_result: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, row: Int, runtime: String) -> Bool {
+priv route_tag_result: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, row: Int, runtime: String) -> Bool {
     if m.types[row].kind != .Word { return false }
     definition: shared3.enum_def(m, p, row) ?? return false
     route_enum_tag(m, p, ty, definition, runtime)
 }
 
-priv ir_route_take_tag: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, runtime: String, record: Int) -> Int {
+priv route_take_tag: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, runtime: String, record: Int) -> Int {
     atom: runtime_routes.runtime_abi_atom(runtime)
     guard: shared3.ir_record_guard_handle(^m, p, ^b, record, atom)
     tag: shared3.runtime3(^m, ^b, "jet_rt_record_tag_{atom}", [Int]{record}, row)
@@ -5185,7 +5185,7 @@ priv ir_route_take_tag: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.B
 
 // record.in writes through a raw address. Only its successful continuation
 // owns the native value, after conversion and release of the input handle.
-priv ir_route_take_record: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, row: Int, record: Int, span: foundation.Span) -> Int {
+priv route_take_record: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: foundation.TypeID, row: Int, record: Int, span: foundation.Span) -> Int {
     out: if m.types[row].kind == .Aggregate {
         pointer: shared3.pointer_row2(^m)
         storage: shared3.temp2(m, ^b, pointer)
@@ -5387,10 +5387,10 @@ route_plain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, exp
         return storage
     }
     if carrier.kind == .Handle {
-        if ir_route_tag_result(m, p, result, row, carrier.name) {
+        if route_tag_result(m, p, result, row, carrier.name) {
             pointer_row: shared3.pointer_row2(^m)
             record: shared3.runtime3(^m, ^b, export, args, pointer_row)
-            return ir_route_take_tag(^m, p, ^b, row, carrier.name, record)
+            return route_take_tag(^m, p, ^b, row, carrier.name, record)
         }
         if carrier.name == "Dyn" && shared3.dyn_def(m, p, result) == .Val(dyn_row) {
             pointer_row: shared3.pointer_row2(^m)
@@ -5421,7 +5421,7 @@ route_plain: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, exp
         if !shared3.is_handle2(m, row) && shared3.record_runtime(^m, p, result) != None {
             pointer_row: shared3.pointer_row2(^m)
             record: shared3.runtime3(^m, ^b, export, args, pointer_row)
-            return ir_route_take_record(^m, p, ^b, result, row, record, span)
+            return route_take_record(^m, p, ^b, result, row, record, span)
         }
         // A native channel endpoint (a timer's Receiver) crosses as itself.
         endpoint: !foundation.type_is_none(shared3.family_element(m, p, shared3.row_ty2(m, p, row), "Receiver"))
@@ -5466,7 +5466,7 @@ record_list_from_runtime: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3
     zero: shared3.word_const(^m, ^b, 0)
     eight: shared3.word_const(^m, ^b, 8)
     held_bytes: shared3.word_op(p, ^m, ^b, shared3.Op2.Mul, length, eight)
-    state: ir_record_buffer_guard(p, ^m, ^b, atom, buffer, held_bytes, length)
+    state: record_buffer_guard(p, ^m, ^b, atom, buffer, held_bytes, length)
     data: shared3.temp2(m, ^b, word_row)
     shared3.emit2(^b.f, shared3.Op2.Const, data, 0, -1, -1, b.line)
     filled: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, length, zero)
@@ -5643,14 +5643,14 @@ route_store_option: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Build
     present_flag: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, selector, zero)
     shared3.open_if(^b.f, present_flag, b.line)
     tail: shared3.address_at(^m, ^b, out, 8)
-    ir_route_present(^m, p, ^b, boxed, inner, carriers, some, tail, span)
+    route_present(^m, p, ^b, boxed, inner, carriers, some, tail, span)
     shared3.end2(^b.f, b.line)
     _: shared3.emit2(^b.f, shared3.Op2.Store, -1, base, offset, boxed, b.line)
 }
 
 // The outer and nested Option carriers have the same publication point:
 // only move a complete payload into the slot initialized to None.
-priv ir_route_present: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, boxed: Int, inner: foundation.TypeID, carriers: [runtime_routes.RouteCarrier], some: Int, tail: Int, span: foundation.Span) {
+priv route_present: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, boxed: Int, inner: foundation.TypeID, carriers: [runtime_routes.RouteCarrier], some: Int, tail: Int, span: foundation.Span) {
     row: b.f.slot_type[boxed]
     if shared3.option_inline(m, row) {
         value: route_inline_payload(^m, p, ^b, inner, carriers, some, tail, span)
@@ -8067,10 +8067,10 @@ route_store_payload: fn(m: ^Module, p: Program, b: ^Builder, base: Int, offset: 
     }
     row: value_type2(^m, p, payload) ?? return fail(^b, span, "payload type {payload}")
     if carrier.kind == .Handle {
-        if ir_route_tag_result(m, p, payload, row, carrier.name) {
+        if route_tag_result(m, p, payload, row, carrier.name) {
             pointer_row: pointer_row2(^m)
             record: load_at2(m, ^b, out, 0, pointer_row)
-            tag: ir_route_take_tag(^m, p, ^b, row, carrier.name, record)
+            tag: route_take_tag(^m, p, ^b, row, carrier.name, record)
             emit2(^b.f, Op2.Store, -1, base, offset, tag, b.line)
             return
         }
@@ -8339,7 +8339,7 @@ route_option: fn(m: ^Module, p: Program, b: ^Builder, export: String, args: [Int
     zero: word_const(^m, ^b, 0)
     some_flag: bool_op(p, ^m, ^b, Op2.Ne, selector, zero)
     open_if(^b.f, some_flag, b.line)
-    ir_route_present(^m, p, ^b, boxed, payload, carriers, some, out, span)
+    route_present(^m, p, ^b, boxed, payload, carriers, some, out, span)
     end2(^b.f, b.line)
     b.fresh[boxed] = true
     boxed
@@ -8415,7 +8415,7 @@ route_split_ok: fn(m: ^Module, p: Program, b: ^Builder, split: RouteSplit, resul
     if (ok == .Handle || ok == .HandleMut) && record_runtime(^m, p, ok_ty) != None {
         pointer: pointer_row2(^m)
         record: load_at2(m, ^b, split.out, 0, pointer)
-        return ir_route_take_record(^m, p, ^b, ok_ty, row, record, span)
+        return route_take_record(^m, p, ^b, ok_ty, row, record, span)
     }
     if scalar {
         value: ir_take_word_at(m, ^b, split.out, 0, row)

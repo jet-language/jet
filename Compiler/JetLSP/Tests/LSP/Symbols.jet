@@ -14,9 +14,9 @@ use {
     symbols: jet_lsp.symbols
 }
 
-LSP_TEST_SHAPES_URI: "file:///w/shapes.jet"
+TEST_SHAPES_URI: "file:///w/shapes.jet"
 
-LSP_TEST_SHAPES: `Point: struct {
+TEST_SHAPES: `Point: struct {
     x: Int,
     y: Int,
 }
@@ -31,82 +31,82 @@ origin: fn() -> Int {
 }
 `
 
-lsp_test_symbol_rows: fn(rows: [Dyn]) -> [String] {
+test_symbol_rows: fn(rows: [Dyn]) -> [String] {
     ^names: [String]{}
     loop row in rows {
-        container: if lsp.member2(row, "containerName") == .Val(_) { "{fixture.lsp_test_text(row, "containerName")}." } else { "" }
-        names.push("{container}{fixture.lsp_test_text(row, "name")}={fixture.lsp_test_int(row, "kind")}")
+        container: if lsp.member2(row, "containerName") == .Val(_) { "{fixture.test_text(row, "containerName")}." } else { "" }
+        names.push("{container}{fixture.test_text(row, "name")}={fixture.test_int(row, "kind")}")
     }
     names
 }
 
 #Test("document symbols are the declarations in source order") {
-    ^server: fixture.lsp_test_server()
-    fixture.lsp_test_open(^server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
-    rows: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/documentSymbol", "{{{fixture.lsp_test_text_document(LSP_TEST_SHAPES_URI)}}}"))
-    assert_eq(lsp_test_symbol_rows(rows), [String]{"Point=23", "Point.x=8", "Point.y=8", "Shape=10", "Shape.Dot=22", "Shape.Line=22", "origin=12"})
-    location: fixture.lsp_test_field(rows[0], "location")
-    assert_eq(fixture.lsp_test_text(location, "uri"), LSP_TEST_SHAPES_URI)
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(location, "range")), "0:0-0:5")
+    ^server: fixture.test_server()
+    fixture.test_open(^server, TEST_SHAPES_URI, TEST_SHAPES)
+    rows: fixture.test_rows(fixture.test_result(^server, "textDocument/documentSymbol", "{{{fixture.test_text_document(TEST_SHAPES_URI)}}}"))
+    assert_eq(test_symbol_rows(rows), [String]{"Point=23", "Point.x=8", "Point.y=8", "Shape=10", "Shape.Dot=22", "Shape.Line=22", "origin=12"})
+    location: fixture.test_field(rows[0], "location")
+    assert_eq(fixture.test_text(location, "uri"), TEST_SHAPES_URI)
+    assert_eq(fixture.test_range(fixture.test_field(location, "range")), "0:0-0:5")
 }
 
 #Test("workspace symbols search the published checks by fuzzy name") {
-    ^server: fixture.lsp_test_main_server()
-    fixture.lsp_test_open(^server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"pt\"}}")).len(), 0)
-    fixture.lsp_test_publish(^server, LSP_TEST_SHAPES_URI)
-    assert_eq(lsp_test_symbol_rows(fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"pt\"}}"))), [String]{"Point=23"})
+    ^server: fixture.test_main_server()
+    fixture.test_open(^server, TEST_SHAPES_URI, TEST_SHAPES)
+    assert_eq(fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"pt\"}}")).len(), 0)
+    fixture.test_publish(^server, TEST_SHAPES_URI)
+    assert_eq(test_symbol_rows(fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"pt\"}}"))), [String]{"Point=23"})
     // Both open documents are overlaid in the check, so one publication finds
     // the other document's declarations too, each once.
-    fixture.lsp_test_publish(^server, fixture.LSP_TEST_MAIN_URI)
-    rows: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"ADD\"}}"))
-    assert_eq(lsp_test_symbol_rows(rows), [String]{"add=12"})
-    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(rows[0], "location"), "uri"), fixture.LSP_TEST_MAIN_URI)
+    fixture.test_publish(^server, fixture.TEST_MAIN_URI)
+    rows: fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"ADD\"}}"))
+    assert_eq(test_symbol_rows(rows), [String]{"add=12"})
+    assert_eq(fixture.test_text(fixture.test_field(rows[0], "location"), "uri"), fixture.TEST_MAIN_URI)
 }
 
-lsp_test_workspace_rows: fn(server: ^lsp.Server) -> [Dyn] {
-    fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"\"}}"))
+test_workspace_rows: fn(server: ^lsp.Server) -> [Dyn] {
+    fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"\"}}"))
 }
 
-lsp_test_change_folders: fn(server: ^lsp.Server, added: String, removed: String) {
-    lsp.change_workspace_folders(^server, Val(fixture.lsp_test_json("{{\"event\":{{\"added\":[{added}],\"removed\":[{removed}]}}}}")))
+test_change_folders: fn(server: ^lsp.Server, added: String, removed: String) {
+    lsp.change_workspace_folders(^server, Val(fixture.test_json("{{\"event\":{{\"added\":[{added}],\"removed\":[{removed}]}}}}")))
 }
 
 #Test("workspace symbols follow the workspace folders, open text over saved text") {
-    ^server: fixture.lsp_test_server()
-    ^_: fixture.lsp_test_result(^server, "initialize", "{{\"workspaceFolders\":[{{\"uri\":\"file:///w/first\",\"name\":\"first\"}},{{\"uri\":\"file:///w/second/\",\"name\":\"second\"}}]}}")
-    fixture.lsp_test_open(^server, "file:///w/second/open.jet", "OpenSecond: fn() {{}}\n")
-    rows: lsp_test_workspace_rows(^server)
-    assert_eq(lsp_test_symbol_rows(rows), [String]{"ClosedFirst=12", "OpenSecond=12"})
-    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(rows[0], "location"), "uri"), "file:///w/first/closed.jet")
-    lsp_test_change_folders(^server, "{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}", "{{\"uri\":\"file:///w/first\",\"name\":\"first\"}}")
-    added: lsp_test_workspace_rows(^server)
-    assert_eq(lsp_test_symbol_rows(added), [String]{"OpenSecond=12", "AddedThird=12"})
-    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(added[1], "location"), "uri"), "file:///w/third/added.jet")
-    lsp_test_change_folders(^server, "", "{{\"uri\":\"file:///w/second\",\"name\":\"second\"}},{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}")
-    assert_eq(lsp_test_workspace_rows(^server).len(), 0)
+    ^server: fixture.test_server()
+    ^_: fixture.test_result(^server, "initialize", "{{\"workspaceFolders\":[{{\"uri\":\"file:///w/first\",\"name\":\"first\"}},{{\"uri\":\"file:///w/second/\",\"name\":\"second\"}}]}}")
+    fixture.test_open(^server, "file:///w/second/open.jet", "OpenSecond: fn() {{}}\n")
+    rows: test_workspace_rows(^server)
+    assert_eq(test_symbol_rows(rows), [String]{"ClosedFirst=12", "OpenSecond=12"})
+    assert_eq(fixture.test_text(fixture.test_field(rows[0], "location"), "uri"), "file:///w/first/closed.jet")
+    test_change_folders(^server, "{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}", "{{\"uri\":\"file:///w/first\",\"name\":\"first\"}}")
+    added: test_workspace_rows(^server)
+    assert_eq(test_symbol_rows(added), [String]{"OpenSecond=12", "AddedThird=12"})
+    assert_eq(fixture.test_text(fixture.test_field(added[1], "location"), "uri"), "file:///w/third/added.jet")
+    test_change_folders(^server, "", "{{\"uri\":\"file:///w/second\",\"name\":\"second\"}},{{\"uri\":\"file:///w/third\",\"name\":\"third\"}}")
+    assert_eq(test_workspace_rows(^server).len(), 0)
 }
 
 #Test("a file's outline and the workspace search show its notes") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     uri: "file:///w/second/open.jet"
-    ^_: fixture.lsp_test_result(^server, "initialize", "{{\"rootUri\":\"file:///w\"}}")
-    fixture.lsp_test_open(^server, uri, "//@v2\nopened: fn() {{}} //@cleanup later\nclosed: fn() {{ print(\"//@no\") }}\n//@owner(team)\n")
-    outline: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/documentSymbol", "{{{fixture.lsp_test_text_document(uri)}}}"))
-    assert_eq(lsp_test_symbol_rows(outline), [String]{"@v2=20", "opened=12", "@cleanup=20", "closed=12", "@owner(team)=20"})
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(fixture.lsp_test_field(outline[2], "location"), "range")), "1:16-1:32")
+    ^_: fixture.test_result(^server, "initialize", "{{\"rootUri\":\"file:///w\"}}")
+    fixture.test_open(^server, uri, "//@v2\nopened: fn() {{}} //@cleanup later\nclosed: fn() {{ print(\"//@no\") }}\n//@owner(team)\n")
+    outline: fixture.test_rows(fixture.test_result(^server, "textDocument/documentSymbol", "{{{fixture.test_text_document(uri)}}}"))
+    assert_eq(test_symbol_rows(outline), [String]{"@v2=20", "opened=12", "@cleanup=20", "closed=12", "@owner(team)=20"})
+    assert_eq(fixture.test_range(fixture.test_field(fixture.test_field(outline[2], "location"), "range")), "1:16-1:32")
     // By tag, with or without its `@`, in an open file and in a saved one.
-    found: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"@owner\"}}"))
-    assert_eq(lsp_test_symbol_rows(found), [String]{"@owner(team)=20", "@owner(web)=20"})
-    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(found[1], "location"), "uri"), "file:///w/fourth/noted.jet")
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(fixture.lsp_test_field(found[1], "location"), "range")), "1:0-1:13")
-    assert_eq(lsp_test_symbol_rows(fixture.lsp_test_rows(fixture.lsp_test_result(^server, "workspace/symbol", "{{\"query\":\"cleanup\"}}"))), [String]{"@cleanup=20"})
+    found: fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"@owner\"}}"))
+    assert_eq(test_symbol_rows(found), [String]{"@owner(team)=20", "@owner(web)=20"})
+    assert_eq(fixture.test_text(fixture.test_field(found[1], "location"), "uri"), "file:///w/fourth/noted.jet")
+    assert_eq(fixture.test_range(fixture.test_field(fixture.test_field(found[1], "location"), "range")), "1:0-1:13")
+    assert_eq(test_symbol_rows(fixture.test_rows(fixture.test_result(^server, "workspace/symbol", "{{\"query\":\"cleanup\"}}"))), [String]{"@cleanup=20"})
 }
 
 #Test("workspace symbols read the root URI as the one workspace folder") {
-    ^server: fixture.lsp_test_server()
-    ^_: fixture.lsp_test_result(^server, "initialize", "{{\"rootUri\":\"file:///w/third\"}}")
-    assert_eq(lsp_test_symbol_rows(lsp_test_workspace_rows(^server)), [String]{"AddedThird=12"})
+    ^server: fixture.test_server()
+    ^_: fixture.test_result(^server, "initialize", "{{\"rootUri\":\"file:///w/third\"}}")
+    assert_eq(test_symbol_rows(test_workspace_rows(^server)), [String]{"AddedThird=12"})
 }
 
 #Test("workspace symbol prefilter matches valid identifiers and skips non-matching sources") {
@@ -124,27 +124,27 @@ lsp_test_change_folders: fn(server: ^lsp.Server, added: String, removed: String)
 }
 
 #Test("selection ranges grow from the name to the whole document") {
-    ^server: fixture.lsp_test_main_server()
-    params: "{{{fixture.lsp_test_text_document(fixture.LSP_TEST_MAIN_URI)},\"positions\":[{{\"line\":1,\"character\":5}}]}}"
-    rows: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/selectionRange", params))
+    ^server: fixture.test_main_server()
+    params: "{{{fixture.test_text_document(fixture.TEST_MAIN_URI)},\"positions\":[{{\"line\":1,\"character\":5}}]}}"
+    rows: fixture.test_rows(fixture.test_result(^server, "textDocument/selectionRange", params))
     assert_eq(rows.len(), 1)
     ^current: rows[0].copy()
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(current, "range")), "1:4-1:8")
+    assert_eq(fixture.test_range(fixture.test_field(current, "range")), "1:4-1:8")
     ^depth: 1
     loop lsp.member2(current, "parent") == .Val(parent) {
         current = parent
         depth += 1
     }
     assert(depth > 2, "syntax nodes lie between the name and the document")
-    assert_eq(fixture.lsp_test_range(fixture.lsp_test_field(current, "range")), "0:0-7:0")
-    outside: "{{{fixture.lsp_test_text_document(fixture.LSP_TEST_MAIN_URI)},\"positions\":[{{\"line\":40,\"character\":0}}]}}"
-    assert_eq(fixture.lsp_test_error_code(^server, "textDocument/selectionRange", outside), -32602)
+    assert_eq(fixture.test_range(fixture.test_field(current, "range")), "0:0-7:0")
+    outside: "{{{fixture.test_text_document(fixture.TEST_MAIN_URI)},\"positions\":[{{\"line\":40,\"character\":0}}]}}"
+    assert_eq(fixture.test_error_code(^server, "textDocument/selectionRange", outside), -32602)
 }
 
 #Test("a file import links to the imported document") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     uri: "file:///w/app.jet"
-    fixture.lsp_test_open(
+    fixture.test_open(
         ^server,
         uri,
         `use helper: "./helper"
@@ -154,32 +154,32 @@ run: fn() -> Int {
 }
 `,
     )
-    fixture.lsp_test_open(^server, "file:///w/helper.jet", "double: fn(x: Int) -> Int {{ x * 2 }}\n")
-    rows: fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/documentLink", "{{{fixture.lsp_test_text_document(uri)}}}"))
+    fixture.test_open(^server, "file:///w/helper.jet", "double: fn(x: Int) -> Int {{ x * 2 }}\n")
+    rows: fixture.test_rows(fixture.test_result(^server, "textDocument/documentLink", "{{{fixture.test_text_document(uri)}}}"))
     assert_eq(rows.len(), 1)
-    assert_eq(fixture.lsp_test_text(rows[0], "target"), "file:///w/helper.jet")
-    assert_eq(fixture.lsp_test_int(fixture.lsp_test_field(fixture.lsp_test_field(rows[0], "range"), "start"), "line"), 0)
+    assert_eq(fixture.test_text(rows[0], "target"), "file:///w/helper.jet")
+    assert_eq(fixture.test_int(fixture.test_field(fixture.test_field(rows[0], "range"), "start"), "line"), 0)
 }
 
 #Test("semantic tokens classify declarations, keywords and calls") {
-    ^server: fixture.lsp_test_main_server()
-    full: shared.lsp_test_token_data(fixture.lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{fixture.lsp_test_text_document(fixture.LSP_TEST_MAIN_URI)}}}"))
+    ^server: fixture.test_main_server()
+    full: shared.test_token_data(fixture.test_result(^server, "textDocument/semanticTokens/full", "{{{fixture.test_text_document(fixture.TEST_MAIN_URI)}}}"))
     assert_eq(full.len() % 5, 0)
     // `add` declares a function, `fn` is a keyword, `left` declares a parameter.
     assert_eq(full.slice(0, 15), [Int]{0, 0, 3, 2, 1, 0, 5, 2, 0, 0, 0, 3, 4, 4, 1})
-    range: "{{{fixture.lsp_test_text_document(fixture.LSP_TEST_MAIN_URI)},\"range\":{{\"start\":{{\"line\":5,\"character\":0}},\"end\":{{\"line\":6,\"character\":0}}}}}}"
-    line: shared.lsp_test_token_data(fixture.lsp_test_result(^server, "textDocument/semanticTokens/range", range))
+    range: "{{{fixture.test_text_document(fixture.TEST_MAIN_URI)},\"range\":{{\"start\":{{\"line\":5,\"character\":0}},\"end\":{{\"line\":6,\"character\":0}}}}}}"
+    line: shared.test_token_data(fixture.test_result(^server, "textDocument/semanticTokens/range", range))
     // The call to `add`, then the number `1`.
     assert_eq(line.slice(0, 10), [Int]{5, 4, 3, 2, 0, 0, 4, 1, 8, 0})
-    malformed: "{{{fixture.lsp_test_text_document(fixture.LSP_TEST_MAIN_URI)},\"range\":{{\"start\":{{\"line\":5}}}}}}"
-    assert_eq(fixture.lsp_test_error_code(^server, "textDocument/semanticTokens/range", malformed), -32602)
+    malformed: "{{{fixture.test_text_document(fixture.TEST_MAIN_URI)},\"range\":{{\"start\":{{\"line\":5}}}}}}"
+    assert_eq(fixture.test_error_code(^server, "textDocument/semanticTokens/range", malformed), -32602)
 }
 
 #Test("semantic tokens class the names a written type holds, and a retired word is no keyword") {
-    ^server: fixture.lsp_test_server()
-    fixture.lsp_test_open(^server, LSP_TEST_SHAPES_URI, LSP_TEST_SHAPES)
+    ^server: fixture.test_server()
+    fixture.test_open(^server, TEST_SHAPES_URI, TEST_SHAPES)
     uri: "file:///w/views.jet"
-    fixture.lsp_test_open(
+    fixture.test_open(
         ^server,
         uri,
         `use shapes
@@ -193,7 +193,7 @@ archive: fn(names: [String]) -> [String] {
 }
 `,
     )
-    tokens: shared.lsp_test_stage_tokens(fixture.lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{fixture.lsp_test_text_document(uri)}}}"))
+    tokens: shared.test_stage_tokens(fixture.test_result(^server, "textDocument/semanticTokens/full", "{{{fixture.test_text_document(uri)}}}"))
     expected: [String]{"2:20+4=1", "2:25+3=1", "2:37+7=1", "2:45+3=1", "2:55+6=11", "2:62+5=1", "2:72+3=1"}
     loop token in expected { assert(tokens.contains(token), "{token} in {tokens}") }
     // `take` is the lexer's retired word; as `.take(n)` it names a method.
@@ -201,55 +201,55 @@ archive: fn(names: [String]) -> [String] {
 }
 
 #Test("a semantic tokens delta answers the edit from its kept result, and the full tokens for any other id") {
-    ^server: fixture.lsp_test_main_server()
-    doc: fixture.lsp_test_text_document(fixture.LSP_TEST_MAIN_URI)
-    first: fixture.lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{doc}}}")
-    assert_eq(fixture.lsp_test_text(first, "resultId"), "1")
-    before: shared.lsp_test_token_data(first)
-    same: fixture.lsp_test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
-    assert_eq(fixture.lsp_test_text(same, "resultId"), "2")
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(same, "edits")).len(), 0)
+    ^server: fixture.test_main_server()
+    doc: fixture.test_text_document(fixture.TEST_MAIN_URI)
+    first: fixture.test_result(^server, "textDocument/semanticTokens/full", "{{{doc}}}")
+    assert_eq(fixture.test_text(first, "resultId"), "1")
+    before: shared.test_token_data(first)
+    same: fixture.test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
+    assert_eq(fixture.test_text(same, "resultId"), "2")
+    assert_eq(fixture.test_rows(fixture.test_field(same, "edits")).len(), 0)
     // `add(1, add(2, 3))` on line 5 becomes `add(10, add(2, 3))`.
-    ^_: documents.lsp_test_change(^server.diagnostic_state, fixture.LSP_TEST_MAIN_URI, 2, "[{{\"range\":{{\"start\":{{\"line\":5,\"character\":9}},\"end\":{{\"line\":5,\"character\":9}}}},\"text\":\"0\"}}]")
-    changed: fixture.lsp_test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"2\"}}")
-    assert_eq(fixture.lsp_test_text(changed, "resultId"), "3")
+    ^_: documents.test_change(^server.diagnostic_state, fixture.TEST_MAIN_URI, 2, "[{{\"range\":{{\"start\":{{\"line\":5,\"character\":9}},\"end\":{{\"line\":5,\"character\":9}}}},\"text\":\"0\"}}]")
+    changed: fixture.test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"2\"}}")
+    assert_eq(fixture.test_text(changed, "resultId"), "3")
     assert(lsp.member2(changed, "data") == None, "a delta on the kept result sends no full tokens")
-    edits: fixture.lsp_test_rows(fixture.lsp_test_field(changed, "edits"))
+    edits: fixture.test_rows(fixture.test_field(changed, "edits"))
     assert_eq(edits.len(), 1)
-    start: fixture.lsp_test_int(edits[0], "start")
+    start: fixture.test_int(edits[0], "start")
     ^applied: before.slice(0, start)
-    loop value in fixture.lsp_test_rows(fixture.lsp_test_field(edits[0], "data")) {
+    loop value in fixture.test_rows(fixture.test_field(edits[0], "data")) {
         applied.push(protocol_json.json_integer(value) ?? -1)
     }
-    loop value in before.slice(start + fixture.lsp_test_int(edits[0], "deleteCount"), before.len()) {
+    loop value in before.slice(start + fixture.test_int(edits[0], "deleteCount"), before.len()) {
         applied.push(value)
     }
-    assert_eq(applied, shared.lsp_test_token_data(fixture.lsp_test_result(^server, "textDocument/semanticTokens/full", "{{{doc}}}")))
+    assert_eq(applied, shared.test_token_data(fixture.test_result(^server, "textDocument/semanticTokens/full", "{{{doc}}}")))
     // An id the server no longer keeps answers the full tokens.
-    stale: fixture.lsp_test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
-    assert_eq(shared.lsp_test_token_data(stale), applied)
+    stale: fixture.test_result(^server, "textDocument/semanticTokens/full/delta", "{{{doc},\"previousResultId\":\"1\"}}")
+    assert_eq(shared.test_token_data(stale), applied)
     assert(lsp.member2(stale, "edits") == None, "a stale delta sends no edits")
 }
 
 #Test("completion offers the names in scope that match the prefix") {
-    ^server: fixture.lsp_test_main_server()
+    ^server: fixture.test_main_server()
     // `    ad` on line 5.
-    call: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 5, 6)))
+    call: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(fixture.TEST_MAIN_URI, 5, 6)))
     assert(call.contains("add=3"), "`add` completes as a function")
     assert(!call.contains("run=3"), "only names with the prefix complete")
     // `    le` on line 1 is inside `add`, where its parameter is in scope.
-    param: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 1, 6)))
+    param: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(fixture.TEST_MAIN_URI, 1, 6)))
     assert(param.contains("left=6"), "the parameter completes inside its function")
     // The same prefix in `run` does not reach `add`'s parameter.
-    fixture.lsp_test_open(^server, fixture.LSP_TEST_MAIN_URI, fixture.LSP_TEST_MAIN.replace("add(1, add(2, 3))", "le"))
-    outside: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 5, 6)))
+    fixture.test_open(^server, fixture.TEST_MAIN_URI, fixture.TEST_MAIN.replace("add(1, add(2, 3))", "le"))
+    outside: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(fixture.TEST_MAIN_URI, 5, 6)))
     assert(!outside.contains("left=6"), "a parameter is out of scope in another function")
 }
 
 #Test("completion after a dot with no receiver is empty") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     uri: "file:///w/dot.jet"
-    fixture.lsp_test_open(
+    fixture.test_open(
         ^server,
         uri,
         `f: fn() {
@@ -257,21 +257,21 @@ archive: fn(names: [String]) -> [String] {
 }
 `,
     )
-    result: fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 1, 5))
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(result, "items")).len(), 0)
+    result: fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 1, 5))
+    assert_eq(fixture.test_rows(fixture.test_field(result, "items")).len(), 0)
 }
 
 #Test("member completion on core.files never offers its priv(toolchain) module") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     // The check of a document carries the Core modules it imports, each under
     // its Core name; the fixture checker reads open documents alone, so
     // `core.files.jet` stands for Core/Files/Files.jet with its public `open`
     // and its `priv(toolchain)` module.
-    fixture.lsp_test_open(^server, "file:///w/core.files.jet", "priv(toolchain) toolchain: module\n\nopen: fn(path: String) {{}}\n")
+    fixture.test_open(^server, "file:///w/core.files.jet", "priv(toolchain) toolchain: module\n\nopen: fn(path: String) {{}}\n")
     uri: "file:///w/toolchain_seam.jet"
-    fixture.lsp_test_open(^server, uri, "use files: core.files\n\nrun: fn() {{\n    files.\n}}\n")
+    fixture.test_open(^server, uri, "use files: core.files\n\nrun: fn() {{\n    files.\n}}\n")
     // After `    files.` on line 3.
-    labels: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 3, 10)))
+    labels: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 3, 10)))
     assert(labels.contains("open=3"), "`files.` offers core.files' public functions: {labels:Debug}")
     loop label in labels {
         assert(!label.starts_with("toolchain="), "`files.` offers the toolchain-private module: {label}")
@@ -279,78 +279,78 @@ archive: fn(names: [String]) -> [String] {
 }
 
 #Test("completion reads the word being written from the lexer's tokens") {
-    ^server: fixture.lsp_test_main_server()
+    ^server: fixture.test_main_server()
     // Inside `add` on line 5, the word's start narrows the names.
-    inside: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 5, 6)))
+    inside: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(fixture.TEST_MAIN_URI, 5, 6)))
     assert(inside.contains("add=3") && !inside.contains("run=3"), "the start of `add` is the prefix")
     // A comment's text is no word, so nothing narrows there.
-    fixture.lsp_test_open(^server, fixture.LSP_TEST_MAIN_URI, fixture.LSP_TEST_MAIN.replace("add(1, add(2, 3))", "0 // ad"))
-    comment: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 5, 11)))
+    fixture.test_open(^server, fixture.TEST_MAIN_URI, fixture.TEST_MAIN.replace("add(1, add(2, 3))", "0 // ad"))
+    comment: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(fixture.TEST_MAIN_URI, 5, 11)))
     assert(comment.contains("add=3") && comment.contains("run=3"), "a comment's text is no prefix")
     // A `.` after a call's `)` has no receiver word.
-    fixture.lsp_test_open(^server, fixture.LSP_TEST_MAIN_URI, fixture.LSP_TEST_MAIN.replace("add(1, add(2, 3))", "add(1, 2)."))
-    after_call: fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(fixture.LSP_TEST_MAIN_URI, 5, 14))
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(after_call, "items")).len(), 0)
+    fixture.test_open(^server, fixture.TEST_MAIN_URI, fixture.TEST_MAIN.replace("add(1, add(2, 3))", "add(1, 2)."))
+    after_call: fixture.test_result(^server, "textDocument/completion", fixture.test_at(fixture.TEST_MAIN_URI, 5, 14))
+    assert_eq(fixture.test_rows(fixture.test_field(after_call, "items")).len(), 0)
 }
 
 #Test("a completion item gets its doc comment through completionItem/resolve") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     uri: "file:///w/docs.jet"
-    fixture.lsp_test_open(^server, uri, "/// Adds two numbers.\nadd: fn(left: Int, right: Int) -> Int {{ left + right }}\n\nrun: fn() -> Int {{\n    ad\n}}\n")
-    items: fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 4, 6)), "items"))
+    fixture.test_open(^server, uri, "/// Adds two numbers.\nadd: fn(left: Int, right: Int) -> Int {{ left + right }}\n\nrun: fn() -> Int {{\n    ad\n}}\n")
+    items: fixture.test_rows(fixture.test_field(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 4, 6)), "items"))
     ^at: -1
     loop (index, offered) in items {
-        if fixture.lsp_test_text(offered, "label") == "add" && fixture.lsp_test_int(offered, "kind") == 3 {
+        if fixture.test_text(offered, "label") == "add" && fixture.test_int(offered, "kind") == 3 {
             at = index
         }
     }
     if at < 0 { panic("`add` is offered") }
     item: items[at]
     assert(lsp.member2(item, "documentation") == None, "the list carries no documentation")
-    resolved: fixture.lsp_test_result(^server, "completionItem/resolve", error_report.jet_error_json_encode_value(item))
-    assert_eq(fixture.lsp_test_text(fixture.lsp_test_field(resolved, "documentation"), "value"), "Adds two numbers.")
-    assert_eq(fixture.lsp_test_text(resolved, "label"), "add")
-    assert_eq(fixture.lsp_test_text(resolved, "detail"), fixture.lsp_test_text(item, "detail"))
+    resolved: fixture.test_result(^server, "completionItem/resolve", error_report.jet_error_json_encode_value(item))
+    assert_eq(fixture.test_text(fixture.test_field(resolved, "documentation"), "value"), "Adds two numbers.")
+    assert_eq(fixture.test_text(resolved, "label"), "add")
+    assert_eq(fixture.test_text(resolved, "detail"), fixture.test_text(item, "detail"))
     // An item that names no declaration comes back as it is.
-    plain: fixture.lsp_test_result(^server, "completionItem/resolve", "{{\"label\":\"x\",\"kind\":1}}")
+    plain: fixture.test_result(^server, "completionItem/resolve", "{{\"label\":\"x\",\"kind\":1}}")
     assert(lsp.member2(plain, "documentation") == None, "nothing is added")
-    assert_eq(fixture.lsp_test_text(plain, "label"), "x")
+    assert_eq(fixture.test_text(plain, "label"), "x")
 }
 
 #Test("completion offers the binding snippets at a statement's start in a block") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     uri: "file:///w/bind.jet"
-    fixture.lsp_test_open(^server, uri, "run: fn() {{\n    \n}}\n\n")
+    fixture.test_open(^server, uri, "run: fn() {{\n    \n}}\n\n")
     ^snippets: [String]{}
-    loop item in fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 1, 4)), "items")) {
-        if fixture.lsp_test_int(item, "kind") == 15 {
-            snippets.push("{fixture.lsp_test_text(item, "label")}|{fixture.lsp_test_text(item, "insertText")}|{fixture.lsp_test_int(item, "insertTextFormat")}")
+    loop item in fixture.test_rows(fixture.test_field(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 1, 4)), "items")) {
+        if fixture.test_int(item, "kind") == 15 {
+            snippets.push("{fixture.test_text(item, "label")}|{fixture.test_text(item, "insertText")}|{fixture.test_int(item, "insertTextFormat")}")
         }
     }
     assert_eq(snippets, [String]{"bind immut (inferred)|${{1:name}}: ${{2:value}}|2", "bind mut|^${{1:name}}: ${{2:value}}|2"})
-    outside: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 3, 0)))
+    outside: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 3, 0)))
     assert(!outside.contains("bind mut=15"), "no binding starts outside a block")
 }
 
 #Test("completion offers a saved file's declarations with the `use` line they need") {
-    ^server: fixture.lsp_test_server()
-    ^_: fixture.lsp_test_result(^server, "initialize", "{{\"rootUri\":\"file:///w\"}}")
+    ^server: fixture.test_server()
+    ^_: fixture.test_result(^server, "initialize", "{{\"rootUri\":\"file:///w\"}}")
     uri: "file:///w/second/open.jet"
-    fixture.lsp_test_open(^server, uri, "run: fn() {{\n    \n}}\n")
+    fixture.test_open(^server, uri, "run: fn() {{\n    \n}}\n")
     ^imports: [String]{}
-    loop item in fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 1, 4)), "items")) {
+    loop item in fixture.test_rows(fixture.test_field(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 1, 4)), "items")) {
         edits: lsp.member2(item, "additionalTextEdits") ?? skip
-        edit: fixture.lsp_test_rows(edits)[0].copy()
-        imports.push("{fixture.lsp_test_text(item, "label")}|{fixture.lsp_test_text(item, "insertText")}|{fixture.lsp_test_range(fixture.lsp_test_field(edit, "range"))}|{fixture.lsp_test_text(edit, "newText")}")
+        edit: fixture.test_rows(edits)[0].copy()
+        imports.push("{fixture.test_text(item, "label")}|{fixture.test_text(item, "insertText")}|{fixture.test_range(fixture.test_field(edit, "range"))}|{fixture.test_text(edit, "newText")}")
     }
     // The open file's saved text is not offered: its check reads the open text.
     assert_eq(imports, [String]{"ClosedFirst|closed.ClosedFirst|0:0-0:0|use first.closed\n", "AddedThird|added.AddedThird|0:0-0:0|use third.added\n", "Noted|noted.Noted|0:0-0:0|use fourth.noted\n"})
-    fixture.lsp_test_open(^server, uri, "run: fn() {{\n    Add\n}}\n")
-    narrowed: shared.lsp_test_labels(fixture.lsp_test_result(^server, "textDocument/completion", fixture.lsp_test_at(uri, 1, 7)))
+    fixture.test_open(^server, uri, "run: fn() {{\n    Add\n}}\n")
+    narrowed: shared.test_labels(fixture.test_result(^server, "textDocument/completion", fixture.test_at(uri, 1, 7)))
     assert(narrowed.contains("AddedThird=3") && !narrowed.contains("ClosedFirst=3"), "the prefix narrows the saved declarations")
 }
 
-LSP_TEST_MARKERS: `#Codable
+TEST_MARKERS: `#Codable
 Pixel: struct {
     r: Int
     #Layout: c
@@ -358,30 +358,30 @@ Pixel: struct {
 `
 
 // The actions for the whole of line `line`.
-lsp_test_action_rows: fn(server: ^lsp.Server, uri: String, line: Int) -> [Dyn] {
-    params: "{{{fixture.lsp_test_text_document(uri)},\"range\":{{\"start\":{{\"line\":{line},\"character\":0}},\"end\":{{\"line\":{line + 1},\"character\":0}}}},\"context\":{{\"diagnostics\":[]}}}}"
-    fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/codeAction", params))
+test_action_rows: fn(server: ^lsp.Server, uri: String, line: Int) -> [Dyn] {
+    params: "{{{fixture.test_text_document(uri)},\"range\":{{\"start\":{{\"line\":{line},\"character\":0}},\"end\":{{\"line\":{line + 1},\"character\":0}}}},\"context\":{{\"diagnostics\":[]}}}}"
+    fixture.test_rows(fixture.test_result(^server, "textDocument/codeAction", params))
 }
 
 #Test("code actions offer a diagnostic's fixes and marker moves") {
-    ^server: fixture.lsp_test_server()
-    ^_: fixture.lsp_test_result(^server, "initialize", "{{\"capabilities\":{{\"workspace\":{{\"workspaceEdit\":{{\"documentChanges\":true}}}}}}}}")
+    ^server: fixture.test_server()
+    ^_: fixture.test_result(^server, "initialize", "{{\"capabilities\":{{\"workspace\":{{\"workspaceEdit\":{{\"documentChanges\":true}}}}}}}}")
     uri: "file:///w/markers.jet"
-    fixture.lsp_test_open(^server, uri, LSP_TEST_MARKERS)
+    fixture.test_open(^server, uri, TEST_MARKERS)
     ^kinds: [String]{}
-    loop action in lsp_test_action_rows(^server, uri, 3) {
-        kinds.push(fixture.lsp_test_text(action, "kind"))
-        change: fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_field(action, "edit"), "documentChanges"))[0].copy()
-        document: fixture.lsp_test_field(change, "textDocument")
-        assert_eq(fixture.lsp_test_text(document, "uri"), uri)
-        assert_eq(fixture.lsp_test_int(document, "version"), 1)
-        assert(fixture.lsp_test_rows(fixture.lsp_test_field(change, "edits")).len() == 1, "each action is one edit")
+    loop action in test_action_rows(^server, uri, 3) {
+        kinds.push(fixture.test_text(action, "kind"))
+        change: fixture.test_rows(fixture.test_field(fixture.test_field(action, "edit"), "documentChanges"))[0].copy()
+        document: fixture.test_field(change, "textDocument")
+        assert_eq(fixture.test_text(document, "uri"), uri)
+        assert_eq(fixture.test_int(document, "version"), 1)
+        assert(fixture.test_rows(fixture.test_field(change, "edits")).len() == 1, "each action is one edit")
     }
     // E0942 (markers above and inside) offers both moves as quick fixes.
     assert(kinds.contains("quickfix"), "the diagnostic's fix is offered")
     // A declaration whose markers are all above offers to move them inside.
     clean: "file:///w/clean.jet"
-    fixture.lsp_test_open(
+    fixture.test_open(
         ^server,
         clean,
         `#Codable
@@ -390,55 +390,55 @@ Pixel: struct {
 }
 `,
     )
-    titles: [loop action in lsp_test_action_rows(^server, clean, 1) { fixture.lsp_test_text(action, "title") }]
+    titles: [loop action in test_action_rows(^server, clean, 1) { fixture.test_text(action, "title") }]
     assert_eq(titles, [String]{"Write the markers inside the declaration's body"})
     // A range that runs past the document's end covers the rest of it.
-    past: "{{{fixture.lsp_test_text_document(clean)},\"range\":{{\"start\":{{\"line\":1,\"character\":0}},\"end\":{{\"line\":40,\"character\":0}}}},\"context\":{{\"diagnostics\":[]}}}}"
-    clamped: [loop action in fixture.lsp_test_rows(fixture.lsp_test_result(^server, "textDocument/codeAction", past)) { fixture.lsp_test_text(action, "title") }]
+    past: "{{{fixture.test_text_document(clean)},\"range\":{{\"start\":{{\"line\":1,\"character\":0}},\"end\":{{\"line\":40,\"character\":0}}}},\"context\":{{\"diagnostics\":[]}}}}"
+    clamped: [loop action in fixture.test_rows(fixture.test_result(^server, "textDocument/codeAction", past)) { fixture.test_text(action, "title") }]
     assert_eq(clamped, [String]{"Write the markers inside the declaration's body"})
 }
 
 #Test("a code action's edit is a plain changes map unless documentChanges is negotiated") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     uri: "file:///w/markers.jet"
-    fixture.lsp_test_open(^server, uri, LSP_TEST_MARKERS)
-    actions: lsp_test_action_rows(^server, uri, 3)
+    fixture.test_open(^server, uri, TEST_MARKERS)
+    actions: test_action_rows(^server, uri, 3)
     assert(actions.len() > 0, "the markers line offers actions")
     loop action in actions {
-        edit: fixture.lsp_test_field(action, "edit")
+        edit: fixture.test_field(action, "edit")
         assert(lsp.member2(edit, "documentChanges") == None, "no documentChanges without the capability")
-        assert(fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_field(edit, "changes"), uri)).len() == 1, "each action is one edit")
+        assert(fixture.test_rows(fixture.test_field(fixture.test_field(edit, "changes"), uri)).len() == 1, "each action is one edit")
     }
 }
 
 #Test("a client that resolves code actions gets each one's edit from codeAction/resolve") {
-    ^plain: fixture.lsp_test_server()
+    ^plain: fixture.test_server()
     uri: "file:///w/markers.jet"
-    fixture.lsp_test_open(^plain, uri, LSP_TEST_MARKERS)
+    fixture.test_open(^plain, uri, TEST_MARKERS)
     ^expected: [String]{}
-    loop action in lsp_test_action_rows(^plain, uri, 3) {
+    loop action in test_action_rows(^plain, uri, 3) {
         expected.push(error_report.jet_error_json_encode_value(action))
     }
-    ^server: fixture.lsp_test_server()
-    ^_: fixture.lsp_test_result(^server, "initialize", "{{\"capabilities\":{{\"textDocument\":{{\"codeAction\":{{\"resolveSupport\":{{\"properties\":[\"edit\"]}}}}}}}}}}")
-    fixture.lsp_test_open(^server, uri, LSP_TEST_MARKERS)
-    offered: lsp_test_action_rows(^server, uri, 3)
+    ^server: fixture.test_server()
+    ^_: fixture.test_result(^server, "initialize", "{{\"capabilities\":{{\"textDocument\":{{\"codeAction\":{{\"resolveSupport\":{{\"properties\":[\"edit\"]}}}}}}}}}}")
+    fixture.test_open(^server, uri, TEST_MARKERS)
+    offered: test_action_rows(^server, uri, 3)
     assert(offered.len() > 0, "the markers line offers actions")
     ^resolved: [String]{}
     loop action in offered {
         assert(lsp.member2(action, "edit") == None, "the list leaves each edit out")
-        resolved.push(error_report.jet_error_json_encode_value(fixture.lsp_test_result(^server, "codeAction/resolve", error_report.jet_error_json_encode_value(action))))
+        resolved.push(error_report.jet_error_json_encode_value(fixture.test_result(^server, "codeAction/resolve", error_report.jet_error_json_encode_value(action))))
     }
     // Each resolved action is the one a client that does not resolve gets.
     assert_eq(resolved, expected)
     // Once the document moves on, an action offered before is refused.
-    ^_: lsp.update_document(^server.diagnostic_state, Val(fixture.lsp_test_json("{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[]}}")), is_open: false)
-    assert_eq(fixture.lsp_test_error_code(^server, "codeAction/resolve", error_report.jet_error_json_encode_value(offered[0])), -32801)
+    ^_: lsp.update_document(^server.diagnostic_state, Val(fixture.test_json("{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[]}}")), is_open: false)
+    assert_eq(fixture.test_error_code(^server, "codeAction/resolve", error_report.jet_error_json_encode_value(offered[0])), -32801)
 }
 
 // The byte offset of an LSP position in ASCII `text`.
-lsp_test_offset: fn(text: String, position: Dyn) -> Int {
-    wanted: fixture.lsp_test_int(position, "line")
+test_offset: fn(text: String, position: Dyn) -> Int {
+    wanted: fixture.test_int(position, "line")
     ^offset: 0
     ^row: 0
     loop line in text.split("\n") {
@@ -446,11 +446,11 @@ lsp_test_offset: fn(text: String, position: Dyn) -> Int {
         offset += line.count_bytes() + 1
         row += 1
     }
-    offset + fixture.lsp_test_int(position, "character")
+    offset + fixture.test_int(position, "character")
 }
 
 // `text` after `edits`, which are in source order and do not overlap.
-lsp_test_apply_edits: fn(text: String, edits: [foundation.TextEdit]) -> String {
+test_apply_edits: fn(text: String, edits: [foundation.TextEdit]) -> String {
     ^result: text
     loop index in 0..<edits.len() {
         edit: edits[edits.len() - 1 - index]
@@ -463,7 +463,7 @@ lsp_test_apply_edits: fn(text: String, edits: [foundation.TextEdit]) -> String {
 }
 
 #Test("marker_move_code_actions on a struct and a function write what jet fix --markers writes") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     sources: [String]{
         `#Codable
 Pixel: struct {
@@ -487,35 +487,35 @@ Secret: struct {
     loop index in 0..<sources.len() {
         source: sources[index]
         uri: "file:///w/split{index}.jet"
-        fixture.lsp_test_open(^server, uri, source)
+        fixture.test_open(^server, uri, source)
         ^moves: [String:String]{}
-        loop action in lsp_test_action_rows(^server, uri, 1) {
-            if fixture.lsp_test_text(action, "kind") != "refactor.rewrite" { skip }
-            edits: fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_field(fixture.lsp_test_field(action, "edit"), "changes"), uri))
+        loop action in test_action_rows(^server, uri, 1) {
+            if fixture.test_text(action, "kind") != "refactor.rewrite" { skip }
+            edits: fixture.test_rows(fixture.test_field(fixture.test_field(fixture.test_field(action, "edit"), "changes"), uri))
             assert_eq(edits.len(), 1)
-            range: fixture.lsp_test_field(edits[0], "range")
-            span: foundation.Span{start: lsp_test_offset(source, fixture.lsp_test_field(range, "start")), end: lsp_test_offset(source, fixture.lsp_test_field(range, "end"))}
-            moves[fixture.lsp_test_text(action, "title")] = lsp_test_apply_edits(source, [foundation.TextEdit]{foundation.TextEdit{span: span, new_text: fixture.lsp_test_text(edits[0], "newText")}})
+            range: fixture.test_field(edits[0], "range")
+            span: foundation.Span{start: test_offset(source, fixture.test_field(range, "start")), end: test_offset(source, fixture.test_field(range, "end"))}
+            moves[fixture.test_text(action, "title")] = test_apply_edits(source, [foundation.TextEdit]{foundation.TextEdit{span: span, new_text: fixture.test_text(edits[0], "newText")}})
         }
         // `jet fix --markers above|inside` applies the parser's placements for
         // every declaration; each source holds one.
         assert_eq(moves.len(), 2)
-        assert_eq(moves["Write the markers above the declaration"], lsp_test_apply_edits(source, in_body_markers.marker_placement_edits(source.bytes(), false)))
-        assert_eq(moves["Write the markers inside the declaration's body"], lsp_test_apply_edits(source, in_body_markers.marker_placement_edits(source.bytes(), true)))
+        assert_eq(moves["Write the markers above the declaration"], test_apply_edits(source, in_body_markers.marker_placement_edits(source.bytes(), false)))
+        assert_eq(moves["Write the markers inside the declaration's body"], test_apply_edits(source, in_body_markers.marker_placement_edits(source.bytes(), true)))
     }
 }
 
 shared: module {
-lsp_test_token_data: fn(result: Dyn) -> [Int] {
+test_token_data: fn(result: Dyn) -> [Int] {
     ^data: [Int]{}
-    loop value in fixture.lsp_test_rows(fixture.lsp_test_field(result, "data")) {
+    loop value in fixture.test_rows(fixture.test_field(result, "data")) {
         data.push(protocol_json.json_integer(value) ?? -1)
     }
     data
 }
 
-lsp_test_labels: fn(result: Dyn) -> [String] {
-    labels: [loop item in fixture.lsp_test_rows(fixture.lsp_test_field(result, "items")) { "{fixture.lsp_test_text(item, "label")}={fixture.lsp_test_int(item, "kind")}" }]
+test_labels: fn(result: Dyn) -> [String] {
+    labels: [loop item in fixture.test_rows(fixture.test_field(result, "items")) { "{fixture.test_text(item, "label")}={fixture.test_int(item, "kind")}" }]
     labels
 }
 }

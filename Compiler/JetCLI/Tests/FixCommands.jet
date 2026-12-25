@@ -7,18 +7,18 @@ use {
 }
 use shared5: jet_cli.shared5
 
-cli_fix_fixture_edit: fn(start: Int, end: Int, text: String, applicability: foundation.FixApplicability, safety: DiagnosticFixSafety) -> lsp_fixes.Fix {
+fix_fixture_edit: fn(start: Int, end: Int, text: String, applicability: foundation.FixApplicability, safety: DiagnosticFixSafety) -> lsp_fixes.Fix {
     lsp_fixes.Fix{title: "fixture edit", edit: foundation.TextEdit{span: foundation.Span{start: start, end: end}, new_text: text.copy()}, applicability: applicability, safety: safety}
 }
 
-cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -> types.SemDefinitionFact {
+fix_fixture_fact: fn(name: String, signature: String, module_path: String) -> types.SemDefinitionFact {
     types.SemDefinitionFact{stable_id: "def:{name}", signature_id: signature.copy(), content_id: "content:{name}", human_identity: "{module_path}.{name}", name: name.copy(), kind: "function", module_path: module_path.copy(), span: foundation.Span{start: 0, end: 1}}
 }
 
 #Test("fix_commands") {
-    safe: cli_fix_fixture_edit(0, 1, "S", .Safe, .Formatting)
-    suggested: cli_fix_fixture_edit(1, 2, "R", .Suggested, .NeedsReview)
-    changing: cli_fix_fixture_edit(2, 3, "A", .Safe, .APIChanging)
+    safe: fix_fixture_edit(0, 1, "S", .Safe, .Formatting)
+    suggested: fix_fixture_edit(1, 2, "R", .Suggested, .NeedsReview)
+    changing: fix_fixture_edit(2, 3, "A", .Safe, .APIChanging)
     selected: lsp_fixes.safe_fixes([lsp_fixes.Fix]{safe.copy(), suggested.copy(), changing})
     if selected.len() != 1 || selected[0].edit.new_text != "S" {
         panic("unattended edits require both safe applicability and safe class")
@@ -29,15 +29,15 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
     if edited.source != "SRc" || edited.applied != 2 || edited.deferred != 0 {
         panic("duplicate exact edits apply once")
     }
-    outer: cli_fix_fixture_edit(0, 3, "X", .Safe, .BehaviorPreserving)
+    outer: fix_fixture_edit(0, 3, "X", .Safe, .BehaviorPreserving)
     wide: [lsp_fixes.Fix]{safe, outer}
     nested: lsp_fixes.fix_apply_non_overlapping("abc", none, wide, lsp_fixes.fix_all(wide))
     if nested.source != "X" || nested.applied != 1 || nested.deferred != 1 {
         panic("widest same-start edit wins; nested edit is deferred")
     }
-    insert_a: cli_fix_fixture_edit(1, 1, "A", .Safe, .Formatting)
-    insert_b: cli_fix_fixture_edit(1, 1, "B", .Safe, .Formatting)
-    points: [lsp_fixes.Fix]{cli_fix_fixture_edit(0, 0, "A", .Safe, .Formatting), cli_fix_fixture_edit(0, 0, "B", .Safe, .Formatting)}
+    insert_a: fix_fixture_edit(1, 1, "A", .Safe, .Formatting)
+    insert_b: fix_fixture_edit(1, 1, "B", .Safe, .Formatting)
+    points: [lsp_fixes.Fix]{fix_fixture_edit(0, 0, "A", .Safe, .Formatting), fix_fixture_edit(0, 0, "B", .Safe, .Formatting)}
     inserted: lsp_fixes.fix_apply_non_overlapping("π", none, points, lsp_fixes.fix_all(points))
     if inserted.source != "ABπ" || inserted.applied != 2 {
         panic("same-point insertions are stable and UTF-8 exact")
@@ -54,7 +54,7 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
     // One fix's edits across two files apply together. Row 0 of the file
     // table is a file read before, row 1 one that can't be read.
     other: [lsp_fixes.FixFile]{lsp_fixes.FixFile{path: "/fixture/other.jet", before: Val("xyz"), source: None}, lsp_fixes.FixFile{path: "/fixture/missing.jet", before: None, source: None}}
-    ^both: cli_fix_fixture_edit(0, 1, "S", .Safe, .BehaviorPreserving)
+    ^both: fix_fixture_edit(0, 1, "S", .Safe, .BehaviorPreserving)
     both.edits = [foundation.TextEdit]{foundation.TextEdit{span: foundation.Span{start: 2, end: 3}, new_text: "Q"}, foundation.TextEdit{span: foundation.Span{start: 1, end: 2}, new_text: "W"}}
     both.files = [Int]{-1, 0}
     spread_fixes: [lsp_fixes.Fix]{both.copy()}
@@ -68,16 +68,16 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
         panic("edits apply to the text with the fixes so far")
     }
     // A fix whose own edits overlap is refused whole: no edit of it applies.
-    ^tangled: cli_fix_fixture_edit(0, 1, "S", .Safe, .BehaviorPreserving)
+    ^tangled: fix_fixture_edit(0, 1, "S", .Safe, .BehaviorPreserving)
     tangled.edits = [foundation.TextEdit]{foundation.TextEdit{span: foundation.Span{start: 1, end: 2}, new_text: "W"}, foundation.TextEdit{span: foundation.Span{start: 0, end: 3}, new_text: "V"}}
     tangled.files = [Int]{0, 0}
-    tangled_fixes: [lsp_fixes.Fix]{tangled, cli_fix_fixture_edit(2, 3, "C", .Safe, .Formatting)}
+    tangled_fixes: [lsp_fixes.Fix]{tangled, fix_fixture_edit(2, 3, "C", .Safe, .Formatting)}
     refused: lsp_fixes.fix_apply_non_overlapping("abc", other, tangled_fixes, lsp_fixes.fix_all(tangled_fixes))
     if refused.source != "abC" || refused.texts[0] != None || refused.applied != 1 || refused.refused.len() != 1 || refused.refused[0].fix != 0 || refused.refused[0].reason != "its edits overlap each other" {
         panic("overlapping edits refuse the whole fix")
     }
     // A fix editing a file `jet fix` can't read is refused whole.
-    ^unread: cli_fix_fixture_edit(0, 1, "S", .Safe, .BehaviorPreserving)
+    ^unread: fix_fixture_edit(0, 1, "S", .Safe, .BehaviorPreserving)
     unread.edits = [foundation.TextEdit]{foundation.TextEdit{span: foundation.Span{start: 0, end: 1}, new_text: "W"}}
     unread.files = [Int]{1}
     unread_fixes: [lsp_fixes.Fix]{unread}
@@ -86,7 +86,7 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
         panic("an unread file refuses the whole fix")
     }
     // A fix with one edit overlapping a kept fix's edit in the other file waits whole.
-    ^later: cli_fix_fixture_edit(3, 3, "C", .Safe, .Formatting)
+    ^later: fix_fixture_edit(3, 3, "C", .Safe, .Formatting)
     later.edits = [foundation.TextEdit]{foundation.TextEdit{span: foundation.Span{start: 0, end: 2}, new_text: "K"}}
     later.files = [Int]{0}
     waiting: [lsp_fixes.Fix]{both, later}
@@ -95,8 +95,8 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
         panic("a fix overlapping a kept edit in another file is deferred whole")
     }
 
-    old: cli_fix_fixture_fact("report", "sig1", "run.jet")
-    renamed: cli_fix_fixture_fact("summarize", "sig1", "run.jet")
+    old: fix_fixture_fact("report", "sig1", "run.jet")
+    renamed: fix_fixture_fact("summarize", "sig1", "run.jet")
     operations: shared5.semantic_rename_ops([types.SemDefinitionFact]{old.copy()}, [types.SemDefinitionFact]{renamed.copy()})
     if operations.len() != 1 || operations[0].kind != "rename" || operations[0].rule_id != Val("jet-fix") || operations[0].from != Val("report") || operations[0].to != Val("summarize") {
         panic("checked rename provenance")
@@ -104,14 +104,14 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
     if operations[0].targets[0].stable_id != old.stable_id || operations[0].targets[0].after != renamed.human_identity {
         panic("rename retains original stable identity")
     }
-    ambiguous: cli_fix_fixture_fact("other", "sig1", "run.jet")
+    ambiguous: fix_fixture_fact("other", "sig1", "run.jet")
     if shared5.semantic_rename_ops([types.SemDefinitionFact]{old.copy()}, [types.SemDefinitionFact]{renamed.copy(), ambiguous.copy()}).len() != 0 {
         panic("ambiguous forward rename refused")
     }
     if shared5.semantic_rename_ops([types.SemDefinitionFact]{old.copy(), ambiguous}, [types.SemDefinitionFact]{renamed}).len() != 0 {
         panic("ambiguous reverse rename refused")
     }
-    different: cli_fix_fixture_fact("summarize", "sig2", "run.jet")
+    different: fix_fixture_fact("summarize", "sig2", "run.jet")
     if shared5.semantic_rename_ops([types.SemDefinitionFact]{old}, [types.SemDefinitionFact]{different}).len() != 0 {
         panic("signature change is not a rename")
     }
@@ -119,7 +119,7 @@ cli_fix_fixture_fact: fn(name: String, signature: String, module_path: String) -
 
 // The rename receipts as the pairwise scan found them before the facts were
 // grouped: every fact before against every fact after.
-cli_fix_reference_rename_ops: fn(before: [types.SemDefinitionFact], after: [types.SemDefinitionFact]) -> [shared5.SemOp] {
+fix_reference_rename_ops: fn(before: [types.SemDefinitionFact], after: [types.SemDefinitionFact]) -> [shared5.SemOp] {
     ^used: [Int]{}
     ^operations: [shared5.SemOp]{}
     loop (old_index, old) in before {
@@ -148,7 +148,7 @@ cli_fix_reference_rename_ops: fn(before: [types.SemDefinitionFact], after: [type
 
 // Each rename receipt as one line: its names, and its target's identity
 // before and after.
-cli_fix_rename_rows: fn(operations: [shared5.SemOp]) -> [String] {
+fix_rename_rows: fn(operations: [shared5.SemOp]) -> [String] {
     [loop operation in operations {
         from: operation.from.copy() ?? ""
         to: operation.to.copy() ?? ""
@@ -164,17 +164,17 @@ cli_fix_rename_rows: fn(operations: [shared5.SemOp]) -> [String] {
 #Test("a repair that lays out the fix's own text anew keeps it, and one that changes it is refused") {
     source: "{{ .New -> 1 else -> 2 }}"
     written: [foundation.Span]{foundation.Span{start: 3, end: 6}}
-    whole: cli_fix_fixture_edit(0, source.len(), "{{\n  .New -> 1\n  .Old -> 2\n}}", .Safe, .BehaviorPreserving)
-    other: cli_fix_fixture_edit(0, source.len(), "{{\n  .Old -> 1\n}}", .Safe, .BehaviorPreserving)
-    inside: cli_fix_fixture_edit(4, 5, "e", .Safe, .BehaviorPreserving)
-    beside: cli_fix_fixture_edit(0, 1, "((", .Safe, .Formatting)
+    whole: fix_fixture_edit(0, source.len(), "{{\n  .New -> 1\n  .Old -> 2\n}}", .Safe, .BehaviorPreserving)
+    other: fix_fixture_edit(0, source.len(), "{{\n  .Old -> 1\n}}", .Safe, .BehaviorPreserving)
+    inside: fix_fixture_edit(4, 5, "e", .Safe, .BehaviorPreserving)
+    beside: fix_fixture_edit(0, 1, "((", .Safe, .Formatting)
     fixes: [lsp_fixes.Fix]{whole, other, inside, beside}
     assert_eq([Bool]{fix_commands.fix_rewrites(source, fixes, 0, written), fix_commands.fix_rewrites(source, fixes, 1, written), fix_commands.fix_rewrites(source, fixes, 2, written), fix_commands.fix_rewrites(source, fixes, 3, written)}, [Bool]{false, true, true, false})
     assert_eq(fix_commands.fix_moved(source, fixes, [Int]{0}, written), [foundation.Span]{foundation.Span{start: 5, end: 8}})
     assert_eq(fix_commands.fix_moved(source, fixes, [Int]{3}, written), [foundation.Span]{foundation.Span{start: 4, end: 7}})
     // The second `New`, not the first.
     twice: "New New else"
-    again: [lsp_fixes.Fix]{cli_fix_fixture_edit(0, twice.len(), "New, New, Old", .Safe, .BehaviorPreserving)}
+    again: [lsp_fixes.Fix]{fix_fixture_edit(0, twice.len(), "New, New, Old", .Safe, .BehaviorPreserving)}
     assert_eq(fix_commands.fix_moved(twice, again, [Int]{0}, [foundation.Span]{foundation.Span{start: 4, end: 7}}), [foundation.Span]{foundation.Span{start: 5, end: 8}})
 }
 
@@ -186,21 +186,21 @@ cli_fix_rename_rows: fn(operations: [shared5.SemOp]) -> [String] {
             module_path: "m{index % 4}.jet"
             signature: "sig{index % 6}"
             kind: if index % 9 < 3 { "type" } else { "function" }
-            ^fact: cli_fix_fixture_fact("f{index}", signature, module_path)
+            ^fact: fix_fixture_fact("f{index}", signature, module_path)
             fact.kind = kind.copy()
             before.push(fact)
             if index % 5 == 4 { skip }
-            ^moved: cli_fix_fixture_fact(if index % 3 == 0 { "g{index}" } else { "f{index}" }, signature, module_path)
+            ^moved: fix_fixture_fact(if index % 3 == 0 { "g{index}" } else { "f{index}" }, signature, module_path)
             moved.kind = kind.copy()
             after.push(moved)
             if index % 7 == 6 {
-                ^twin: cli_fix_fixture_fact("h{index}", signature, module_path)
+                ^twin: fix_fixture_fact("h{index}", signature, module_path)
                 twin.kind = kind
                 after.push(twin)
             }
         }
-        keyed: cli_fix_rename_rows(shared5.semantic_rename_ops(before, after))
-        if keyed != cli_fix_rename_rows(cli_fix_reference_rename_ops(before, after)) {
+        keyed: fix_rename_rows(shared5.semantic_rename_ops(before, after))
+        if keyed != fix_rename_rows(fix_reference_rename_ops(before, after)) {
             panic("the keyed rename receipts differ from the pairwise scan's at {count} facts")
         }
         if count == 12 && keyed.len() < 2 { panic("the fixture's plain renames are found") }

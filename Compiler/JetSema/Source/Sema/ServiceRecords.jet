@@ -6,18 +6,18 @@
 use foundation: jet_foundation.common
 use names: jet_foundation.names
 
-priv SemaServiceNode: struct {
+priv ServiceNode: struct {
     name: String,
-    after: [SemaServiceEdge],
+    after: [ServiceEdge],
 }
 
 // One `after:` entry: the service it names and the entry's span.
-priv SemaServiceEdge: struct {
+priv ServiceEdge: struct {
     target: String,
     span: foundation.Span,
 }
 
-priv sema_service_output_kind_put: fn(kinds: ^[shared3.ServiceOutputKind], name: String, kind: String) {
+priv service_output_kind_put: fn(kinds: ^[shared3.ServiceOutputKind], name: String, kind: String) {
     loop index in 0..<kinds.len() {
         if kinds[index].name == name {
             kinds[index].kind = kind.copy()
@@ -27,14 +27,14 @@ priv sema_service_output_kind_put: fn(kinds: ^[shared3.ServiceOutputKind], name:
     kinds.push(shared3.ServiceOutputKind{name: name.copy(), kind: kind.copy()})
 }
 
-priv sema_service_output_kind_find: fn(kinds: [shared3.ServiceOutputKind], name: String) -> String? {
+priv service_output_kind_find: fn(kinds: [shared3.ServiceOutputKind], name: String) -> String? {
     loop row in kinds {
         if row.name == name { return Val(row.kind.copy()) }
     }
     None
 }
 
-priv sema_service_node_index: fn(nodes: [SemaServiceNode], name: String) -> Int? {
+priv service_node_index: fn(nodes: [ServiceNode], name: String) -> Int? {
     loop index in 0..<nodes.len() {
         if nodes[index].name == name { return Val(index) }
     }
@@ -42,14 +42,14 @@ priv sema_service_node_index: fn(nodes: [SemaServiceNode], name: String) -> Int?
 }
 
 // Each `run: outputs.<name>` must name a Service Output of `kinds`.
-priv sema_service_check_run_outputs: fn(ast_names: names.NameTable, tables: foundation.ASTTables, env: foundation.EnvLit, kinds: [shared3.ServiceOutputKind], diagnostics: ^[foundation.Diagnostic]) {
+priv service_check_run_outputs: fn(ast_names: names.NameTable, tables: foundation.ASTTables, env: foundation.EnvLit, kinds: [shared3.ServiceOutputKind], diagnostics: ^[foundation.Diagnostic]) {
     loop service in env.services {
         loop field in service.fields {
             if !names.ast_name_is(ast_names, field.name, "run") || foundation.ast_expr_kind(tables, field.value) != .Field { skip }
             reference: foundation.ast_expr_field(tables, field.value)
             if foundation.ast_expr_kind(tables, reference.base) != .Ident || !names.ast_name_is(ast_names, foundation.ast_expr_ident(tables, reference.base).name, "outputs") { skip }
             output: names.ast_name_text(ast_names, reference.member)
-            if sema_service_output_kind_find(kinds, output) == {
+            if service_output_kind_find(kinds, output) == {
                 .Val(kind) -> {
                     if kind != "Service" { diagnostics.push(service_run_not_a_service(output, kind, reference.span)) }
                 }
@@ -67,38 +67,38 @@ priv sema_service_check_run_outputs: fn(ast_names: names.NameTable, tables: foun
     }
 }
 
-priv sema_service_check_env: fn(ast_names: names.NameTable, tables: foundation.ASTTables, env: foundation.EnvLit, diagnostics: ^[foundation.Diagnostic]) {
-    ^nodes: [SemaServiceNode]{}
+priv service_check_env: fn(ast_names: names.NameTable, tables: foundation.ASTTables, env: foundation.EnvLit, diagnostics: ^[foundation.Diagnostic]) {
+    ^nodes: [ServiceNode]{}
     loop service in env.services {
         name: names.ast_name_text(ast_names, service.name)
-        if sema_service_node_index(nodes, name) != None { skip }
-        ^edges: [SemaServiceEdge]{}
+        if service_node_index(nodes, name) != None { skip }
+        ^edges: [ServiceEdge]{}
         loop field in service.fields {
             if !names.ast_name_is(ast_names, field.name, "after") || foundation.ast_expr_kind(tables, field.value) != .ListLit { skip }
             loop element in foundation.ast_view_owned(foundation.ast_expr_list_lit(tables, field.value).elements) {
                 target: shared3.budget_string_value(ast_names, tables, element) ?? skip
-                edges.push(SemaServiceEdge{target: target, span: foundation.ast_expr_span(tables, element)})
+                edges.push(ServiceEdge{target: target, span: foundation.ast_expr_span(tables, element)})
             }
         }
-        nodes.push(SemaServiceNode{name: name, after: edges})
+        nodes.push(ServiceNode{name: name, after: edges})
     }
     // 0 = unvisited, 1 = on the current path, 2 = finished.
     ^states: [Int]{}
     loop _ in 0..<nodes.len() { states.push(0) }
     ^path: [Int]{}
     loop index in 0..<nodes.len() {
-        sema_service_visit(nodes, index, ^states, ^path, ^diagnostics)
+        service_visit(nodes, index, ^states, ^path, ^diagnostics)
     }
 }
 
 // Depth-first over `after:` edges. An edge back to a service on the current
 // path closes a cycle, reported at that edge's entry.
-priv sema_service_visit: fn(nodes: [SemaServiceNode], index: Int, states: ^[Int], path: ^[Int], diagnostics: ^[foundation.Diagnostic]) {
+priv service_visit: fn(nodes: [ServiceNode], index: Int, states: ^[Int], path: ^[Int], diagnostics: ^[foundation.Diagnostic]) {
     if states[index] != 0 { return }
     states[index] = 1
     path.push(index)
     loop edge in nodes[index].after {
-        target: sema_service_node_index(nodes, edge.target) ?? skip
+        target: service_node_index(nodes, edge.target) ?? skip
         if states[target] == 1 {
             ^start: 0
             loop position in 0..<path.len() {
@@ -113,7 +113,7 @@ priv sema_service_visit: fn(nodes: [SemaServiceNode], index: Int, states: ^[Int]
             diagnostics.push(service_dependency_cycle(cycle.join(" -> "), edge.span))
             skip
         }
-        sema_service_visit(nodes, target, ^states, ^path, ^diagnostics)
+        service_visit(nodes, target, ^states, ^path, ^diagnostics)
     }
     _: path.pop()
     states[index] = 2
@@ -155,7 +155,7 @@ service_output_kinds: fn(ast_names: names.NameTable, tables: foundation.ASTTable
             if output_kind(kind) == None { skip }
             loop arg in enum_view.args {
                 if arg == .Named(label, value) && names.ast_name_is(ast_names, label, "name") {
-                    if output_string(ast_names, tables, value) == .Val(name) { sema_service_output_kind_put(^kinds, name, kind) }
+                    if output_string(ast_names, tables, value) == .Val(name) { service_output_kind_put(^kinds, name, kind) }
                     break
                 }
             }
@@ -172,8 +172,8 @@ service_env_diagnostics: fn(ast_names: names.NameTable, tables: foundation.ASTTa
         if item == .Module(declaration) && declaration.config == .Val(config) {
             loop contribution in config.contributions {
                 if contribution.value == .Env(env) {
-                    sema_service_check_env(ast_names, tables, env, ^diagnostics)
-                    sema_service_check_run_outputs(ast_names, tables, env, kinds, ^diagnostics)
+                    service_check_env(ast_names, tables, env, ^diagnostics)
+                    service_check_run_outputs(ast_names, tables, env, kinds, ^diagnostics)
                 }
             }
         }

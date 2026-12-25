@@ -18,7 +18,7 @@ use {
 
 PROJECTION_MAX_DEPTH: 16
 
-priv ir_proj_is_numeric_scalar: fn(m: shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID) -> Bool {
+priv proj_is_numeric_scalar: fn(m: shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID) -> Bool {
     untagged: shared3.untag2(m, p, owner_ty)
     if shared3.type_view2(m, p, untagged) == {
         .Int | .Float | .Float32 | .IntN(_, _) -> true
@@ -26,27 +26,27 @@ priv ir_proj_is_numeric_scalar: fn(m: shared3.Module, p: shared3.Program, owner_
     }
 }
 
-priv ir_proj_scalar_assoc: fn(m: shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID, member: String) -> foundation.TypeID {
+priv proj_scalar_assoc: fn(m: shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID, member: String) -> foundation.TypeID {
     if member != "Rhs" && member != "Output" { return foundation.type_none() }
-    if ir_proj_is_numeric_scalar(m, p, owner_ty) { return foundation.TypeID{id: owner_ty.id} }
+    if proj_is_numeric_scalar(m, p, owner_ty) { return foundation.TypeID{id: owner_ty.id} }
     foundation.type_none()
 }
 
-priv ir_proj_list_has: fn(names: [String], target: String) -> Bool {
+priv proj_list_has: fn(names: [String], target: String) -> Bool {
     loop existing in names {
         if existing == target { return true }
     }
     false
 }
 
-priv ir_proj_list_find: fn(names: [String], target: String) -> Int? {
+priv proj_list_find: fn(names: [String], target: String) -> Int? {
     loop index in 0..<names.len() {
         if names[index] == target { return Val(index) }
     }
     None
 }
 
-priv ir_proj_find_in_rows: fn(rows: [shared3.ImplAssociated], member: String, bound_traits: [String]) -> foundation.TypeID {
+priv proj_find_in_rows: fn(rows: [shared3.ImplAssociated], member: String, bound_traits: [String]) -> foundation.TypeID {
     if bound_traits.len() > 0 {
         loop row in rows {
             if row.name == member && bound_traits.contains(row.trait_short) {
@@ -63,7 +63,7 @@ priv ir_proj_find_in_rows: fn(rows: [shared3.ImplAssociated], member: String, bo
 // The rendered key identifies a declaration, not a particular application.
 // Inline impls are indexed under that key even when their self type is a
 // bare name. Their associated types still need the instance's arguments.
-priv ir_proj_owner_row: fn(m: shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID) -> Int? {
+priv proj_owner_row: fn(m: shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID) -> Int? {
     owner_key: shared3.render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, owner_ty)
     if names_mod.name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) == .Val(row) { return Val(row) }
     if shared3.type_view2(m, p, shared3.untag2(m, p, owner_ty)) == .Apply(head, _) {
@@ -75,7 +75,7 @@ priv ir_proj_owner_row: fn(m: shared3.Module, p: shared3.Program, owner_ty: foun
     None
 }
 
-priv ir_proj_owner_bindings: fn(m: ^shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID, names: ^[String], args: ^[foundation.TypeID], depth: Int) {
+priv proj_owner_bindings: fn(m: ^shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID, names: ^[String], args: ^[foundation.TypeID], depth: Int) {
     if shared3.type_view2(m, p, shared3.untag2(m, p, owner_ty)) == .Apply(head, actuals) {
         row: shared3.type_def(p, head) ?? return
         params: p.types[row].generic_params
@@ -95,46 +95,46 @@ priv ir_proj_owner_bindings: fn(m: ^shared3.Module, p: shared3.Program, owner_ty
 // parameter/projection substitution).
 proj_resolve_concrete: fn(m: ^shared3.Module, p: shared3.Program, owner_ty: foundation.TypeID, member: String, bound_traits: [String], depth: Int{0}) -> foundation.TypeID {
     if depth > PROJECTION_MAX_DEPTH || foundation.type_is_none(owner_ty) { return foundation.type_none() }
-    scalar: ir_proj_scalar_assoc(m, p, owner_ty, member)
+    scalar: proj_scalar_assoc(m, p, owner_ty, member)
     if !foundation.type_is_none(scalar) { return scalar }
-    row: ir_proj_owner_row(m, p, owner_ty) ?? return foundation.type_none()
-    raw: ir_proj_find_in_rows(p.impl_associated_rows[row], member, bound_traits)
+    row: proj_owner_row(m, p, owner_ty) ?? return foundation.type_none()
+    raw: proj_find_in_rows(p.impl_associated_rows[row], member, bound_traits)
     if foundation.type_is_none(raw) { return raw }
     ^names: [String]{}
     ^args: [foundation.TypeID]{}
-    ir_proj_owner_bindings(^m, p, owner_ty, ^names, ^args, depth)
+    proj_owner_bindings(^m, p, owner_ty, ^names, ^args, depth)
     if names.len() == 0 { return raw }
     shared3.proj_substitute(^m, p, raw, names, args, depth + 1)
 }
 
 // Binds every direct associated type of concrete `owner_ty` under prefix
 // `prefix` (`"{prefix}.{assoc.name}"`), filtered by `bound_traits` when matched.
-priv ir_proj_bind_all_for_owner: fn(m: ^shared3.Module, p: shared3.Program, prefix: String, owner_ty: foundation.TypeID, bound_traits: [String], names: ^[String], args: ^[foundation.TypeID], depth: Int) {
+priv proj_bind_all_for_owner: fn(m: ^shared3.Module, p: shared3.Program, prefix: String, owner_ty: foundation.TypeID, bound_traits: [String], names: ^[String], args: ^[foundation.TypeID], depth: Int) {
     if depth > PROJECTION_MAX_DEPTH || foundation.type_is_none(owner_ty) { return }
-    if ir_proj_is_numeric_scalar(m, p, owner_ty) {
+    if proj_is_numeric_scalar(m, p, owner_ty) {
         has_op: bound_traits.contains("Add") || bound_traits.contains("Sub") || bound_traits.contains("Mul") || bound_traits.contains("Div") || bound_traits.contains("Equatable") || bound_traits.contains("Comparable")
         if has_op {
-            if !ir_proj_list_has(names, "{prefix}.Rhs") {
+            if !proj_list_has(names, "{prefix}.Rhs") {
                 names.push("{prefix}.Rhs")
                 args.push(foundation.TypeID{id: owner_ty.id})
             }
-            if (bound_traits.contains("Add") || bound_traits.contains("Sub") || bound_traits.contains("Mul") || bound_traits.contains("Div")) && !ir_proj_list_has(names, "{prefix}.Output") {
+            if (bound_traits.contains("Add") || bound_traits.contains("Sub") || bound_traits.contains("Mul") || bound_traits.contains("Div")) && !proj_list_has(names, "{prefix}.Output") {
                 names.push("{prefix}.Output")
                 args.push(foundation.TypeID{id: owner_ty.id})
             }
         }
     }
-    row: ir_proj_owner_row(m, p, owner_ty) ?? return
+    row: proj_owner_row(m, p, owner_ty) ?? return
     ^sub_names: [String]{}
     ^sub_args: [foundation.TypeID]{}
-    ir_proj_owner_bindings(^m, p, owner_ty, ^sub_names, ^sub_args, depth)
+    proj_owner_bindings(^m, p, owner_ty, ^sub_names, ^sub_args, depth)
     matched: loop associated in p.impl_associated_rows[row] {
         if bound_traits.contains(associated.trait_short) { break true }
     } ?? false
     loop associated in p.impl_associated_rows[row] {
         if matched && !bound_traits.contains(associated.trait_short) { skip }
         key: "{prefix}.{associated.name}"
-        if ir_proj_list_has(names, key) { skip }
+        if proj_list_has(names, key) { skip }
         resolved: if sub_names.len() == 0 { associated.ty } else {
             shared3.proj_substitute(^m, p, associated.ty, sub_names, sub_args, depth + 1)
         }
@@ -277,27 +277,27 @@ proj_resolve_dotted: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.T
     }
 }
 
-priv ir_proj_has_dotted_named: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, depth: Int{0}) -> Bool {
+priv proj_has_dotted_named: fn(m: shared3.Module, p: shared3.Program, ty: foundation.TypeID, depth: Int{0}) -> Bool {
     if depth > PROJECTION_MAX_DEPTH || foundation.type_is_none(ty) { return false }
     if shared3.type_view2(m, p, ty) == {
         .Named(name) -> name.contains(".") && shared3.type_def(p, name) == None
-        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> ir_proj_has_dotted_named(m, p, inner, depth + 1)
-        .Map(k, _, v) | .Result(k, v) -> ir_proj_has_dotted_named(m, p, k, depth + 1) || ir_proj_has_dotted_named(m, p, v, depth + 1)
+        .List(inner) | .Shared(inner) | .Option(inner) | .FixedList(inner, _) | .InlineRange(inner, _, _) | .Tagged(_, inner) | .Case(_, inner) | .Quantity(inner, _) -> proj_has_dotted_named(m, p, inner, depth + 1)
+        .Map(k, _, v) | .Result(k, v) -> proj_has_dotted_named(m, p, k, depth + 1) || proj_has_dotted_named(m, p, v, depth + 1)
         .Apply(_, args) -> {
-            loop arg in args { if ir_proj_has_dotted_named(m, p, arg, depth + 1) { return true } }
+            loop arg in args { if proj_has_dotted_named(m, p, arg, depth + 1) { return true } }
             false
         }
         .Tuple(fields) -> {
-            loop field in fields { if ir_proj_has_dotted_named(m, p, field.ty, depth + 1) { return true } }
+            loop field in fields { if proj_has_dotted_named(m, p, field.ty, depth + 1) { return true } }
             false
         }
         .Union(members) -> {
-            loop member in members { if ir_proj_has_dotted_named(m, p, member, depth + 1) { return true } }
+            loop member in members { if proj_has_dotted_named(m, p, member, depth + 1) { return true } }
             false
         }
         .Fn(params, ret, _, _, _, _) -> {
-            loop param in params { if ir_proj_has_dotted_named(m, p, param, depth + 1) { return true } }
-            ir_proj_has_dotted_named(m, p, ret, depth + 1)
+            loop param in params { if proj_has_dotted_named(m, p, param, depth + 1) { return true } }
+            proj_has_dotted_named(m, p, ret, depth + 1)
         }
         .Int | .Float | .Bool | .String | .Char | .Never | .TraitObject(_) | .IntN(_, _) | .Float32 | .Measure(_) -> false
     }
@@ -325,10 +325,10 @@ resolve_projections_for_params: fn(m: ^Module, p: Program, params: [foundation.T
     // Direct projections for every parameter in `params`.
     loop parameter in params {
         if parameter.bounds.len() == 0 && parameter.constraints.len() == 0 { skip }
-        idx: ir_proj_list_find(names, parameter.name) ?? skip
+        idx: proj_list_find(names, parameter.name) ?? skip
         bound_traits: [loop bound in parameter.bounds { short_name(symbol_key2(p, bound)) }]
         owner_ty: args[idx]
-        ir_proj_bind_all_for_owner(^m, p, parameter.name, owner_ty, bound_traits, ^names, ^args, depth)
+        proj_bind_all_for_owner(^m, p, parameter.name, owner_ty, bound_traits, ^names, ^args, depth)
     }
     // Collect projected bounds and dotted equality paths from constraints.
     ^proj_targets: [String]{}
@@ -339,17 +339,17 @@ resolve_projections_for_params: fn(m: ^Module, p: Program, params: [foundation.T
             parsed: type_constraints.parse_type_constraint(text) ?? skip
             if parsed == {
                 .ProjectionBound(target, bound) -> {
-                    if target.contains(".") && !ir_proj_list_has(dotted_paths, target) {
+                    if target.contains(".") && !proj_list_has(dotted_paths, target) {
                         dotted_paths.push("{target}")
                     }
                     proj_targets.push(target)
                     proj_bounds.push(short_name(bound))
                 }
                 .Equality(lhs, rhs) -> {
-                    if lhs.contains(".") && !ir_proj_list_has(dotted_paths, lhs) {
+                    if lhs.contains(".") && !proj_list_has(dotted_paths, lhs) {
                         dotted_paths.push(lhs)
                     }
-                    if rhs.contains(".") && !ir_proj_list_has(dotted_paths, rhs) {
+                    if rhs.contains(".") && !proj_list_has(dotted_paths, rhs) {
                         dotted_paths.push(rhs)
                     }
                 }
@@ -365,15 +365,15 @@ resolve_projections_for_params: fn(m: ^Module, p: Program, params: [foundation.T
         loop index in 0..<proj_targets.len() {
             target: proj_targets[index]
             bound: proj_bounds[index]
-            if ir_proj_list_find(names, target) == .Val(tidx) {
+            if proj_list_find(names, target) == .Val(tidx) {
                 owner_ty: args[tidx]
-                ir_proj_bind_all_for_owner(^m, p, target, owner_ty, [String]{"{bound}"}, ^names, ^args, depth + 1)
+                proj_bind_all_for_owner(^m, p, target, owner_ty, [String]{"{bound}"}, ^names, ^args, depth + 1)
             }
         }
         loop path in dotted_paths {
-            if ir_proj_list_has(names, path) { skip }
+            if proj_list_has(names, path) { skip }
             if path.cut_last(".") == .Val(parts) {
-                if ir_proj_list_find(names, parts.before) == .Val(pidx) {
+                if proj_list_find(names, parts.before) == .Val(pidx) {
                     ^pbounds: [String]{}
                     loop index in 0..<proj_targets.len() {
                         if proj_targets[index] == parts.before { pbounds.push("{proj_bounds[index]}") }
@@ -436,7 +436,7 @@ proj_substitute: fn(m: ^Module, p: Program, ty: foundation.TypeID, names: [Strin
     } else {
         foundation.TypeID{id: ty.id}
     }
-    if !ir_proj_has_dotted_named(m, p, substituted, 0) { return substituted }
+    if !proj_has_dotted_named(m, p, substituted, 0) { return substituted }
     proj_resolve_dotted(^m, p, substituted, depth)
 }
 

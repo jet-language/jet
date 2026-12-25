@@ -562,7 +562,7 @@ effect_seed_one: fn(reached: ^[String], pending: ^[shared3.EffectPending], index
 }
 
 // Bind `token` to its ancestors in `ancestry`, once.
-priv sema_library_effect_ancestry_add: fn(ancestry: ^EffectAncestry, token: String, ancestors: [String]) {
+priv library_effect_ancestry_add: fn(ancestry: ^EffectAncestry, token: String, ancestors: [String]) {
     if ancestors.len() == 0 || names_mod.name_column_get(ancestry.keys, ancestry.rows, token) != None { return }
     names_mod.name_column_set(^ancestry.keys, ^ancestry.rows, token, ancestry.lists.len())
     ancestry.lists.push(ancestors.copy())  // copy: the ancestry keeps its own list.
@@ -622,7 +622,7 @@ ProviderFoldItem: struct {
     effect: String,
 }
 
-priv sema_provider_fold_record: fn(solved: ^[[String]], seen: ^[[String]], pending: ^[ProviderFoldItem], node: Int, token: String, effect: String) {
+priv provider_fold_record: fn(solved: ^[[String]], seen: ^[[String]], pending: ^[ProviderFoldItem], node: Int, token: String, effect: String) {
     if node < 0 || node >= solved.len() { return }
     ^_: shared3.effect_set_add(^solved[node], effect)
     key: "{token}\t{effect}"
@@ -638,7 +638,7 @@ priv sema_provider_fold_record: fn(solved: ^[[String]], seen: ^[[String]], pendi
 // or a function that denies a Prelude effect reaches one whose row names a
 // kind of it, and its body does not already reach the denied effect itself
 // (sema_effect_check_node reports that). `solved` is the node's solved row.
-priv sema_library_effect_denial_diagnostic: fn(node_name: String, span: foundation.Span, hit: String, denied_written: String) -> foundation.Diagnostic {
+priv library_effect_denial_diagnostic: fn(node_name: String, span: foundation.Span, hit: String, denied_written: String) -> foundation.Diagnostic {
     diagnostic: shared3.error2("E0749", span, "`{node_name}` reaches the library effect `{hit}`, which it prohibits with `-[!{denied_written}]>`", "a `-[!{denied_written}]>` row means the function and every callee it can reach must not use `{denied_written}`; a function uses a library effect when its row names the effect or one of its cases", "remove the call that introduces `{hit}`, or drop the `-[!{denied_written}]>` prohibition")
     diagnostic_mod.with_rights(diagnostic, "invocation", [String]{node_name}, [String]{}, None)
 }
@@ -1162,20 +1162,20 @@ effect_reach: fn(nodes: [EffectNode], callers: [[Int]], inputs: [EffectModuleInp
     ^any_trait: false
     loop input in inputs {
         loop name in input.library_effects {
-            if name.is_trait { sema_library_effect_ancestry_add(^ancestry, name.token, name.ancestors) }
+            if name.is_trait { library_effect_ancestry_add(^ancestry, name.token, name.ancestors) }
         }
     }
     loop node in nodes {
         rare: node.rare ?? skip
         loop row in rare.library_rows {
-            sema_library_effect_ancestry_add(^ancestry, row.token, row.ancestors)
+            library_effect_ancestry_add(^ancestry, row.token, row.ancestors)
             if row.is_trait {
                 ^_: names_mod.name_intern(^trait_tokens, row.token)
                 any_trait = true
             }
         }
         loop call in rare.callback_library_calls {
-            sema_library_effect_ancestry_add(^ancestry, call.token, call.ancestors)
+            library_effect_ancestry_add(^ancestry, call.token, call.ancestors)
             if call.is_trait {
                 ^_: names_mod.name_intern(^trait_tokens, call.token)
                 any_trait = true
@@ -1266,18 +1266,18 @@ effect_fold_providers: fn(solved: ^[[String]], nodes: [EffectNode], callers: [[I
         loop row in rare.library_rows {
             if !row.is_trait { skip }
             loop root in effect_provided_roots(reach, row.token) {
-                sema_provider_fold_record(^solved, ^seen, ^pending, index, row.token, root)
+                provider_fold_record(^solved, ^seen, ^pending, index, row.token, root)
             }
         }
         loop call in rare.callback_library_calls {
             if !call.is_trait { skip }
             loop root in effect_provided_roots(reach, call.token) {
-                sema_provider_fold_record(^solved, ^seen, ^pending, index, call.token, root)
+                provider_fold_record(^solved, ^seen, ^pending, index, call.token, root)
             }
         }
         loop direct in rare.direct_library {
             loop root in effect_provided_roots(reach, direct.name) {
-                sema_provider_fold_record(^solved, ^seen, ^pending, index, direct.name, root)
+                provider_fold_record(^solved, ^seen, ^pending, index, direct.name, root)
             }
         }
     }
@@ -1294,13 +1294,13 @@ effect_fold_providers: fn(solved: ^[[String]], nodes: [EffectNode], callers: [[I
                 loop call in rare.scoped_calls {
                     scoped: effect_scoped_name(call, callee_key, item.effect) ?? skip
                     renamed = true
-                    sema_provider_fold_record(^solved, ^seen, ^pending, caller, item.token, scoped)
+                    provider_fold_record(^solved, ^seen, ^pending, caller, item.token, scoped)
                 }
                 if !renamed || rare.bare_scope_callees.contains(callee_key) {
-                    sema_provider_fold_record(^solved, ^seen, ^pending, caller, item.token, item.effect)
+                    provider_fold_record(^solved, ^seen, ^pending, caller, item.token, item.effect)
                 }
             } else {
-                sema_provider_fold_record(^solved, ^seen, ^pending, caller, item.token, item.effect)
+                provider_fold_record(^solved, ^seen, ^pending, caller, item.token, item.effect)
             }
         }
     }
@@ -1353,7 +1353,7 @@ effect_check_denials: fn(node: EffectNode, reached: [String], solved: [String], 
         denied: denial.name
         loop token in reached {
             if token == denied.token {
-                diagnostics.push(sema_library_effect_denial_diagnostic(node.name, denial.span, denied.written, denied.written))
+                diagnostics.push(library_effect_denial_diagnostic(node.name, denial.span, denied.written, denied.written))
                 break
             }
             hit: if {
@@ -1362,7 +1362,7 @@ effect_check_denials: fn(node: EffectNode, reached: [String], solved: [String], 
                 denied.token.starts_with("{token}{{") || denied.token.starts_with("{token}(") -> effect_scope.effect_param_base(denied.written)
                 else -> skip
             }
-            diagnostics.push(sema_library_effect_denial_diagnostic(node.name, denial.span, hit, denied.written))
+            diagnostics.push(library_effect_denial_diagnostic(node.name, denial.span, hit, denied.written))
             break
         }
     }

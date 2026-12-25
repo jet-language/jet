@@ -316,7 +316,7 @@ MEMBER_ROUTES: [String]{
 // Such a call needs no spelling in the program, so each is a route
 // (jet_driver_core_routes). The CoreReach tests hold this list to exactly
 // those names.
-priv JET_DRIVER_NAMED_ROUTES: [String]{
+priv NAMED_ROUTES: [String]{
     "core.compute.matmul",
     "core.mem.alloc_raw",
     "core.mem.copy",
@@ -347,14 +347,14 @@ priv JET_DRIVER_NAMED_ROUTES: [String]{
     "core.web.forms.typed",
 }
 
-priv jet_driver_source_routes: fn() -> [String] {
-    ^routes: JET_DRIVER_NAMED_ROUTES.copy()
+priv source_routes: fn() -> [String] {
+    ^routes: NAMED_ROUTES.copy()
     loop source in build_shared.OBSERVER_CONSTRUCTORS { routes.push("{source.module_name}.{source.name}") }
     loop hook in shared3.OBSERVER_HOOKS { routes.push("{hook.module_name}.{hook.name}") }
     routes
 }
 
-SOURCE_ROUTES: #run jet_driver_source_routes()
+SOURCE_ROUTES: #run source_routes()
 
 // The span of a type a routed module's program may leave
 // unreached: a struct, enum, distinct type or alias with no marker, schema,
@@ -627,7 +627,7 @@ core_family_owner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTabl
     Val(role.owner.copy())
 }
 
-priv jet_driver_spell_record: fn(spellings: ^shared4.Spellings, start: Int, key: Int) {
+priv spell_record: fn(spellings: ^shared4.Spellings, start: Int, key: Int) {
     if spellings.rest_only {
         loop spellings.seen.len() <= key { spellings.seen.push(false) }
         if spellings.seen[key] { return }
@@ -677,7 +677,7 @@ unit_spellings_tokens: fn(source: [U8], tokens: [lexer.Token], tables: lexer.Tok
         if local[text] < 0 {
             local[text] = (Int{names_mod.name_intern_bytes(^spellings.table, source, start, end).id})
         }
-        spell_push(source, start, end, local[text], ^spellings, jet_driver_spell_dot(tokens, index, -1), jet_driver_spell_dot(tokens, index, 1))
+        spell_push(source, start, end, local[text], ^spellings, spell_dot(tokens, index, -1), spell_dot(tokens, index, 1))
     }
 }
 
@@ -685,7 +685,7 @@ unit_spellings_tokens: fn(source: [U8], tokens: [lexer.Token], tables: lexer.Tok
 // are trivia) in direction `step` is a member `.`: `xs./*note*/repeat(2)`
 // calls `repeat` on `xs` as `xs.repeat(2)` does. Only the adjacent comments
 // are read, never the rest of the unit.
-priv jet_driver_spell_dot: fn(tokens: [lexer.Token], index: Int, step: Int) -> Bool {
+priv spell_dot: fn(tokens: [lexer.Token], index: Int, step: Int) -> Bool {
     ^at: index + step
     loop at >= 0 && at < tokens.len() && (tokens[at].kind == lexer.TOKEN_LINE_COMMENT || tokens[at].kind == lexer.TOKEN_BLOCK_COMMENT) { at += step }
     if at < 0 || at >= tokens.len() { return false }
@@ -719,12 +719,12 @@ spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellings: ^shared
     ^kind: 0
     if dot_before || (start > 0 && source[start - 1] == (U8{46})) { kind = 1 }
     if dot_after || (end < source.len() && source[end] == (U8{46})) { kind += 2 }
-    jet_driver_spell_record(^spellings, start, word * 4 + kind)
+    spell_record(^spellings, start, word * 4 + kind)
     if kind == 2 && start > 0 {
         prev: source[start - 1]
         if prev == (U8{35}) {
             marker: Int{names_mod.name_intern_bytes(^spellings.table, source, start - 1, end).id}
-            jet_driver_spell_record(^spellings, start, marker * 4 + kind)
+            spell_record(^spellings, start, marker * 4 + kind)
         } else if prev == (U8{91}) || prev == (U8{44}) || prev == (U8{32}) || prev == (U8{33}) {
             ^before: start - 1
             loop before > 0 && (source[before] == (U8{32}) || source[before] == (U8{9}) || source[before] == (U8{10}) || source[before] == (U8{13}) || source[before] == (U8{33})) {
@@ -732,7 +732,7 @@ spell_push: fn(source: [U8], start: Int, end: Int, word: Int, spellings: ^shared
             }
             if source[before] == (U8{35}) || source[before] == (U8{91}) || source[before] == (U8{44}) {
                 marker: Int{names_mod.name_intern(^spellings.table, "#{names_mod.name_text(spellings.table, names_mod.Name{id: U32{word}})}").id}
-                jet_driver_spell_record(^spellings, start, marker * 4 + kind)
+                spell_record(^spellings, start, marker * 4 + kind)
             }
         }
     }
@@ -886,7 +886,7 @@ reach_impl: fn(ast_names: names_mod.NameTable, reach: ^shared4.Reach, module_nam
 }
 
 // A bare call or marker can need helpers that the caller never names.
-priv jet_driver_reach_bare_source: fn(reach: ^shared4.Reach, unit: Int, word: String, module_name: String) {
+priv reach_bare_source: fn(reach: ^shared4.Reach, unit: Int, word: String, module_name: String) {
     reach.demands.push(ReachDemand{unit: unit, word: shared4.reach_word(^reach, word), dotted: false, module_name: module_name.copy(), bare: true, open: true, followed: false})
 }
 
@@ -1226,7 +1226,7 @@ shared4: module {
 // spellings per lazy declaration, then a last row for the rest of the
 // source. A spelling is `word * 4 + kind`: bit 0 of the kind is set when a
 // `.` comes before the word, bit 1 when one comes after it, with only
-// comments between, as the parser reads them (jet_driver_spell_dot).
+// comments between, as the parser reads them (spell_dot).
 // `held` lists the declarations the unit's parse held
 // (jet_driver_reach_hold), by position.
 UnitWords: struct {
@@ -1797,7 +1797,7 @@ reach_core_demands: fn(reach: ^Reach, unit: Int, demand: CoreIdentifierDemand, p
     }
     loop row in JET_DRIVER_MARKER_ROLE_SOURCES {
         if demand.source_modules.contains(row.module_name) {
-            jet_driver_reach_bare_source(^reach, unit, row.marker, row.module_name)
+            reach_bare_source(^reach, unit, row.marker, row.module_name)
         }
     }
     loop bare_marker in demand.bare_markers {
@@ -1807,7 +1807,7 @@ reach_core_demands: fn(reach: ^Reach, unit: Int, demand: CoreIdentifierDemand, p
     }
     loop module_name in demand.source_modules {
         if module_name == build_shared.OBSERVER_MODULE {
-            loop word in demand.render_calls { jet_driver_reach_bare_source(^reach, unit, word, module_name) }
+            loop word in demand.render_calls { reach_bare_source(^reach, unit, word, module_name) }
         }
         if module_name == {
             "core.collections.iter" -> {
@@ -1815,10 +1815,10 @@ reach_core_demands: fn(reach: ^Reach, unit: Int, demand: CoreIdentifierDemand, p
                     reach.demands.push(ReachDemand{unit: unit, word: reach_word(^reach, word), dotted: true, module_name: module_name.copy(), bare: true, open: true, followed: false})
                 }
                 loop word in ITER_CALLS {
-                    jet_driver_reach_bare_source(^reach, unit, word, module_name)
+                    reach_bare_source(^reach, unit, word, module_name)
                 }
                 loop word in ITER_PRODUCER_WORDS {
-                    jet_driver_reach_bare_source(^reach, unit, word, module_name)
+                    reach_bare_source(^reach, unit, word, module_name)
                 }
             }
             "core.regex" -> {

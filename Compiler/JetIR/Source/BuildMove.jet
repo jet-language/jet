@@ -20,7 +20,7 @@
 // that need not move holds none that does.
 use foundation: jet_foundation.common
 
-priv ir_members_move_needs: fn(m: ^shared3.Module, p: shared3.Program, members: [shared3.Member]) -> Bool {
+priv members_move_needs: fn(m: ^shared3.Module, p: shared3.Program, members: [shared3.Member]) -> Bool {
     loop member in members {
         if member.boxed || shared3.move_needs(^m, p, member.ty) { return true }
     }
@@ -99,7 +99,7 @@ move_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row
         _: shared3.runtime3(^m, ^a, "jet_rt_string_move_into", [Int]{value, value}, -1)
     } else if shared3.enum_inline(m, p, row) {
         if shared3.box_shapes(^m, p, row) == .Val(shapes) {
-            ir_move_shapes(^m, p, ^a, value, shapes)
+            move_shapes(^m, p, ^a, value, shapes)
         } else { shared3.fail(^a, foundation.Span{start: 0, end: 0}, "move of {shared3.type_name2(m, p, shared3.row_ty2(m, p, row))}") }
     } else if shared3.move_list(m, p, row) { move_list_body(^m, p, ^a, row, value) } else {
         members: shared3.inline_members(^m, p, row) ?? [shared3.Member]{}
@@ -148,14 +148,14 @@ move_box_body: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, r
     if guarded { _: a.statement_guards.pop() }
     shared3.emit2(^a.f, shared3.Op2.Drop, -1, boxed, -1, -1, a.line)
     shared3.emit2(^a.f, shared3.Op2.Move, boxed, replica, -1, -1, a.line)
-    ir_move_shapes(^m, p, ^a, boxed, shapes)
+    move_shapes(^m, p, ^a, boxed, shapes)
     shared3.end2(^a.f, a.line)
     shared3.end2(^a.f, a.line)
 }
 
-priv ir_move_shapes: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, base: Int, shapes: [shared3.BoxShape]) {
+priv move_shapes: fn(m: ^shared3.Module, p: shared3.Program, a: ^shared3.Builder, base: Int, shapes: [shared3.BoxShape]) {
     loop shape in shapes {
-        if !ir_members_move_needs(^m, p, shape.members) { skip }
+        if !members_move_needs(^m, p, shape.members) { skip }
         opened: shared3.box_shape_open(p, ^m, ^a, base, shape)
         loop member in shape.members { move_part(^m, p, ^a, base, member) }
         if opened { shared3.end2(^a.f, a.line) }
@@ -267,12 +267,12 @@ move_needs: fn(m: ^Module, p: Program, row: Int) -> Bool {
     if enum_inline(m, p, row) {
         shapes: box_shapes(^m, p, row) ?? return true
         loop shape in shapes {
-            if ir_members_move_needs(^m, p, shape.members) { return true }
+            if members_move_needs(^m, p, shape.members) { return true }
         }
         return false
     }
     members: inline_members(^m, p, row) ?? return false
-    ir_members_move_needs(^m, p, members)
+    members_move_needs(^m, p, members)
 }
 
 move_list: fn(m: Module, p: Program, row: Int) -> Bool {

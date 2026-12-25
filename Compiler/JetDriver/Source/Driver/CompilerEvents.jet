@@ -65,22 +65,22 @@ declaration_value: fn(row: Declared) -> foundation.TComptimeValue {
     compiler_events.compiler_event_payload(compiler_events.compiler_event_payload_name(compiler_events.COMPILER_EVENT_DECLARED), ^^values)
 }
 
-priv jet_driver_declaration_list_range: fn(rows: [Declared], from: Int, to: Int) -> [foundation.TComptimeValue] {
+priv declaration_list_range: fn(rows: [Declared], from: Int, to: Int) -> [foundation.TComptimeValue] {
     ^values: [foundation.TComptimeValue]{}
     loop index in from..<to { values.push(declaration_value(rows[index])) }
     values
 }
 
-priv jet_driver_declaration_list_parts: fn(rows: [Declared], chunk: Int, from: Int, total: Int, parts: ^[[foundation.TComptimeValue]]) {
+priv declaration_list_parts: fn(rows: [Declared], chunk: Int, from: Int, total: Int, parts: ^[[foundation.TComptimeValue]]) {
     if from >= total { return }
     to: if from + chunk < total { from + chunk } else { total }
     if to >= total {
-        parts.push(jet_driver_declaration_list_range(rows, from, to))
+        parts.push(declaration_list_range(rows, from, to))
         return
     }
     decl_list_threads: #Task(.Group) {
-        head: #Task jet_driver_declaration_list_range(rows, from, to)
-        jet_driver_declaration_list_parts(rows, chunk, to, total, ^parts)
+        head: #Task declaration_list_range(rows, from, to)
+        declaration_list_parts(rows, chunk, to, total, ^parts)
         parts.push(threads_mod.compiler_threads_joined(head))
     }
 }
@@ -90,11 +90,11 @@ declaration_list: fn(rows: [Declared], threads: threads_mod.CompilerThreads{thre
     total: rows.len()
     workers: threads_mod.compiler_threads_admit(threads, total, total, 128, 0, 0)
     if workers <= 1 {
-        return foundation.TComptimeValue.List{values: jet_driver_declaration_list_range(rows, 0, total)}
+        return foundation.TComptimeValue.List{values: declaration_list_range(rows, 0, total)}
     }
     chunk: (total + workers - 1) /% workers
     ^parts: [[foundation.TComptimeValue]]{}
-    jet_driver_declaration_list_parts(rows, chunk, 0, total, ^parts)
+    declaration_list_parts(rows, chunk, 0, total, ^parts)
     ^values: [foundation.TComptimeValue]{}
     loop parts.len() > 0 {
         ^part: parts.pop() ?? break
@@ -107,7 +107,7 @@ declaration_list: fn(rows: [Declared], threads: threads_mod.CompilerThreads{thre
     foundation.TComptimeValue.List{values: values}
 }
 
-priv jet_driver_checked_declared_range: fn(graph: shared3.GraphResult, registration: shared3.RegistrationGraph, order: [EventOrder], from: Int, to: Int) -> [Declared] {
+priv checked_declared_range: fn(graph: shared3.GraphResult, registration: shared3.RegistrationGraph, order: [EventOrder], from: Int, to: Int) -> [Declared] {
     ^declared: [Declared]{}
     loop pos in from..<to {
         mod_idx: order[pos].index
@@ -157,7 +157,7 @@ checked_declared: fn(graph: shared3.GraphResult, registration: shared3.Registrat
     }
     // Run sequentially to avoid deep-cloning GraphResult + RegistrationGraph
     // across #Task workers (which multiplies compiler RSS by worker count).
-    jet_driver_checked_declared_range(graph, registration, order, 0, order.len())
+    checked_declared_range(graph, registration, order, 0, order.len())
 }
 
 shared4: module {

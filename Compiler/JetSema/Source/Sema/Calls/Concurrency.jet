@@ -331,7 +331,7 @@ call_concurrency_para_call: fn(program: shared3.ProgramTables, tables: foundatio
     Val(call_concurrency_para_on(program, tables, check, receiver, args, span))
 }
 
-priv sema_para_indexed: fn(method: String) -> Bool {
+priv para_indexed: fn(method: String) -> Bool {
     method == "positions" || method == "zip" || method == "reverse"
 }
 
@@ -343,7 +343,7 @@ call_concurrency_para_chain: fn(program: shared3.ProgramTables, tables: foundati
     loop !call_concurrency_method_named(program, tables, check, at, "para") {
         if !(foundation.ast_over_expr_kind(tables, check.tables_own, at) == .MethodCall) { return None }
         method: shared3.name_text2(program, check.context, foundation.ast_over_expr_method_call(tables, check.tables_own, at).method)
-        if method != "map" && method != "filter" && !sema_para_indexed(method) { return None }
+        if method != "map" && method != "filter" && !para_indexed(method) { return None }
         nodes.push(foundation.ExprNode{id: at.id})
         inner: foundation.ast_over_expr_method_call(tables, check.tables_own, at).receiver
         at = foundation.ExprNode{id: inner.id}
@@ -450,14 +450,14 @@ call_concurrency_missing_merge: fn(type_delta: ^[foundation.InternerDelta], tabl
 
 // A place that names the same storage each time it is read: a name, and a
 // field or element of one whose index is a name or number.
-priv sema_para_each_place: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
+priv para_each_place: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> Bool {
     kind: foundation.ast_over_expr_kind(tables, own, expr)
     if kind == .Ident { return true }
-    if kind == .Field { return sema_para_each_place(tables, own, foundation.ast_over_expr_field(tables, own, expr).base) }
+    if kind == .Field { return para_each_place(tables, own, foundation.ast_over_expr_field(tables, own, expr).base) }
     if kind != .Index { return false }
     view: foundation.ast_over_expr_index(tables, own, expr)
     index_kind: foundation.ast_over_expr_kind(tables, own, view.index)
-    (index_kind == .Ident || index_kind == .Int) && sema_para_each_place(tables, own, view.base)
+    (index_kind == .Ident || index_kind == .Int) && para_each_place(tables, own, view.base)
 }
 
 // `xs.para(limit?).each(fn(^item) { … })` changes each item of `xs` in place
@@ -473,7 +473,7 @@ call_concurrency_para_each: fn(type_delta: ^[foundation.InternerDelta], tables: 
         return call_concurrency_para_refused(^type_delta, tables, para, probed, args, program, environment, ^check)
     }
     call_concurrency_check_labels(program.registration_graph.interner.names, ".para().each", args, span, ^check.diagnostics)
-    if args.len() != 1 || !sema_para_each_place(tables, check.tables_own, para.source) {
+    if args.len() != 1 || !para_each_place(tables, check.tables_own, para.source) {
         shared3.handle_infer_args(^type_delta, tables, para.args, program, environment, ^check)
         shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
         if args.len() != 1 {
@@ -658,13 +658,13 @@ call_concurrency_para_discard_stages: fn(type_delta: ^[foundation.InternerDelta]
     }
 }
 
-priv sema_para_inexact: fn(method: String, lost: String, span: foundation.Span, check: ^shared3.BodyCheck) {
+priv para_inexact: fn(method: String, lost: String, span: foundation.Span, check: ^shared3.BodyCheck) {
     check.diagnostics.push(shared3.error2("E0311", span, "`.{method}` needs exact item positions, which `.{lost}` drops from a `.lazy().para()` chain", "Filtering changes how many items survive in each chunk, so exact positions are unknown until the filtered items are collected", "Collect the filtered chain with `.to_list()` before calling `.{method}`, or call `.{method}` before `.{lost}`"))
 }
 
 // Each exact boundary gets the ordered, owned output of the worker walk,
 // never the caller's list/view. Use ordinary list operations on that output.
-priv sema_para_project: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, stage: ParaStage, items: ^^shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv para_project: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, stage: ParaStage, items: ^^shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     table: program.registration_graph.interner
     span: stage.span
     if stage.method == "reverse" {
@@ -720,7 +720,7 @@ priv sema_para_project: fn(type_delta: ^[foundation.InternerDelta], tables: foun
 // A fallible pass must short-circuit before its projection or any later
 // callbacks. Bind its result once; finish nests the remaining work inside
 // the success branch, where the fallback is unreachable.
-priv sema_para_guard_list: fn(table: foundation.Interner, delta: [foundation.InternerDelta], values: ^^shared3.TExpr, ty: foundation.TypeID, failure: foundation.TypeID, guards: ^[shared3.TExpr]) -> shared3.TExpr {
+priv para_guard_list: fn(table: foundation.Interner, delta: [foundation.InternerDelta], values: ^^shared3.TExpr, ty: foundation.TypeID, failure: foundation.TypeID, guards: ^[shared3.TExpr]) -> shared3.TExpr {
     if foundation.type_is_none(failure) { return values }
     span: values.span
     local: checked_mod.generated_local("__jet_para_pass_{span.start}", span, values.ty)
@@ -730,7 +730,7 @@ priv sema_para_guard_list: fn(table: foundation.Interner, delta: [foundation.Int
     shared3.tree_node(table, delta, ty, shared3.TExprKind.OrFallback{value: read, fallback: shared3.TOrFallback.Value{value: empty}, ambient_err: None}, span)
 }
 
-priv sema_para_finish: fn(type_delta: ^[foundation.InternerDelta], value: ^^shared3.TExpr, prefix: ^^[shared3.TStmt], guards: [shared3.TExpr], failure: foundation.TypeID, pass_error: foundation.TypeID, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
+priv para_finish: fn(type_delta: ^[foundation.InternerDelta], value: ^^shared3.TExpr, prefix: ^^[shared3.TStmt], guards: [shared3.TExpr], failure: foundation.TypeID, pass_error: foundation.TypeID, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.MethodSpecialCheck {
     table: program.registration_graph.interner
     ^result: value
     if !foundation.type_is_none(failure) && foundation.type_is_none(pass_error) {
@@ -780,12 +780,12 @@ call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables:
     ^share_limit: false
     loop at in 0..<count {
         stage: chain.stages[count - 1 - at]
-        if sema_para_indexed(stage.method) {
+        if para_indexed(stage.method) {
             if lost != "" {
                 shared3.handle_infer_args(^type_delta, tables, chain.para.args, program, environment, ^check)
                 call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
                 shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
-                sema_para_inexact(stage.method, lost, stage.span, ^check)
+                para_inexact(stage.method, lost, stage.span, ^check)
                 return shared3.MethodSpecialCheck{handled: true, value: None}
             }
             if at + 1 < count || method == "fold" { share_limit = true }
@@ -797,7 +797,7 @@ call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables:
         call_concurrency_para_discard_stages(^type_delta, tables, chain, 0, program, environment, ^check)
         shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
         if lost != "" && (method == "indexed" || method == "enumerate") {
-            sema_para_inexact(method, lost, span, ^check)
+            para_inexact(method, lost, span, ^check)
             return shared3.MethodSpecialCheck{handled: true, value: None}
         }
         what: if method == "map" || method == "filter" { "this `.lazy().para()` chain has no end" } else { "a `.lazy().para()` chain has no method `{method}`" }
@@ -837,7 +837,7 @@ call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables:
         arity: if stage.method == "reverse" { 0 } else { 1 }
         if stage.args.len() != arity {
             shared3.handle_infer_args(^type_delta, tables, stage.args, program, environment, ^check)
-            if sema_para_indexed(stage.method) {
+            if para_indexed(stage.method) {
                 check.diagnostics.push(shared3.call_arity_diagnostic(called, arity, stage.args.len(), false, stage.span))
             } else {
                 check.diagnostics.push(shared3.error2("E0104", stage.span, "`.{called}` received {stage.args.len()} arguments; expected 1", "each stage of a `.lazy().para()` chain takes one callback", "Pass one function to `.{stage.method}`"))
@@ -879,14 +879,14 @@ call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables:
             stages.push(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: kind, width: None}, stage.span))
             stages.push(callback)
         }
-        if !sema_para_indexed(stage.method) { skip }
+        if !para_indexed(stage.method) { skip }
         ^operands: limits.copy()
         operands.extend(stages)
         list_type: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: current})
         pass: call_concurrency_parallel_result(^type_delta, receiver_value, foundation.TClosureOp.ParaMap, operands, list_type, pass_error, stage.span, foundation.type_none(), program, environment, ^check)
         values: pass.value.copy() ?? return shared3.MethodSpecialCheck{handled: true, value: None}
-        items: sema_para_guard_list(program.registration_graph.interner, type_delta, ^^values, list_type, pass_error, ^guards)
-        receiver_value = sema_para_project(^type_delta, tables, stage, ^^items, program, environment, ^check) ?? {
+        items: para_guard_list(program.registration_graph.interner, type_delta, ^^values, list_type, pass_error, ^guards)
+        receiver_value = para_project(^type_delta, tables, stage, ^^items, program, environment, ^check) ?? {
             call_concurrency_para_discard_stages(^type_delta, tables, chain, at + 1, program, environment, ^check)
             shared3.handle_infer_args(^type_delta, tables, args, program, environment, ^check)
             return shared3.MethodSpecialCheck{handled: true, value: None}
@@ -904,8 +904,8 @@ call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables:
         }
         result_type: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.List{element: current})
         call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-        if count > 0 && sema_para_indexed(chain.stages[0].method) {
-            return sema_para_finish(^type_delta, ^^receiver_value, prefix.copy(), guards, stage_error, foundation.type_none(), span, expected, program, environment, ^check)
+        if count > 0 && para_indexed(chain.stages[0].method) {
+            return para_finish(^type_delta, ^^receiver_value, prefix.copy(), guards, stage_error, foundation.type_none(), span, expected, program, environment, ^check)
         }
         typed.extend(limits.copy())
         typed.extend(stages.copy())
@@ -914,7 +914,7 @@ call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables:
         }
         pass: call_concurrency_parallel_result(^type_delta, receiver_value, foundation.TClosureOp.ParaMap, typed, result_type, pass_error, span, foundation.type_none(), program, environment, ^check)
         value: pass.value.copy() ?? return shared3.MethodSpecialCheck{handled: true, value: None}
-        return sema_para_finish(^type_delta, ^^value, prefix.copy(), guards, stage_error, pass_error, span, expected, program, environment, ^check)
+        return para_finish(^type_delta, ^^value, prefix.copy(), guards, stage_error, pass_error, span, expected, program, environment, ^check)
     }
     called: "lazy().para().fold"
     call_concurrency_check_labels(program.registration_graph.interner.names, ".{called}", args, span, ^check.diagnostics)
@@ -945,7 +945,7 @@ call_concurrency_para_fused: fn(type_delta: ^[foundation.InternerDelta], tables:
     }
     pass: call_concurrency_parallel_result(^type_delta, receiver_value, foundation.TClosureOp.ParaFold, typed, folded.accumulator, pass_error, span, foundation.type_none(), program, environment, ^check)
     value: pass.value.copy() ?? return shared3.MethodSpecialCheck{handled: true, value: None}
-    sema_para_finish(^type_delta, ^^value, ^^prefix, guards, failure, pass_error, span, expected, program, environment, ^check)
+    para_finish(^type_delta, ^^value, ^^prefix, guards, failure, pass_error, span, expected, program, environment, ^check)
 }
 
 // A `.para().fold` start written as a plain value: Val(true) for a constant (a
@@ -1067,7 +1067,7 @@ call_concurrency_try_para: fn(type_delta: ^[foundation.InternerDelta], tables: f
     ^chain: call_concurrency_para_chain(program, tables, check, receiver) ?? return MethodSpecialCheck{handled: false, value: None}
     // An indexed adapter used directly produces the same list as an
     // indexed stage followed by `.to_list()`.
-    if sema_para_indexed(method) {
+    if para_indexed(method) {
         chain.stages.insert(0, ParaStage{method: method.copy(), args: args.copy(), span: method_span})
         return call_concurrency_para_fused(^type_delta, tables, chain, "to_list", [foundation.CallArg]{}, method_span, expected, program, environment, ^check)
     }
@@ -1077,7 +1077,7 @@ call_concurrency_try_para: fn(type_delta: ^[foundation.InternerDelta], tables: f
     if !chain.para.lazy {
         return call_concurrency_para_adapter(^type_delta, tables, chain.para, method, args, method_span, expected, program, environment, ^check)
     }
-    if chain.stages.len() > 0 && sema_para_indexed(chain.stages[0].method) && method != "to_list" && method != "fold" {
+    if chain.stages.len() > 0 && para_indexed(chain.stages[0].method) && method != "to_list" && method != "fold" {
         return MethodSpecialCheck{handled: false, value: None}
     }
     call_concurrency_para_fused(^type_delta, tables, chain, method, args, method_span, expected, program, environment, ^check)

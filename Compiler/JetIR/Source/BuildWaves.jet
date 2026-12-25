@@ -43,7 +43,7 @@ WaveCopies: struct {
     helpers: [String]{[String]{""}},
 }
 
-priv ir_wave_publish: fn(m: shared3.Module, start: Int, copies: Shared<WaveCopies>, published: Atomic<Int>) {
+priv wave_publish: fn(m: shared3.Module, start: Int, copies: Shared<WaveCopies>, published: Atomic<Int>) {
     loop local in start..<m.functions.len() {
         name: m.functions[local].key
         key: m.names.texts[Int{name.id}]
@@ -60,7 +60,7 @@ priv ir_wave_publish: fn(m: shared3.Module, start: Int, copies: Shared<WaveCopie
 
 // A reference has a local id and the exact key but no body. The merge
 // follows that key to the defining part only if this reference is live.
-priv ir_wave_reference: fn(m: ^shared3.Module, key: String) {
+priv wave_reference: fn(m: ^shared3.Module, key: String) {
     if shared3.keyed_function(m, key) != None { return }
     id: m.functions.len()
     stub: shared3.function_new(^m, "", key, "", "", 0)
@@ -70,7 +70,7 @@ priv ir_wave_reference: fn(m: ^shared3.Module, key: String) {
 
 // Intersect the two growing sets by deltas. A worker never allocates a
 // placeholder for a type it hasn't interned, or scans its old types again.
-priv ir_wave_import: fn(m: ^shared3.Module, scratch: ^shared3.Scratch, copies: Shared<WaveCopies>, published: Atomic<Int>) {
+priv wave_import: fn(m: ^shared3.Module, scratch: ^shared3.Scratch, copies: Shared<WaveCopies>, published: Atomic<Int>) {
     // Both sets are append-only. Avoid contending for a guard on
     // every body when neither side of the intersection has grown.
     size: published.load()
@@ -80,18 +80,18 @@ priv ir_wave_import: fn(m: ^shared3.Module, scratch: ^shared3.Scratch, copies: S
         return
     }
     if scratch.type_cursor == m.types.len() && scratch.copy_cursor == size { return }
-    // Use an edit guard alongside ir_wave_publish so mixed reader/writer waits
+    // Use an edit guard alongside wave_publish so mixed reader/writer waits
     // never contend on this cell under a stage-1 host runtime.
     edit: copies.guard_edit()
     loop at in scratch.copy_cursor..<edit.value.helpers.len() {
         if names.name_find_hashed(m.type_rows_keys, edit.value.types.texts[at], edit.value.types.hashes[at]) != None {
-            ir_wave_reference(^m, edit.value.helpers[at])
+            wave_reference(^m, edit.value.helpers[at])
         }
     }
     loop row in scratch.type_cursor..<m.types.len() {
         ty: Int{m.type_key[row].id}
         id: names.name_find_hashed(edit.value.types, m.type_rows_keys.texts[ty], m.type_rows_keys.hashes[ty]) ?? skip
-        if Int{id.id} > 0 && Int{id.id} < scratch.copy_cursor { ir_wave_reference(^m, edit.value.helpers[Int{id.id}]) }
+        if Int{id.id} > 0 && Int{id.id} < scratch.copy_cursor { wave_reference(^m, edit.value.helpers[Int{id.id}]) }
     }
     scratch.type_cursor = m.types.len()
     scratch.copy_cursor = edit.value.helpers.len()
@@ -380,10 +380,10 @@ build_round_part: fn(p: shared3.Program, seats: [BuildSeat], queue: BuildQueue, 
             index = work.order[at]
         }
         seats[w.part].job.store(index)
-        if seats.len() > 1 { ir_wave_import(^w.modules[0], ^w.scratch, queue.copies, queue.published) }
+        if seats.len() > 1 { wave_import(^w.modules[0], ^w.scratch, queue.copies, queue.published) }
         start: w.modules[0].functions.len()
         ^made: wave_job(^w.modules[0], p, queue.jobs[index], w.part, ^w.scratch, queue.row_jobs)
-        if seats.len() > 1 { ir_wave_publish(w.modules[0], start, queue.copies, queue.published) }
+        if seats.len() > 1 { wave_publish(w.modules[0], start, queue.copies, queue.published) }
         made.index = index
         built.push(^^made)
     }
@@ -454,7 +454,7 @@ waves_glues: fn(p: shared3.Program, slots: ^[[shared3.Module]], count: Int, toke
 // Claim the key, not the body: no lock is held during recursive lowering.
 // Take the shard's edit guard directly rather than a read pre-check followed
 // by an edit guard, avoiding mixed reader/writer wait contention on the shard.
-priv ir_wave_claim_drop: fn(drops: [Shared<names.NameTable>], key: String) -> Bool {
+priv wave_claim_drop: fn(drops: [Shared<names.NameTable>], key: String) -> Bool {
     hash: names.name_text_hash(key)
     // Leave the low bits for probing inside each independent name table.
     high: hash >> 16
@@ -476,9 +476,9 @@ wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.T
         if drop.id != U32{0} && shared3.named_function(modules[0], drop) == None {
             key: shared3.drop_key2(modules[0], row)
             if shared3.name2(modules[0], drop) == key {
-                if ir_wave_claim_drop(drops, key) {
+                if wave_claim_drop(drops, key) {
                     shared3.drop_glue2(^modules[0], p, row)
-                } else { ir_wave_reference(^modules[0], key) }
+                } else { wave_reference(^modules[0], key) }
             }
         }
         row += 1
@@ -491,8 +491,8 @@ wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.T
 
 #Test("workers share completed helpers and relocate every live reference in first-use order") {
     drops: [loop _ in 0..<4 { Shared.new(names.name_column_table()) }]
-    assert(ir_wave_claim_drop(drops, "#drop<t>"))
-    assert(!ir_wave_claim_drop(drops, "#drop<t>"))
+    assert(wave_claim_drop(drops, "#drop<t>"))
+    assert(!wave_claim_drop(drops, "#drop<t>"))
     loop prefix in [String]{"#copy<", "#clone<box|"} {
         copies: Shared.new(WaveCopies{})
         published: Atomic<Int>.new(1)
@@ -506,17 +506,17 @@ wave_glues: fn(p: shared3.Program, owned: ^^[shared3.Module], tokens: [shared3.T
         ^caller: shared3.module_new()
         ^scratch: shared3.Scratch{}
         shared3.function_bind(^source, key, -1)
-        ir_wave_publish(source, 0, copies, published)
+        wave_publish(source, 0, copies, published)
         assert_eq(published.load(), 1)
-        ir_wave_import(^caller, ^scratch, copies, published)
+        wave_import(^caller, ^scratch, copies, published)
         assert(shared3.keyed_function(caller, key) == None)
         shared3.function_bind(^source, key, 0)
-        ir_wave_publish(source, 0, copies, published)
+        wave_publish(source, 0, copies, published)
         assert_eq(published.load(), 2)
-        if prefix == "#copy<" { ir_wave_import(^caller, ^scratch, copies, published) }
+        if prefix == "#copy<" { wave_import(^caller, ^scratch, copies, published) }
         _: shared3.pointer_row2(^caller)
-        ir_wave_import(^caller, ^scratch, copies, published)
-        ir_wave_import(^caller, ^scratch, copies, published)
+        wave_import(^caller, ^scratch, copies, published)
+        wave_import(^caller, ^scratch, copies, published)
         assert_eq(caller.functions.len(), 1)
         assert_eq(shared3.keyed_function(caller, key) ?? -1, 0)
         assert_eq(caller.functions[0].op.len(), 0)

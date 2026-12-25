@@ -51,30 +51,30 @@ Receipt: struct {
 }
 
 // A validated board image ready to program.
-priv JetCLIFlashPreparedImage: struct {
+priv FlashPreparedImage: struct {
     image_path: String,
     bytes: [U8],
     budget: flash_mod.Budget,
     table: String,
 }
 
-priv JetCLIFlashPreparedResult: enum {
-    Ready(prepared: JetCLIFlashPreparedImage),
+priv FlashPreparedResult: enum {
+    Ready(prepared: FlashPreparedImage),
     Failed(plan: shared5.Plan4),
 }
 
-priv JetCLIFlashReceiptWrite: enum {
+priv FlashReceiptWrite: enum {
     Written(path: String),
     Failed(plan: shared5.Plan4),
 }
 
-priv JetCLIFlashBuildOutcome: enum {
+priv FlashBuildOutcome: enum {
     Built(image_path: String),
     Failed(plan: shared5.Plan4),
 }
 
 // State of an actively running programmer/emulator child during `--watch`.
-priv JetCLIFlashActiveRun: struct {
+priv FlashActiveRun: struct {
     child: ProcessChild,
     image_path: String,
     image_bytes: [U8],
@@ -86,25 +86,25 @@ USAGE4: "write `jet flash --target <board.name> [--image <firmware.elf> | <firmw
 
 // Validate `image_path` as a board ELF for `machine`, compute its flash/RAM
 // budget, and refuse images for another machine or over budget (E3316).
-priv jet_cli_flash_prepare_image: fn(board: String, machine: foundation.TargetMachine, image_path: String, color: Bool, json: Bool) -[FS]> JetCLIFlashPreparedResult {
-    bytes: cli_files.read_bytes(image_path) !! return JetCLIFlashPreparedResult.Failed{plan: shared5.fail2("E2105", "couldn't read the image `{image_path}`: {shared5.io_error_text(err)}", shared5.why3("E2105"), "build the firmware image, then pass its path to `--image`", color, verbs.EXIT_USER_ERROR2)}
-    read: flash_mod.jet_flash_image_read(bytes) !! return JetCLIFlashPreparedResult.Failed{plan: shared5.fail2("E2104", "`{image_path}` is not a board image: {err.reason}", shared5.why3("E2104"), "pass the firmware ELF built for `{board}`", color, verbs.EXIT_USER_ERROR2)}
+priv flash_prepare_image: fn(board: String, machine: foundation.TargetMachine, image_path: String, color: Bool, json: Bool) -[FS]> FlashPreparedResult {
+    bytes: cli_files.read_bytes(image_path) !! return FlashPreparedResult.Failed{plan: shared5.fail2("E2105", "couldn't read the image `{image_path}`: {shared5.io_error_text(err)}", shared5.why3("E2105"), "build the firmware image, then pass its path to `--image`", color, verbs.EXIT_USER_ERROR2)}
+    read: flash_mod.jet_flash_image_read(bytes) !! return FlashPreparedResult.Failed{plan: shared5.fail2("E2104", "`{image_path}` is not a board image: {err.reason}", shared5.why3("E2104"), "pass the firmware ELF built for `{board}`", color, verbs.EXIT_USER_ERROR2)}
     if flash_mod.jet_flash_elf_machine(machine.triple) == .Val(expected) && expected != read.machine {
-        return JetCLIFlashPreparedResult.Failed{plan: shared5.fail2("E2104", "`{image_path}` is built for ELF machine {read.machine}, not for `{board}` ({machine.triple}, ELF machine {expected})", shared5.why3("E2104"), "pass the firmware ELF built for `{board}`", color, verbs.EXIT_USER_ERROR2)}
+        return FlashPreparedResult.Failed{plan: shared5.fail2("E2104", "`{image_path}` is built for ELF machine {read.machine}, not for `{board}` ({machine.triple}, ELF machine {expected})", shared5.why3("E2104"), "pass the firmware ELF built for `{board}`", color, verbs.EXIT_USER_ERROR2)}
     }
     budget: flash_mod.jet_flash_budget(read, machine.memory)
     table: flash_mod.jet_flash_budget_render(board, budget)
     overruns: flash_mod.jet_flash_budget_overruns(budget)
     if overruns.len() > 0 {
         row: foundation.diagnostic_registry_row("E3316") ?? panic("E3316 is not registered")
-        return JetCLIFlashPreparedResult.Failed{plan: shared5.Plan4.Done{output: shared5.report_output(if json { "" } else { table }, "E3316", row.what.replace("{{image}}", image_path).replace("{{board}}", board), row.why.replace("{{overruns}}", overruns.join("; ")), row.fix, color, verbs.EXIT_USER_ERROR2)}}
+        return FlashPreparedResult.Failed{plan: shared5.Plan4.Done{output: shared5.report_output(if json { "" } else { table }, "E3316", row.what.replace("{{image}}", image_path).replace("{{board}}", board), row.why.replace("{{overruns}}", overruns.join("; ")), row.fix, color, verbs.EXIT_USER_ERROR2)}}
     }
-    JetCLIFlashPreparedResult.Ready{prepared: JetCLIFlashPreparedImage{image_path: image_path.copy(), bytes: bytes, budget: budget, table: table}}
+    FlashPreparedResult.Ready{prepared: FlashPreparedImage{image_path: image_path.copy(), bytes: bytes, budget: budget, table: table}}
 }
 
 // Program `image_path` once onto `board`, write the receipt, and return the CLI plan.
-priv jet_cli_flash_program_once: fn(board: String, machine: foundation.TargetMachine, programmer: target_facts.TargetProgrammerFacts, programmer_path: String, image_path: String, color: Bool, json: Bool) -[FS, Env, Time, Exec, IO]> shared5.Plan4 {
-    prepared: if jet_cli_flash_prepare_image(board, machine, image_path, color, json) == {
+priv flash_program_once: fn(board: String, machine: foundation.TargetMachine, programmer: target_facts.TargetProgrammerFacts, programmer_path: String, image_path: String, color: Bool, json: Bool) -[FS, Env, Time, Exec, IO]> shared5.Plan4 {
+    prepared: if flash_prepare_image(board, machine, image_path, color, json) == {
         .Failed(plan) -> return plan
         .Ready(ready) -> ready
     }
@@ -141,7 +141,7 @@ priv jet_cli_flash_program_once: fn(board: String, machine: foundation.TargetMac
     receipt: Receipt{board: board.copy(), triple: machine.triple.copy(), image: prepared.image_path.copy(), image_sha256: flash_crypto.sha256(prepared.bytes).hex(), image_bytes: prepared.bytes.len(), adapter: adapter_name.copy(), programmer: programmer_path.copy(), invocations: invocations, exit_code: exit_code, signal: signal, ok: ok, tool_version: shared4.JET_VERSION}
     fields: receipt_fields(receipt)
     ^relative: ""
-    if jet_cli_flash_write_receipt(fields, color) == {
+    if flash_write_receipt(fields, color) == {
         .Written(path) -> { relative = path }
         .Failed(plan) -> return plan
     }
@@ -171,24 +171,24 @@ priv jet_cli_flash_program_once: fn(board: String, machine: foundation.TargetMac
 
 // Write one flash receipt under `.jet/flash/receipts/<sha256>.json` and return
 // its workspace-relative path.
-priv jet_cli_flash_write_receipt: fn(fields: [status.Field2], color: Bool) -[FS, Env]> JetCLIFlashReceiptWrite {
+priv flash_write_receipt: fn(fields: [status.Field2], color: Bool) -[FS, Env]> FlashReceiptWrite {
     body: "{{{status.fields_json(fields)}}}\n"
     id: flash_crypto.sha256(body.bytes()).hex()
     relative: ".jet/flash/receipts/{id}.json"
-    root: cli_files.cwd() !! return JetCLIFlashReceiptWrite.Failed{plan: shared5.fail2("E2105", "couldn't read the working directory for the flash receipt: {shared5.io_error_text(err)}", shared5.why3("E2105"), "run `jet flash` from a directory you can read", color, verbs.EXIT_USER_ERROR2)}
-    held: shared5.RootedDirectory.open(root, [String]{".jet", "flash", "receipts"}, true) !! return JetCLIFlashReceiptWrite.Failed{plan: shared5.fail2("E2105", "couldn't write the flash receipt: {err.message}", shared5.why3("E2105"), "make `.jet/flash/receipts` writable, then run `jet flash` again", color, verbs.EXIT_USER_ERROR2)}
-    _: held.publish_immutable("{id}.json", body.bytes(), Val(0o600), 268435456) !! return JetCLIFlashReceiptWrite.Failed{plan: shared5.fail2("E2105", "couldn't write the flash receipt: {err.message}", shared5.why3("E2105"), "make `.jet/flash/receipts` writable, then run `jet flash` again", color, verbs.EXIT_USER_ERROR2)}
-    JetCLIFlashReceiptWrite.Written{path: relative}
+    root: cli_files.cwd() !! return FlashReceiptWrite.Failed{plan: shared5.fail2("E2105", "couldn't read the working directory for the flash receipt: {shared5.io_error_text(err)}", shared5.why3("E2105"), "run `jet flash` from a directory you can read", color, verbs.EXIT_USER_ERROR2)}
+    held: shared5.RootedDirectory.open(root, [String]{".jet", "flash", "receipts"}, true) !! return FlashReceiptWrite.Failed{plan: shared5.fail2("E2105", "couldn't write the flash receipt: {err.message}", shared5.why3("E2105"), "make `.jet/flash/receipts` writable, then run `jet flash` again", color, verbs.EXIT_USER_ERROR2)}
+    _: held.publish_immutable("{id}.json", body.bytes(), Val(0o600), 268435456) !! return FlashReceiptWrite.Failed{plan: shared5.fail2("E2105", "couldn't write the flash receipt: {err.message}", shared5.why3("E2105"), "make `.jet/flash/receipts` writable, then run `jet flash` again", color, verbs.EXIT_USER_ERROR2)}
+    FlashReceiptWrite.Written{path: relative}
 }
 
 // Locate this `jet` executable for invoking `jet build --target <board>`.
-priv jet_cli_flash_self_exe: fn() -[FS, Env]> String {
+priv flash_self_exe: fn() -[FS, Env]> String {
     cli_files.realpath("/proc/self/exe") !! (cli_process.which("jet") ?? "jet")
 }
 
 // Resolve a default entry source file in the current directory for bare
 // `jet flash --watch --target <board>`.
-priv jet_cli_flash_default_source: fn() -[FS, Env]> String? {
+priv flash_default_source: fn() -[FS, Env]> String? {
     cwd: cli_files.cwd() !! return None
     candidates: [String]{"main.jet", "Source/main.jet"}
     loop rel in candidates {
@@ -199,7 +199,7 @@ priv jet_cli_flash_default_source: fn() -[FS, Env]> String? {
 }
 
 // Resolve the project root directory owning `source_file`.
-priv jet_cli_flash_source_root: fn(source_file: String) -[FS, Env]> String {
+priv flash_source_root: fn(source_file: String) -[FS, Env]> String {
     canonical: cli_files.realpath(source_file) !! source_file.copy()
     parent: shared5.parent2(canonical) ?? (cli_files.cwd() !! ".")
     shared5.manifest_root(parent) ?? parent
@@ -209,7 +209,7 @@ priv jet_cli_flash_source_root: fn(source_file: String) -[FS, Env]> String {
 // loop owns `sig_fd`, then immediately re-block them in the parent so child
 // programmers, emulators, and rebuild processes inherit normal unblocked
 // signal masks while the watch loop keeps catching stop signals via signalfd.
-priv jet_cli_flash_spawn_unblocked: fn(spec: cli_process.ProcessSpec, unmask: Bool) -[Exec, FFI]> ProcessChild IOError! {
+priv flash_spawn_unblocked: fn(spec: cli_process.ProcessSpec, unmask: Bool) -[Exec, FFI]> ProcessChild IOError! {
     if unmask {
         ^_: linux.os_rt_sigprocmask_i64(I64{shared5.SESSION_SIG_UNBLOCK}, I64{shared5.SESSION_SIG_MASK})
     }
@@ -227,34 +227,34 @@ priv jet_cli_flash_spawn_unblocked: fn(spec: cli_process.ProcessSpec, unmask: Bo
 
 // Build `source_file` for `board` via `jet build --target <board>`, returning
 // the emitted ELF image path on success or a failure `JetCLIPlan`.
-priv jet_cli_flash_build_once: fn(board: String, source_file: String, threads_arg: String?, color: Bool, sig_fd: Int{-1}) -[FS, Env, Exec, FFI]> JetCLIFlashBuildOutcome {
+priv flash_build_once: fn(board: String, source_file: String, threads_arg: String?, color: Bool, sig_fd: Int{-1}) -[FS, Env, Exec, FFI]> FlashBuildOutcome {
     if !cli_files.is_file(source_file) {
-        return JetCLIFlashBuildOutcome.Failed{plan: shared5.fail2("E2105", "couldn't read `{source_file}`", shared5.why3("E2105"), "pass an existing Jet firmware file to `jet flash`", color, verbs.EXIT_USER_ERROR2)}
+        return FlashBuildOutcome.Failed{plan: shared5.fail2("E2105", "couldn't read `{source_file}`", shared5.why3("E2105"), "pass an existing Jet firmware file to `jet flash`", color, verbs.EXIT_USER_ERROR2)}
     }
-    self_exe: jet_cli_flash_self_exe()
+    self_exe: flash_self_exe()
     ^argv: [String]{self_exe, "build", "--target", board.copy()}
     if threads_arg == .Val(t) {
         argv.push("--threads")
         argv.push(t.copy())
     }
     argv.push(source_file.copy())
-    child: jet_cli_flash_spawn_unblocked(cli_process.cmd(argv).stdout(.Capture).stderr(.Capture), sig_fd >= 0) !! return JetCLIFlashBuildOutcome.Failed{plan: shared5.fail2("E2105", "couldn't run `jet build --target {board}`: {shared5.io_error_text(err)}", shared5.why3("E2105"), "check that `jet` is executable", color, verbs.EXIT_USER_ERROR2)}
-    ran: child.wait() !! return JetCLIFlashBuildOutcome.Failed{plan: shared5.fail2("E2105", "couldn't run `jet build --target {board}`: {shared5.io_error_text(err)}", shared5.why3("E2105"), "check that `jet` is executable", color, verbs.EXIT_USER_ERROR2)}
+    child: flash_spawn_unblocked(cli_process.cmd(argv).stdout(.Capture).stderr(.Capture), sig_fd >= 0) !! return FlashBuildOutcome.Failed{plan: shared5.fail2("E2105", "couldn't run `jet build --target {board}`: {shared5.io_error_text(err)}", shared5.why3("E2105"), "check that `jet` is executable", color, verbs.EXIT_USER_ERROR2)}
+    ran: child.wait() !! return FlashBuildOutcome.Failed{plan: shared5.fail2("E2105", "couldn't run `jet build --target {board}`: {shared5.io_error_text(err)}", shared5.why3("E2105"), "check that `jet` is executable", color, verbs.EXIT_USER_ERROR2)}
     if ran.code != 0 {
-        return JetCLIFlashBuildOutcome.Failed{plan: shared5.Plan4.Done{output: verbs.VerbOutput{stdout: ran.output.move(), stderr: ran.errors.move(), exit_code: ran.code}}}
+        return FlashBuildOutcome.Failed{plan: shared5.Plan4.Done{output: verbs.VerbOutput{stdout: ran.output.move(), stderr: ran.errors.move(), exit_code: ran.code}}}
     }
-    root: jet_cli_flash_source_root(source_file)
+    root: flash_source_root(source_file)
     stem: shared5.stem2(source_file)
     elf_path: if stem.ends_with(".elf") { "{shared5.state_root(root)}/.jet/build/{stem}" } else { "{shared5.state_root(root)}/.jet/build/{stem}.elf" }
     plain_path: "{shared5.state_root(root)}/.jet/build/{stem}"
     image_path: if cli_files.is_file(elf_path) { elf_path } else { plain_path }
-    JetCLIFlashBuildOutcome.Built{image_path: image_path}
+    FlashBuildOutcome.Built{image_path: image_path}
 }
 
 // Content + mtime stamp of all watched `.jet` files under `root` (and
 // `source_file`). Hashing the file contents guarantees even same-tick,
 // same-length edits trigger a rebuild immediately.
-priv jet_cli_flash_watch_stamp_sources: fn(root: String, source_file: String) -[FS]> String {
+priv flash_watch_stamp_sources: fn(root: String, source_file: String) -[FS]> String {
     ^paths: [String]{}
     canonical_src: cli_files.realpath(source_file) !! source_file.copy()
     paths.push(canonical_src)
@@ -279,7 +279,7 @@ priv jet_cli_flash_watch_stamp_sources: fn(root: String, source_file: String) -[
 }
 
 // Content + mtime stamp of one watched `--image` file.
-priv jet_cli_flash_watch_stamp_image: fn(image_path: String) -[FS]> String {
+priv flash_watch_stamp_image: fn(image_path: String) -[FS]> String {
     info: cli_files.stat(image_path) !! return "missing"
     modified: info.modified.to_unix_ns() !! 0
     bytes: cli_files.read_bytes(image_path) !! return "unreadable"
@@ -289,7 +289,7 @@ priv jet_cli_flash_watch_stamp_image: fn(image_path: String) -[FS]> String {
 
 // Poll `sig_fd` for SIGINT/SIGTERM for up to `timeout_ms`; returns `true` when
 // a stop signal arrived.
-priv jet_cli_flash_signal_poll: fn(sig_fd: Int, timeout_ms: Int) -[Time, FFI]> Bool {
+priv flash_signal_poll: fn(sig_fd: Int, timeout_ms: Int) -[Time, FFI]> Bool {
     if sig_fd >= 0 {
         mask: shared5.session_poll3(sig_fd, -1, -1, timeout_ms)
         return mask < 0 || (mask & 1) != 0
@@ -298,21 +298,21 @@ priv jet_cli_flash_signal_poll: fn(sig_fd: Int, timeout_ms: Int) -[Time, FFI]> B
     false
 }
 
-priv JetCLIFlashWaitStatus: struct {
+priv FlashWaitStatus: struct {
     code: Int,
     signal: Int?,
     ok: Bool,
 }
 
-priv jet_cli_flash_wait_status: fn(child: ProcessChild) -[Exec]> JetCLIFlashWaitStatus {
-    r: child.wait() !! return JetCLIFlashWaitStatus{code: -1, signal: None, ok: false}
-    JetCLIFlashWaitStatus{code: r.code, signal: r.signal.copy(), ok: r.code == 0 && r.signal == None}
+priv flash_wait_status: fn(child: ProcessChild) -[Exec]> FlashWaitStatus {
+    r: child.wait() !! return FlashWaitStatus{code: -1, signal: None, ok: false}
+    FlashWaitStatus{code: r.code, signal: r.signal.copy(), ok: r.code == 0 && r.signal == None}
 }
 
 // Stop a running programmer/emulator child cleanly and reap it, recording its
 // receipt when not yet recorded.
-priv jet_cli_flash_stop_active: fn(
-    active: ^JetCLIFlashActiveRun?,
+priv flash_stop_active: fn(
+    active: ^FlashActiveRun?,
     board: String,
     machine: foundation.TargetMachine,
     adapter_name: String,
@@ -332,11 +332,11 @@ priv jet_cli_flash_stop_active: fn(
                 run.child.kill().drop("child may already have exited")
             }
         }
-        waited: jet_cli_flash_wait_status(run.child)
+        waited: flash_wait_status(run.child)
         if !run.recorded {
             receipt: Receipt{board: board.copy(), triple: machine.triple.copy(), image: run.image_path.copy(), image_sha256: flash_crypto.sha256(run.image_bytes).hex(), image_bytes: run.image_bytes.len(), adapter: adapter_name.copy(), programmer: programmer_path.copy(), invocations: run.invocations.copy(), exit_code: waited.code, signal: waited.signal.copy(), ok: waited.ok, tool_version: shared4.JET_VERSION}
             fields: receipt_fields(receipt)
-            ^_: jet_cli_flash_write_receipt(fields, color)
+            ^_: flash_write_receipt(fields, color)
         }
     }
     active = None
@@ -345,8 +345,8 @@ priv jet_cli_flash_stop_active: fn(
 // If an active programmer child has already finished on its own (for example,
 // an emulated firmware that prints to UART0 and powers off via PSCI), reap it
 // and write its receipt immediately so receipts stay up to date while watching.
-priv jet_cli_flash_reap_if_exited: fn(
-    active: ^JetCLIFlashActiveRun?,
+priv flash_reap_if_exited: fn(
+    active: ^FlashActiveRun?,
     board: String,
     machine: foundation.TargetMachine,
     adapter_name: String,
@@ -355,10 +355,10 @@ priv jet_cli_flash_reap_if_exited: fn(
 ) -[FS, Env, Exec, IO]> {
     if active == .Val(run) {
         if !(run.child.exited() !! false) { return }
-        waited: jet_cli_flash_wait_status(run.child)
+        waited: flash_wait_status(run.child)
         receipt: Receipt{board: board.copy(), triple: machine.triple.copy(), image: run.image_path.copy(), image_sha256: flash_crypto.sha256(run.image_bytes).hex(), image_bytes: run.image_bytes.len(), adapter: adapter_name.copy(), programmer: programmer_path.copy(), invocations: run.invocations.copy(), exit_code: waited.code, signal: waited.signal.copy(), ok: waited.ok, tool_version: shared4.JET_VERSION}
         fields: receipt_fields(receipt)
-        if jet_cli_flash_write_receipt(fields, color) == .Written(relative) && waited.ok {
+        if flash_write_receipt(fields, color) == .Written(relative) && waited.ok {
             cli_term.eprint("Flashed {board} with `{run.image_path}` (sha256 {receipt.image_sha256}); receipt {relative}")
         }
         active = None
@@ -366,7 +366,7 @@ priv jet_cli_flash_reap_if_exited: fn(
 }
 
 // Print a failed CLI plan's diagnostics to stderr during `--watch`.
-priv jet_cli_flash_print_plan_error: fn(plan: shared5.Plan4) -[IO]> {
+priv flash_print_plan_error: fn(plan: shared5.Plan4) -[IO]> {
     if {
         plan == .Done(out) -> {
             if out.stderr != "" { cli_term.eprint(out.stderr) }
@@ -383,20 +383,20 @@ priv jet_cli_flash_print_plan_error: fn(plan: shared5.Plan4) -[IO]> {
 // Spawn the board programmer for `prepared` during `--watch`, streaming its
 // stdout/stderr directly to the terminal. Multi-step programmers run all setup
 // steps synchronously and spawn the final step for live monitoring.
-priv jet_cli_flash_spawn_watch: fn(
+priv flash_spawn_watch: fn(
     board: String,
     programmer: target_facts.TargetProgrammerFacts,
-    prepared: JetCLIFlashPreparedImage,
+    prepared: FlashPreparedImage,
     sig_fd: Int,
-) -[Time, Exec, IO, FFI]> JetCLIFlashActiveRun? {
+) -[Time, Exec, IO, FFI]> FlashActiveRun? {
     adapter_name: target_machine.jet_target_programmer_adapter_name(programmer.adapter)
     invocations: flash_mod.jet_flash_programmer_invocations(programmer, prepared.image_path)
     cli_term.eprint("{prepared.table}Flashing {board} with {adapter_name}: {invocations[0].join(" ")}")
     if invocations.len() == 0 { return None }
     last_idx: invocations.len() - 1
     loop idx in 0..<last_idx {
-        if jet_cli_flash_signal_poll(sig_fd, 0) { return None }
-        step_child: jet_cli_flash_spawn_unblocked(cli_process.cmd(invocations[idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), sig_fd >= 0) !! {
+        if flash_signal_poll(sig_fd, 0) { return None }
+        step_child: flash_spawn_unblocked(cli_process.cmd(invocations[idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), sig_fd >= 0) !! {
             cli_term.eprint("jet flash: could not start `{invocations[idx][0]}`: {shared5.io_error_text(err)}")
             return None
         }
@@ -409,12 +409,12 @@ priv jet_cli_flash_spawn_watch: fn(
             return None
         }
     }
-    if jet_cli_flash_signal_poll(sig_fd, 0) { return None }
-    spawned: jet_cli_flash_spawn_unblocked(cli_process.cmd(invocations[last_idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), sig_fd >= 0) !! {
+    if flash_signal_poll(sig_fd, 0) { return None }
+    spawned: flash_spawn_unblocked(cli_process.cmd(invocations[last_idx]).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), sig_fd >= 0) !! {
         cli_term.eprint("jet flash: could not start `{invocations[last_idx][0]}`: {shared5.io_error_text(err)}")
         return None
     }
-    Val(JetCLIFlashActiveRun{
+    Val(FlashActiveRun{
         child: spawned,
         image_path: prepared.image_path.copy(),
         image_bytes: prepared.bytes.copy(),
@@ -426,7 +426,7 @@ priv jet_cli_flash_spawn_watch: fn(
 // `jet flash --watch`: rebuilds on save (when watching a `.jet` file) or
 // reloads the updated `--image`, flashes and streams the board log until
 // stopped by SIGINT or SIGTERM.
-priv jet_cli_flash_watch: fn(
+priv flash_watch: fn(
     board: String,
     machine: foundation.TargetMachine,
     programmer: target_facts.TargetProgrammerFacts,
@@ -440,7 +440,7 @@ priv jet_cli_flash_watch: fn(
     watch_source: if source == .Val(s) {
         Val(s.copy())
     } else if image == None {
-        jet_cli_flash_default_source()
+        flash_default_source()
     } else {
         None
     }
@@ -453,29 +453,29 @@ priv jet_cli_flash_watch: fn(
     if image == .Val(img) && !cli_files.is_file(img) {
         return shared5.fail2("E2105", "couldn't read the image `{img}`", shared5.why3("E2105"), "build the firmware image, then pass its path to `--image`", color, verbs.EXIT_USER_ERROR2)
     }
-    watch_root: if watch_source == .Val(src) { jet_cli_flash_source_root(src) } else { "" }
+    watch_root: if watch_source == .Val(src) { flash_source_root(src) } else { "" }
     adapter_name: target_machine.jet_target_programmer_adapter_name(programmer.adapter)
     sig_fd: shared5.session_signalfd_open()
-    ^active: JetCLIFlashActiveRun?{None}
+    ^active: FlashActiveRun?{None}
     loop {
-        if jet_cli_flash_signal_poll(sig_fd, 0) {
-            jet_cli_flash_stop_active(^active, board, machine, adapter_name, programmer_path, color)
+        if flash_signal_poll(sig_fd, 0) {
+            flash_stop_active(^active, board, machine, adapter_name, programmer_path, color)
             shared5.session_signalfd_close(sig_fd)
             cli_term.eprint("jet flash: stopped watching {board}")
             return shared5.Plan4.Done{output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}}
         }
         stamp: if watch_source == .Val(src) {
-            jet_cli_flash_watch_stamp_sources(watch_root, src)
+            flash_watch_stamp_sources(watch_root, src)
         } else {
-            jet_cli_flash_watch_stamp_image(image.copy() ?? "")
+            flash_watch_stamp_image(image.copy() ?? "")
         }
         // Build (if watching source) and flash.
         ^next_image: String?{None}
         if watch_source == .Val(src) {
-            if jet_cli_flash_build_once(board, src, threads_arg, color, sig_fd) == {
+            if flash_build_once(board, src, threads_arg, color, sig_fd) == {
                 .Built(built_path) -> { next_image = Val(built_path) }
                 .Failed(failed_plan) -> {
-                    jet_cli_flash_print_plan_error(failed_plan)
+                    flash_print_plan_error(failed_plan)
                     cli_term.eprint("jet flash: build failed; watching {watch_root} for changes (Ctrl-C to stop)")
                 }
             }
@@ -483,19 +483,19 @@ priv jet_cli_flash_watch: fn(
             next_image = image.copy()
         }
         // If a stop signal arrived during rebuild, exit cleanly before spawning.
-        if jet_cli_flash_signal_poll(sig_fd, 0) {
-            jet_cli_flash_stop_active(^active, board, machine, adapter_name, programmer_path, color)
+        if flash_signal_poll(sig_fd, 0) {
+            flash_stop_active(^active, board, machine, adapter_name, programmer_path, color)
             shared5.session_signalfd_close(sig_fd)
             cli_term.eprint("jet flash: stopped watching {board}")
             return shared5.Plan4.Done{output: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}}
         }
         if next_image == .Val(img_path) {
-            if jet_cli_flash_prepare_image(board, machine, img_path, color, json) == {
+            if flash_prepare_image(board, machine, img_path, color, json) == {
                 .Failed(plan) -> {
-                    jet_cli_flash_print_plan_error(plan)
+                    flash_print_plan_error(plan)
                 }
                 .Ready(prepared) -> {
-                    active = jet_cli_flash_spawn_watch(board, programmer, prepared, sig_fd)
+                    active = flash_spawn_watch(board, programmer, prepared, sig_fd)
                 }
             }
         }
@@ -503,19 +503,19 @@ priv jet_cli_flash_watch: fn(
         cli_term.eprint("jet flash: watching {watched_label} for {board} (Ctrl-C to stop)")
         ^stopped: false
         loop {
-            jet_cli_flash_reap_if_exited(^active, board, machine, adapter_name, programmer_path, color)
-            if jet_cli_flash_signal_poll(sig_fd, 80) {
+            flash_reap_if_exited(^active, board, machine, adapter_name, programmer_path, color)
+            if flash_signal_poll(sig_fd, 80) {
                 stopped = true
                 break
             }
             now_stamp: if watch_source == .Val(src) {
-                jet_cli_flash_watch_stamp_sources(watch_root, src)
+                flash_watch_stamp_sources(watch_root, src)
             } else {
-                jet_cli_flash_watch_stamp_image(image.copy() ?? "")
+                flash_watch_stamp_image(image.copy() ?? "")
             }
             if now_stamp != stamp { break }
         }
-        jet_cli_flash_stop_active(^active, board, machine, adapter_name, programmer_path, color)
+        flash_stop_active(^active, board, machine, adapter_name, programmer_path, color)
         if stopped {
             shared5.session_signalfd_close(sig_fd)
             cli_term.eprint("jet flash: stopped watching {board}")
@@ -654,17 +654,17 @@ flash: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env, Time, Exec, IO
         return fail2("E3315", row.what.replace("{{board}}", board), row.why.replace("{{looked}}", looked.join("; ")), row.fix, color, verbs.EXIT_USER_ERROR2)
     }
     if watch {
-        return jet_cli_flash_watch(board, machine, programmer, programmer_path, source, image, threads_arg, color, json)
+        return flash_watch(board, machine, programmer, programmer_path, source, image, threads_arg, color, json)
     }
     ^image_path: ""
     if source == .Val(src) {
-        if jet_cli_flash_build_once(board, src, threads_arg, color) == {
+        if flash_build_once(board, src, threads_arg, color) == {
             .Built(built_path) -> { image_path = built_path }
             .Failed(plan) -> return plan
         }
     } else {
         image_path = image ?? return fail2("E2104", "`jet flash --target {board}` needs `--image <firmware.elf>`", "this `jet` builds no board image unless you name a source file, so `jet flash` programs an image you name", "pass the firmware ELF (`--image <firmware.elf>`) or a Jet source file (`jet flash --target {board} <firmware.jet>`)", color, verbs.EXIT_USAGE2)
     }
-    jet_cli_flash_program_once(board, machine, programmer, programmer_path, image_path, color, json)
+    flash_program_once(board, machine, programmer, programmer_path, image_path, color, json)
 }
 }

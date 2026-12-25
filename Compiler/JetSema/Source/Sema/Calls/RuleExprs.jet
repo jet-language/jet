@@ -24,14 +24,14 @@ use {
     views: jet_foundation.views
 }
 
-priv SemaRuleItemIndex: struct {
+priv RuleItemIndex: struct {
     names: names_mod.NameTable{names_mod.name_table_sized(16)},
     rows: [Int:Int]{[Int:Int]{}},
 }
 
 // A packed item identifies both the module and declaration. The caller's
 // bindings affect free names and the active path affects recursion cutoffs.
-priv SemaRuleQuote: struct {
+priv RuleQuote: struct {
     known: foundation.TypeID,
     first: Int,
     end: Int,
@@ -42,7 +42,7 @@ priv SemaRuleQuote: struct {
     value: foundation.TComptimeValue,
 }
 
-priv sema_rule_quote_binding: fn(names: [String], name: String) -> Int {
+priv rule_quote_binding: fn(names: [String], name: String) -> Int {
     ^at: names.len()
     loop at > 0 {
         at -= 1
@@ -53,13 +53,13 @@ priv sema_rule_quote_binding: fn(names: [String], name: String) -> Int {
 
 // Different branches of a diamond can share the same callee. Compare only
 // names and cycle guards actually consulted by the subtree, including misses.
-priv sema_rule_quote_matches: fn(quote: SemaRuleQuote, known: foundation.TypeID, scope: shared3.RuleExprScope) -> Bool {
+priv rule_quote_matches: fn(quote: RuleQuote, known: foundation.TypeID, scope: shared3.RuleExprScope) -> Bool {
     if quote.known.id != known.id || quote.active.len() != scope.depth { return false }
     loop i in quote.first..<quote.end {
         name: scope.reads[i]
         if quote.active.contains(name) != scope.active_fns.contains(name) { return false }
-        old: sema_rule_quote_binding(quote.names, name)
-        now: sema_rule_quote_binding(scope.names, name)
+        old: rule_quote_binding(quote.names, name)
+        now: rule_quote_binding(scope.names, name)
         if old < 0 || now < 0 {
             if old != now { return false }
         } else if quote.types[old].id != scope.types[now].id || quote.lets[old] != scope.lets[now] {
@@ -72,25 +72,25 @@ priv sema_rule_quote_matches: fn(quote: SemaRuleQuote, known: foundation.TypeID,
 // ExprInfo.args contains only ExprInfo records. During construction an
 // integer there reserves the first use of a lambda. Copies resolve nested
 // reservations without consuming them; publication takes each original.
-priv SEMA_RULE_EXPR_SPAN: 3
-priv SEMA_RULE_EXPR_ARGS: 4
+priv RULE_EXPR_SPAN: 3
+priv RULE_EXPR_ARGS: 4
 
-priv sema_rule_quote_fill: fn(node: ^foundation.TComptimeValue, quotes: ^[SemaRuleQuote], take: Bool) {
+priv rule_quote_fill: fn(node: ^foundation.TComptimeValue, quotes: ^[RuleQuote], take: Bool) {
     if node == .Int(slot) {
         node = if take { replace(^quotes[slot].value, foundation.TComptimeValue.Unit) } else { quotes[slot].value.copy() }
     }
     if node.in_place() == .Struct(_, fields) {
-        if fields[SEMA_RULE_EXPR_ARGS].value.in_place() == .List(args) {
+        if fields[RULE_EXPR_ARGS].value.in_place() == .List(args) {
             loop i in 0..<args.len() {
-                sema_rule_quote_fill(^args[i], ^quotes, take)
+                rule_quote_fill(^args[i], ^quotes, take)
             }
         }
     }
 }
 
-priv sema_rule_quote_copy: fn(value: foundation.TComptimeValue, quotes: ^[SemaRuleQuote]) -> foundation.TComptimeValue {
+priv rule_quote_copy: fn(value: foundation.TComptimeValue, quotes: ^[RuleQuote]) -> foundation.TComptimeValue {
     ^out: value.copy()
-    if quotes.len() > 0 { sema_rule_quote_fill(^out, ^quotes, false) }
+    if quotes.len() > 0 { rule_quote_fill(^out, ^quotes, false) }
     out.move()
 }
 
@@ -109,11 +109,11 @@ RuleExprFuncRef: struct {
 }
 
 // Consume the node wrapper when the parent only needs its quoted value.
-priv sema_rule_expr_take: fn(node: ^^RuleExprNode) -> foundation.TComptimeValue {
+priv rule_expr_take: fn(node: ^^RuleExprNode) -> foundation.TComptimeValue {
     node.value.move()
 }
 
-priv sema_rule_expr_function_row: fn(graph: shared3.RegistrationGraph, m: Int, name: String, hash: Int) -> Int? {
+priv rule_expr_function_row: fn(graph: shared3.RegistrationGraph, m: Int, name: String, hash: Int) -> Int? {
     pos: shared3.registration_symbol_position(graph.modules[m], name, hash) ?? return None
     row: shared3.registration_callable_row_of(graph, graph.modules[m].symbols[pos].id) ?? return None
     if row == .Function(owner, index) && owner == m { return Val(index) }
@@ -122,8 +122,8 @@ priv sema_rule_expr_function_row: fn(graph: shared3.RegistrationGraph, m: Int, n
 
 // The callable table holds headers, not bodies. Follow the registered
 // symbol back to its original item in the module's AST.
-priv sema_rule_expr_item: fn(graph: shared3.RegistrationGraph, m: Int, name: String, hash: Int) -> Int? {
-    index: sema_rule_expr_function_row(graph, m, name, hash) ?? return None
+priv rule_expr_item: fn(graph: shared3.RegistrationGraph, m: Int, name: String, hash: Int) -> Int? {
+    index: rule_expr_function_row(graph, m, name, hash) ?? return None
     registered: graph.modules[m].functions[index]
     item: registered.item_index
     if item >= 0 && item < graph.modules[m].program.items.len() && graph.modules[m].program.items[item] == .Func(func) && func.name == registered.declaration.name && func.span == registered.declaration.span {
@@ -132,14 +132,14 @@ priv sema_rule_expr_item: fn(graph: shared3.RegistrationGraph, m: Int, name: Str
     None
 }
 
-priv sema_rule_expr_find_item: fn(name: String, module_hint: String, graph: shared3.RegistrationGraph, environment: shared3.ScopeEnvironment, items: ^SemaRuleItemIndex) -> Int? {
+priv rule_expr_find_item: fn(name: String, module_hint: String, graph: shared3.RegistrationGraph, environment: shared3.ScopeEnvironment, items: ^RuleItemIndex) -> Int? {
     if graph.mode == .Snapshot { return None }
     hash: names_mod.name_text_hash(name)
     current: names_mod.module_text(graph.module_table, environment.module_identity)
     slot: shared3.registration_module_name_slot(graph, current)
     if module_hint == "" && slot >= 0 {
         loop m in graph.module_name_buckets[slot] {
-            if sema_rule_expr_item(graph, m, name, hash) == .Val(item) { return Val(item) }
+            if rule_expr_item(graph, m, name, hash) == .Val(item) { return Val(item) }
         }
     }
     // The first matching module wins, even when a suffix precedes an
@@ -155,7 +155,7 @@ priv sema_rule_expr_find_item: fn(name: String, module_hint: String, graph: shar
     loop (m, mod_row) in graph.modules {
         if module_hint != "" && mod_row.module_name != module_hint && !mod_row.module_name.ends_with(suffix) { skip }
         if found >= 0 && mod_row.module_name != current { skip }
-        item: sema_rule_expr_item(graph, m, name, hash) ?? skip
+        item: rule_expr_item(graph, m, name, hash) ?? skip
         found = item
         if module_hint != "" || slot != -2 || mod_row.module_name == current { break }
     }
@@ -166,8 +166,8 @@ priv sema_rule_expr_find_item: fn(name: String, module_hint: String, graph: shar
 
 rule_expr_find_func: fn(name: String, module_hint: String, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> RuleExprFuncRef? {
     graph: program.registration_graph
-    ^items: SemaRuleItemIndex{}
-    item: sema_rule_expr_find_item(name, module_hint, graph, environment, ^items) ?? return None
+    ^items: RuleItemIndex{}
+    item: rule_expr_find_item(name, module_hint, graph, environment, ^items) ?? return None
     m: item >> 32
     if graph.modules[m].program.items[item & 0xffffffff] == .Func(func) && shared3.name_is(program, check.context, func.name, name) {
         return Val(RuleExprFuncRef{func: func.copy(), mod_idx: m, key: "{graph.modules[m].module_name}.{name}"})
@@ -175,16 +175,16 @@ rule_expr_find_func: fn(name: String, module_hint: String, program: shared3.Prog
     None
 }
 
-priv sema_rule_expr_push_func: fn(type_delta: ^[foundation.InternerDelta], name: String, module_hint: String, known: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, role: String, args: ^[foundation.TComptimeValue]) -> Bool {
+priv rule_expr_push_func: fn(type_delta: ^[foundation.InternerDelta], name: String, module_hint: String, known: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, role: String, args: ^[foundation.TComptimeValue]) -> Bool {
     graph: program.registration_graph
-    item: sema_rule_expr_find_item(name, module_hint, graph, environment, ^scope.func_items) ?? return false
+    item: rule_expr_find_item(name, module_hint, graph, environment, ^scope.func_items) ?? return false
     m: item >> 32
     key: "{graph.modules[m].module_name}.{name}"
     if scope.depth > 0 { scope.reads.push(key.copy()) }
     if scope.active_fns.contains(key) { return false }
     if graph.modules[m].program.items[item & 0xffffffff] == .Func(func) {
         ^body: [foundation.TComptimeValue]{}
-        if scope.latest.get(item) == .Val(slot) && sema_rule_quote_matches(scope.quotes[slot], known, scope) {
+        if scope.latest.get(item) == .Val(slot) && rule_quote_matches(scope.quotes[slot], known, scope) {
             // The enclosing quote depends on the same lookups as this hit.
             if scope.depth > 0 {
                 loop i in scope.quotes[slot].first..<scope.quotes[slot].end {
@@ -193,22 +193,22 @@ priv sema_rule_expr_push_func: fn(type_delta: ^[foundation.InternerDelta], name:
                 }
             }
             ^cached: scope.quotes[slot].value.copy()
-            sema_rule_quote_fill(^cached, ^scope.quotes, false)
+            rule_quote_fill(^cached, ^scope.quotes, false)
             // Only the lambda and enclosing block use the reference span
             // for expression and binding statements.
             if cached.in_place() == .Struct(_, fields) {
-                fields[SEMA_RULE_EXPR_SPAN].value = shared3.compiler_index_span(span, scope.file)
-                if fields[SEMA_RULE_EXPR_ARGS].value.in_place() == .List(parts) {
+                fields[RULE_EXPR_SPAN].value = shared3.compiler_index_span(span, scope.file)
+                if fields[RULE_EXPR_ARGS].value.in_place() == .List(parts) {
                     last: parts.len() - 1
                     if parts[last].in_place() == .Struct(_, block) {
-                        block[SEMA_RULE_EXPR_SPAN].value = shared3.compiler_index_span(span, scope.file)
+                        block[RULE_EXPR_SPAN].value = shared3.compiler_index_span(span, scope.file)
                     }
                 }
             }
             body.push(^^cached)
         } else {
             first: scope.reads.len()
-            lambda: sema_rule_expr_quote_lambda(^type_delta, func, m, ^^key, known, span, ^scope, program, environment, check)
+            lambda: rule_expr_quote_lambda(^type_delta, func, m, ^^key, known, span, ^scope, program, environment, check)
             ^portable: true
             loop statement in func.body {
                 kind: foundation.ast_over_stmt_kind(graph.modules[m].program.tables, check.tables_own, statement)
@@ -220,7 +220,7 @@ priv sema_rule_expr_push_func: fn(type_delta: ^[foundation.InternerDelta], name:
             if portable {
                 scope.latest[item] = scope.quotes.len()
                 body.push(foundation.TComptimeValue.Int{value: scope.quotes.len()})
-                scope.quotes.push(SemaRuleQuote{
+                scope.quotes.push(RuleQuote{
                     known: known, first: first, end: scope.reads.len(),
                     active: scope.active_fns.copy(), names: scope.names.copy(),
                     types: scope.types.copy(), lets: scope.lets.copy(), value: lambda.move(),
@@ -295,10 +295,10 @@ rule_expr_type_shape: fn(type_delta: ^[foundation.InternerDelta], tables: founda
 // parameters carry their resolved types (and struct `type_shape`) and whose
 // body is quoted with its declaring module's AST tables.
 rule_expr_func_lambda: fn(type_delta: ^[foundation.InternerDelta], func_ref: RuleExprFuncRef, known: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
-    sema_rule_expr_quote_lambda(^type_delta, func_ref.func, func_ref.mod_idx, func_ref.key.copy(), known, span, ^scope, program, environment, check)
+    rule_expr_quote_lambda(^type_delta, func_ref.func, func_ref.mod_idx, func_ref.key.copy(), known, span, ^scope, program, environment, check)
 }
 
-priv sema_rule_expr_quote_lambda: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, mod_idx: Int, key: ^^String, known: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
+priv rule_expr_quote_lambda: fn(type_delta: ^[foundation.InternerDelta], func: foundation.Func, mod_idx: Int, key: ^^String, known: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
     func_tables: program.registration_graph.modules[mod_idx].program.tables
     ^param_types: [foundation.TypeID]{}
     ^result: foundation.type_none()
@@ -348,7 +348,7 @@ priv sema_rule_expr_quote_lambda: fn(type_delta: ^[foundation.InternerDelta], fu
 
 // Like ast_over_expr_call, but keep the argument and type lists in the
 // owning AST pool while walking them.
-priv sema_rule_expr_call_view: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode) -> View<foundation.Call> from tables | own {
+priv rule_expr_call_view: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode) -> View<foundation.Call> from tables | own {
     if overlay.ast_over_owns_expr(own, expression) {
         row: nodes.ast_expr_call_rows(own, expression).call
         return own.calls[row..<row + 1]
@@ -398,11 +398,11 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         // The body: one expression as itself, with the lambda's result
         // type; any other block as a `.Block` of its statements.
         if lambda.body == .Expr(value) {
-            args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, value, result, ^scope, program, environment, check)))
+            args.push(rule_expr_take(rule_expr_node(^type_delta, tables, value, result, ^scope, program, environment, check)))
         }
         if lambda.body == .Block(statements) {
             if statements.len() == 1 && foundation.ast_over_stmt_kind(tables, own, statements[0]) == .Expr {
-                args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, foundation.ast_over_stmt_expr(tables, own, statements[0]).expr, result, ^scope, program, environment, check)))
+                args.push(rule_expr_take(rule_expr_node(^type_delta, tables, foundation.ast_over_stmt_expr(tables, own, statements[0]).expr, result, ^scope, program, environment, check)))
             } else {
                 args.push(rule_expr_block(^type_delta, tables, statements, result, span, ^scope, program, environment, check))
             }
@@ -417,13 +417,13 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     }
     if kind == .Try {
         attempted: foundation.ast_over_expr_try(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, attempted.value, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, attempted.value, foundation.type_none(), ^scope, program, environment, check)))
         return rule_expr_built(^type_delta, program, environment, "Try", "", known, span, scope.file, ^args)
     }
     if kind == .Ident {
         name: foundation.ast_over_name_text(names, own, foundation.ast_over_expr_ident(tables, own, expression).name)
         if scope.depth > 0 { scope.reads.push(name.copy()) }
-        at: sema_rule_quote_binding(scope.names, name)
+        at: rule_quote_binding(scope.names, name)
         if at >= 0 {
             return rule_expr_built(^type_delta, program, environment, if scope.lets[at] { "Name" } else { "Param" }, name, scope.types[at], span, scope.file, ^args)
         }
@@ -432,7 +432,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
             ty = shared3.scope_binding_type(program.registration_graph.interner, ^type_delta, environment, check.scopes, index)
         }
         if allow_fn_ref && (foundation.type_is_none(ty) || foundation.types_view(program.registration_graph.interner, type_delta, ty) == .Fn(_, _, _, _, _, _)) {
-            ^_: sema_rule_expr_push_func(^type_delta, name, "", ty, span, ^scope, program, environment, check, "fn_body", ^args)
+            ^_: rule_expr_push_func(^type_delta, name, "", ty, span, ^scope, program, environment, check, "fn_body", ^args)
         }
         return rule_expr_built(^type_delta, program, environment, "Name", name, ty, span, scope.file, ^args)
     }
@@ -444,7 +444,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         args.push(base.value.move())
         if allow_fn_ref && foundation.type_is_none(ty) && foundation.ast_over_expr_kind(tables, own, field.base) == .Ident && (foundation.type_is_none(known) || foundation.types_view(program.registration_graph.interner, type_delta, known) == .Fn(_, _, _, _, _, _)) {
             mod_alias: foundation.ast_over_name_text(names, own, foundation.ast_over_expr_ident(tables, own, field.base).name)
-            ^_: sema_rule_expr_push_func(^type_delta, member, mod_alias, known, span, ^scope, program, environment, check, "fn_body", ^args)
+            ^_: rule_expr_push_func(^type_delta, member, mod_alias, known, span, ^scope, program, environment, check, "fn_body", ^args)
         }
         return rule_expr_built(^type_delta, program, environment, "Field", member, if foundation.type_is_none(ty) { known } else { ty }, span, scope.file, ^args)
     }
@@ -463,7 +463,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         chain: foundation.ast_over_expr_compare_chain(tables, own, expression)
         ^operands: [foundation.TComptimeValue]{}
         loop operand in chain.operands {
-            operands.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, operand, foundation.type_none(), ^scope, program, environment, check)))
+            operands.push(rule_expr_take(rule_expr_node(^type_delta, tables, operand, foundation.type_none(), ^scope, program, environment, check)))
         }
         if operands.len() == 0 {
             return rule_expr_built(^type_delta, program, environment, "Other", "", foundation.TYPE_ID_BOOL, span, scope.file, ^args)
@@ -477,7 +477,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         ^i: 0
         loop i < chain.ops.len() && i + 1 < operands.len() {
             left: replace(^operands[i], foundation.TComptimeValue.Unit)
-            right: if i + 1 < chain.ops.len() && i + 2 < operands.len() { sema_rule_quote_copy(operands[i + 1], ^scope.quotes) } else { replace(^operands[i + 1], foundation.TComptimeValue.Unit) }
+            right: if i + 1 < chain.ops.len() && i + 2 < operands.len() { rule_quote_copy(operands[i + 1], ^scope.quotes) } else { replace(^operands[i + 1], foundation.TComptimeValue.Unit) }
             ^next_pair: [foundation.TComptimeValue]{left.move(), right.move()}
             link: rule_expr_value(^type_delta, program, environment, "Binary", shared3.expr_binary_name(chain.ops[i]), foundation.TYPE_ID_BOOL, span, scope.file, ^next_pair)
             if i == 0 {
@@ -503,7 +503,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         return rule_expr_built(^type_delta, program, environment, "Unary", text, ty, span, scope.file, ^args)
     }
     if kind == .Call {
-        calls: sema_rule_expr_call_view(tables, own, expression)
+        calls: rule_expr_call_view(tables, own, expression)
         call: calls[0]
         callee_name: foundation.ast_over_name_text(names, own, call.name)
         loop type_arg in call.type_args {
@@ -519,10 +519,10 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
                 ^empty_lbl: [foundation.TComptimeValue]{}
                 args.push(rule_expr_value(^type_delta, program, environment, "Other", "label:{foundation.ast_over_name_text(names, own, lbl.name)}", foundation.type_none(), lbl.span, scope.file, ^empty_lbl))
             }
-            args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, argument.expr, foundation.type_none(), ^scope, program, environment, check)))
+            args.push(rule_expr_take(rule_expr_node(^type_delta, tables, argument.expr, foundation.type_none(), ^scope, program, environment, check)))
         }
         had_callee_body: if scope.in_body && scope.depth < 4 {
-            sema_rule_expr_push_func(^type_delta, callee_name, "", foundation.type_none(), span, ^scope, program, environment, check, "callee_body", ^args)
+            rule_expr_push_func(^type_delta, callee_name, "", foundation.type_none(), span, ^scope, program, environment, check, "callee_body", ^args)
         } else { false }
         if scope.in_body && !had_callee_body {
             if shared3.scope_resolve_index(check.scopes, callee_name) == .Val(binding_index) {
@@ -559,14 +559,14 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
                 ^empty_lbl: [foundation.TComptimeValue]{}
                 args.push(rule_expr_value(^type_delta, program, environment, "Other", "label:{foundation.ast_over_name_text(names, own, lbl.name)}", foundation.type_none(), lbl.span, scope.file, ^empty_lbl))
             }
-            args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, argument.expr, foundation.type_none(), ^scope, program, environment, check)))
+            args.push(rule_expr_take(rule_expr_node(^type_delta, tables, argument.expr, foundation.type_none(), ^scope, program, environment, check)))
         }
         ^had_callee_body: false
         mod_alias: if foundation.ast_over_expr_kind(tables, own, method.receiver) == .Ident {
             foundation.ast_over_name_text(names, own, foundation.ast_over_expr_ident(tables, own, method.receiver).name)
         } else { "" }
         if scope.in_body && scope.depth < 4 && mod_alias != "" {
-            had_callee_body = sema_rule_expr_push_func(^type_delta, method_name, mod_alias, foundation.type_none(), span, ^scope, program, environment, check, "callee_body", ^args)
+            had_callee_body = rule_expr_push_func(^type_delta, method_name, mod_alias, foundation.type_none(), span, ^scope, program, environment, check, "callee_body", ^args)
         }
         if scope.in_body && !had_callee_body {
             if rule_expr_method_extern(^type_delta, tables, method.receiver, method_name, program, environment, check) == .Val(ext_name) {
@@ -611,7 +611,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
                         run = ""
                         has_run = false
                     }
-                    args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, hole, foundation.type_none(), ^scope, program, environment, check)))
+                    args.push(rule_expr_take(rule_expr_node(^type_delta, tables, hole, foundation.type_none(), ^scope, program, environment, check)))
                 }
             }
         }
@@ -623,7 +623,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     }
     if kind == .ListLit {
         loop element in foundation.ast_over_expr_list_lit(tables, own, expression).elements {
-            args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, element, foundation.type_none(), ^scope, program, environment, check)))
+            args.push(rule_expr_take(rule_expr_node(^type_delta, tables, element, foundation.type_none(), ^scope, program, environment, check)))
         }
         return rule_expr_built(^type_delta, program, environment, "List", "", known, span, scope.file, ^args)
     }
@@ -632,17 +632,17 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     }
     if kind == .Present {
         present_view: foundation.ast_over_expr_present(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, present_view.value, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, present_view.value, foundation.type_none(), ^scope, program, environment, check)))
         return rule_expr_built(^type_delta, program, environment, "Other", "present", known, span, scope.file, ^args)
     }
     if kind == .Ok {
         ok_view: foundation.ast_over_expr_ok(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, ok_view.value, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, ok_view.value, foundation.type_none(), ^scope, program, environment, check)))
         return rule_expr_built(^type_delta, program, environment, "Other", "ok", known, span, scope.file, ^args)
     }
     if kind == .Err {
         err_view: foundation.ast_over_expr_err(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, err_view.value, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, err_view.value, foundation.type_none(), ^scope, program, environment, check)))
         return rule_expr_built(^type_delta, program, environment, "Other", "err", known, span, scope.file, ^args)
     }
     if kind == .EnumLit {
@@ -650,9 +650,9 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         variant: foundation.ast_over_name_text(names, own, enum_view.variant)
         loop arg in enum_view.args {
             if arg == .Positional(inner) {
-                args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, inner, foundation.type_none(), ^scope, program, environment, check)))
+                args.push(rule_expr_take(rule_expr_node(^type_delta, tables, inner, foundation.type_none(), ^scope, program, environment, check)))
             } else if arg == .Named(_, inner) {
-                args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, inner, foundation.type_none(), ^scope, program, environment, check)))
+                args.push(rule_expr_take(rule_expr_node(^type_delta, tables, inner, foundation.type_none(), ^scope, program, environment, check)))
             }
         }
         return rule_expr_built(^type_delta, program, environment, "Other", "enum:{variant}", known, span, scope.file, ^args)
@@ -661,7 +661,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         struct_view: foundation.ast_over_expr_struct_lit(tables, own, expression)
         record_name: foundation.ast_over_name_text(names, own, struct_view.type_name)
         record_ty: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Named{name: record_name.copy()})
-        return sema_rule_expr_record_view(^type_delta, tables, record_name, record_ty, struct_view.fields, span, ^scope, program, environment, check)
+        return rule_expr_record_view(^type_delta, tables, record_name, record_ty, struct_view.fields, span, ^scope, program, environment, check)
     }
     if kind == .TypedLit {
         typed_view: foundation.ast_over_expr_typed_lit(tables, own, expression)
@@ -673,7 +673,7 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         }
         if typed_view.body == .Elements(elements) {
             loop element in elements {
-                args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, element, foundation.type_none(), ^scope, program, environment, check)))
+                args.push(rule_expr_take(rule_expr_node(^type_delta, tables, element, foundation.type_none(), ^scope, program, environment, check)))
             }
             return rule_expr_built(^type_delta, program, environment, "List", "", known, span, scope.file, ^args)
         }
@@ -683,19 +683,19 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     }
     if kind == .OrFallback {
         fb_view: foundation.ast_over_expr_or_fallback(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, fb_view.value, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, fb_view.value, foundation.type_none(), ^scope, program, environment, check)))
         ^tag: "or_fallback"
         if fb_view.fallback == .Return(ret_expr, _) {
             tag = "or_fallback_return"
             if ret_expr == .Val(ret_val) {
-                args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, ret_val, foundation.type_none(), ^scope, program, environment, check)))
+                args.push(rule_expr_take(rule_expr_node(^type_delta, tables, ret_val, foundation.type_none(), ^scope, program, environment, check)))
             }
         }
         return rule_expr_built(^type_delta, program, environment, "Other", tag, known, span, scope.file, ^args)
     }
     if kind == .PatternTest {
         pt_view: foundation.ast_over_expr_pattern_test(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, pt_view.subject, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, pt_view.subject, foundation.type_none(), ^scope, program, environment, check)))
         args.push(rule_expr_pattern(^type_delta, tables, pt_view.pattern, span, scope.file, program, environment, check))
         return rule_expr_built(^type_delta, program, environment, "Other", "pattern_test", foundation.TYPE_ID_BOOL, span, scope.file, ^args)
     }
@@ -706,27 +706,27 @@ rule_expr_node: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         then_val: if_view.then_value
         else_body: if_view.else_body
         else_val: if_view.else_value
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, cond, foundation.type_none(), ^scope, program, environment, check)))
-        args.push(sema_rule_expr_branch_view(^type_delta, tables, then_body, then_val, known, span, ^scope, program, environment, check))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, cond, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_branch_view(^type_delta, tables, then_body, then_val, known, span, ^scope, program, environment, check))
         if else_body.len() == 0 && foundation.ast_over_expr_kind(tables, own, else_val) == .NoElse {
             ^empty_else: [foundation.TComptimeValue]{}
             args.push(rule_expr_value(^type_delta, program, environment, "Other", "no_else", foundation.type_none(), span, scope.file, ^empty_else))
         } else if else_body.len() == 0 && foundation.ast_over_expr_kind(tables, own, else_val) == .If {
-            args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, else_val, known, ^scope, program, environment, check)))
+            args.push(rule_expr_take(rule_expr_node(^type_delta, tables, else_val, known, ^scope, program, environment, check)))
         } else {
-            args.push(sema_rule_expr_branch_view(^type_delta, tables, else_body, else_val, known, span, ^scope, program, environment, check))
+            args.push(rule_expr_branch_view(^type_delta, tables, else_body, else_val, known, span, ^scope, program, environment, check))
         }
         return rule_expr_built(^type_delta, program, environment, "Other", "if", known, span, scope.file, ^args)
     }
     if kind == .Index {
         idx_view: foundation.ast_over_expr_index(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, idx_view.base, foundation.type_none(), ^scope, program, environment, check)))
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, idx_view.index, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, idx_view.base, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, idx_view.index, foundation.type_none(), ^scope, program, environment, check)))
         return rule_expr_built(^type_delta, program, environment, "Other", "index", known, span, scope.file, ^args)
     }
     if kind == .Slice {
         slice_view: foundation.ast_over_expr_slice(tables, own, expression)
-        args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, slice_view.base, foundation.type_none(), ^scope, program, environment, check)))
+        args.push(rule_expr_take(rule_expr_node(^type_delta, tables, slice_view.base, foundation.type_none(), ^scope, program, environment, check)))
         return rule_expr_built(^type_delta, program, environment, "Other", "slice", known, span, scope.file, ^args)
     }
     if kind == .NoElse {
@@ -774,15 +774,15 @@ rule_expr_method_extern: fn(type_delta: ^[foundation.InternerDelta], tables: fou
 }
 
 rule_expr_record_lit: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, record_name: String, record_ty: foundation.TypeID, fields: [foundation.ExprField], span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> RuleExprNode {
-    sema_rule_expr_record_view(^type_delta, tables, record_name, record_ty, fields[0..<fields.len()], span, ^scope, program, environment, check)
+    rule_expr_record_view(^type_delta, tables, record_name, record_ty, fields[0..<fields.len()], span, ^scope, program, environment, check)
 }
 
-priv sema_rule_expr_record_view: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, record_name: String, record_ty: foundation.TypeID, fields: View<foundation.ExprField>, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> RuleExprNode {
+priv rule_expr_record_view: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, record_name: String, record_ty: foundation.TypeID, fields: View<foundation.ExprField>, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> RuleExprNode {
     own: check.tables_own
     names: program.registration_graph.interner.names
     ^args: [foundation.TComptimeValue]{}
     loop field in fields {
-        ^field_val: [foundation.TComptimeValue]{sema_rule_expr_take(rule_expr_node(^type_delta, tables, field.value, foundation.type_none(), ^scope, program, environment, check))}
+        ^field_val: [foundation.TComptimeValue]{rule_expr_take(rule_expr_node(^type_delta, tables, field.value, foundation.type_none(), ^scope, program, environment, check))}
         args.push(rule_expr_value(^type_delta, program, environment, "Other", "field:{foundation.ast_over_name_text(names, own, field.name)}", foundation.type_none(), field.name_span, scope.file, ^field_val))
     }
     if rule_expr_type_shape(^type_delta, tables, record_ty, span, ^scope, program, environment, check) == .Val(shape) {
@@ -792,16 +792,16 @@ priv sema_rule_expr_record_view: fn(type_delta: ^[foundation.InternerDelta], tab
 }
 
 rule_expr_branch: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, statements: [foundation.StmtNode], tail: foundation.ExprNode, result: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
-    sema_rule_expr_branch_view(^type_delta, tables, statements[0..<statements.len()], tail, result, span, ^scope, program, environment, check)
+    rule_expr_branch_view(^type_delta, tables, statements[0..<statements.len()], tail, result, span, ^scope, program, environment, check)
 }
 
-priv sema_rule_expr_branch_view: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, statements: View<foundation.StmtNode>, tail: foundation.ExprNode, result: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
+priv rule_expr_branch_view: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, statements: View<foundation.StmtNode>, tail: foundation.ExprNode, result: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
     outer: scope.names.len()
     ^parts: [foundation.TComptimeValue]{}
     loop statement in statements {
         parts.push(rule_expr_stmt(^type_delta, tables, statement, false, foundation.type_none(), span, ^scope, program, environment, check))
     }
-    parts.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, tail, result, ^scope, program, environment, check)))
+    parts.push(rule_expr_take(rule_expr_node(^type_delta, tables, tail, result, ^scope, program, environment, check)))
     loop scope.names.len() > outer {
         _: scope.names.pop()
         _: scope.types.pop()
@@ -864,7 +864,7 @@ rule_expr_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
     names: program.registration_graph.interner.names
     statement_kind: foundation.ast_over_stmt_kind(tables, own, statement)
     if statement_kind == .Expr {
-        return sema_rule_expr_take(rule_expr_node(^type_delta, tables, foundation.ast_over_stmt_expr(tables, own, statement).expr, if last { result } else { foundation.type_none() }, ^scope, program, environment, check))
+        return rule_expr_take(rule_expr_node(^type_delta, tables, foundation.ast_over_stmt_expr(tables, own, statement).expr, if last { result } else { foundation.type_none() }, ^scope, program, environment, check))
     }
     if statement_kind == .Val {
         binding: foundation.ast_over_stmt_val(tables, own, statement).binding
@@ -896,21 +896,21 @@ rule_expr_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
         ret_expr: foundation.ast_over_stmt_return(tables, own, statement).value
         ^ret_args: [foundation.TComptimeValue]{}
         if ret_expr == .Val(inner) {
-            ret_args.push(sema_rule_expr_take(rule_expr_node(^type_delta, tables, inner, foundation.type_none(), ^scope, program, environment, check)))
+            ret_args.push(rule_expr_take(rule_expr_node(^type_delta, tables, inner, foundation.type_none(), ^scope, program, environment, check)))
         }
         return rule_expr_value(^type_delta, program, environment, "Other", "return", foundation.type_none(), span, scope.file, ^ret_args)
     }
     if statement_kind == .Switch {
         switch_view: foundation.ast_over_stmt_switch(tables, own, statement)
-        ^sw_args: [foundation.TComptimeValue]{sema_rule_expr_take(rule_expr_node(^type_delta, tables, switch_view.subject, foundation.type_none(), ^scope, program, environment, check))}
+        ^sw_args: [foundation.TComptimeValue]{rule_expr_take(rule_expr_node(^type_delta, tables, switch_view.subject, foundation.type_none(), ^scope, program, environment, check))}
         loop arm in switch_view.arms {
-            cond_node: sema_rule_expr_take(rule_expr_node(^type_delta, tables, arm.cond, foundation.type_none(), ^scope, program, environment, check))
+            cond_node: rule_expr_take(rule_expr_node(^type_delta, tables, arm.cond, foundation.type_none(), ^scope, program, environment, check))
             body_node: rule_expr_block(^type_delta, tables, arm.body, foundation.type_none(), arm.span, ^scope, program, environment, check)
             ^arm_args: [foundation.TComptimeValue]{cond_node.move(), body_node.move()}
             sw_args.push(rule_expr_value(^type_delta, program, environment, "Other", "arm", foundation.type_none(), arm.span, scope.file, ^arm_args))
         }
         if switch_view.else_body == .Val(else_stmts) {
-            ^else_args: [foundation.TComptimeValue]{sema_rule_expr_block_view(^type_delta, tables, else_stmts, foundation.type_none(), span, ^scope, program, environment, check)}
+            ^else_args: [foundation.TComptimeValue]{rule_expr_block_view(^type_delta, tables, else_stmts, foundation.type_none(), span, ^scope, program, environment, check)}
             sw_args.push(rule_expr_value(^type_delta, program, environment, "Other", "else", foundation.type_none(), span, scope.file, ^else_args))
         }
         return rule_expr_value(^type_delta, program, environment, "Other", "switch", foundation.type_none(), span, scope.file, ^sw_args)
@@ -926,10 +926,10 @@ rule_expr_stmt: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.A
 // A block of statements as a `.Block` of `result` whose args are its
 // statements in order.
 rule_expr_block: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, statements: [foundation.StmtNode], result: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
-    sema_rule_expr_block_view(^type_delta, tables, statements[0..<statements.len()], result, span, ^scope, program, environment, check)
+    rule_expr_block_view(^type_delta, tables, statements[0..<statements.len()], result, span, ^scope, program, environment, check)
 }
 
-priv sema_rule_expr_block_view: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, statements: View<foundation.StmtNode>, result: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
+priv rule_expr_block_view: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, statements: View<foundation.StmtNode>, result: foundation.TypeID, span: foundation.Span, scope: ^shared3.RuleExprScope, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck) -> foundation.TComptimeValue {
     outer: scope.names.len()
     ^parts: [foundation.TComptimeValue]{}
     loop (index, statement) in statements {
@@ -1063,7 +1063,7 @@ rule_expr_method_target: fn(type_delta: ^[foundation.InternerDelta], recv_ty: fo
         }
         if resolved_mod == .Val(target_idx) {
             mod_row: graph.modules[target_idx]
-            if sema_rule_expr_function_row(graph, target_idx, method_name, names_mod.name_text_hash(method_name)) == .Val(index) {
+            if rule_expr_function_row(graph, target_idx, method_name, names_mod.name_text_hash(method_name)) == .Val(index) {
                 func_row: mod_row.functions[index]
                 markers: rule_expr_marker_identities(graph, mod_row.module_identity, func_row.declaration.markers)
                 return Val(rule_expr_target_value(mod_row.module_name, method_name, ^^markers))
@@ -1073,7 +1073,7 @@ rule_expr_method_target: fn(type_delta: ^[foundation.InternerDelta], recv_ty: fo
             loop mod_idx in 0..<graph.modules.len() {
                 mod_row: graph.modules[mod_idx]
                 if mod_row.module_name != mod_alias && !mod_row.module_name.ends_with(".{mod_alias}") { skip }
-                if sema_rule_expr_function_row(graph, mod_idx, method_name, hash) == .Val(index) {
+                if rule_expr_function_row(graph, mod_idx, method_name, hash) == .Val(index) {
                     func_row: mod_row.functions[index]
                     markers: rule_expr_marker_identities(graph, mod_row.module_identity, func_row.declaration.markers)
                     return Val(rule_expr_target_value(mod_row.module_name, method_name, ^^markers))
@@ -1087,7 +1087,7 @@ rule_expr_method_target: fn(type_delta: ^[foundation.InternerDelta], recv_ty: fo
 // Staging owns one registration graph and drops the cache on declaration
 // replacement. Within it, check the ordered registry (not just display
 // names), settlement and layout before reusing any declaration coordinates.
-priv SemaRuleModuleStamp: struct {
+priv RuleModuleStamp: struct {
     identity: names_mod.ModuleID,
     name: String,
     rows: shared3.GraphModuleMark,
@@ -1095,9 +1095,9 @@ priv SemaRuleModuleStamp: struct {
     markers: [Int],
 }
 
-priv SemaRuleRegistryStamp: struct {
+priv RuleRegistryStamp: struct {
     package_identity: String,
-    modules: [SemaRuleModuleStamp],
+    modules: [RuleModuleStamp],
     declarations: Int,
     complete: Bool,
     settled: [Bool],
@@ -1107,7 +1107,7 @@ priv SemaRuleRegistryStamp: struct {
 
 // A wire can omit the package. Keep all modules of that name in graph
 // order, appending directly to the bucket for its interned name.
-priv SemaRuleModuleIndex: struct {
+priv RuleModuleIndex: struct {
     names: names_mod.NameTable{names_mod.name_table_sized(16)},
     buckets: [[Int]]{[[Int]]{}},
 
@@ -1120,7 +1120,7 @@ priv SemaRuleModuleIndex: struct {
 }
 
 // Both qualified spellings and identity keys bind to packed graph rows.
-priv SemaRuleNominalIndex: struct {
+priv RuleNominalIndex: struct {
     names: names_mod.NameTable{names_mod.name_column_table()},
     rows: [Int]{names_mod.name_column()},
 
@@ -1142,12 +1142,12 @@ priv SemaRuleNominalIndex: struct {
     }
 }
 
-priv sema_rule_target_cache_validate: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache) {
+priv rule_target_cache_validate: fn(graph: shared3.RegistrationGraph, cache: ^shared3.RuleTargetCache) {
     if cache.validated { return }
     cache.validated = true
-    stamp: SemaRuleRegistryStamp{
+    stamp: RuleRegistryStamp{
         package_identity: graph.package_identity.copy(),
-        modules: [loop m in graph.modules { SemaRuleModuleStamp{identity: m.module_identity, name: m.module_name.copy(), rows: shared3.graph_module_mark(m), impls: m.impls.len(), markers: m.marker_rows.copy()} }],
+        modules: [loop m in graph.modules { RuleModuleStamp{identity: m.module_identity, name: m.module_name.copy(), rows: shared3.graph_module_mark(m), impls: m.impls.len(), markers: m.marker_rows.copy()} }],
         declarations: graph.decls.rows.len(),
         complete: graph.complete,
         settled: graph.settled_modules.copy(),
@@ -1166,9 +1166,9 @@ priv sema_rule_target_cache_validate: fn(graph: shared3.RegistrationGraph, cache
         cache.product_rows = [Int:Int]{}
         cache.products = [shared3.SemaRuleTypeProduct]{}
         cache.nominals_indexed = false
-        cache.nominal_by_key = SemaRuleNominalIndex{}
+        cache.nominal_by_key = RuleNominalIndex{}
         cache.modules_indexed = false
-        cache.module_by_name = SemaRuleModuleIndex{}
+        cache.module_by_name = RuleModuleIndex{}
         cache.functions = shared3.ComptimeRuleIndex{}
         cache.marker_registries = [shared3.MarkerRegistry?]{}
         cache.registry = Val(stamp.move())
@@ -1194,7 +1194,7 @@ rule_target_functions_cached: fn(type_delta: ^[foundation.InternerDelta], graph:
         }
     }
     if !has_new { return }
-    sema_rule_target_cache_validate(graph, ^cache)
+    rule_target_cache_validate(graph, ^cache)
     ^jobs: [shared3.ComptimeRuleTarget]{}
     ^index: shared3.ComptimeRuleIndex{}
     swap(^index, ^cache.functions)
@@ -2152,10 +2152,10 @@ RuleExprScope: struct {
     active_fns: [String],
     // One graph and caller per quotation. Cache fallback hits and misses
     // across recursive expansions, never a borrowed AST or an owned Func.
-    func_items: SemaRuleItemIndex{SemaRuleItemIndex{}},
+    func_items: RuleItemIndex{RuleItemIndex{}},
     migrations_indexed: Bool{false},
     migrated: names_mod.NameTable{names_mod.name_table_sized(16)},
-    quotes: [SemaRuleQuote]{[SemaRuleQuote]{}},
+    quotes: [RuleQuote]{[RuleQuote]{}},
     latest: [Int:Int]{[Int:Int]{}},
     reads: [String]{[String]{}},
 }
@@ -2163,7 +2163,7 @@ RuleExprScope: struct {
 // Build all of a call's argument trees in one quotation scope. Resolve the
 // first-use slots only after the last argument can reuse those lambdas.
 rule_expr_info: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expression: foundation.ExprNode, ty: foundation.TypeID, scope: ^RuleExprScope, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck, spread: foundation.Span?{None}) -> foundation.TComptimeValue {
-    value: sema_rule_expr_take(rule_expr_node(^type_delta, tables, expression, ty, ^scope, program, environment, check, allow_fn_ref: true))
+    value: rule_expr_take(rule_expr_node(^type_delta, tables, expression, ty, ^scope, program, environment, check, allow_fn_ref: true))
     // The parser keeps the spread on the argument, outside its expression.
     // A top-level CompilerArg has one tree, so keep the operand under the
     // same spread marker that a nested call supplies to its argument list.
@@ -2178,7 +2178,7 @@ rule_expr_publish: fn(exprs: ^[foundation.TComptimeValue], scope: ^^RuleExprScop
     ^quotes: scope.quotes.move()
     if quotes.len() == 0 { return }
     loop i in 0..<exprs.len() {
-        sema_rule_quote_fill(^exprs[i], ^quotes, true)
+        rule_quote_fill(^exprs[i], ^quotes, true)
     }
 }
 
@@ -2246,16 +2246,16 @@ RuleTargetCache: struct {
     type_info_builds: Int{0},
     // Reflection calls across flushes, including unsuccessful lookups.
     types_described: Int{0},
-    registry: SemaRuleRegistryStamp?{None},
+    registry: RuleRegistryStamp?{None},
     validated: Bool{false},
     floor: foundation.InternerMarks?{None},
     product_rows: [Int:Int]{[Int:Int]{}},
     products: [SemaRuleTypeProduct]{[SemaRuleTypeProduct]{}},
     modules_indexed: Bool{false},
-    module_by_name: SemaRuleModuleIndex{SemaRuleModuleIndex{}},
+    module_by_name: RuleModuleIndex{RuleModuleIndex{}},
     functions: ComptimeRuleIndex{ComptimeRuleIndex{}},
     nominals_indexed: Bool{false},
-    nominal_by_key: SemaRuleNominalIndex{SemaRuleNominalIndex{}},
+    nominal_by_key: RuleNominalIndex{RuleNominalIndex{}},
     seen_wires: names_mod.NameTable{names_mod.name_table_sized(16)},
     seen_identities: names_mod.NameTable{names_mod.name_table_sized(32)},
     marker_registries: [MarkerRegistry?]{[MarkerRegistry?]{}},
@@ -2292,7 +2292,7 @@ priv(package) sema_rule_target_cache_ensure_modules: fn(graph: RegistrationGraph
 }
 
 priv(package) sema_rule_target_cache_ensure_nominals: fn(graph: RegistrationGraph, cache: ^RuleTargetCache) {
-    sema_rule_target_cache_validate(graph, ^cache)
+    rule_target_cache_validate(graph, ^cache)
     if cache.nominals_indexed { return }
     cache.nominals_indexed = true
     loop mod_idx in 0..<graph.modules.len() {
@@ -2318,7 +2318,7 @@ priv(package) sema_rule_target_nominal: fn(cache: RuleTargetCache, identity: Str
 }
 
 priv(package) sema_rule_target_cache_ensure_type_info: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, cache: ^RuleTargetCache) {
-    sema_rule_target_cache_validate(graph, ^cache)
+    rule_target_cache_validate(graph, ^cache)
     sema_rule_target_cache_ensure_catalog(^cache)
     if cache.type_info_cache.len() == 0 {
         cache.type_info_cache.push(comptime_reflection_type_info_cache(^type_delta, graph))

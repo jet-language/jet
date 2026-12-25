@@ -19,17 +19,17 @@ body_record_fields: fn(tables: foundation.ASTTables, body: [foundation.StmtNode]
 // The field count of the record the body of `name` in `source` builds; -1
 // when the body is code.
 body_record_function_fields: fn(source: String, name: String) -> Int {
-    parsed: support.parser_test_parsed(source)
-    body_record_fields(parsed.program.tables, support.parser_test_function(parsed, name).body)
+    parsed: support.test_parsed(source)
+    body_record_fields(parsed.program.tables, support.test_function(parsed, name).body)
 }
 
 // What the braced lambda the first binding of `run` stores holds: the field
 // count of the record its one line builds, 0 for one binding line, -1 for
 // other code.
 body_record_lambda_fields: fn(source: String) -> Int {
-    parsed: support.parser_test_parsed(source)
+    parsed: support.test_parsed(source)
     tables: parsed.program.tables
-    initializer: support.parser_test_binding(tables, support.parser_test_function(parsed, "run")).init
+    initializer: support.test_binding(tables, support.test_function(parsed, "run")).init
     if foundation.ast_expr_kind(tables, initializer) == .Lambda && foundation.ast_expr_lambda(tables, initializer).lambda.body == .Block(statements) {
         if statements.len() == 1 && foundation.ast_stmt_kind(tables, statements[0]) == .Val { return 0 }
         return body_record_fields(tables, statements)
@@ -38,45 +38,45 @@ body_record_lambda_fields: fn(source: String) -> Int {
 }
 
 body_record_function: fn(source: String, name: String) -> foundation.Func {
-    support.parser_test_function(support.parser_test_parsed(source), name)
+    support.test_function(support.test_parsed(source), name)
 }
 
 #Test("a function body written as comma-separated fields builds the record") {
     source: "Rect: struct {{ width: Int, height: Int }}\nmk: fn(w: Int, h: Int) -> Rect {{ width: w, height: h }}\n"
     assert_eq(body_record_function_fields(source, "mk"), 2)
-    formatted: support.parser_test_stable(source)
+    formatted: support.test_stable(source)
     assert(formatted.contains("-> Rect {{ width: w, height: h }}\n"), formatted)
     assert_eq(body_record_function_fields(formatted, "mk"), 2)
 }
 
 #Test("a record braced inside a body prints bare where the bare body reads the same record") {
-    doubled: support.parser_test_stable("Rect: struct {{ width: Int, height: Int }}\nmk: fn(w: Int, h: Int) -> Rect {{ {{width: w, height: h}} }}\n")
+    doubled: support.test_stable("Rect: struct {{ width: Int, height: Int }}\nmk: fn(w: Int, h: Int) -> Rect {{ {{width: w, height: h}} }}\n")
     assert(doubled.contains("-> Rect {{ width: w, height: h }}\n"), doubled)
     assert_eq(body_record_function_fields(doubled, "mk"), 2)
-    one: support.parser_test_stable("Box: struct {{ value: Int }}\nwrap: fn(v: Int) -> Box {{ {{value: v}} }}\n")
+    one: support.test_stable("Box: struct {{ value: Int }}\nwrap: fn(v: Int) -> Box {{ {{value: v}} }}\n")
     assert(one.contains("-> Box {{ value: v }}\n"), one)
-    lambda: support.parser_test_stable("run: fn() {{\n    f: fn(r: Int) {{ {{n: r, sq: r * r}} }}\n}}\n")
+    lambda: support.test_stable("run: fn() {{\n    f: fn(r: Int) {{ {{n: r, sq: r * r}} }}\n}}\n")
     assert(lambda.contains("f: fn(r: Int) {{ n: r, sq: r * r }}"), lambda)
-    declared: support.parser_test_stable("Box: struct {{ value: Int }}\nrun: fn() {{\n    f: fn(r: Int) -> Box {{ {{value: r}} }}\n}}\n")
+    declared: support.test_stable("Box: struct {{ value: Int }}\nrun: fn() {{\n    f: fn(r: Int) -> Box {{ {{value: r}} }}\n}}\n")
     assert(declared.contains("f: fn(r: Int) -> Box {{ value: r }}"), declared)
-    run: support.parser_test_stable("LIMITS: #run {{ {{low: 1, high: 2}} }}\nrun: fn() {{ print(LIMITS.low) }}\n")
+    run: support.test_stable("LIMITS: #run {{ {{low: 1, high: 2}} }}\nrun: fn() {{ print(LIMITS.low) }}\n")
     assert(run.contains("LIMITS: #run {{ low: 1, high: 2 }}\n"), run)
 }
 
 #Test("a record braced inside a body keeps its braces where bare braces hold code or a comment sits between them") {
-    no_result: support.parser_test_stable("run: fn() {{\n    f: fn(r: Int) {{ {{name: r}} }}\n}}\n")
+    no_result: support.test_stable("run: fn() {{\n    f: fn(r: Int) {{ {{name: r}} }}\n}}\n")
     assert(no_result.contains("f: fn(r: Int) {{ {{name: r}} }}"), no_result)
-    pun: support.parser_test_stable("P: struct {{ x: Int }}\nmk: fn(x: Int) -> P {{ {{x}} }}\n")
+    pun: support.test_stable("P: struct {{ x: Int }}\nmk: fn(x: Int) -> P {{ {{x}} }}\n")
     assert(pun.contains("-> P {{ {{x}} }}\n"), pun)
-    run: support.parser_test_stable("ONE: #run {{ {{low: 1}} }}\nrun: fn() {{ print(ONE.low) }}\n")
+    run: support.test_stable("ONE: #run {{ {{low: 1}} }}\nrun: fn() {{ print(ONE.low) }}\n")
     assert(run.contains("ONE: #run {{ {{low: 1}} }}\n"), run)
-    noted: support.parser_test_stable("Rect: struct {{ width: Int, height: Int }}\nmk: fn(w: Int, h: Int) -> Rect {{\n    // the corner\n    {{width: w, height: h}}\n}}\n")
+    noted: support.test_stable("Rect: struct {{ width: Int, height: Int }}\nmk: fn(w: Int, h: Int) -> Rect {{\n    // the corner\n    {{width: w, height: h}}\n}}\n")
     assert(noted.contains("    // the corner\n    {{width: w, height: h}}\n"), noted)
 }
 
 #Test("a record body written over several lines keeps one field per line") {
     source: "Rect: struct {{ width: Int, height: Int }}\nmk: fn(w: Int, h: Int) -> Rect {{\n    width: w,\n    height: h,\n}}\n"
-    formatted: support.parser_test_stable(source)
+    formatted: support.test_stable(source)
     assert(formatted.contains("-> Rect {{\n    width: w,\n    height: h,\n}}\n"), formatted)
 }
 
@@ -88,14 +88,14 @@ body_record_function: fn(source: String, name: String) -> foundation.Func {
 #Test("one field after a declared result that carries a value builds the record") {
     source: "Box: struct {{ value: Int }}\nwrap: fn(v: Int) -> Box {{ value: v }}\n"
     assert_eq(body_record_function_fields(source, "wrap"), 1)
-    formatted: support.parser_test_stable(source)
+    formatted: support.test_stable(source)
     assert(formatted.contains("-> Box {{ value: v }}\n"), formatted)
     assert_eq(body_record_function_fields(formatted, "wrap"), 1)
 }
 
 #Test("one field with no result, a unit-fallible result or a loop value stays code") {
-    unit: support.parser_test_parsed("keep: fn(v: Int) {{ value: v }}\n")
-    unit_body: support.parser_test_function(unit, "keep").body
+    unit: support.test_parsed("keep: fn(v: Int) {{ value: v }}\n")
+    unit_body: support.test_function(unit, "keep").body
     assert_eq(body_record_fields(unit.program.tables, unit_body), -1)
     assert(foundation.ast_stmt_kind(unit.program.tables, unit_body[0]) == .Val, "a binding")
     assert_eq(body_record_function_fields("IOError: enum {{ Lost }}\nsave: fn(n: Int) IOError! {{ x: n }}\n", "save"), -1)
@@ -110,7 +110,7 @@ body_record_function: fn(source: String, name: String) -> foundation.Func {
 #Test("a lambda body written as comma-separated fields builds the record") {
     source: "run: fn() {{\n    f: fn(r: Int) {{ n: r, sq: r * r }}\n}}\n"
     assert_eq(body_record_lambda_fields(source), 2)
-    formatted: support.parser_test_stable(source)
+    formatted: support.test_stable(source)
     assert(formatted.contains("f: fn(r: Int) {{ n: r, sq: r * r }}"), formatted)
 }
 
@@ -124,14 +124,14 @@ body_record_function: fn(source: String, name: String) -> foundation.Func {
 
 #Test("a run block written as fields builds the record") {
     source: "LIMITS: #run {{ low: 1, high: 2 }}\nrun: fn() {{ print(LIMITS.low) }}\n"
-    support.parser_test_program(source)
-    formatted: support.parser_test_stable(source)
+    support.test_program(source)
+    formatted: support.test_stable(source)
     assert(formatted.contains("LIMITS: #run {{ low: 1, high: 2 }}\n"), formatted)
 }
 
 #Test("a generic argument list is one member value where the generic-head test holds") {
     source: "Pair: struct<A, B> {{ first: A, second: B }}\nrun: fn(c: Bool) {{\n    p: if c {{ {{a: 1, q: Pair<Int, Int>{{first: 1, second: 2}}}} }} else {{ {{a: 2, q: Pair<Int, Int>{{first: 3, second: 4}}}} }}\n    print(p.a)\n}}\n"
-    support.parser_test_program(source)
+    support.test_program(source)
     assert_eq(body_record_lambda_fields("Pair: struct<A, B> {{ first: A, second: B }}\nrun: fn() {{\n    f: fn(n: Int) {{ a: n, q: Pair<Int, Int>{{first: n, second: n}} }}\n}}\n"), 2)
 }
 
@@ -145,7 +145,7 @@ body_record_function: fn(source: String, name: String) -> foundation.Func {
     function: body_record_function(source, "sq")
     assert(function.return_type != None, "the result type is kept")
     assert_eq(function.body.len(), 1)
-    assert_eq(support.parser_test_stable(source), "sq: fn(n: Int) -> Int {{ n * n }}\n")
+    assert_eq(support.test_stable(source), "sq: fn(n: Int) -> Int {{ n * n }}\n")
     listed: body_record_function("ys: fn(y: Int) -> [Int]{{[y]}}\n", "ys")
     assert(listed.return_type != None, "the list result type is kept")
 }

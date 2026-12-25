@@ -16,10 +16,10 @@ use {
     tool_stages: jet_driver.tool_stages
 }
 
-LSP_TEST_SIGNATURES_URI: "file:///w/signatures.jet"
+TEST_SIGNATURES_URI: "file:///w/signatures.jet"
 
 // `scale` is declared on line 13; line 20 calls `parse` at characters 4-9.
-lsp_test_signatures_source: fn() -> String {
+test_signatures_source: fn() -> String {
     copy_method: "copy"
     head: `Bad: struct {
     reason: String
@@ -44,17 +44,17 @@ run: fn(meter: Meter) -> Int {
     "{head}{copy_method}()\n    parse(\"1\") + meter.scale(2)\n}}\n"
 }
 
-lsp_test_hover_at: fn(server: ^lsp.Server, uri: String, line: Int, character: Int) -> String {
-    fixture.lsp_test_text(fixture.lsp_test_field(fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(uri, line, character)), "contents"), "value")
+test_hover_at: fn(server: ^lsp.Server, uri: String, line: Int, character: Int) -> String {
+    fixture.test_text(fixture.test_field(fixture.test_result(^server, "textDocument/hover", fixture.test_at(uri, line, character)), "contents"), "value")
 }
 
 // A checker that attaches a NameLedger containing both the user's module and
 // unimported public Core declarations sharing leaf names (`parse`, `Meter`),
 // plus a sibling module in the same package namespace (`Span.jet`).
-LSPHoverLedgerChecker: struct {
+HoverLedgerChecker: struct {
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
-            ^checked: fixture.LSPFixtureChecker{}.check(entry, overlays)
+            ^checked: fixture.FixtureChecker{}.check(entry, overlays)
             ^modules: [name_facts.NameModule]{}
             ^declarations: [name_facts.NameDeclaration]{}
             loop (position, doc_module) in checked.modules {
@@ -95,38 +95,38 @@ LSPHoverLedgerChecker: struct {
         }
 
         stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
-            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+            fixture.FixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
         sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
-            fixture.LSPFixtureChecker{}.sources(root)
+            fixture.FixtureChecker{}.sources(root)
         }
     }
 }
 
 #Test("hover shows one signature in Jet syntax, its failure written after the return") {
-    ^server: fixture.lsp_test_server()
-    fixture.lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
-    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
+    ^server: fixture.test_server()
+    fixture.test_open(^server, TEST_SIGNATURES_URI, test_signatures_source())
+    assert_eq(test_hover_at(^server, TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
     // The implicit default `Err!` is not written.
-    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 18, 1), "```jet\nrun: fn(meter: Meter) -> Int\n```")
-    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 13, 6), "```jet\nMeter.scale(by: Int) -> Int\n```")
+    assert_eq(test_hover_at(^server, TEST_SIGNATURES_URI, 18, 1), "```jet\nrun: fn(meter: Meter) -> Int\n```")
+    assert_eq(test_hover_at(^server, TEST_SIGNATURES_URI, 13, 6), "```jet\nMeter.scale(by: Int) -> Int\n```")
 }
 
 #Test("hover keeps local signatures unqualified against unimported Core names and resolves copy and method calls") {
-    ^server: lsp.server2(LSPHoverLedgerChecker{})
-    fixture.lsp_test_open(^server, LSP_TEST_SIGNATURES_URI, lsp_test_signatures_source())
-    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
-    assert_eq(lsp_test_hover_at(^server, LSP_TEST_SIGNATURES_URI, 20, 24), "```jet\nMeter.scale(by: Int) -> Int\n```")
-    copy_hover: fixture.lsp_test_result(^server, "textDocument/hover", fixture.lsp_test_at(LSP_TEST_SIGNATURES_URI, 19, 19))
+    ^server: lsp.server2(HoverLedgerChecker{})
+    fixture.test_open(^server, TEST_SIGNATURES_URI, test_signatures_source())
+    assert_eq(test_hover_at(^server, TEST_SIGNATURES_URI, 20, 5), "```jet\nparse: fn(text: String) -> Int Bad!\n```")
+    assert_eq(test_hover_at(^server, TEST_SIGNATURES_URI, 20, 24), "```jet\nMeter.scale(by: Int) -> Int\n```")
+    copy_hover: fixture.test_result(^server, "textDocument/hover", fixture.test_at(TEST_SIGNATURES_URI, 19, 19))
     copy_method: "copy"
-    assert(fixture.lsp_test_text(fixture.lsp_test_field(copy_hover, "contents"), "value").contains("```jet\nMeter.{copy_method}() -> Meter\n```"), "copy hover shows receiver-typed signature")
+    assert(fixture.test_text(fixture.test_field(copy_hover, "contents"), "value").contains("```jet\nMeter.{copy_method}() -> Meter\n```"), "copy hover shows receiver-typed signature")
     assert(lsp.member2(copy_hover, "range") != None, "copy hover carries the token range")
 }
 
 #Test("hover resolves type annotations declared in same-namespace sibling modules") {
-    ^server: lsp.server2(LSPHoverLedgerChecker{})
-    fixture.lsp_test_open(
+    ^server: lsp.server2(HoverLedgerChecker{})
+    fixture.test_open(
         ^server,
         "file:///w/span.jet",
         `Span: struct {
@@ -135,7 +135,7 @@ LSPHoverLedgerChecker: struct {
 }
 `,
     )
-    fixture.lsp_test_open(
+    fixture.test_open(
         ^server,
         "file:///w/probe.jet",
         `probe_width: fn(span: Span) -> Int {
@@ -143,5 +143,5 @@ LSPHoverLedgerChecker: struct {
 }
 `,
     )
-    assert(lsp_test_hover_at(^server, "file:///w/probe.jet", 0, 23).contains("Span: struct"), "same-namespace sibling type hovers with its struct signature")
+    assert(test_hover_at(^server, "file:///w/probe.jet", 0, 23).contains("Span: struct"), "same-namespace sibling type hovers with its struct signature")
 }

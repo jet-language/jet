@@ -206,7 +206,7 @@ opt_slot_scan: fn(m: shared3.Module, f: shared3.Function, calls: [Int], results:
 // to bypass. The producer receives the same arguments and the same hidden
 // destination. Even for a header with glue this leaves one producing Call
 // and one owner, never a second copy or a hand-written ownership transfer.
-priv ir_opt_slot_aggregate: fn(m: shared3.Module, f: shared3.Function) -> Int {
+priv opt_slot_aggregate: fn(m: shared3.Module, f: shared3.Function) -> Int {
     if f.op.len() != 2 || f.op[0] != .Call || f.op[1] != .Return || f.result < 0 || m.types[f.result].kind != .Aggregate { return -1 }
     if f.asm || f.inline_always || f.toolchain_entry || f.host_symbol != names.name_empty() || f.stack_check || f.max_depth != 0 || f.unsafe_fn || f.unsafe_ranges.len() != 0 { return -1 }
     target: f.a[0]
@@ -249,7 +249,7 @@ opt_slot_mark: fn(m: ^shared3.Module, plan: ^OptSlotPlan, marks: [Int]) -> Int {
     loop _ in 0..<count { users.push([Int]{}) }
     loop id in 0..<count {
         pending.push(0)
-        target: if blocked[id] { -1 } else { ir_opt_slot_aggregate(m, m.functions[id]) }
+        target: if blocked[id] { -1 } else { opt_slot_aggregate(m, m.functions[id]) }
         plan.redirect.push(target)
         if target >= 0 {
             users[target].push(id)
@@ -339,7 +339,7 @@ opt_slot_rewrite: fn(f: ^shared3.Function, plan: OptSlotPlan, id: Int, calls: [I
 // The only side exits allowed between choosing a destination and returning
 // it are terminal unwind arms. Keep the poll, cleanup and valueless Return
 // exactly where they are; never merge two simultaneously live destinations.
-priv ir_opt_slot_path: fn(f: shared3.Function, from: Int, to: Int) -> Bool {
+priv opt_slot_path: fn(f: shared3.Function, from: Int, to: Int) -> Bool {
     ^at: from + 1
     loop at < to {
         if f.op[at] == .If {
@@ -365,7 +365,7 @@ opt_slot_size: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, 
         loop {
             if boxed < f.param_count || facts.defs[boxed] != 1 || f.slot_type[boxed] != f.result { return -1 }
             def: facts.def_at[boxed]
-            if def < 0 || def >= use_at || !ir_opt_slot_path(f, def, use_at) { return -1 }
+            if def < 0 || def >= use_at || !opt_slot_path(f, def, use_at) { return -1 }
             if f.op[def] == .Move {
                 if facts.uses[boxed] != 1 || f.borrow_moves.contains(def) { return -1 }
                 allocs.push(def)

@@ -1092,10 +1092,10 @@ debug_eval_held_cut_claim: fn(held: shared5.DebugEvalHeldShared, program: Bool{f
 // Resolves build options on the background task so session startup does no
 // synchronous source read before launching the target, opens the cut, wakes
 // any first-stop waiter, and then opens the full-program held check if needed.
-priv jet_cli_debug_eval_held_cut_prepare_argv: fn(held: shared5.DebugEvalHeldShared, entry: String, argv: [String], color: Bool{false}) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
+priv debug_eval_held_cut_prepare_argv: fn(held: shared5.DebugEvalHeldShared, entry: String, argv: [String], color: Bool{false}) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
     options: debug_eval_options(entry, argv, color: color) !! {
         uncut: DebugEvalHeldOpen{held: None, missed: None}
-        if jet_cli_debug_eval_held_cut_finish(held, uncut) {
+        if debug_eval_held_cut_finish(held, uncut) {
             unopened: DebugEvalHeldOpen{held: None, missed: None}
             debug_eval_held_done(held, unopened)
         }
@@ -1103,7 +1103,7 @@ priv jet_cli_debug_eval_held_cut_prepare_argv: fn(held: shared5.DebugEvalHeldSha
     }
     opening: #Task debug_eval_held_cut_open(entry, color, options)
     opened: opening.join() !! DebugEvalHeldOpen{held: None, missed: None}
-    if jet_cli_debug_eval_held_cut_finish(held, opened) {
+    if debug_eval_held_cut_finish(held, opened) {
         debug_eval_held_prepare(held, entry, options, color: color)
     }
 }
@@ -1132,7 +1132,7 @@ debug_eval_held_cut_done: fn(held: shared5.DebugEvalHeldShared, opened: ^^DebugE
 // Ends the cut open and atomically claims the full-program held open when
 // `program` is enabled and stale, before waking waiters, so no waiter can
 // observe both `cut_opening` and `opening` false while the full open is due.
-priv jet_cli_debug_eval_held_cut_finish: fn(held: shared5.DebugEvalHeldShared, opened: ^^DebugEvalHeldOpen) -[FS, State.Replace]> Bool {
+priv debug_eval_held_cut_finish: fn(held: shared5.DebugEvalHeldShared, opened: ^^DebugEvalHeldOpen) -[FS, State.Replace]> Bool {
     ^permit: held.slot.guard_edit()
     permit.value.cut = opened.held.move()
     permit.value.cut_missed = opened.missed.move()
@@ -1161,7 +1161,7 @@ priv jet_cli_debug_eval_held_cut_finish: fn(held: shared5.DebugEvalHeldShared, o
 debug_eval_held_cut_open: fn(entry: String, color: Bool, options: build_options.BuildOptions) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> DebugEvalHeldOpen {
     since: debug_eval_time.unix_ns()
     ^snapshot: debug_eval_snapshot(entry, color) ?? return DebugEvalHeldOpen{held: None, missed: None}
-    stamps: jet_cli_debug_eval_stamp_pair(snapshot, since)
+    stamps: debug_eval_stamp_pair(snapshot, since)
     stamp: stamps.stamp.move()
     seed: stamps.seed.move()
     read: shared5.debug_eval_digests(snapshot)
@@ -1221,7 +1221,7 @@ debug_eval_held_claim: fn(held: shared5.DebugEvalHeldShared, program: Bool{false
     true
 }
 
-priv jet_cli_debug_eval_held_prepare_argv: fn(held: shared5.DebugEvalHeldShared, entry: String, argv: [String], color: Bool{false}) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
+priv debug_eval_held_prepare_argv: fn(held: shared5.DebugEvalHeldShared, entry: String, argv: [String], color: Bool{false}) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State, Context.Read]> {
     options: debug_eval_options(entry, argv, color: color) !! {
         unopened: DebugEvalHeldOpen{held: None, missed: None}
         debug_eval_held_done(held, unopened)
@@ -1661,7 +1661,7 @@ debug_eval_held_open: fn(entry: String, color: Bool, options: build_options.Buil
     if compiled.move() == {
         .Refused(_) -> return DebugEvalHeldOpen{held: None, missed: None}
         .Compiled(compile, snapshot) -> {
-            stamps: jet_cli_debug_eval_stamp_pair(snapshot, since)
+            stamps: debug_eval_stamp_pair(snapshot, since)
             ^opened: debug_eval_held_of(^^compile, stamps.stamp.move(), options)
             opened.read = shared5.debug_eval_digests(snapshot)
             opened.seed = Val(stamps.seed.move())
@@ -1706,13 +1706,13 @@ debug_eval_held_missed: fn(missed: DebugEvalHeldStamp?) -[FS]> Bool {
     shared5.debug_eval_held_change(stamp) == None
 }
 
-priv JetCLIDebugEvalStampPair: struct {
+priv DebugEvalStampPair: struct {
     stamp: DebugEvalHeldStamp,
     seed: DebugEvalHeldStamp,
 }
 
 // Two identical stamps of `snapshot` built with one stat per file.
-priv jet_cli_debug_eval_stamp_pair: fn(snapshot: shared4.AuthorizedSourceSnapshot, since: Int) -[FS]> JetCLIDebugEvalStampPair {
+priv debug_eval_stamp_pair: fn(snapshot: shared4.AuthorizedSourceSnapshot, since: Int) -[FS]> DebugEvalStampPair {
     ^sources_a: [String:String]{}
     ^sources_b: [String:String]{}
     ^keys_a: [String:String]{}
@@ -1729,7 +1729,7 @@ priv jet_cli_debug_eval_stamp_pair: fn(snapshot: shared4.AuthorizedSourceSnapsho
             }
         }
     }
-    JetCLIDebugEvalStampPair{
+    DebugEvalStampPair{
         stamp: DebugEvalHeldStamp{sources: sources_a.move(), keys: keys_a.move()},
         seed: DebugEvalHeldStamp{sources: sources_b.move(), keys: keys_b.move()},
     }
@@ -2113,14 +2113,14 @@ debug_eval_held_start: fn(held: DebugEvalHeldShared, entry: String, argv: [Strin
         return
     }
     if debug_eval_held_cut_claim(held, program: program) {
-        cutting: #Task jet_cli_debug_eval_held_cut_prepare_argv(held, "{entry}", argv, color: color)
+        cutting: #Task debug_eval_held_cut_prepare_argv(held, "{entry}", argv, color: color)
         cutting.detach()
         return
     }
     if !debug_eval_held_claim(held, program: program) {
         return
     }
-    opening: #Task jet_cli_debug_eval_held_prepare_argv(held, "{entry}", argv, color: color)
+    opening: #Task debug_eval_held_prepare_argv(held, "{entry}", argv, color: color)
     opening.detach()
 }
 

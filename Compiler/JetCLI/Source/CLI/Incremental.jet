@@ -99,13 +99,13 @@ IncBuildMeta: struct {
     plan: [U8]{[U8]{}},
 }
 
-priv jet_cli_inc_put_u64: fn(out: ^[U8], value: Int) {
+priv inc_put_u64: fn(out: ^[U8], value: Int) {
     loop i in 0..<8 {
         out.push(U8{(value >> (8 * i)) & 255})
     }
 }
 
-priv jet_cli_inc_get_u64: fn(bytes: [U8], at: ^Int) -> Int? {
+priv inc_get_u64: fn(bytes: [U8], at: ^Int) -> Int? {
     if at < 0 || at + 8 > bytes.len() { return None }
     ^val: 0
     loop i in 0..<8 {
@@ -115,24 +115,24 @@ priv jet_cli_inc_get_u64: fn(bytes: [U8], at: ^Int) -> Int? {
     Val(val)
 }
 
-priv jet_cli_inc_put_bool: fn(out: ^[U8], value: Bool) {
+priv inc_put_bool: fn(out: ^[U8], value: Bool) {
     out.push(if value { U8{1} } else { U8{0} })
 }
 
-priv jet_cli_inc_get_bool: fn(bytes: [U8], at: ^Int) -> Bool? {
+priv inc_get_bool: fn(bytes: [U8], at: ^Int) -> Bool? {
     if at < 0 || at >= bytes.len() || bytes[at] > (U8{1}) { return None }
     at += 1
     Val(bytes[at - 1] == (U8{1}))
 }
 
-priv jet_cli_inc_put_str: fn(out: ^[U8], value: String) {
+priv inc_put_str: fn(out: ^[U8], value: String) {
     raw: value.bytes()
-    jet_cli_inc_put_u64(^out, raw.len())
+    inc_put_u64(^out, raw.len())
     out.extend(raw)
 }
 
-priv jet_cli_inc_get_str: fn(bytes: [U8], at: ^Int) -> String? {
-    len: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+priv inc_get_str: fn(bytes: [U8], at: ^Int) -> String? {
+    len: inc_get_u64(bytes, ^at) ?? return None
     if len < 0 || at + len > bytes.len() { return None }
     start: at
     at += len
@@ -141,34 +141,34 @@ priv jet_cli_inc_get_str: fn(bytes: [U8], at: ^Int) -> String? {
     Val(text)
 }
 
-priv jet_cli_inc_put_opt_str: fn(out: ^[U8], value: String?) {
+priv inc_put_opt_str: fn(out: ^[U8], value: String?) {
     if value == .Val(s) {
-        jet_cli_inc_put_bool(^out, true)
-        jet_cli_inc_put_str(^out, s)
+        inc_put_bool(^out, true)
+        inc_put_str(^out, s)
     } else {
-        jet_cli_inc_put_bool(^out, false)
+        inc_put_bool(^out, false)
     }
 }
 
-priv jet_cli_inc_put_list_str: fn(out: ^[U8], values: [String]) {
-    jet_cli_inc_put_u64(^out, values.len())
-    loop s in values { jet_cli_inc_put_str(^out, s) }
+priv inc_put_list_str: fn(out: ^[U8], values: [String]) {
+    inc_put_u64(^out, values.len())
+    loop s in values { inc_put_str(^out, s) }
 }
 
-priv jet_cli_inc_put_policy_decl: fn(out: ^[U8], pd: foundation.PolicyDeclaration) {
-    jet_cli_inc_put_str(^out, policy.key_name2(pd.key))
+priv inc_put_policy_decl: fn(out: ^[U8], pd: foundation.PolicyDeclaration) {
+    inc_put_str(^out, policy.key_name2(pd.key))
     if pd.value == {
-        .Enabled -> jet_cli_inc_put_u64(^out, 0)
+        .Enabled -> inc_put_u64(^out, 0)
         .Limit(v) -> {
-            jet_cli_inc_put_u64(^out, 1)
-            jet_cli_inc_put_u64(^out, v)
+            inc_put_u64(^out, 1)
+            inc_put_u64(^out, v)
         }
-        .Forbid -> jet_cli_inc_put_u64(^out, 2)
-        .Default -> jet_cli_inc_put_u64(^out, 3)
-        .GateOnly -> jet_cli_inc_put_u64(^out, 4)
-        .Allow -> jet_cli_inc_put_u64(^out, 5)
-        .NoEager -> jet_cli_inc_put_u64(^out, 6)
-        .Only -> jet_cli_inc_put_u64(^out, 7)
+        .Forbid -> inc_put_u64(^out, 2)
+        .Default -> inc_put_u64(^out, 3)
+        .GateOnly -> inc_put_u64(^out, 4)
+        .Allow -> inc_put_u64(^out, 5)
+        .NoEager -> inc_put_u64(^out, 6)
+        .Only -> inc_put_u64(^out, 7)
     }
     scope_tag: if pd.scope == {
         .Organization -> 0
@@ -177,16 +177,16 @@ priv jet_cli_inc_put_policy_decl: fn(out: ^[U8], pd: foundation.PolicyDeclaratio
         .Function -> 3
         .Block -> 4
     }
-    jet_cli_inc_put_u64(^out, scope_tag)
-    jet_cli_inc_put_str(^out, pd.source)
+    inc_put_u64(^out, scope_tag)
+    inc_put_str(^out, pd.source)
 }
 
-priv jet_cli_inc_build_shard_dir: fn(inc_dir: String, key: String) -> String {
+priv inc_build_shard_dir: fn(inc_dir: String, key: String) -> String {
     prefix: if key.len() >= 2 { key.slice(0..<2) } else { "00" }
     "{inc_dir}/build/{prefix}"
 }
 
-priv jet_cli_inc_write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS, Env]> Bool {
+priv inc_write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS, Env]> Bool {
     tmp: "{dir}/.{tag}.{inc_cli_sys.pid()}.tmp"
     if inc_cli_files.write_bytes(tmp, bytes) == .Err(_) {
         inc_cli_files.create_dir_all(dir) !! return false
@@ -242,10 +242,10 @@ inc_build_controls_eligible: fn(keep_going: Bool, keep_going_report: String?, ke
 }
 
 // Fail-closed digest of Core binding or full unbound Core sources + assets.
-priv jet_cli_inc_core_digest: fn(entry_path: String) -> String {
+priv inc_core_digest: fn(entry_path: String) -> String {
     bound: shared5.core_binding(entry_path, "")
     ^buf: [U8]{}
-    jet_cli_inc_put_bool(^buf, bound)
+    inc_put_bool(^buf, bound)
     if bound {
         return sha256.hex_of_bytes(buf)
     }
@@ -253,31 +253,31 @@ priv jet_cli_inc_core_digest: fn(entry_path: String) -> String {
         .Loaded(rows) -> rows
         .Missing(_, _) -> return ""
     }
-    jet_cli_inc_put_u64(^buf, sources.len())
+    inc_put_u64(^buf, sources.len())
     loop cs in sources {
-        jet_cli_inc_put_str(^buf, cs.module_name)
-        jet_cli_inc_put_str(^buf, cs.alias)
-        jet_cli_inc_put_str(^buf, cs.path)
-        jet_cli_inc_put_str(^buf, cs.owner)
-        jet_cli_inc_put_list_str(^buf, cs.owned_members)
-        jet_cli_inc_put_bool(^buf, cs.runtime)
-        jet_cli_inc_put_str(^buf, cs.text.file)
+        inc_put_str(^buf, cs.module_name)
+        inc_put_str(^buf, cs.alias)
+        inc_put_str(^buf, cs.path)
+        inc_put_str(^buf, cs.owner)
+        inc_put_list_str(^buf, cs.owned_members)
+        inc_put_bool(^buf, cs.runtime)
+        inc_put_str(^buf, cs.text.file)
         if cs.text.text == .Val(t) {
-            jet_cli_inc_put_u64(^buf, 1)
-            jet_cli_inc_put_str(^buf, sha256.hex2(t))
+            inc_put_u64(^buf, 1)
+            inc_put_str(^buf, sha256.hex2(t))
         } else {
             reader: cs.text.reader ?? return ""
             src: reader.read(cs.text.file) ?? return ""
-            jet_cli_inc_put_u64(^buf, 3)
-            jet_cli_inc_put_str(^buf, sha256.hex2(src))
+            inc_put_u64(^buf, 3)
+            inc_put_str(^buf, sha256.hex2(src))
             assets: sources_mod.core_decl_embedded_names(src)
-            jet_cli_inc_put_u64(^buf, assets.len())
+            inc_put_u64(^buf, assets.len())
             base_dir: shared4.parent_path(cs.text.file)
             loop asset_name in assets {
                 asset_path: if base_dir == "" { "{asset_name}" } else if base_dir == "/" { "/{asset_name}" } else { "{base_dir}/{asset_name}" }
                 if reader.read_bytes(asset_path) == .Ok(asset_bytes) {
-                    jet_cli_inc_put_str(^buf, asset_name)
-                    jet_cli_inc_put_str(^buf, sha256.hex_of_bytes(asset_bytes))
+                    inc_put_str(^buf, asset_name)
+                    inc_put_str(^buf, sha256.hex_of_bytes(asset_bytes))
                 } else {
                     return ""
                 }
@@ -316,155 +316,155 @@ inc_build_key_from: fn(
 ) -> String {
     if compiler_id == "" || runtime_key == "" || core_digest == "" { return "" }
     ^buf: [U8]{}
-    jet_cli_inc_put_str(^buf, INC_BUILD_KEY_VERSION)
-    jet_cli_inc_put_str(^buf, compiler_id)
-    jet_cli_inc_put_str(^buf, runtime_key)
-    jet_cli_inc_put_str(^buf, host_os)
-    jet_cli_inc_put_str(^buf, host_arch)
-    jet_cli_inc_put_str(^buf, cwd)
-    jet_cli_inc_put_str(^buf, core_digest)
-    jet_cli_inc_put_list_str(^buf, hot_text)
-    jet_cli_inc_put_str(^buf, file)
-    jet_cli_inc_put_str(^buf, effective_name)
-    jet_cli_inc_put_str(^buf, build_dir)
-    jet_cli_inc_put_bool(^buf, color)
-    jet_cli_inc_put_bool(^buf, json)
-    jet_cli_inc_put_bool(^buf, quiet)
-    jet_cli_inc_put_bool(^buf, verbose)
+    inc_put_str(^buf, INC_BUILD_KEY_VERSION)
+    inc_put_str(^buf, compiler_id)
+    inc_put_str(^buf, runtime_key)
+    inc_put_str(^buf, host_os)
+    inc_put_str(^buf, host_arch)
+    inc_put_str(^buf, cwd)
+    inc_put_str(^buf, core_digest)
+    inc_put_list_str(^buf, hot_text)
+    inc_put_str(^buf, file)
+    inc_put_str(^buf, effective_name)
+    inc_put_str(^buf, build_dir)
+    inc_put_bool(^buf, color)
+    inc_put_bool(^buf, json)
+    inc_put_bool(^buf, quiet)
+    inc_put_bool(^buf, verbose)
     // Organization policy
-    jet_cli_inc_put_str(^buf, org_source)
-    jet_cli_inc_put_list_str(^buf, org_deny)
-    jet_cli_inc_put_u64(^buf, org_decls.len())
-    loop pd in org_decls { jet_cli_inc_put_policy_decl(^buf, pd) }
+    inc_put_str(^buf, org_source)
+    inc_put_list_str(^buf, org_deny)
+    inc_put_u64(^buf, org_decls.len())
+    loop pd in org_decls { inc_put_policy_decl(^buf, pd) }
     // Lock build stamp & contributions
     if lock_stamp == .Val(bs) {
-        jet_cli_inc_put_bool(^buf, true)
-        jet_cli_inc_put_opt_str(^buf, bs.git)
-        jet_cli_inc_put_bool(^buf, bs.dirty)
-        jet_cli_inc_put_str(^buf, bs.toolchain)
-        jet_cli_inc_put_str(^buf, bs.at)
+        inc_put_bool(^buf, true)
+        inc_put_opt_str(^buf, bs.git)
+        inc_put_bool(^buf, bs.dirty)
+        inc_put_str(^buf, bs.toolchain)
+        inc_put_str(^buf, bs.at)
     } else {
-        jet_cli_inc_put_bool(^buf, false)
+        inc_put_bool(^buf, false)
     }
-    jet_cli_inc_put_u64(^buf, lock_contributions.len())
+    inc_put_u64(^buf, lock_contributions.len())
     loop bc in lock_contributions {
-        jet_cli_inc_put_str(^buf, bc.package)
-        jet_cli_inc_put_str(^buf, bc.key)
-        jet_cli_inc_put_str(^buf, bc.value)
-        jet_cli_inc_put_str(^buf, bc.scope)
-        jet_cli_inc_put_str(^buf, bc.layer)
-        jet_cli_inc_put_str(^buf, bc.source)
-        jet_cli_inc_put_str(^buf, bc.reason)
+        inc_put_str(^buf, bc.package)
+        inc_put_str(^buf, bc.key)
+        inc_put_str(^buf, bc.value)
+        inc_put_str(^buf, bc.scope)
+        inc_put_str(^buf, bc.layer)
+        inc_put_str(^buf, bc.source)
+        inc_put_str(^buf, bc.reason)
     }
     // Resolved BuildOptions
-    jet_cli_inc_put_str(^buf, options.command)
-    jet_cli_inc_put_str(^buf, options.profile)
-    jet_cli_inc_put_u64(^buf, options.values.len())
+    inc_put_str(^buf, options.command)
+    inc_put_str(^buf, options.profile)
+    inc_put_u64(^buf, options.values.len())
     loop ch in options.values {
-        jet_cli_inc_put_str(^buf, ch.name)
-        jet_cli_inc_put_str(^buf, ch.value)
-        jet_cli_inc_put_str(^buf, ch.written)
-        jet_cli_inc_put_str(^buf, ch.site)
-        jet_cli_inc_put_bool(^buf, ch.pinned)
+        inc_put_str(^buf, ch.name)
+        inc_put_str(^buf, ch.value)
+        inc_put_str(^buf, ch.written)
+        inc_put_str(^buf, ch.site)
+        inc_put_bool(^buf, ch.pinned)
         ltag: if ch.layer == {
             .Stock -> 0
             .Profile -> 1
             .Code -> 2
             .Flag -> 3
         }
-        jet_cli_inc_put_u64(^buf, ltag)
+        inc_put_u64(^buf, ltag)
     }
-    jet_cli_inc_put_u64(^buf, options.settings.len())
+    inc_put_u64(^buf, options.settings.len())
     loop st in options.settings {
-        jet_cli_inc_put_str(^buf, st.name)
-        jet_cli_inc_put_str(^buf, st.value)
+        inc_put_str(^buf, st.name)
+        inc_put_str(^buf, st.value)
     }
-    jet_cli_inc_put_u64(^buf, options.gates.len())
-    loop g in options.gates { jet_cli_inc_put_str(^buf, policy.key_name2(g)) }
-    jet_cli_inc_put_bool(^buf, options.observe)
-    jet_cli_inc_put_bool(^buf, options.capture_code)
-    jet_cli_inc_put_str(^buf, options.log)
-    jet_cli_inc_put_bool(^buf, options.locked)
-    jet_cli_inc_put_bool(^buf, options.deny_warnings)
-    jet_cli_inc_put_bool(^buf, options.deep_checks.all)
-    jet_cli_inc_put_list_str(^buf, options.deep_checks.scopes)
-    jet_cli_inc_put_bool(^buf, options.explain_partition)
-    jet_cli_inc_put_str(^buf, options.target_machine)
-    jet_cli_inc_put_bool(^buf, options.compiler_events)
-    jet_cli_inc_put_bool(^buf, options.library)
-    jet_cli_inc_put_str(^buf, options.record)
-    jet_cli_inc_put_str(^buf, options.output)
-    jet_cli_inc_put_u64(^buf, options.output_settings.len())
+    inc_put_u64(^buf, options.gates.len())
+    loop g in options.gates { inc_put_str(^buf, policy.key_name2(g)) }
+    inc_put_bool(^buf, options.observe)
+    inc_put_bool(^buf, options.capture_code)
+    inc_put_str(^buf, options.log)
+    inc_put_bool(^buf, options.locked)
+    inc_put_bool(^buf, options.deny_warnings)
+    inc_put_bool(^buf, options.deep_checks.all)
+    inc_put_list_str(^buf, options.deep_checks.scopes)
+    inc_put_bool(^buf, options.explain_partition)
+    inc_put_str(^buf, options.target_machine)
+    inc_put_bool(^buf, options.compiler_events)
+    inc_put_bool(^buf, options.library)
+    inc_put_str(^buf, options.record)
+    inc_put_str(^buf, options.output)
+    inc_put_u64(^buf, options.output_settings.len())
     loop os in options.output_settings {
-        jet_cli_inc_put_str(^buf, os.name)
-        jet_cli_inc_put_str(^buf, os.value)
+        inc_put_str(^buf, os.name)
+        inc_put_str(^buf, os.value)
     }
-    jet_cli_inc_put_str(^buf, options.output_triple)
-    jet_cli_inc_put_str(^buf, options.run_output)
-    jet_cli_inc_put_bool(^buf, options.dev_state)
+    inc_put_str(^buf, options.output_triple)
+    inc_put_str(^buf, options.run_output)
+    inc_put_bool(^buf, options.dev_state)
     // Invocation authority
     if invocation == .Val(inv) {
-        jet_cli_inc_put_bool(^buf, true)
-        jet_cli_inc_put_bool(^buf, inv.all)
-        jet_cli_inc_put_list_str(^buf, inv.allow)
-        jet_cli_inc_put_list_str(^buf, inv.deny)
+        inc_put_bool(^buf, true)
+        inc_put_bool(^buf, inv.all)
+        inc_put_list_str(^buf, inv.allow)
+        inc_put_list_str(^buf, inv.deny)
         has_remote: if inv.remote == .Val(_) { true } else { false }
-        jet_cli_inc_put_bool(^buf, has_remote)
+        inc_put_bool(^buf, has_remote)
     } else {
-        jet_cli_inc_put_bool(^buf, false)
+        inc_put_bool(^buf, false)
     }
     // Full authorized source snapshot
-    jet_cli_inc_put_str(^buf, snapshot.entry_root_identity)
-    jet_cli_inc_put_str(^buf, snapshot.entry_path)
+    inc_put_str(^buf, snapshot.entry_root_identity)
+    inc_put_str(^buf, snapshot.entry_path)
     if snapshot.workspace_manifest == .Val(wm) {
-        jet_cli_inc_put_bool(^buf, true)
-        jet_cli_inc_put_str(^buf, wm.path)
-        jet_cli_inc_put_str(^buf, sha256.hex2(wm.source))
+        inc_put_bool(^buf, true)
+        inc_put_str(^buf, wm.path)
+        inc_put_str(^buf, sha256.hex2(wm.source))
     } else {
-        jet_cli_inc_put_bool(^buf, false)
+        inc_put_bool(^buf, false)
     }
-    jet_cli_inc_put_u64(^buf, snapshot.co_entries.len())
+    inc_put_u64(^buf, snapshot.co_entries.len())
     loop ce in snapshot.co_entries {
-        jet_cli_inc_put_str(^buf, ce.root_identity)
-        jet_cli_inc_put_str(^buf, ce.entry_path)
+        inc_put_str(^buf, ce.root_identity)
+        inc_put_str(^buf, ce.entry_path)
     }
-    jet_cli_inc_put_u64(^buf, snapshot.script_dependencies.len())
+    inc_put_u64(^buf, snapshot.script_dependencies.len())
     loop sd in snapshot.script_dependencies {
-        jet_cli_inc_put_str(^buf, sd.name)
-        jet_cli_inc_put_str(^buf, sd.selector)
-        jet_cli_inc_put_str(^buf, sd.resolved_version)
-        jet_cli_inc_put_str(^buf, sd.content_hash)
-        jet_cli_inc_put_str(^buf, sd.root_identity)
+        inc_put_str(^buf, sd.name)
+        inc_put_str(^buf, sd.selector)
+        inc_put_str(^buf, sd.resolved_version)
+        inc_put_str(^buf, sd.content_hash)
+        inc_put_str(^buf, sd.root_identity)
     }
-    jet_cli_inc_put_u64(^buf, snapshot.roots.len())
+    inc_put_u64(^buf, snapshot.roots.len())
     loop root in snapshot.roots {
-        jet_cli_inc_put_str(^buf, root.canonical_path)
-        jet_cli_inc_put_str(^buf, root.identity)
-        jet_cli_inc_put_bool(^buf, root.allow_hardlinks)
-        jet_cli_inc_put_str(^buf, root.content_hash)
-        jet_cli_inc_put_bool(^buf, root.toolchain)
-        jet_cli_inc_put_u64(^buf, root.files.len())
+        inc_put_str(^buf, root.canonical_path)
+        inc_put_str(^buf, root.identity)
+        inc_put_bool(^buf, root.allow_hardlinks)
+        inc_put_str(^buf, root.content_hash)
+        inc_put_bool(^buf, root.toolchain)
+        inc_put_u64(^buf, root.files.len())
         loop f in root.files {
-            jet_cli_inc_put_str(^buf, f.path)
-            jet_cli_inc_put_str(^buf, f.relative_path)
-            jet_cli_inc_put_str(^buf, sha256.hex2(f.source))
+            inc_put_str(^buf, f.path)
+            inc_put_str(^buf, f.relative_path)
+            inc_put_str(^buf, sha256.hex2(f.source))
         }
-        jet_cli_inc_put_u64(^buf, root.directories.len())
+        inc_put_u64(^buf, root.directories.len())
         loop dir in root.directories {
-            jet_cli_inc_put_str(^buf, dir.path)
+            inc_put_str(^buf, dir.path)
             // A directory the source walk skips (`.jet`, `build`) holds no
             // input: the first build writes `.jet/`, which must not change
             // the next build's key. A skipped name that is a file still
             // counts, since a comptime listing can name it.
             loop ent in dir.entries {
                 if ent.is_directory && shared5_mod.pkg_authority_source_walk_skips(ent.name) { skip }
-                jet_cli_inc_put_bool(^buf, true)
-                jet_cli_inc_put_str(^buf, ent.name)
-                jet_cli_inc_put_str(^buf, ent.path)
-                jet_cli_inc_put_bool(^buf, ent.is_directory)
-                jet_cli_inc_put_bool(^buf, ent.name_is_unicode)
+                inc_put_bool(^buf, true)
+                inc_put_str(^buf, ent.name)
+                inc_put_str(^buf, ent.path)
+                inc_put_bool(^buf, ent.is_directory)
+                inc_put_bool(^buf, ent.name_is_unicode)
             }
-            jet_cli_inc_put_bool(^buf, false)
+            inc_put_bool(^buf, false)
         }
     }
     sha256.hex_of_bytes(buf)
@@ -472,54 +472,54 @@ inc_build_key_from: fn(
 
 inc_build_encode_meta: fn(meta: IncBuildMeta) -> [U8] {
     ^out: [U8]{}
-    jet_cli_inc_put_str(^out, INC_BUILD_MAGIC)
-    jet_cli_inc_put_u64(^out, INC_BUILD_VERSION)
-    jet_cli_inc_put_str(^out, meta.key)
-    jet_cli_inc_put_str(^out, meta.compiler_id)
-    jet_cli_inc_put_str(^out, meta.stdout)
-    jet_cli_inc_put_str(^out, meta.stderr)
-    jet_cli_inc_put_u64(^out, meta.files.len())
+    inc_put_str(^out, INC_BUILD_MAGIC)
+    inc_put_u64(^out, INC_BUILD_VERSION)
+    inc_put_str(^out, meta.key)
+    inc_put_str(^out, meta.compiler_id)
+    inc_put_str(^out, meta.stdout)
+    inc_put_str(^out, meta.stderr)
+    inc_put_u64(^out, meta.files.len())
     loop rec in meta.files {
-        jet_cli_inc_put_str(^out, rec.path)
-        jet_cli_inc_put_str(^out, rec.file)
-        jet_cli_inc_put_str(^out, rec.sha256)
-        jet_cli_inc_put_str(^out, rec.glob)
+        inc_put_str(^out, rec.path)
+        inc_put_str(^out, rec.file)
+        inc_put_str(^out, rec.sha256)
+        inc_put_str(^out, rec.glob)
     }
-    jet_cli_inc_put_str(^out, meta.program)
-    jet_cli_inc_put_u64(^out, meta.mode)
-    jet_cli_inc_put_u64(^out, meta.plan.len())
+    inc_put_str(^out, meta.program)
+    inc_put_u64(^out, meta.mode)
+    inc_put_u64(^out, meta.plan.len())
     out.extend(meta.plan[0..<meta.plan.len()])
     out.move()
 }
 
 inc_build_decode_meta: fn(bytes: [U8]) -> IncBuildMeta? {
     ^at: 0
-    magic: jet_cli_inc_get_str(bytes, ^at) ?? return None
+    magic: inc_get_str(bytes, ^at) ?? return None
     if magic != INC_BUILD_MAGIC { return None }
-    version: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    version: inc_get_u64(bytes, ^at) ?? return None
     if version != INC_BUILD_VERSION { return None }
-    key: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    compiler_id: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    stdout: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    stderr: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    in_count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    key: inc_get_str(bytes, ^at) ?? return None
+    compiler_id: inc_get_str(bytes, ^at) ?? return None
+    stdout: inc_get_str(bytes, ^at) ?? return None
+    stderr: inc_get_str(bytes, ^at) ?? return None
+    in_count: inc_get_u64(bytes, ^at) ?? return None
     if in_count < 0 || in_count > 100000 { return None }
     ^inputs: [shared4.ComptimeInputRecord]{}
     loop _ in 0..<in_count {
-        path: jet_cli_inc_get_str(bytes, ^at) ?? return None
-        file: jet_cli_inc_get_str(bytes, ^at) ?? return None
-        sha: jet_cli_inc_get_str(bytes, ^at) ?? return None
-        glob: jet_cli_inc_get_str(bytes, ^at) ?? return None
+        path: inc_get_str(bytes, ^at) ?? return None
+        file: inc_get_str(bytes, ^at) ?? return None
+        sha: inc_get_str(bytes, ^at) ?? return None
+        glob: inc_get_str(bytes, ^at) ?? return None
         inputs.push(shared4.ComptimeInputRecord{path: path, file: file, sha256: sha, glob: glob})
     }
-    program: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    mode: jet_cli_inc_get_u64(bytes, ^at) ?? return None
-    plan_len: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    program: inc_get_str(bytes, ^at) ?? return None
+    mode: inc_get_u64(bytes, ^at) ?? return None
+    plan_len: inc_get_u64(bytes, ^at) ?? return None
     if plan_len < 0 || at + plan_len != bytes.len() { return None }
     Val(IncBuildMeta{key: key, compiler_id: compiler_id, stdout: stdout, stderr: stderr, files: inputs.move(), program: program, mode: mode, plan: bytes.slice(at, at + plan_len)})
 }
 
-priv jet_cli_inc_build_files_match: fn(inputs: [shared4.ComptimeInputRecord]) -[FS.Read]> Bool {
+priv inc_build_files_match: fn(inputs: [shared4.ComptimeInputRecord]) -[FS.Read]> Bool {
     shared: identity.shared_build_inputs(shared5.BuildInputs{})
     loop rec in inputs {
         if rec.glob != "" {
@@ -537,42 +537,42 @@ priv jet_cli_inc_build_files_match: fn(inputs: [shared4.ComptimeInputRecord]) -[
     true
 }
 
-priv jet_cli_inc_get_list_str: fn(bytes: [U8], at: ^Int) -> [String]? {
-    count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+priv inc_get_list_str: fn(bytes: [U8], at: ^Int) -> [String]? {
+    count: inc_get_u64(bytes, ^at) ?? return None
     if count < 0 || count > bytes.len() { return None }
     ^out: [String]{}
-    loop _ in 0..<count { out.push(jet_cli_inc_get_str(bytes, ^at) ?? return None) }
+    loop _ in 0..<count { out.push(inc_get_str(bytes, ^at) ?? return None) }
     Val(out.move())
 }
 
 inc_test_plan_bytes: fn(plan: shared5.TestPlan) -> [U8] {
     ^out: [U8]{}
-    jet_cli_inc_put_str(^out, plan.program_sha256)
-    jet_cli_inc_put_bool(^out, plan.announce_override)
-    jet_cli_inc_put_list_str(^out, plan.check_names)
-    jet_cli_inc_put_u64(^out, plan.tests.len())
+    inc_put_str(^out, plan.program_sha256)
+    inc_put_bool(^out, plan.announce_override)
+    inc_put_list_str(^out, plan.check_names)
+    inc_put_u64(^out, plan.tests.len())
     loop test in plan.tests {
-        jet_cli_inc_put_u64(^out, Int{test.id})
-        jet_cli_inc_put_str(^out, test.key)
-        jet_cli_inc_put_str(^out, test.name)
-        jet_cli_inc_put_bool(^out, test.expected_failure)
-        jet_cli_inc_put_list_str(^out, test.faults)
-        jet_cli_inc_put_bool(^out, test.isolated)
-        jet_cli_inc_put_u64(^out, test.reruns)
+        inc_put_u64(^out, Int{test.id})
+        inc_put_str(^out, test.key)
+        inc_put_str(^out, test.name)
+        inc_put_bool(^out, test.expected_failure)
+        inc_put_list_str(^out, test.faults)
+        inc_put_bool(^out, test.isolated)
+        inc_put_u64(^out, test.reruns)
     }
-    jet_cli_inc_put_u64(^out, plan.claims.len())
+    inc_put_u64(^out, plan.claims.len())
     loop claim in plan.claims {
-        jet_cli_inc_put_u64(^out, claim.kind)
-        jet_cli_inc_put_str(^out, claim.file)
-        jet_cli_inc_put_u64(^out, Int{claim.line})
+        inc_put_u64(^out, claim.kind)
+        inc_put_str(^out, claim.file)
+        inc_put_u64(^out, Int{claim.line})
         if claim.law == .Val(law) {
-            jet_cli_inc_put_bool(^out, true)
-            jet_cli_inc_put_list_str(^out, law.precondition)
-            jet_cli_inc_put_list_str(^out, law.partitions)
-            jet_cli_inc_put_list_str(^out, law.relation)
-            jet_cli_inc_put_list_str(^out, law.surfaces)
+            inc_put_bool(^out, true)
+            inc_put_list_str(^out, law.precondition)
+            inc_put_list_str(^out, law.partitions)
+            inc_put_list_str(^out, law.relation)
+            inc_put_list_str(^out, law.surfaces)
         } else {
-            jet_cli_inc_put_bool(^out, false)
+            inc_put_bool(^out, false)
         }
     }
     out.move()
@@ -580,33 +580,33 @@ inc_test_plan_bytes: fn(plan: shared5.TestPlan) -> [U8] {
 
 inc_test_plan_read: fn(bytes: [U8]) -> shared5.TestPlan? {
     ^at: 0
-    program: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    announce: jet_cli_inc_get_bool(bytes, ^at) ?? return None
-    check_names: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
-    test_count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    program: inc_get_str(bytes, ^at) ?? return None
+    announce: inc_get_bool(bytes, ^at) ?? return None
+    check_names: inc_get_list_str(bytes, ^at) ?? return None
+    test_count: inc_get_u64(bytes, ^at) ?? return None
     ^tests: [shared5.JetNativeTestCase]{}
     loop _ in 0..<test_count {
-        id: jet_cli_inc_get_u64(bytes, ^at) ?? return None
-        key: jet_cli_inc_get_str(bytes, ^at) ?? return None
-        name: jet_cli_inc_get_str(bytes, ^at) ?? return None
-        expected_failure: jet_cli_inc_get_bool(bytes, ^at) ?? return None
-        faults: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
-        isolated: jet_cli_inc_get_bool(bytes, ^at) ?? return None
-        reruns: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+        id: inc_get_u64(bytes, ^at) ?? return None
+        key: inc_get_str(bytes, ^at) ?? return None
+        name: inc_get_str(bytes, ^at) ?? return None
+        expected_failure: inc_get_bool(bytes, ^at) ?? return None
+        faults: inc_get_list_str(bytes, ^at) ?? return None
+        isolated: inc_get_bool(bytes, ^at) ?? return None
+        reruns: inc_get_u64(bytes, ^at) ?? return None
         tests.push(shared5.JetNativeTestCase{id: checked(U64{id}) ?? return None, key: key, name: name, expected_failure: expected_failure, faults: faults, isolated: isolated, reruns: reruns})
     }
-    claim_count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    claim_count: inc_get_u64(bytes, ^at) ?? return None
     ^claims: [test_outcome.TestClaim]{}
     loop _ in 0..<claim_count {
-        kind: jet_cli_inc_get_u64(bytes, ^at) ?? return None
-        file: jet_cli_inc_get_str(bytes, ^at) ?? return None
-        line: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+        kind: inc_get_u64(bytes, ^at) ?? return None
+        file: inc_get_str(bytes, ^at) ?? return None
+        line: inc_get_u64(bytes, ^at) ?? return None
         ^law: test_artifacts.TTestLawFact?{None}
-        if jet_cli_inc_get_bool(bytes, ^at) ?? return None {
-            precondition: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
-            partitions: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
-            relation: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
-            surfaces: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
+        if inc_get_bool(bytes, ^at) ?? return None {
+            precondition: inc_get_list_str(bytes, ^at) ?? return None
+            partitions: inc_get_list_str(bytes, ^at) ?? return None
+            relation: inc_get_list_str(bytes, ^at) ?? return None
+            surfaces: inc_get_list_str(bytes, ^at) ?? return None
             law = Val(test_artifacts.TTestLawFact{precondition: precondition, partitions: partitions, relation: relation, surfaces: surfaces})
         }
         claims.push(test_outcome.TestClaim{kind: kind, file: file, line: checked(U32{line}) ?? return None, mismatch: None, law: law.move()})
@@ -880,24 +880,24 @@ inc_build_surroundings: fn() -[FS, Env, Exec.Args, State.Read]> String {
     ^buf: [U8]{}
     exe: inc_cli_sys.executable()
     st: inc_cli_files.stat(exe) !! return ""
-    jet_cli_inc_put_str(^buf, "{exe}|{st.size}|{st.modified.to_unix_ns() !! return ""}")
+    inc_put_str(^buf, "{exe}|{st.size}|{st.modified.to_unix_ns() !! return ""}")
     // What another jet handed this one: where a test run's report goes is
     // the one entry no program depends on.
     loop entry in evidence_io.handoff_entries() {
-        if !entry.key.starts_with("evidence.") { jet_cli_inc_put_str(^buf, "{entry.key}={entry.value}") }
+        if !entry.key.starts_with("evidence.") { inc_put_str(^buf, "{entry.key}={entry.value}") }
     }
     ^own: [String]{}
     loop control in shared4_foundation.JET_CLI_CONTROLS {
         own.push("{control.variable}")
         key: if control.of == "" { "{control.name}" } else { "{control.of}" }
         if key == "trace" || key == "phase_counters" || key == "incremental" { skip }
-        jet_cli_inc_put_str(^buf, "{control.name}={control_on(control.name)} {control_text(control.name) ?? ""} {control_items(control.name).join(",")}")
+        inc_put_str(^buf, "{control.name}={control_on(control.name)} {control_text(control.name) ?? ""} {control_items(control.name).join(",")}")
     }
     ^names: inc_cli_sys.vars() !! return ""
     names.sort()
     loop name in names {
         if own.contains(name) || !(name.starts_with("JET") || INC_BUILD_VARIABLES.contains(name)) { skip }
-        jet_cli_inc_put_str(^buf, "{name}={inc_cli_sys.get(name) ?? ""}")
+        inc_put_str(^buf, "{name}={inc_cli_sys.get(name) ?? ""}")
     }
     sha256.hex_of_bytes(buf)
 }
@@ -986,7 +986,7 @@ inc_build_key: fn(
     runtime_key: runtime_key2(runtime_dir2()) ?? return ""
     if runtime_key == "" { return "" }
     cwd: inc_cli_files.cwd() !! return ""
-    core_digest: jet_cli_inc_core_digest(snapshot.entry_path)
+    core_digest: inc_core_digest(snapshot.entry_path)
     if core_digest == "" { return "" }
     // A C dependency's compiler, headers and libraries are no recorded input.
     if foreign_deps.c_dependencies(snapshot).len() > 0 { return "" }
@@ -1055,17 +1055,17 @@ inc_test_key: fn(compiler_id: String, file: String, build_dir: String, color: Bo
     loop setting in options.settings {
         if ["record", "coverage", "grade", "list"].contains(setting.name) { return "" }
         if setting.name == "results" { skip }
-        jet_cli_inc_put_str(^buf, setting.name)
-        jet_cli_inc_put_str(^buf, setting.value)
-        if setting.name == "cases" { jet_cli_inc_put_str(^buf, inc_cli_files.read(setting.value) !! return "") }
+        inc_put_str(^buf, setting.name)
+        inc_put_str(^buf, setting.value)
+        if setting.name == "cases" { inc_put_str(^buf, inc_cli_files.read(setting.value) !! return "") }
     }
-    jet_cli_inc_put_opt_str(^buf, options.filter)
-    jet_cli_inc_put_opt_str(^buf, options.shuffle_seed)
-    jet_cli_inc_put_opt_str(^buf, options.project_root)
-    loop flag in [Bool]{options.serial, options.docs, options.stock, options.only_file, options.update_snapshots, options.trace_tiers} { jet_cli_inc_put_bool(^buf, flag) }
+    inc_put_opt_str(^buf, options.filter)
+    inc_put_opt_str(^buf, options.shuffle_seed)
+    inc_put_opt_str(^buf, options.project_root)
+    loop flag in [Bool]{options.serial, options.docs, options.stock, options.only_file, options.update_snapshots, options.trace_tiers} { inc_put_bool(^buf, flag) }
     key: inc_build_key(compiler_id, file, "test:{stem2(file)}", build_dir, color, options.build, None, options.json, options.quiet, verbose, snapshot)
     if key == "" { return "" }
-    jet_cli_inc_put_str(^buf, key)
+    inc_put_str(^buf, key)
     sha256.hex_of_bytes(buf)
 }
 
@@ -1079,9 +1079,9 @@ inc_test_program: fn(inc_dir: String, binary: String) -> String {
 // The plan of the harness `key` names, put at `binary`; None when what it
 // read changed or the kept program isn't the one the plan names.
 inc_test_try_load: fn(inc_dir: String, key: String, compiler_id: String, binary: String) -[FS]> TestPlan? {
-    dir: jet_cli_inc_build_shard_dir(inc_dir, key)
+    dir: inc_build_shard_dir(inc_dir, key)
     meta: inc_build_decode_meta(inc_cli_files.read_bytes("{dir}/{key}.meta") !! return None) ?? return None
-    if meta.key != key || meta.compiler_id != compiler_id || !jet_cli_inc_build_files_match(meta.files) { return None }
+    if meta.key != key || meta.compiler_id != compiler_id || !inc_build_files_match(meta.files) { return None }
     plan: inc_test_plan_read(meta.plan) ?? return None
     kept: inc_test_program(inc_dir, binary)
     if inc_cli_files.hard_link(kept, binary) == .Err(_) {
@@ -1108,8 +1108,8 @@ inc_test_try_save: fn(inc_dir: String, key: String, compiler_id: String, binary:
     }
     inc_cli_files.rename(staged, kept) !! return
     meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "", stderr: "", files: inputs.move(), plan: inc_test_plan_bytes(plan)}
-    dir: jet_cli_inc_build_shard_dir(inc_dir, key)
-    ^_: jet_cli_inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
+    dir: inc_build_shard_dir(inc_dir, key)
+    ^_: inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
 }
 
 // The files a finished build left behind: each one it wrote (`written`, by
@@ -1130,11 +1130,11 @@ inc_build_outputs: fn(root: String, written: ^^[shared4.ComptimeInputRecord]) -[
 // where the build wrote it.
 inc_build_try_load: fn(inc_dir: String, expected_key: String, expected_compiler_id: String) -[FS]> verbs.VerbOutput? {
     if inc_dir == "" || expected_key == "" || expected_compiler_id == "" { return None }
-    dir: jet_cli_inc_build_shard_dir(inc_dir, expected_key)
+    dir: inc_build_shard_dir(inc_dir, expected_key)
     meta_bytes: inc_cli_files.read_bytes("{dir}/{expected_key}.meta") !! return None
     meta: inc_build_decode_meta(meta_bytes) ?? return None
     if meta.key != expected_key || meta.compiler_id != expected_compiler_id { return None }
-    if !jet_cli_inc_build_files_match(meta.files) { return None }
+    if !inc_build_files_match(meta.files) { return None }
     left: inc_cli_files.stat(meta.program) !! return None
     if left.mode != meta.mode { return None }
     Val(verbs.VerbOutput{stdout: "{meta.stdout}", stderr: "{meta.stderr}", exit_code: verbs.EXIT_OK2})
@@ -1163,7 +1163,7 @@ inc_build_try_save: fn(inc_dir: String, key: String, compiler_id: String, output
         once.push(rec)
     }
     meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "{output.stdout}", stderr: "{output.stderr}", files: once.move(), program: "{program}", mode: left.mode}
-    dir: jet_cli_inc_build_shard_dir(inc_dir, key)
-    ^_: jet_cli_inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
+    dir: inc_build_shard_dir(inc_dir, key)
+    ^_: inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
 }
 }

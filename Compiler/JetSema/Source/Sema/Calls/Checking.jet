@@ -140,7 +140,7 @@ call_return_view_parameter_expr: fn(parameter: Int, binding: shared3.CallBinding
     None
 }
 
-priv sema_call_return_view_collect_source: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, projections: [foundation.ViewSourceProjection], span: foundation.Span, check: ^shared3.BodyCheck, places: ^[shared3.OwnershipPlace], temporaries: ^[foundation.Span]) {
+priv call_return_view_collect_source: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, projections: [foundation.ViewSourceProjection], span: foundation.Span, check: ^shared3.BodyCheck, places: ^[shared3.OwnershipPlace], temporaries: ^[foundation.Span]) {
     ^projected_expr: expression
     ^consumed: 0
     loop consumed < projections.len() {
@@ -1302,7 +1302,7 @@ call_check_owner_default: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     CheckedOwnerDefault{expr: checked, binder_keys: binder_keys}
 }
 
-priv sema_call_pin_place: fn(init: shared3.TExpr) -> Bool {
+priv call_pin_place: fn(init: shared3.TExpr) -> Bool {
     if init.kind == {
             .Local(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Deref(_) | .Borrow(_, _) -> true
             .IntLit(_, _) | .StrLit(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .RawAddressOf(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> false
@@ -1587,11 +1587,11 @@ call_check_crossed_arguments: fn(type_delta: ^[foundation.InternerDelta], tables
 // The declared function that `name` resolves to in the checked scope; None
 // when it names no declared function.
 find_function: fn(program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: shared3.BodyCheck, name: String) -> shared3.RegistrationFunction? {
-    position: sema_find_function_position(program, check, name) ?? return None
+    position: find_function_position(program, check, name) ?? return None
     Val(program.registration_graph.modules[position.module_index].functions[position.index].copy())
 }
 
-priv sema_find_function_position: fn(program: shared3.ProgramTables, check: shared3.BodyCheck, name: String) -> {module_index: Int, index: Int}? {
+priv find_function_position: fn(program: shared3.ProgramTables, check: shared3.BodyCheck, name: String) -> {module_index: Int, index: Int}? {
     index: shared3.scope_resolve_index(check.scopes, name) ?? return None
     symbol: check.scopes.bindings[index].symbol
     if symbol.kind != types.SymbolKind.Function { return None }
@@ -1787,12 +1787,12 @@ call_return_view_facts: fn(type_table: foundation.Interner, type_delta: ^[founda
                 if source_path.source == {
                     .Receiver -> {
                         if receiver == .Val(expression) {
-                            sema_call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+                            call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
                         }
                     }
                     .Parameter(parameter) -> {
                         if call_return_view_parameter_expr(parameter, binding, args) == .Val(expression) {
-                            sema_call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
+                            call_return_view_collect_source(ast_names, tables, expression, source_path.projections, span, ^check, ^places, ^temporaries)
                         }
                     }
                     .Static(_, _) -> {}
@@ -2203,9 +2203,9 @@ call_typecheck_bound_arguments: fn(type_delta: ^[foundation.InternerDelta], tabl
                 ident_view: foundation.ast_over_expr_ident(tables, check.tables_own, args[index].expr)
                 fn_name: ident_view.name
                 is_direct_callable = if name_shared(check.context, fn_name) {
-                    sema_find_function_position(program, check, program.registration_graph.interner.names.texts[Int{fn_name.id}]) != None
+                    find_function_position(program, check, program.registration_graph.interner.names.texts[Int{fn_name.id}]) != None
                 } else {
-                    sema_find_function_position(program, check, name_text2(program, check.context, fn_name)) != None
+                    find_function_position(program, check, name_text2(program, check.context, fn_name)) != None
                 }
             }
             if !is_direct_callable {
@@ -2577,7 +2577,7 @@ call_pin_binder_arguments: fn(type_delta: [foundation.InternerDelta], typed: Cal
         if params[slot].variadic { pin_slot = -index - 1 }
         ty: lowered[index].value.ty
         original_span: lowered[index].value.span
-        borrowed: (lowered[index].borrow || lowered[index].mut_borrow) && sema_call_pin_place(lowered[index].value)
+        borrowed: (lowered[index].borrow || lowered[index].mut_borrow) && call_pin_place(lowered[index].value)
         symbol: call_binder_ref_symbol(type_delta, environment, program, ^check.context, owner, typed.binder_site, pin_slot, params[slot].name, ty, span)
         ^local: checked_mod.symbol_local("binder_ref_{typed.binder_site}_{pin_slot}", span, symbol.id, ty)
         local.generated = true

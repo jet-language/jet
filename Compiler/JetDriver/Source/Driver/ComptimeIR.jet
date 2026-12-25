@@ -22,14 +22,14 @@ use {
     values_mod: jet_eval.values
 }
 
-priv JetDriverDeclarationPart: struct {
+priv DeclarationPart: struct {
     types: [foundation.TTypeDef]{[foundation.TTypeDef]{}},
     impls: [foundation.TImplDef]{[foundation.TImplDef]{}},
     constants: [foundation.TConstantDef]{[foundation.TConstantDef]{}},
 }
 
-priv jet_driver_declaration_part: fn(modules: [shared3.GraphModuleResult], start: Int, end: Int) -> JetDriverDeclarationPart {
-    ^part: JetDriverDeclarationPart{}
+priv declaration_part: fn(modules: [shared3.GraphModuleResult], start: Int, end: Int) -> DeclarationPart {
+    ^part: DeclarationPart{}
     ^types: 0
     ^constants: 0
     loop row in start..<end {
@@ -53,14 +53,14 @@ priv jet_driver_declaration_part: fn(modules: [shared3.GraphModuleResult], start
 }
 
 // Spawn the suffixes first so joins append in registration order.
-priv jet_driver_declaration_parts: fn(modules: [shared3.GraphModuleResult], end: Int, width: Int, out: ^JetDriverDeclarationPart) Err! {
+priv declaration_parts: fn(modules: [shared3.GraphModuleResult], end: Int, width: Int, out: ^DeclarationPart) Err! {
     if end <= width {
-        out = jet_driver_declaration_part(modules, 0, end)
+        out = declaration_part(modules, 0, end)
         return
     }
     jet_driver_declaration_group: #Task(.Group) {
-        tail: #Task jet_driver_declaration_part(modules, end - width, end)
-        jet_driver_declaration_parts(modules, end - width, width, ^out)!
+        tail: #Task declaration_part(modules, end - width, end)
+        declaration_parts(modules, end - width, width, ^out)!
         part: threads_mod.compiler_threads_joined(tail)
         out.types.extend(part.types.move())
         out.impls.extend(part.impls.move())
@@ -68,7 +68,7 @@ priv jet_driver_declaration_parts: fn(modules: [shared3.GraphModuleResult], end:
     }
 }
 
-priv jet_driver_comptime_source_at: fn(index: shared4.ComptimeFiles, path: String) -> Int? {
+priv comptime_source_at: fn(index: shared4.ComptimeFiles, path: String) -> Int? {
     physical: shared4.physical_path2(index.root, path)
     ^first: index.paths.get(physical) ?? -1
     if index.paths.get(path) == .Val(at) && (first < 0 || at < first) { first = at }
@@ -76,19 +76,19 @@ priv jet_driver_comptime_source_at: fn(index: shared4.ComptimeFiles, path: Strin
     if first < 0 { None } else { Val(first) }
 }
 
-priv jet_driver_comptime_sources: fn(program: [shared3_mod.Program], functions: [foundation.FnBody], snapshot: shared4.AuthorizedSourceSnapshot, index: ^shared4.ComptimeFiles) -> shared3_mod.SourceTexts {
+priv comptime_sources: fn(program: [shared3_mod.Program], functions: [foundation.FnBody], snapshot: shared4.AuthorizedSourceSnapshot, index: ^shared4.ComptimeFiles) -> shared3_mod.SourceTexts {
     ^sources: shared3_mod.SourceTexts{}
     loop function in functions {
         path: function.source_file
         if path == "" || (program.len() > 0 && shared3_mod.source_row2(program[0], path) != None) || build_mod.source_texts_hold(sources, path) { skip }
         if !index.ready { index = shared4.comptime_files(snapshot) }
-        at: jet_driver_comptime_source_at(index, path) ?? skip
+        at: comptime_source_at(index, path) ?? skip
         build_mod.source_texts_add(^sources, path, snapshot.roots[at >> 32].files[at & 0xffffffff].source.copy())
     }
     sources
 }
 
-priv jet_driver_comptime_rule_parameter: fn(item: ^foundation.FnBody, source: shared3.ComptimeItemSource) {
+priv comptime_rule_parameter: fn(item: ^foundation.FnBody, source: shared3.ComptimeItemSource) {
     index: shared4.comptime_rule_argument(source)
     if index < 0 { return }
     column: source.prepared[index]
@@ -107,13 +107,13 @@ priv jet_driver_comptime_rule_parameter: fn(item: ^foundation.FnBody, source: sh
     body.set_kind(^item.tree, init, foundation.NodeKind.Local{local: local})
 }
 
-priv JetDriverItemPart: struct {
+priv ItemPart: struct {
     functions: [foundation.FnBody]{[foundation.FnBody]{}},
     keys: [String]{[String]{}},
     computed: [foundation.TConstantDef]{[foundation.TConstantDef]{}},
 }
 
-priv jet_driver_item_part: fn(entries: [shared4.ComptimeEntry], interner: foundation.Interner, table: names.ModuleTable, start: Int, end: Int) -> JetDriverItemPart {
+priv item_part: fn(entries: [shared4.ComptimeEntry], interner: foundation.Interner, table: names.ModuleTable, start: Int, end: Int) -> ItemPart {
     ^functions: [foundation.FnBody]{}
     ^keys: [String]{}
     ^computed: [foundation.TConstantDef]{}
@@ -124,7 +124,7 @@ priv jet_driver_item_part: fn(entries: [shared4.ComptimeEntry], interner: founda
         // The request's expression carries its own function-local ids
         // (sema_publish_expression): the item's body returns it.
         item.tree = entry.request.expression.tree.copy()
-        jet_driver_comptime_rule_parameter(^item, entry.source)
+        comptime_rule_parameter(^item, entry.source)
         body.push_stmt(^item.tree, foundation.StmtKind.Return{value: Val(entry.request.expression.root), span: entry.request.span})
         item.body = [Int]{item.tree.stmt_base + item.tree.stmts.len() - 1}
         if entry.computed {
@@ -141,17 +141,17 @@ priv jet_driver_item_part: fn(entries: [shared4.ComptimeEntry], interner: founda
         keys.push(item.key.copy())
         functions.push(item)
     }
-    JetDriverItemPart{functions: functions, keys: keys, computed: computed}
+    ItemPart{functions: functions, keys: keys, computed: computed}
 }
 
-priv jet_driver_item_parts: fn(entries: [shared4.ComptimeEntry], interner: foundation.Interner, table: names.ModuleTable, end: Int, width: Int, out: ^JetDriverItemPart) Err! {
+priv item_parts: fn(entries: [shared4.ComptimeEntry], interner: foundation.Interner, table: names.ModuleTable, end: Int, width: Int, out: ^ItemPart) Err! {
     if end <= width {
-        out = jet_driver_item_part(entries, interner, table, 0, end)
+        out = item_part(entries, interner, table, 0, end)
         return
     }
     jet_driver_item_group: #Task(.Group) {
-        tail: #Task jet_driver_item_part(entries, interner, table, end - width, end)
-        jet_driver_item_parts(entries, interner, table, end - width, width, ^out)!
+        tail: #Task item_part(entries, interner, table, end - width, end)
+        item_parts(entries, interner, table, end - width, width, ^out)!
         part: threads_mod.compiler_threads_joined(tail)
         out.functions.extend(part.functions.move())
         out.keys.extend(part.keys.move())
@@ -180,10 +180,10 @@ shared4: module {
 // It takes the run's symbol table at its first build, and each batch's
 // sources at its build (jet_eval_ir_comptime_build_over).
 comptime_declared: fn(modules: [shared3.GraphModuleResult], interner: ^^foundation.Interner, threads: threads_mod.CompilerThreads) -> shared3_mod.Program Err! {
-    ^rows: JetDriverDeclarationPart{}
+    ^rows: DeclarationPart{}
     ways: threads_mod.compiler_threads_admit(threads, modules.len(), modules.len(), 16, 0, 0)
     width: if ways > 1 { (modules.len() + ways - 1) /% ways } else { modules.len() }
-    jet_driver_declaration_parts(modules, modules.len(), width, ^rows)!
+    declaration_parts(modules, modules.len(), width, ^rows)!
     types: foundation.compiler_take_rows<foundation.TTypeDef>(^rows.types)
     constants: foundation.compiler_take_rows<foundation.TConstantDef>(^rows.constants)
     shared3_mod.program_declared(^^types, rows.impls, ^^constants, [foundation.FnBody]{}, types_mod.symbol_table(), ^^interner, threads)
@@ -245,16 +245,16 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
     retry_rows: if !batch.bare && batch.entries.len() > 1 { helpers } else { 0 }
     kinds: [loop row in 0..<retry_rows { batch.functions[row].kind.copy() }]
     ^functions: replace(^batch.functions, [foundation.FnBody]{})
-    ^items: JetDriverItemPart{}
+    ^items: ItemPart{}
     count: batch.entries.len()
     ways: threads_mod.compiler_threads_admit(threads, count, count, 8, 0, 0)
     width: if ways > 1 { (count + ways - 1) /% ways } else { count }
-    jet_driver_item_parts(batch.entries, interner, table, count, width, ^items)!
+    item_parts(batch.entries, interner, table, count, width, ^items)!
     functions.extend(items.functions.move())
     keys: items.keys.move()
     computed: items.computed.move()
     if batch.bare {
-        sources: jet_driver_comptime_sources([shared3_mod.Program]{}, functions, snapshot, ^staging.files)
+        sources: comptime_sources([shared3_mod.Program]{}, functions, snapshot, ^staging.files)
         return values_mod.ir_comptime_build(functions, decls, types_mod.symbol_table(), interner, keys, [foundation.TTypeDef]{}, [foundation.TImplDef]{}, [foundation.TConstantDef]{}, batch.foreign.copy(), sources, true, threads: threads)
     }
     ^landed: [foundation.TConstantDef]{}
@@ -269,7 +269,7 @@ build2: fn(batch: ^ComptimeBatch, staging: ^ComptimeStaging, values: [shared3.Co
     landed.extend(^^computed)
     // The batch carries the declared program as its layouts, and its flush
     // hands it back to `staging` (jet_driver_comptime_flush).
-    sources: jet_driver_comptime_sources(staging.program, functions, snapshot, ^staging.files)
+    sources: comptime_sources(staging.program, functions, snapshot, ^staging.files)
     declared: staging.program.pop() ?? panic("a staged comptime batch found no declared program to build over")
     ^built: values_mod.ir_comptime_build_over(declared, functions, decls, symbols, interner, keys, landed, batch.foreign.copy(), sources, ^staging.taken_keys, ^staging.taken, threads)
     if built.build_failures.len() > 0 && batch.entries.len() > 1 && helpers > 0 {

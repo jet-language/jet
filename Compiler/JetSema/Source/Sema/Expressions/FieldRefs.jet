@@ -592,17 +592,17 @@ key_path_type_check_rule: fn(type_delta: ^[foundation.InternerDelta], graph: sha
             loop arg in args {
                 if key_path_type_check_rule(^type_delta, graph, module_identity, arg, ^seen) == .Val(rule) { return Val(rule) }
             }
-            return sema_key_path_nominal_check_rule(^type_delta, graph, module_identity, ty, ^seen)
+            return key_path_nominal_check_rule(^type_delta, graph, module_identity, ty, ^seen)
         }
         .Named(_) | .Never -> {
-            return sema_key_path_nominal_check_rule(^type_delta, graph, module_identity, ty, ^seen)
+            return key_path_nominal_check_rule(^type_delta, graph, module_identity, ty, ^seen)
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Measure(_) -> return None
     }
     None
 }
 
-priv sema_key_path_nominal_check_rule: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool]) -> shared3.CheckRule? {
+priv key_path_nominal_check_rule: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool]) -> shared3.CheckRule? {
     row: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return None
     nominal: graph.modules[row.module_index].nominals[row.row]
     if seen.get(nominal.symbol.id.id) != None { return None }
@@ -712,18 +712,18 @@ field_path_extract_steps: fn(ast_names: names_mod.NameTable, tables: foundation.
 
 // Construct a `FieldPath<T>` struct literal holding `path_str_expr: String`.
 field_path_construct: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundation.TypeID, path_str_expr: ^^shared3.TExpr, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
-    name_ref: sema_field_path_target_field(^type_delta, fp_ty, program, environment, ^check) ?? return None
-    Val(sema_field_path_literal(program.registration_graph.interner, type_delta, fp_ty, ^^name_ref, ^^path_str_expr, span))
+    name_ref: field_path_target_field(^type_delta, fp_ty, program, environment, ^check) ?? return None
+    Val(field_path_literal(program.registration_graph.interner, type_delta, fp_ty, ^^name_ref, ^^path_str_expr, span))
 }
 
-priv sema_field_path_literal: fn(table: foundation.Interner, delta: [foundation.InternerDelta], fp_ty: foundation.TypeID, name_ref: ^^foundation.TFieldRef, path: ^^shared3.TExpr, span: foundation.Span) -> shared3.TExpr {
+priv field_path_literal: fn(table: foundation.Interner, delta: [foundation.InternerDelta], fp_ty: foundation.TypeID, name_ref: ^^foundation.TFieldRef, path: ^^shared3.TExpr, span: foundation.Span) -> shared3.TExpr {
     boxed: name_ref.boxed
     shared3.tree_node(table, delta, fp_ty, shared3.TExprKind.StructLit{fields: [shared3.TStructFieldValue]{
         shared3.TStructFieldValue{field: name_ref.move(), value: path.move(), boxed: boxed},
     }}, span)
 }
 
-priv sema_field_path_target_field: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.TFieldRef? {
+priv field_path_target_field: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.TFieldRef? {
     if foundation.types_view(program.registration_graph.interner, type_delta, fp_ty) == .Apply(fp_name, fp_args) && fp_args.len() == 1 {
         owner: shared3.expression_type_symbol(^type_delta, ^check.scopes, environment, program, fp_name) ?? {
             shared3.check_unsupported(^check.context, "no `FieldPath` declaration in scope")
@@ -754,7 +754,7 @@ priv sema_field_path_target_field: fn(type_delta: ^[foundation.InternerDelta], f
     None
 }
 
-priv sema_field_path_source_field: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.TFieldRef? {
+priv field_path_source_field: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> foundation.TFieldRef? {
     ^resolved: shared3.field_path_resolve(^type_delta, ty, program, environment, check)
     if foundation.type_is_none(resolved) {
         resolved = shared3.key_path_resolve(^type_delta, ty, program, environment, check)
@@ -798,7 +798,7 @@ field_path_from_key_path: fn(type_delta: ^[foundation.InternerDelta], fp_ty: fou
     Val(result.value.move())
 }
 
-priv sema_key_path_reader_fields: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> {ops_ty: foundation.TypeID, ops_ref: foundation.TFieldRef, reader_ty: foundation.TypeID, reader_ref: foundation.TFieldRef}? {
+priv key_path_reader_fields: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> {ops_ty: foundation.TypeID, ops_ref: foundation.TFieldRef, reader_ty: foundation.TypeID, reader_ref: foundation.TFieldRef}? {
     kp_resolved: shared3.key_path_resolve(^type_delta, ty, program, environment, check)
     if foundation.type_is_none(kp_resolved) { return None }
     if foundation.types_view(program.registration_graph.interner, type_delta, kp_resolved) == .Apply(kp_name, kp_args) && kp_args.len() == 2 {
@@ -1271,7 +1271,7 @@ field_path_check_as: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
 // `KeyPath<T, V>` value.
 field_path_extract_name_expr: fn(type_delta: ^[foundation.InternerDelta], value: ^^TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> TExpr? {
     span: value.span
-    name_ref: sema_field_path_source_field(^type_delta, value.ty, program, environment, ^check) ?? return None
+    name_ref: field_path_source_field(^type_delta, value.ty, program, environment, ^check) ?? return None
     Val(tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Field{receiver: value.move(), field: name_ref}, span))
 }
 
@@ -1279,12 +1279,12 @@ field_path_extract_name_expr: fn(type_delta: ^[foundation.InternerDelta], value:
 // leave the original tree available for later coercions and diagnostics.
 field_path_try_from_key_path: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundation.TypeID, kp_val: ^^TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> {compatible: Bool, value: TExpr} {
     if !field_path_root_matches(^type_delta, fp_ty, kp_val.ty, program, environment, check) { return {compatible: false, value: kp_val.move()} }
-    source: sema_field_path_source_field(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
-    target: sema_field_path_target_field(^type_delta, fp_ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
+    source: field_path_source_field(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
+    target: field_path_target_field(^type_delta, fp_ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
     source_span: kp_val.span
     name_read: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Field{receiver: kp_val.move(), field: source}, source_span)
     name_owned: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.Clone{value: name_read, fact: foundation.CopyFact.Materialize}, span)
-    {compatible: true, value: sema_field_path_literal(program.registration_graph.interner, type_delta, fp_ty, ^^target, ^^name_owned, span)}
+    {compatible: true, value: field_path_literal(program.registration_graph.interner, type_delta, fp_ty, ^^target, ^^name_owned, span)}
 }
 
 // A stored `KeyPath<T, V>` offered where the `FieldPath` `fp_ty` of another root
@@ -1339,7 +1339,7 @@ key_path_coerce_to_fn: fn(type_delta: ^[foundation.InternerDelta], kp_val: ^^TEx
 }
 
 key_path_try_coerce_to_fn: fn(type_delta: ^[foundation.InternerDelta], required: foundation.TypeID, kp_val: ^^TExpr, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> {compatible: Bool, value: TExpr} {
-    fields: sema_key_path_reader_fields(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
+    fields: key_path_reader_fields(^type_delta, kp_val.ty, program, environment, ^check) ?? return {compatible: false, value: kp_val.move()}
     if !foundation.type_is_none(required) && call_type_assignable(^type_delta, required, fields.reader_ty, program, environment, check) != Val(true) {
         return {compatible: false, value: kp_val.move()}
     }

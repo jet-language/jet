@@ -6,7 +6,7 @@ use {
     schema_process: core.process
     schema_sys: core.sys
     schema_time: core.time
-    canvas_debug_session: jet_canvas.canvas_debug_session
+    debug_session: jet_canvas.debug_session
     event_observation: jet_debug.event_observation
     diagnostic_mod: jet_foundation.diagnostic
     source_documents: jet_driver.source_documents
@@ -16,7 +16,7 @@ use {
 }
 use {
     canvas: jet_canvas.shared
-    canvas_host: jet_canvas.canvas_host
+    live_host: jet_canvas.live_host
     foundation: jet_foundation.common
     graph_helpers: jet_canvas.graph_helpers
     live_inspect
@@ -116,7 +116,7 @@ runtime_event_json: fn(line: String) -> String? {
 runtime_events_json: fn(snapshot: String) -> String Err! {
     rendered: event_observation.render_event_observations(snapshot) !! return Err(graph_helpers.query_error("live", err.message))
     ^events: [String]{}
-    loop line in canvas_debug_session.debug_lines(rendered) {
+    loop line in debug_session.debug_lines(rendered) {
         event: runtime_event_json(line) ?? return Err(graph_helpers.query_error("live", "runtime event observation is incomplete"))
         events.push(event)
     }
@@ -336,7 +336,7 @@ source_control_json_for_entry_inner: fn(path: String) -> String {
     ^history: [String]{}
     if root == .Val(git) {
         log: shared4.git_output(git, [String]{"log", "--oneline", "-5", "--", shared4.git_relative_path(git, path)}) ?? ""
-        loop line in canvas_debug_session.debug_lines(log) { history.push(canvas.str(line)) }
+        loop line in debug_session.debug_lines(log) { history.push(canvas.str(line)) }
     }
     entry_src: source_model.read_source_without_symlinks(path) !! ""
     "{{\"protocol\":\"jet.canvas.source_control\",\"schema_version\":1,\"ok\":true,\"revision\":{canvas.str(source_model.source_revision(entry_src))},\"project_revision\":{canvas.str(ctx.project_revision)},\"project_root\":{canvas.str(ctx.project_root)},\"available\":{canvas.json_bool(root != None)},\"dirty\":{canvas.json_bool(dirty_files > 0)},\"dirty_files\":{dirty_files},\"status\":{canvas.str(statuses.join("\n"))},\"diff\":\"\",\"history\":[{history.join(",")}],\"files\":[{files.join(",")}]}}"
@@ -492,22 +492,22 @@ schema_top_string_field: fn(request: String, key: String) -> String? {
 // The answer to the Canvas debug request `request` about `entry`: its
 // sessions are `sessions`, a session it opens evaluates with `debug_host`,
 // and `host` is the devtools' paused evaluation.
-debug_session_json_for_entry_with_sessions_and_host: fn(checker: check_mod.Checker, entry: String, request: String, sessions: ^shared4.DebugSessions, host: ^paused_evaluate.Host, debug_host: canvas_debug_session.DebugHost) -> String Err! {
+debug_session_json_for_entry_with_sessions_and_host: fn(checker: check_mod.Checker, entry: String, request: String, sessions: ^shared4.DebugSessions, host: ^paused_evaluate.Host, debug_host: debug_session.DebugHost) -> String Err! {
     path: resolve_entry_source_path(entry, shared4.json_string_field(request, "source_id")) !! return Err(canvas_machine_error("canvas.debug", err.message))
-    payload: debug_session_payload(checker, path, request, ^sessions, ^host, debug_host) !! return Err(canvas_machine_error("canvas.debug", canvas_debug_session.debug_error_json(err.kind, err.message)))
+    payload: debug_session_payload(checker, path, request, ^sessions, ^host, debug_host) !! return Err(canvas_machine_error("canvas.debug", debug_session.debug_error_json(err.kind, err.message)))
     Ok(canvas_machine_success("canvas.debug", payload))
 }
 
 // The overlay's stop is placed on the graph of the source `path` as it
 // projects now; a source that doesn't project places it on no graph.
-debug_session_payload: fn(checker: check_mod.Checker, path: String, request: String, sessions: ^shared4.DebugSessions, host: ^paused_evaluate.Host, debug_host: canvas_debug_session.DebugHost) -> String canvas_debug_session.DebugError! {
+debug_session_payload: fn(checker: check_mod.Checker, path: String, request: String, sessions: ^shared4.DebugSessions, host: ^paused_evaluate.Host, debug_host: debug_session.DebugHost) -> String debug_session.DebugError! {
     source_id: shared4.json_string_field(request, "source_id") ?? ""
-    state: canvas_host.new(path, source_id, "127.0.0.1") !! return Err(canvas_debug_session.debug_error("io", err.message))
+    state: live_host.new(path, source_id, "127.0.0.1") !! return Err(debug_session.debug_error("io", err.message))
     if source_id != "" && source_model.read_source_without_symlinks(path) == .Ok(src) && shared4.project_file(checker, path) == .Ok(projection) {
         if shared4.json_string_field(projection.json, "source_id") != Val(source_id) {
-            return Err(canvas_debug_session.debug_error("conflict", "Canvas projection source_id does not match the debug request"))
+            return Err(debug_session.debug_error("conflict", "Canvas projection source_id does not match the debug request"))
         }
-        canvas_host.publish_graph(state, source_model.source_revision(src), projection.json, 0)
+        live_host.publish_graph(state, source_model.source_revision(src), projection.json, 0)
     }
     sessions.answer(^host, debug_host, state, path, source_id, request)!
 }

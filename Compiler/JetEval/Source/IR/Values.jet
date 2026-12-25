@@ -101,7 +101,7 @@ ir_build_failure_text: fn(failure: shared3.Failure) -> String {
 
 // A negative element row is the packed byte transport, not a boxed list.
 // Only the layout is cached; every value still checks its own bounds.
-priv jet_eval_ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, element_row: Int) -> foundation.TComptimeValue? {
+priv ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, element_row: Int) -> foundation.TComptimeValue? {
     length: shared.ir_read(^s, word, 8) ?? return None
     if element_row < 0 {
         if length <= 0 { return Val(foundation.TComptimeValue.Bytes{value: [U8]{}}) }
@@ -131,7 +131,7 @@ priv jet_eval_ir_list_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^share
 // names (JetIR ir_type_handle_row).
 ir_struct_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, row: Int, checked: foundation.TypeID) -> foundation.TComptimeValue? {
     if s.struct_row_index.get(row) == .Val(slot) {
-        return jet_eval_ir_cached_struct(^m, p, ^s, word, slot)
+        return ir_cached_struct(^m, p, ^s, word, slot)
     }
     name: if shared3.type_view2(m, p, checked) == {
         .Never -> "Never"
@@ -143,18 +143,18 @@ ir_struct_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, w
     }
     definition: shared3.type_def(p, name) ?? return ir_transport_fail(m, p, ^s, checked)
     members: shared3.struct_members(^m, p, definition, shared3.type_args2(m, p, checked)) ?? return ir_transport_fail(m, p, ^s, checked)
-    jet_eval_ir_cache_struct(^m, p, ^s, word, row, p.types[definition].name.copy(), members)
+    ir_cache_struct(^m, p, ^s, word, row, p.types[definition].name.copy(), members)
 }
 
-priv jet_eval_ir_cache_struct: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, row: Int, name: ^^String, members: ^^[shared3.Member]) -> foundation.TComptimeValue? {
+priv ir_cache_struct: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, row: Int, name: ^^String, members: ^^[shared3.Member]) -> foundation.TComptimeValue? {
     slot: s.struct_members_cache.len()
     s.struct_members_cache.push(members)
     s.struct_name_cache.push(name)
     s.struct_row_index[row] = slot
-    jet_eval_ir_cached_struct(^m, p, ^s, word, slot)
+    ir_cached_struct(^m, p, ^s, word, slot)
 }
 
-priv jet_eval_ir_cached_struct: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, slot: Int) -> foundation.TComptimeValue? {
+priv ir_cached_struct: fn(m: ^shared3.Module, p: shared3.Program, s: ^shared.IRState, word: Int, slot: Int) -> foundation.TComptimeValue? {
     output: ir_cached_fields(^m, p, ^s, word, slot) ?? return None
     Val(foundation.TComptimeValue.Struct{type_name: s.struct_name_cache[slot].copy(), fields: output})
 }
@@ -688,7 +688,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
             // String values with the same layout and limits as any list.
             if shared3.handle_row_is(m, row, "JetAuthority") {
                 text_row: shared3.value_type2(^m, p, foundation.TYPE_ID_STRING) ?? return ir_transport_fail(m, p, ^s, checked)
-                rights: jet_eval_ir_list_data(^m, p, ^s, word, text_row) ?? return None
+                rights: ir_list_data(^m, p, ^s, word, text_row) ?? return None
                 return Val(foundation.TComptimeValue.Struct{type_name: "Authority", fields: [comptime_mod.TComptimeField]{comptime_mod.TComptimeField{name: "rights", value: rights}}})
             }
             if shared3.default_err(m, p, checked) { return ir_err_data(^m, p, ^s, checked, word) }
@@ -703,10 +703,10 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
             // These rows are stable for the call, including across recursive
             // materializations that append other rows to the module.
             if s.struct_row_index.get(row) == .Val(slot) {
-                return jet_eval_ir_cached_struct(^m, p, ^s, word, slot)
+                return ir_cached_struct(^m, p, ^s, word, slot)
             }
             if s.list_rows.get(row) == .Val(element_row) {
-                return jet_eval_ir_list_data(^m, p, ^s, word, element_row)
+                return ir_list_data(^m, p, ^s, word, element_row)
             }
             if shared3.enum_def(m, p, row) == .Val(definition) {
                 return ir_enum_data(^m, p, ^s, definition, row, word)
@@ -736,7 +736,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
                 bytes: shared3.untag2(m, p, element) == foundation.TYPE_ID_U8 && shared3.list_stride(m, element_row) == 1
                 layout: if bytes { -1 } else { element_row }
                 s.list_rows[row] = layout
-                return jet_eval_ir_list_data(^m, p, ^s, word, layout)
+                return ir_list_data(^m, p, ^s, word, layout)
             }
             if shared3.map_args2(m, p, checked) != None {
                 // Core's `Map<K, V>` stores its dense `HashMapEntry<K, V>`
@@ -771,7 +771,7 @@ ir_data: fn(m: ^shared3.Module, p: shared3.Program, s: ^IRState, word: Int, row:
             }
             if checked_view == .Tuple(fields) {
                 members: shared3.tuple_members2(^m, p, fields) ?? return ir_transport_fail(m, p, ^s, checked)
-                return jet_eval_ir_cache_struct(^m, p, ^s, word, row, foundation.type_name(shared3.tid_syntax(m, p, checked)), members)
+                return ir_cache_struct(^m, p, ^s, word, row, foundation.type_name(shared3.tid_syntax(m, p, checked)), members)
             }
             ir_struct_data(^m, p, ^s, word, row, checked)
         }

@@ -1484,7 +1484,7 @@ expression_lambda_bound_capture_escapes: fn(type_delta: ^[foundation.InternerDel
         if cand_sv { return Val(false) }
         capture_ty_id: candidate.symbol.ty
         if foundation.type_is_none(capture_ty_id) { return None }
-        if sema_expression_lambda_type_holds_view(^type_delta, program, environment.module_identity, capture_ty_id, cand_sv) {
+        if expression_lambda_type_holds_view(^type_delta, program, environment.module_identity, capture_ty_id, cand_sv) {
             return Val(false)
         }
         shared_capture: foundation.types_view(program.registration_graph.interner, type_delta, capture_ty_id) == .Shared(_)
@@ -2127,53 +2127,53 @@ expression_lambda_is_view_type: fn(type_table: foundation.Interner, type_delta: 
     }
 }
 
-priv sema_expression_lambda_type_holds_view: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names_mod.ModuleID, ty: foundation.TypeID, string_view: Bool) -> Bool {
+priv expression_lambda_type_holds_view: fn(type_delta: ^[foundation.InternerDelta], program: shared3.ProgramTables, module_identity: names_mod.ModuleID, ty: foundation.TypeID, string_view: Bool) -> Bool {
     if string_view { return true }
     ^seen: [U32:Bool]{}
-    sema_expression_lambda_type_holds_view_inner(^type_delta, program.registration_graph, module_identity, ty, ^seen)
+    expression_lambda_type_holds_view_inner(^type_delta, program.registration_graph, module_identity, ty, ^seen)
 }
 
-priv sema_expression_lambda_type_holds_view_inner: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
+priv expression_lambda_type_holds_view_inner: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, ty: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
     if foundation.types_view(graph.interner, type_delta, ty) == {
         .Apply(name, args) -> {
             if name == "View" || name == "ViewMut" || name == "ViewIter" || name == "Pin" {
                 return true
             }
             loop arg in args {
-                if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, arg, ^seen) { return true }
+                if expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, arg, ^seen) { return true }
             }
             if graph.mode == .Program {
-                return sema_expression_lambda_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+                return expression_lambda_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
             }
             return false
         }
         .Named(_) | .Never -> {
             if graph.mode == .Program {
-                return sema_expression_lambda_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
+                return expression_lambda_nominal_holds_view(^type_delta, graph, module_identity, ty, ^seen)
             }
             return false
         }
         .Option(inner) | .List(inner) | .Shared(inner) | .Tagged(_, inner) | .Case(_, inner) | .FixedList(inner, _) | .Quantity(inner, _) -> {
-            return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, inner, ^seen)
+            return expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, inner, ^seen)
         }
         .Result(ok, err) -> {
-            if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, ok, ^seen) { return true }
-            return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, err, ^seen)
+            if expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, ok, ^seen) { return true }
+            return expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, err, ^seen)
         }
         .Map(key, _, value) -> {
-            if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, key, ^seen) { return true }
-            return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, value, ^seen)
+            if expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, key, ^seen) { return true }
+            return expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, value, ^seen)
         }
         .Tuple(fields) -> {
             loop field in fields {
-                if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, field.ty, ^seen) {
+                if expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, field.ty, ^seen) {
                     return true
                 }
             }
         }
         .Union(members) -> {
             loop member in members {
-                if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, member, ^seen) {
+                if expression_lambda_type_holds_view_inner(^type_delta, graph, module_identity, member, ^seen) {
                     return true
                 }
             }
@@ -2183,7 +2183,7 @@ priv sema_expression_lambda_type_holds_view_inner: fn(type_delta: ^[foundation.I
     false
 }
 
-priv sema_expression_lambda_nominal_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
+priv expression_lambda_nominal_holds_view: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, module_identity: names_mod.ModuleID, named_id: foundation.TypeID, seen: ^[U32:Bool]) -> Bool {
     nominal_row: shared3.type_resolve_nominal_row(^type_delta, graph, named_id, module_identity) ?? return false
     nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
     if seen.get(nominal.symbol.id.id) != None { return false }
@@ -2193,11 +2193,11 @@ priv sema_expression_lambda_nominal_holds_view: fn(type_delta: ^[foundation.Inte
             if item == {
                 .TypeAlias(definition) -> {
                     target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
-                    return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen)
+                    return expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, target_id, ^seen)
                 }
                 .Distinct(definition) -> {
                     base_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.base)
-                    return sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen)
+                    return expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, base_id, ^seen)
                 }
                 .Func(_) | .Struct(_) | .Enum(_) | .UnitFamily(_) | .Trait(_) | .Impl(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
             }
@@ -2206,7 +2206,7 @@ priv sema_expression_lambda_nominal_holds_view: fn(type_delta: ^[foundation.Inte
     }
     if nominal.kind == shared3.RegistrationNominalKind.Struct {
         loop field in nominal.fields {
-            if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen) {
+            if expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, field.ty, ^seen) {
                 return true
             }
         }
@@ -2218,14 +2218,14 @@ priv sema_expression_lambda_nominal_holds_view: fn(type_delta: ^[foundation.Inte
                 .Unit -> {}
                 .Single(payload_ty, _) -> {
                     payload_ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, payload_ty)
-                    if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, payload_ty_id, ^seen) {
+                    if expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, payload_ty_id, ^seen) {
                         return true
                     }
                 }
                 .Named(fields) -> {
                     loop field in fields {
                         ty_id: foundation.types_intern_syntax(graph.interner, ^type_delta, field.ty)
-                        if sema_expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, ty_id, ^seen) {
+                        if expression_lambda_type_holds_view_inner(^type_delta, graph, nominal.symbol.module_identity, ty_id, ^seen) {
                             return true
                         }
                     }
@@ -2434,7 +2434,7 @@ expression_lambda_never_rail: fn(type_table: foundation.Interner, type_delta: [f
     false
 }
 
-priv sema_expression_lambda_rewrite_loop_label_statement: fn(tables: foundation.ASTTables, own: ^foundation.ASTTables, statement: foundation.StmtNode, old_label: names_mod.Name, new_label: names_mod.Name) -> foundation.StmtNode {
+priv expression_lambda_rewrite_loop_label_statement: fn(tables: foundation.ASTTables, own: ^foundation.ASTTables, statement: foundation.StmtNode, old_label: names_mod.Name, new_label: names_mod.Name) -> foundation.StmtNode {
     if foundation.ast_over_stmt_kind(tables, own, statement) == {
         .Jump -> {
             v: foundation.ast_over_stmt_jump(tables, own, statement)
@@ -2569,7 +2569,7 @@ expression_lambda_rewrite_loop_label: fn(tables: foundation.ASTTables, own: ^fou
     ^changed: false
     loop index in 0..<statements.len() {
         prev: statements[index]
-        next: sema_expression_lambda_rewrite_loop_label_statement(tables, ^own, prev, old_label, new_label)
+        next: expression_lambda_rewrite_loop_label_statement(tables, ^own, prev, old_label, new_label)
         if next.id != prev.id {
             statements[index] = next
             changed = true
@@ -3414,7 +3414,7 @@ expression_lambda_with_host_in_frame: fn(type_delta: ^[foundation.InternerDelta]
                     explicit_move: expression_lambda_name_contains(lambda_work.meta.moved_captures, binding.symbol.name)
                     is_string_view: shared3.binding_flag(binding, shared3.BINDING_FLAG_STRING_VIEW)
                     is_view: expression_lambda_is_view_type(program.registration_graph.interner, type_delta, capture_ty, is_string_view)
-                    holds_view: is_view || sema_expression_lambda_type_holds_view(^type_delta, program, environment.module_identity, capture_ty, is_string_view)
+                    holds_view: is_view || expression_lambda_type_holds_view(^type_delta, program, environment.module_identity, capture_ty, is_string_view)
                     borrowed: binding.symbol.kind == types.SymbolKind.Parameter && binding.access != foundation.AccessConvention.Move
                     // A lambda that changes a captured name writes the owner's
                     // storage in place, so it runs only inside the borrow it is
@@ -3942,7 +3942,7 @@ expression_lambda_lift_returns: fn(type_table: foundation.Interner, type_delta: 
 
 // Nested lambdas and reactive bodies are their own callables and keep their
 // own returns; every other statement body belongs to this callback.
-priv sema_expression_lambda_lift_statement: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], statement: ^shared3.TStmt, carrier: foundation.TypeID) {
+priv expression_lambda_lift_statement: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], statement: ^shared3.TStmt, carrier: foundation.TypeID) {
     if statement.in_place() == {
         .Return(value, _) -> {
             if value == .Val(returned) {
@@ -4011,7 +4011,7 @@ priv sema_expression_lambda_lift_statement: fn(type_table: foundation.Interner, 
 
 expression_lambda_lift_block: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], statements: ^[shared3.TStmt], carrier: foundation.TypeID) {
     loop index in 0..<statements.len() {
-        sema_expression_lambda_lift_statement(type_table, type_delta, ^statements[index], carrier)
+        expression_lambda_lift_statement(type_table, type_delta, ^statements[index], carrier)
     }
 }
 

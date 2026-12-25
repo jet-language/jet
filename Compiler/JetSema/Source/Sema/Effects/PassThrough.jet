@@ -32,7 +32,7 @@ EffectParamPath: struct {
     field_owner_id: Int,
 }
 
-priv sema_effect_pass_lookup_symbol: fn(sym: foundation.SymbolID, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int]) -> Int {
+priv effect_pass_lookup_symbol: fn(sym: foundation.SymbolID, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int]) -> Int {
     loop i in 0..<candidates.len() {
         if candidates[i].symbol == sym { return i }
     }
@@ -42,7 +42,7 @@ priv sema_effect_pass_lookup_symbol: fn(sym: foundation.SymbolID, candidates: [s
     return -1
 }
 
-priv sema_effect_pass_direct_candidate: fn(tree: foundation.Tree, expr_id: Int, candidates: [shared3.EffectPassParam]) -> Int {
+priv effect_pass_direct_candidate: fn(tree: foundation.Tree, expr_id: Int, candidates: [shared3.EffectPassParam]) -> Int {
     idx: shared3.effect_pass_node_index(tree, expr_id)
     if idx < 0 { return -1 }
     row_kind: body_mod.kind_at(tree, idx)
@@ -57,34 +57,34 @@ priv sema_effect_pass_direct_candidate: fn(tree: foundation.Tree, expr_id: Int, 
         }
         row_kind == .Borrow(place, convention) -> {
             if convention == foundation.AccessConvention.Write { return -1 }
-            sema_effect_pass_direct_candidate(tree, place, candidates)
+            effect_pass_direct_candidate(tree, place, candidates)
         }
-        row_kind == .Move(inner) -> sema_effect_pass_direct_candidate(tree, inner, candidates)
-        row_kind == .Clone(inner, _) -> sema_effect_pass_direct_candidate(tree, inner, candidates)
-        row_kind == .ExplicitCopy(inner) -> sema_effect_pass_direct_candidate(tree, inner, candidates)
-        row_kind == .MaterializeView(inner) -> sema_effect_pass_direct_candidate(tree, inner, candidates)
+        row_kind == .Move(inner) -> effect_pass_direct_candidate(tree, inner, candidates)
+        row_kind == .Clone(inner, _) -> effect_pass_direct_candidate(tree, inner, candidates)
+        row_kind == .ExplicitCopy(inner) -> effect_pass_direct_candidate(tree, inner, candidates)
+        row_kind == .MaterializeView(inner) -> effect_pass_direct_candidate(tree, inner, candidates)
         else -> -1
     }
 }
 
-priv sema_effect_pass_mark_lambda_escaped: fn(tree: foundation.Tree, lambda: foundation.Lambda2, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int], escaped: ^[Bool]) {
+priv effect_pass_mark_lambda_escaped: fn(tree: foundation.Tree, lambda: foundation.Lambda2, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int], escaped: ^[Bool]) {
     if lambda.executable == {
-        .Expr(expr_id) -> sema_effect_pass_escape_expr(tree, expr_id, candidates, alias_syms, alias_cand, ^escaped)
+        .Expr(expr_id) -> effect_pass_escape_expr(tree, expr_id, candidates, alias_syms, alias_cand, ^escaped)
         .Block(stmts) -> {
             loop si in 0..<stmts.len() {
-                sema_effect_pass_escape_stmt(tree, stmts[si], candidates, alias_syms, alias_cand, ^escaped)
+                effect_pass_escape_stmt(tree, stmts[si], candidates, alias_syms, alias_cand, ^escaped)
             }
         }
     }
 }
 
-priv sema_effect_pass_escape_expr: fn(tree: foundation.Tree, expr_id: Int, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int], escaped: ^[Bool]) {
+priv effect_pass_escape_expr: fn(tree: foundation.Tree, expr_id: Int, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int], escaped: ^[Bool]) {
     idx: shared3.effect_pass_node_index(tree, expr_id)
     if idx < 0 { return }
     node: body_mod.node_at(tree, idx)
     if node.kind == .Local(local) {
         if local.symbol_id == .Val(sym) {
-            cand: sema_effect_pass_lookup_symbol(sym, candidates, alias_syms, alias_cand)
+            cand: effect_pass_lookup_symbol(sym, candidates, alias_syms, alias_cand)
             if cand >= 0 { escaped[cand] = true }
         }
         return
@@ -92,17 +92,17 @@ priv sema_effect_pass_escape_expr: fn(tree: foundation.Tree, expr_id: Int, candi
     ^walk_children_385: [Int]{}
     body_mod.each_expr_child(tree, node, fn(^walk_children_385, child: Int) { walk_children_385.push(child) })
     loop child in walk_children_385 {
-        sema_effect_pass_escape_expr(tree, child, candidates, alias_syms, alias_cand, ^escaped)
+        effect_pass_escape_expr(tree, child, candidates, alias_syms, alias_cand, ^escaped)
     }
 }
 
-priv sema_effect_pass_escape_stmt: fn(tree: foundation.Tree, stmt_id: Int, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int], escaped: ^[Bool]) {
+priv effect_pass_escape_stmt: fn(tree: foundation.Tree, stmt_id: Int, candidates: [shared3.EffectPassParam], alias_syms: [foundation.SymbolID], alias_cand: [Int], escaped: ^[Bool]) {
     stmt_idx: stmt_id - tree.stmt_base
     if stmt_idx < 0 || stmt_idx >= tree.stmts.len() { return }
     ^walk_children_393: [Int]{}
     body_mod.each_stmt_child(tree, body_mod.stmt_at(tree, stmt_idx), fn(^walk_children_393, child: Int) { walk_children_393.push(child) })
     loop child in walk_children_393 {
-        sema_effect_pass_escape_expr(tree, child, candidates, alias_syms, alias_cand, ^escaped)
+        effect_pass_escape_expr(tree, child, candidates, alias_syms, alias_cand, ^escaped)
     }
 }
 
@@ -127,7 +127,7 @@ effect_pass_enclosing_regions: fn(node: shared3.EffectNode, span: foundation.Spa
 // What a callback run at `span` on `node` must not reach: the function's own
 // `-[!E]>` denials and the `!` entries of every `#FX(...)` region around it.
 effect_pass_prohibited: fn(node: shared3.EffectNode, span: foundation.Span) -> [String] {
-    ^out: sema_effect_pass_clone_strings(node.prohibited)
+    ^out: effect_pass_clone_strings(node.prohibited)
     if node.rare == .Val(rare) {
         loop ri in 0..<rare.fx_regions.len() {
             if rare.fx_regions[ri].deep || !foundation.template_within(rare.templates, rare.fx_regions[ri].span, span) { skip }
@@ -137,15 +137,15 @@ effect_pass_prohibited: fn(node: shared3.EffectNode, span: foundation.Span) -> [
     out
 }
 
-priv sema_effect_pass_clone_strings: fn(items: [String]) -> [String] {
+priv effect_pass_clone_strings: fn(items: [String]) -> [String] {
     [loop i in 0..<items.len() { "{items[i]}" }]
 }
 
-priv sema_effect_pass_clone_regions: fn(regions: [[String]]) -> [[String]] {
+priv effect_pass_clone_regions: fn(regions: [[String]]) -> [[String]] {
     [loop ri in 0..<regions.len() { [loop ci in 0..<regions[ri].len() { "{regions[ri][ci]}" }] }]
 }
 
-priv sema_effect_pass_same_path: fn(left: [String], right: [String]) -> Bool {
+priv effect_pass_same_path: fn(left: [String], right: [String]) -> Bool {
     if left.len() != right.len() { return false }
     loop i in 0..<left.len() {
         if left[i] != right[i] { return false }
@@ -153,9 +153,9 @@ priv sema_effect_pass_same_path: fn(left: [String], right: [String]) -> Bool {
     true
 }
 
-priv sema_effect_pass_add_region: fn(dst: ^[[String]], region: [String]) -> Bool {
+priv effect_pass_add_region: fn(dst: ^[[String]], region: [String]) -> Bool {
     loop i in 0..<dst.len() {
-        if sema_effect_pass_same_path(dst[i], region) { return false }
+        if effect_pass_same_path(dst[i], region) { return false }
     }
     dst.push([loop ci in 0..<region.len() { "{region[ci]}" }])
     true
@@ -165,10 +165,10 @@ priv sema_effect_pass_add_region: fn(dst: ^[[String]], region: [String]) -> Bool
 // restriction was added.
 effect_pass_merge_entry: fn(list: ^[shared3.EffectPassThrough], entry: ^^shared3.EffectPassThrough) -> Bool {
     loop i in 0..<list.len() {
-        if list[i].param_index == entry.param_index && list[i].kind == entry.kind && list[i].trait_key == entry.trait_key && list[i].method_name == entry.method_name && sema_effect_pass_same_path(list[i].field_path, entry.field_path) {
+        if list[i].param_index == entry.param_index && list[i].kind == entry.kind && list[i].trait_key == entry.trait_key && list[i].method_name == entry.method_name && effect_pass_same_path(list[i].field_path, entry.field_path) {
             ^added: false
             loop ri in 0..<entry.region_caps.len() {
-                if sema_effect_pass_add_region(^list[i].region_caps, entry.region_caps[ri]) { added = true }
+                if effect_pass_add_region(^list[i].region_caps, entry.region_caps[ri]) { added = true }
             }
             loop di in 0..<entry.prohibited.len() {
                 if shared3.effect_set_add(^list[i].prohibited, entry.prohibited[di]) { added = true }
@@ -180,7 +180,7 @@ effect_pass_merge_entry: fn(list: ^[shared3.EffectPassThrough], entry: ^^shared3
     true
 }
 
-priv sema_effect_pass_record_fn: fn(nodes: ^[shared3.EffectNode], node_index: Int, param_index: Int, call_span: foundation.Span) {
+priv effect_pass_record_fn: fn(nodes: ^[shared3.EffectNode], node_index: Int, param_index: Int, call_span: foundation.Span) {
     entry: shared3.EffectPassThrough{param_index: param_index, kind: shared3.PASS_KIND_FN, span: call_span, region_caps: effect_pass_enclosing_regions(nodes[node_index], call_span), prohibited: effect_pass_prohibited(nodes[node_index], call_span)}
     if nodes[node_index].rare.in_place() == .Val(rare) {
         ^_: effect_pass_merge_entry(^rare.pass_through, ^^entry)
@@ -190,7 +190,7 @@ priv sema_effect_pass_record_fn: fn(nodes: ^[shared3.EffectNode], node_index: In
 
 // How an erased call names what it runs: `Owner.field` for a struct's
 // function field, the local's name for a local, else `function value`.
-priv sema_effect_pass_erased_label: fn(facts: shared3.EffectCallIndex, tree: foundation.Tree, callee: Int) -> String {
+priv effect_pass_erased_label: fn(facts: shared3.EffectCallIndex, tree: foundation.Tree, callee: Int) -> String {
     callee_idx: shared3.effect_pass_node_index(tree, callee)
     if callee_idx < 0 { return "function value" }
     row_kind: body_mod.kind_at(tree, callee_idx)
@@ -202,7 +202,7 @@ priv sema_effect_pass_erased_label: fn(facts: shared3.EffectCallIndex, tree: fou
     "function value"
 }
 
-priv sema_effect_pass_charge_lambda_bounds: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], has_pass: [Bool], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree) {
+priv effect_pass_charge_lambda_bounds: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], has_pass: [Bool], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree) {
     bound_count: if nodes[caller_node].rare == .Val(crare) { crare.lambda_bounds.len() } else { 0 }
     loop li in 0..<bound_count {
         // Compiler-generated lambdas (such as `app.live` / `app.subscribe`
@@ -247,20 +247,20 @@ priv sema_effect_pass_charge_lambda_bounds: fn(type_table: foundation.Interner, 
     }
 }
 
-priv sema_effect_pass_collect_target_restrictions: fn(target_node: shared3.EffectNode, prohibited: ^[String], region_caps: ^[[String]]) {
+priv effect_pass_collect_target_restrictions: fn(target_node: shared3.EffectNode, prohibited: ^[String], region_caps: ^[[String]]) {
     loop di in 0..<target_node.prohibited.len() { ^_: shared3.effect_set_add(^prohibited, target_node.prohibited[di]) }
     if target_node.has_declared_row || target_node.is_pure {
-        ^_: sema_effect_pass_add_region(^region_caps, target_node.declared)
+        ^_: effect_pass_add_region(^region_caps, target_node.declared)
     }
     if target_node.rare == .Val(tr) {
         loop pi in 0..<tr.pass_through.len() {
             loop di in 0..<tr.pass_through[pi].prohibited.len() { ^_: shared3.effect_set_add(^prohibited, tr.pass_through[pi].prohibited[di]) }
-            loop ri in 0..<tr.pass_through[pi].region_caps.len() { ^_: sema_effect_pass_add_region(^region_caps, tr.pass_through[pi].region_caps[ri]) }
+            loop ri in 0..<tr.pass_through[pi].region_caps.len() { ^_: effect_pass_add_region(^region_caps, tr.pass_through[pi].region_caps[ri]) }
         }
     }
 }
 
-priv sema_effect_pass_check_value_uses: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, has_pass: [Bool], caller_node: Int, tree: foundation.Tree) {
+priv effect_pass_check_value_uses: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, has_pass: [Bool], caller_node: Int, tree: foundation.Tree) {
     loop id in 0..<tree.nodes.len() {
         ^target: -1
         row_kind: body_mod.kind_at(tree, id)
@@ -282,7 +282,7 @@ priv sema_effect_pass_check_value_uses: fn(type_table: foundation.Interner, type
         if target < 0 || !has_pass[target] { skip }
         ^prohibited: [String]{}
         ^region_caps: [[String]]{}
-        sema_effect_pass_collect_target_restrictions(nodes[target], ^prohibited, ^region_caps)
+        effect_pass_collect_target_restrictions(nodes[target], ^prohibited, ^region_caps)
         if prohibited.len() == 0 && region_caps.len() == 0 { skip }
         helper_name: "{nodes[target].name}"
         shared3.effect_node_rare_open(^nodes[caller_node])
@@ -292,7 +292,7 @@ priv sema_effect_pass_check_value_uses: fn(type_table: foundation.Interner, type
     }
 }
 
-priv sema_effect_check_struct_cap_stores: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex) {
+priv effect_check_struct_cap_stores: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], function_nodes: [[Int]], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex) {
     if calls.type_caps.len() == 0 { return }
     loop input_index in 0..<inputs.len() {
         graph_module: inputs[input_index].module_index
@@ -307,31 +307,31 @@ priv sema_effect_check_struct_cap_stores: fn(type_table: foundation.Interner, ty
                 if {
                     row_kind == .StructLit(fields) -> {
                         loop fi in 0..<fields.len() {
-                            sema_effect_check_struct_cap_field_store(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, caller_node, caller_slot, tree, fields[fi].field.owner, "{fields[fi].field.name}", fields[fi].field.ty, fields[fi].value)
+                            effect_check_struct_cap_field_store(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, caller_node, caller_slot, tree, fields[fi].field.owner, "{fields[fi].field.name}", fields[fi].field.ty, fields[fi].value)
                         }
                     }
                     row_kind == .Borrow(place, access) -> {
                         if access == foundation.AccessConvention.Write {
                             pidx: shared3.effect_pass_node_index(tree, place)
                             if pidx >= 0 && body_mod.kind_at(tree, pidx) == .Field(_, field) {
-                                sema_effect_check_struct_cap_field_mut_borrow(type_table, type_delta, ^nodes, calls, caller_node, tree, field.owner, "{field.name}", field.ty, tree.nodes[nid].span)
+                                effect_check_struct_cap_field_mut_borrow(type_table, type_delta, ^nodes, calls, caller_node, tree, field.owner, "{field.name}", field.ty, tree.nodes[nid].span)
                             }
                         }
                     }
                     row_kind == .Call(_, _, args) -> {
-                        sema_effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
+                        effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
                     }
                     row_kind == .MethodCall(_, _, _, args) -> {
-                        sema_effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
+                        effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
                     }
                     row_kind == .StaticCall(_, _, _, _, args) -> {
-                        sema_effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
+                        effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
                     }
                     row_kind == .IndirectCall(_, _, args, _) -> {
-                        sema_effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
+                        effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
                     }
                     row_kind == .AllocNew(_, args) -> {
-                        sema_effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
+                        effect_check_struct_cap_call_mut_borrows(type_table, type_delta, ^nodes, calls, caller_node, tree, args)
                     }
                 }
             }
@@ -341,7 +341,7 @@ priv sema_effect_check_struct_cap_stores: fn(type_table: foundation.Interner, ty
                     if place == .Expr(place_expr) {
                         pidx: shared3.effect_pass_node_index(tree, place_expr)
                         if pidx >= 0 && body_mod.kind_at(tree, pidx) == .Field(_, field) {
-                            sema_effect_check_struct_cap_field_store(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, caller_node, caller_slot, tree, field.owner, "{field.name}", field.ty, value)
+                            effect_check_struct_cap_field_store(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, caller_node, caller_slot, tree, field.owner, "{field.name}", field.ty, value)
                         }
                     }
                 }
@@ -350,7 +350,7 @@ priv sema_effect_check_struct_cap_stores: fn(type_table: foundation.Interner, ty
     }
 }
 
-priv sema_effect_check_struct_cap_call_mut_borrows: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, tree: foundation.Tree, args: [foundation.CallArg2]) {
+priv effect_check_struct_cap_call_mut_borrows: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, tree: foundation.Tree, args: [foundation.CallArg2]) {
     loop ai in 0..<args.len() {
         if !args[ai].mut_borrow { skip }
         aidx: shared3.effect_pass_node_index(tree, args[ai].value)
@@ -358,12 +358,12 @@ priv sema_effect_check_struct_cap_call_mut_borrows: fn(type_table: foundation.In
         // A `.Borrow(_, Write)` argument is already checked when visiting the
         // borrow node itself; only direct `.Field` write arguments check here.
         if body_mod.kind_at(tree, aidx) == .Field(_, field) {
-            sema_effect_check_struct_cap_field_mut_borrow(type_table, type_delta, ^nodes, calls, caller_node, tree, field.owner, "{field.name}", field.ty, tree.nodes[aidx].span)
+            effect_check_struct_cap_field_mut_borrow(type_table, type_delta, ^nodes, calls, caller_node, tree, field.owner, "{field.name}", field.ty, tree.nodes[aidx].span)
         }
     }
 }
 
-priv sema_effect_check_struct_cap_field_mut_borrow: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, tree: foundation.Tree, owner_opt: foundation.SymbolID?, field_name: String, field_ty: foundation.TypeID, borrow_span: foundation.Span) {
+priv effect_check_struct_cap_field_mut_borrow: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, tree: foundation.Tree, owner_opt: foundation.SymbolID?, field_name: String, field_ty: foundation.TypeID, borrow_span: foundation.Span) {
     owner_sym: owner_opt ?? return
     found: calls.type_caps.get(owner_sym.id) ?? return
     if !(foundation.types_view(type_table, type_delta, field_ty) == .Fn(_, _, _, _, _, _)) { return }
@@ -382,7 +382,7 @@ priv sema_effect_check_struct_cap_field_mut_borrow: fn(type_table: foundation.In
         if ceiling_ok && denials_ok { return }
     }
     ^region_caps: [[String]]{}
-    if cap_ceiling == .Val(c) { ^_: sema_effect_pass_add_region(^region_caps, c) }
+    if cap_ceiling == .Val(c) { ^_: effect_pass_add_region(^region_caps, c) }
     prohibited: cap_denied.move()
     owner_leaf: foundation.symbol_key_leaf(types.symbol_key(calls.symbols, tree.symbols, owner_sym))
     shared3.effect_node_rare_open(^nodes[caller_node])
@@ -391,7 +391,7 @@ priv sema_effect_check_struct_cap_field_mut_borrow: fn(type_table: foundation.In
     }
 }
 
-priv sema_effect_check_struct_cap_field_store: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, owner_opt: foundation.SymbolID?, field_name: String, field_ty: foundation.TypeID, val_expr: Int) {
+priv effect_check_struct_cap_field_store: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, owner_opt: foundation.SymbolID?, field_name: String, field_ty: foundation.TypeID, val_expr: Int) {
     owner_sym: owner_opt ?? return
     found: calls.type_caps.get(owner_sym.id) ?? return
     if !(foundation.types_view(type_table, type_delta, field_ty) == .Fn(_, _, _, _, _, _)) { return }
@@ -412,24 +412,24 @@ priv sema_effect_check_struct_cap_field_store: fn(type_table: foundation.Interne
         if ceiling_ok && denials_ok { return }
     }
     ^region_caps: [[String]]{}
-    if cap_ceiling == .Val(c) { ^_: sema_effect_pass_add_region(^region_caps, c) }
+    if cap_ceiling == .Val(c) { ^_: effect_pass_add_region(^region_caps, c) }
     prohibited: cap_denied.move()
     owner_leaf: foundation.symbol_key_leaf(types.symbol_key(calls.symbols, tree.symbols, owner_sym))
     val_idx: shared3.effect_pass_node_index(tree, val_expr)
     val_span: if val_idx >= 0 { tree.nodes[val_idx].span } else { foundation.Span{start: 0, end: 0} }
-    sema_effect_pass_restrict_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, val_expr, val_span, owner_leaf, field_name, ^^region_caps, ^^prohibited)
+    effect_pass_restrict_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, val_expr, val_span, owner_leaf, field_name, ^^region_caps, ^^prohibited)
 }
 
-priv sema_effect_pass_restrict_fn_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, val_expr: Int, val_span: foundation.Span, owner_leaf: String, field_name: String, region_caps: ^^[[String]], prohibited: ^^[String]) {
+priv effect_pass_restrict_fn_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, val_expr: Int, val_span: foundation.Span, owner_leaf: String, field_name: String, region_caps: ^^[[String]], prohibited: ^^[String]) {
     ^branches: [Int]{}
     if shared3.effect_pass_extract_branches(tree, val_expr, ^branches, 0) {
         loop bi in 0..<branches.len() {
             bexpr: branches[bi]
             bidx: shared3.effect_pass_node_index(tree, bexpr)
             bspan: if bidx >= 0 { tree.nodes[bidx].span } else { val_span }
-            bregions: sema_effect_pass_clone_regions(region_caps)
-            bprohibited: sema_effect_pass_clone_strings(prohibited)
-            sema_effect_pass_restrict_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, owner_leaf, field_name, ^^bregions, ^^bprohibited)
+            bregions: effect_pass_clone_regions(region_caps)
+            bprohibited: effect_pass_clone_strings(prohibited)
+            effect_pass_restrict_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, owner_leaf, field_name, ^^bregions, ^^bprohibited)
         }
         return
     }
@@ -485,7 +485,7 @@ priv sema_effect_pass_restrict_fn_value: fn(type_table: foundation.Interner, typ
     }
 }
 
-priv sema_effect_pass_charge_body: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], has_pass: [Bool], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree) {
+priv effect_pass_charge_body: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], has_pass: [Bool], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree) {
     loop id in 0..<tree.nodes.len() {
         row_kind: body_mod.kind_at(tree, id)
         if {
@@ -513,7 +513,7 @@ priv sema_effect_pass_charge_body: fn(type_table: foundation.Interner, type_delt
     }
 }
 
-priv sema_effect_pass_charge_fn_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, arg_expr: Int, arg_span: foundation.Span, helper_name: String, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+priv effect_pass_charge_fn_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, arg_expr: Int, arg_span: foundation.Span, helper_name: String, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
     // 0. Branching expression (`if`, `switch`, `??`): inspect every arm for
     // worst-case effects instead of trusting a branch-unified type.
     ^branches: [Int]{}
@@ -522,9 +522,9 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: foundation.Interner, type_
             bexpr: branches[bi]
             bidx: shared3.effect_pass_node_index(tree, bexpr)
             bspan: if bidx >= 0 { tree.nodes[bidx].span } else { arg_span }
-            bregions: sema_effect_pass_clone_regions(pt_regions)
-            bprohibited: sema_effect_pass_clone_strings(pt_prohibited)
-            sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, helper_name, ^^bregions, ^^bprohibited, has_restrictions)
+            bregions: effect_pass_clone_regions(pt_regions)
+            bprohibited: effect_pass_clone_strings(pt_prohibited)
+            effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, helper_name, ^^bregions, ^^bprohibited, has_restrictions)
         }
         return
     }
@@ -569,7 +569,7 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: foundation.Interner, type_
                 shared3.effect_node_add_direct(^nodes, caller_node, row.bound[bi], arg_span)
             }
             if may_panic { shared3.effect_node_add_edge(^nodes, caller_node, "__jet_panic__") }
-            if shared3.effect_row_admits_state(row.bound) { shared3.effect_node_add_erased_bounded(^nodes, caller_node, sema_effect_pass_erased_label(calls, tree, arg_expr), arg_span, row.bound) }
+            if shared3.effect_row_admits_state(row.bound) { shared3.effect_node_add_erased_bounded(^nodes, caller_node, effect_pass_erased_label(calls, tree, arg_expr), arg_span, row.bound) }
             if has_restrictions {
                 ^direct: row.bound.move()
                 if may_panic { ^_: shared3.effect_set_add(^direct, "Panic") }
@@ -623,7 +623,7 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: foundation.Interner, type_
         }
     }
     // 5. Unknown unrowed function value (mutable local, returned fn, etc.).
-    shared3.effect_node_add_erased(^nodes, caller_node, sema_effect_pass_erased_label(calls, tree, arg_expr), arg_span)
+    shared3.effect_node_add_erased(^nodes, caller_node, effect_pass_erased_label(calls, tree, arg_expr), arg_span)
     nodes[caller_node].maximal = true
     nodes[caller_node].maximal_span = Val(arg_span)
     if has_restrictions {
@@ -634,7 +634,7 @@ priv sema_effect_pass_charge_fn_value: fn(type_table: foundation.Interner, type_
     }
 }
 
-priv sema_effect_pass_charge_trait_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, tree: foundation.Tree, arg_expr: Int, has_arg_box: Bool, arg_span: foundation.Span, call_span: foundation.Span, helper_name: String, trait_key: String, owner_sym_id: Int, method_name: String, method_row: Int, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+priv effect_pass_charge_trait_value: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, tree: foundation.Tree, arg_expr: Int, has_arg_box: Bool, arg_span: foundation.Span, call_span: foundation.Span, helper_name: String, trait_key: String, owner_sym_id: Int, method_name: String, method_row: Int, pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
     // Inspect every arm of a branching expression (`if`, `switch`, `??`).
     ^branches: [Int]{}
     if shared3.effect_pass_extract_branches(tree, arg_expr, ^branches, 0) {
@@ -642,18 +642,18 @@ priv sema_effect_pass_charge_trait_value: fn(type_table: foundation.Interner, ty
             bexpr: branches[bi]
             bidx: shared3.effect_pass_node_index(tree, bexpr)
             bspan: if bidx >= 0 { tree.nodes[bidx].span } else { arg_span }
-            bregions: sema_effect_pass_clone_regions(pt_regions)
-            bprohibited: sema_effect_pass_clone_strings(pt_prohibited)
-            sema_effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, bexpr, has_arg_box, bspan, call_span, helper_name, trait_key, owner_sym_id, method_name, method_row, ^^bregions, ^^bprohibited, has_restrictions)
+            bregions: effect_pass_clone_regions(pt_regions)
+            bprohibited: effect_pass_clone_strings(pt_prohibited)
+            effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, bexpr, has_arg_box, bspan, call_span, helper_name, trait_key, owner_sym_id, method_name, method_row, ^^bregions, ^^bprohibited, has_restrictions)
         }
         return
     }
     // Check if the caller boxed a known concrete type (via `TraitBox`,
     // `arg.box_as_trait`, or an immutable local bound to a `TraitBox`), or
     // passed a concrete value directly to a generic trait-bounded parameter.
-    concrete_ty: sema_effect_pass_boxed_type(type_table, tree, arg_expr, has_arg_box)
+    concrete_ty: effect_pass_boxed_type(type_table, tree, arg_expr, has_arg_box)
     if !foundation.type_is_none(concrete_ty) {
-        if sema_effect_pass_charge_concrete_trait_type(type_table, type_delta, ^nodes, calls, caller_node, concrete_ty, call_span, helper_name, method_row, pt_regions, pt_prohibited, has_restrictions, 0) {
+        if effect_pass_charge_concrete_trait_type(type_table, type_delta, ^nodes, calls, caller_node, concrete_ty, call_span, helper_name, method_row, pt_regions, pt_prohibited, has_restrictions, 0) {
             return
         }
     }
@@ -692,7 +692,7 @@ priv sema_effect_pass_charge_trait_value: fn(type_table: foundation.Interner, ty
     }
 }
 
-priv sema_effect_pass_charge_concrete_trait_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, concrete_ty: foundation.TypeID, call_span: foundation.Span, helper_name: String, method_row: Int, pt_regions: [[String]], pt_prohibited: [String], has_restrictions: Bool, depth: Int) -> Bool {
+priv effect_pass_charge_concrete_trait_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, caller_node: Int, concrete_ty: foundation.TypeID, call_span: foundation.Span, helper_name: String, method_row: Int, pt_regions: [[String]], pt_prohibited: [String], has_restrictions: Bool, depth: Int) -> Bool {
     view: foundation.types_view(type_table, type_delta, concrete_ty)
     if view == .TraitObject(_) { return false }
     owner: foundation.symbol_key_leaf(foundation.type_written_head(foundation.types_syntax(type_table, type_delta, concrete_ty)))
@@ -719,7 +719,7 @@ priv sema_effect_pass_charge_concrete_trait_type: fn(type_table: foundation.Inte
         loop arg_ty in type_args {
             arg_view: foundation.types_view(type_table, type_delta, arg_ty)
             if arg_view == .TraitObject(_) { return false }
-            ^_: sema_effect_pass_charge_concrete_trait_type(type_table, type_delta, ^nodes, calls, caller_node, arg_ty, call_span, helper_name, method_row, pt_regions, pt_prohibited, has_restrictions, depth + 1)
+            ^_: effect_pass_charge_concrete_trait_type(type_table, type_delta, ^nodes, calls, caller_node, arg_ty, call_span, helper_name, method_row, pt_regions, pt_prohibited, has_restrictions, depth + 1)
         }
     }
     shared3.effect_node_add_edge(^nodes, caller_node, impl_key)
@@ -727,15 +727,15 @@ priv sema_effect_pass_charge_concrete_trait_type: fn(type_table: foundation.Inte
     if nodes[caller_node].rare.in_place() == .Val(rare) {
         rare.instance_reaches.push(shared3.EffectInstanceReach{label: "{helper_name}({owner})", target: "{impl_key}", span: call_span})
         if has_restrictions {
-            bregions: sema_effect_pass_clone_regions(pt_regions)
-            bprohibited: sema_effect_pass_clone_strings(pt_prohibited)
+            bregions: effect_pass_clone_regions(pt_regions)
+            bprohibited: effect_pass_clone_strings(pt_prohibited)
             rare.pass_restrictions.push(shared3.EffectPassRestriction{helper_name: "{helper_name}", target_key: impl_key.move(), region_caps: bregions.move(), prohibited: bprohibited.move(), span: call_span})
         }
     }
     true
 }
 
-priv sema_effect_pass_charge_struct_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, arg_expr: Int, arg_span: foundation.Span, call_span: foundation.Span, helper_name: String, owner_key: String, owner_sym_id: Int, field_path: ^^[String], pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
+priv effect_pass_charge_struct_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], caller_node: Int, caller_slot: shared3.EffectCaller, tree: foundation.Tree, arg_expr: Int, arg_span: foundation.Span, call_span: foundation.Span, helper_name: String, owner_key: String, owner_sym_id: Int, field_path: ^^[String], pt_regions: ^^[[String]], pt_prohibited: ^^[String], has_restrictions: Bool) {
     // Inspect every arm of a branching expression (`if`, `switch`, `??`).
     ^branches: [Int]{}
     if shared3.effect_pass_extract_branches(tree, arg_expr, ^branches, 0) {
@@ -743,17 +743,17 @@ priv sema_effect_pass_charge_struct_value: fn(type_table: foundation.Interner, t
             bexpr: branches[bi]
             bidx: shared3.effect_pass_node_index(tree, bexpr)
             bspan: if bidx >= 0 { tree.nodes[bidx].span } else { arg_span }
-            bpath: sema_effect_pass_clone_strings(field_path)
-            bregions: sema_effect_pass_clone_regions(pt_regions)
-            bprohibited: sema_effect_pass_clone_strings(pt_prohibited)
-            sema_effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, call_span, helper_name, owner_key, owner_sym_id, ^^bpath, ^^bregions, ^^bprohibited, has_restrictions)
+            bpath: effect_pass_clone_strings(field_path)
+            bregions: effect_pass_clone_regions(pt_regions)
+            bprohibited: effect_pass_clone_strings(pt_prohibited)
+            effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, bexpr, bspan, call_span, helper_name, owner_key, owner_sym_id, ^^bpath, ^^bregions, ^^bprohibited, has_restrictions)
         }
         return
     }
     // Follow a struct literal (or immutable local bound to one) along
     // `field_path` to find the concrete callback expression.
-    if sema_effect_pass_struct_field_expr(tree, arg_expr, field_path, 0) == .Val(field_expr) {
-        sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, field_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+    if effect_pass_struct_field_expr(tree, arg_expr, field_path, 0) == .Val(field_expr) {
+        effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, field_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
         return
     }
     // Stored struct value: check the struct's `#FX` cap by its SymbolID, else
@@ -795,7 +795,7 @@ priv sema_effect_pass_charge_struct_value: fn(type_table: foundation.Interner, t
 
 // ── Value extraction helpers (literals, boxed values, named functions) ───────
 
-priv sema_effect_pass_unwrap_option_base: fn(tree: foundation.Tree, expr_id: Int) -> Int {
+priv effect_pass_unwrap_option_base: fn(tree: foundation.Tree, expr_id: Int) -> Int {
     ^cur: expr_id
     ^steps: 0
     loop steps < 16 {
@@ -832,7 +832,7 @@ priv sema_effect_pass_unwrap_option_base: fn(tree: foundation.Tree, expr_id: Int
     -1
 }
 
-priv sema_effect_pass_extract_block_branches: fn(tree: foundation.Tree, stmts: [Int], out: ^[Int], depth: Int) -> Bool {
+priv effect_pass_extract_block_branches: fn(tree: foundation.Tree, stmts: [Int], out: ^[Int], depth: Int) -> Bool {
     if stmts.len() == 0 || depth >= 16 { return false }
     last_idx: stmts[stmts.len() - 1] - tree.stmt_base
     if last_idx < 0 || last_idx >= tree.stmts.len() { return false }
@@ -852,7 +852,7 @@ priv sema_effect_pass_extract_block_branches: fn(tree: foundation.Tree, stmts: [
                 }
                 if declared_in_block {
                     before: out.len()
-                    sema_effect_pass_collect_temp_values(tree, stmts, sym, ^out, depth + 1)
+                    effect_pass_collect_temp_values(tree, stmts, sym, ^out, depth + 1)
                     return out.len() > before
                 }
             }
@@ -861,11 +861,11 @@ priv sema_effect_pass_extract_block_branches: fn(tree: foundation.Tree, stmts: [
         return true
     }
     before: out.len()
-    sema_effect_pass_collect_tail_stmt(tree, stmts[stmts.len() - 1], ^out, depth + 1)
+    effect_pass_collect_tail_stmt(tree, stmts[stmts.len() - 1], ^out, depth + 1)
     out.len() > before
 }
 
-priv sema_effect_pass_collect_tail_stmt: fn(tree: foundation.Tree, stmt_id: Int, out: ^[Int], depth: Int) {
+priv effect_pass_collect_tail_stmt: fn(tree: foundation.Tree, stmt_id: Int, out: ^[Int], depth: Int) {
     if depth >= 16 { return }
     sidx: stmt_id - tree.stmt_base
     if sidx < 0 || sidx >= tree.stmts.len() { return }
@@ -875,39 +875,39 @@ priv sema_effect_pass_collect_tail_stmt: fn(tree: foundation.Tree, stmt_id: Int,
             if !shared3.effect_pass_extract_branches(tree, val_id, ^out, depth + 1) { out.push(val_id) }
         }
         statement == .If(_, then_body, else_body, _, _) -> {
-            if then_body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, then_body[then_body.len() - 1], ^out, depth + 1) }
-            if else_body == .Val(eb) && eb.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
+            if then_body.len() > 0 { effect_pass_collect_tail_stmt(tree, then_body[then_body.len() - 1], ^out, depth + 1) }
+            if else_body == .Val(eb) && eb.len() > 0 { effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
         }
         statement == .Match(_, arms, _, _) -> {
             loop ai in 0..<arms.len() {
-                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+                if arms[ai].body.len() > 0 { effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
             }
         }
         statement == .EnumMatch(_, arms, else_body, _, _) -> {
             loop ai in 0..<arms.len() {
-                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+                if arms[ai].body.len() > 0 { effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
             }
-            if else_body == .Val(eb) && eb.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
+            if else_body == .Val(eb) && eb.len() > 0 { effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
         }
         statement == .RangeSwitch(_, arms, else_body, _) -> {
             loop ai in 0..<arms.len() {
-                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+                if arms[ai].body.len() > 0 { effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
             }
-            if else_body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, else_body[else_body.len() - 1], ^out, depth + 1) }
+            if else_body.len() > 0 { effect_pass_collect_tail_stmt(tree, else_body[else_body.len() - 1], ^out, depth + 1) }
         }
         statement == .MixedSwitch(_, _, arms, else_body, _) -> {
             loop ai in 0..<arms.len() {
-                if arms[ai].body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
+                if arms[ai].body.len() > 0 { effect_pass_collect_tail_stmt(tree, arms[ai].body[arms[ai].body.len() - 1], ^out, depth + 1) }
             }
-            if else_body == .Val(eb) && eb.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
+            if else_body == .Val(eb) && eb.len() > 0 { effect_pass_collect_tail_stmt(tree, eb[eb.len() - 1], ^out, depth + 1) }
         }
         statement == .Inline(body, _) -> {
-            if body.len() > 0 { sema_effect_pass_collect_tail_stmt(tree, body[body.len() - 1], ^out, depth + 1) }
+            if body.len() > 0 { effect_pass_collect_tail_stmt(tree, body[body.len() - 1], ^out, depth + 1) }
         }
     }
 }
 
-priv sema_effect_pass_collect_temp_values: fn(tree: foundation.Tree, stmts: [Int], sym: foundation.SymbolID, out: ^[Int], depth: Int) {
+priv effect_pass_collect_temp_values: fn(tree: foundation.Tree, stmts: [Int], sym: foundation.SymbolID, out: ^[Int], depth: Int) {
     if depth >= 16 { return }
     loop si in 0..<stmts.len() {
         sidx: stmts[si] - tree.stmt_base
@@ -931,32 +931,32 @@ priv sema_effect_pass_collect_temp_values: fn(tree: foundation.Tree, stmts: [Int
                 }
             }
             statement == .If(_, then_body, else_body, _, _) -> {
-                sema_effect_pass_collect_temp_values(tree, then_body, sym, ^out, depth + 1)
-                if else_body == .Val(eb) { sema_effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
+                effect_pass_collect_temp_values(tree, then_body, sym, ^out, depth + 1)
+                if else_body == .Val(eb) { effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
             }
             statement == .Match(_, arms, _, _) -> {
-                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+                loop ai in 0..<arms.len() { effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
             }
             statement == .EnumMatch(_, arms, else_body, _, _) -> {
-                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
-                if else_body == .Val(eb) { sema_effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
+                loop ai in 0..<arms.len() { effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+                if else_body == .Val(eb) { effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
             }
             statement == .RangeSwitch(_, arms, else_body, _) -> {
-                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
-                sema_effect_pass_collect_temp_values(tree, else_body, sym, ^out, depth + 1)
+                loop ai in 0..<arms.len() { effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+                effect_pass_collect_temp_values(tree, else_body, sym, ^out, depth + 1)
             }
             statement == .MixedSwitch(_, _, arms, else_body, _) -> {
-                loop ai in 0..<arms.len() { sema_effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
-                if else_body == .Val(eb) { sema_effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
+                loop ai in 0..<arms.len() { effect_pass_collect_temp_values(tree, arms[ai].body, sym, ^out, depth + 1) }
+                if else_body == .Val(eb) { effect_pass_collect_temp_values(tree, eb, sym, ^out, depth + 1) }
             }
             statement == .Inline(body, _) -> {
-                sema_effect_pass_collect_temp_values(tree, body, sym, ^out, depth + 1)
+                effect_pass_collect_temp_values(tree, body, sym, ^out, depth + 1)
             }
         }
     }
 }
 
-priv sema_effect_pass_boxed_type: fn(_type_table: foundation.Interner, tree: foundation.Tree, expr_id: Int, has_arg_box: Bool) -> foundation.TypeID {
+priv effect_pass_boxed_type: fn(_type_table: foundation.Interner, tree: foundation.Tree, expr_id: Int, has_arg_box: Bool) -> foundation.TypeID {
     if has_arg_box { return foundation.expr_type_id(tree.expr_types, expr_id) ?? foundation.type_none() }
     ^cur: expr_id
     ^steps: 0
@@ -995,7 +995,7 @@ priv sema_effect_pass_boxed_type: fn(_type_table: foundation.Interner, tree: fou
     foundation.type_none()
 }
 
-priv sema_effect_pass_struct_field_expr: fn(tree: foundation.Tree, expr_id: Int, path: [String], depth: Int) -> Int? {
+priv effect_pass_struct_field_expr: fn(tree: foundation.Tree, expr_id: Int, path: [String], depth: Int) -> Int? {
     if depth >= path.len() { return Val(expr_id) }
     ^cur: expr_id
     ^steps: 0
@@ -1008,7 +1008,7 @@ priv sema_effect_pass_struct_field_expr: fn(tree: foundation.Tree, expr_id: Int,
             row_kind == .StructLit(fields) -> {
                 loop fi in 0..<fields.len() {
                     if fields[fi].field.name == path[depth] {
-                        return sema_effect_pass_struct_field_expr(tree, fields[fi].value, path, depth + 1)
+                        return effect_pass_struct_field_expr(tree, fields[fi].value, path, depth + 1)
                     }
                 }
                 return None
@@ -1043,7 +1043,7 @@ priv sema_effect_pass_struct_field_expr: fn(tree: foundation.Tree, expr_id: Int,
 
 // ── Post-solve helper restriction enforcement (E0712 / E0747) ────────────────
 
-priv sema_effect_check_comptime_struct_caps_nominal: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: ^shared3.EffectNominalIndex, graph_module: Int, nominal: shared3.RegistrationNominal, fields: [comptime_mod.TComptimeField], eff_ty: foundation.TypeID, span: foundation.Span, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], batch: ^[foundation.Diagnostic], depth: Int) {
+priv effect_check_comptime_struct_caps_nominal: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: ^shared3.EffectNominalIndex, graph_module: Int, nominal: shared3.RegistrationNominal, fields: [comptime_mod.TComptimeField], eff_ty: foundation.TypeID, span: foundation.Span, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], batch: ^[foundation.Diagnostic], depth: Int) {
     if calls.type_caps.get(nominal.symbol.id.id) == .Val(found) {
         cap_ceiling: shared3.effect_cap_ceiling(found.cap.cap)
         cap_denied: shared3.effect_cap_denied(found.cap.cap)
@@ -1103,11 +1103,11 @@ priv sema_effect_check_comptime_struct_caps_nominal: fn(type_table: foundation.I
                 break
             }
         }
-        sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, field.value, child_ty, span, nodes, calls, solved, ^batch, depth + 1)
+        effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, field.value, child_ty, span, nodes, calls, solved, ^batch, depth + 1)
     }
 }
 
-priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: ^shared3.EffectNominalIndex, graph_module: Int, value: foundation.TComptimeValue, expected_ty: foundation.TypeID, span: foundation.Span, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], batch: ^[foundation.Diagnostic], depth: Int) {
+priv effect_check_comptime_struct_caps: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], modules: [shared3.GraphModuleResult], registration_modules: [shared3.RegistrationModule], nominal_index: ^shared3.EffectNominalIndex, graph_module: Int, value: foundation.TComptimeValue, expected_ty: foundation.TypeID, span: foundation.Span, nodes: [shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], batch: ^[foundation.Diagnostic], depth: Int) {
     if depth >= 32 { return }
     eff_ty: if !foundation.type_is_none(expected_ty) && foundation.types_view(type_table, type_delta, expected_ty) == .Tagged(_, inner) { inner } else { expected_ty }
     if value == {
@@ -1115,7 +1115,7 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner,
             if !foundation.type_is_none(eff_ty) && foundation.types_view(type_table, type_delta, eff_ty) == .Tuple(tuple_fields) {
                 loop i in 0..<fields.len() {
                     if i < tuple_fields.len() {
-                        sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, fields[i].value, tuple_fields[i].ty, span, nodes, calls, solved, ^batch, depth + 1)
+                        effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, fields[i].value, tuple_fields[i].ty, span, nodes, calls, solved, ^batch, depth + 1)
                     }
                 }
                 return
@@ -1132,14 +1132,14 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner,
             if {
                 shared3.effect_nominal_index_find(^nominal_index, modules, registration_modules, calls.symbols, graph_module, qualified_name, leaf_name) == .Val(nom_ref) -> {
                     if registration_modules.len() > 0 {
-                        sema_effect_check_comptime_struct_caps_nominal(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index], fields, eff_ty, span, nodes, calls, solved, ^batch, depth)
+                        effect_check_comptime_struct_caps_nominal(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, registration_modules[nom_ref.module_index].nominals[nom_ref.nominal_index], fields, eff_ty, span, nodes, calls, solved, ^batch, depth)
                     } else {
-                        sema_effect_check_comptime_struct_caps_nominal(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, modules[nom_ref.module_index].nominals[nom_ref.nominal_index], fields, eff_ty, span, nodes, calls, solved, ^batch, depth)
+                        effect_check_comptime_struct_caps_nominal(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, modules[nom_ref.module_index].nominals[nom_ref.nominal_index], fields, eff_ty, span, nodes, calls, solved, ^batch, depth)
                     }
                 }
                 else -> {
                     loop field in fields {
-                        sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, field.value, foundation.type_none(), span, nodes, calls, solved, ^batch, depth + 1)
+                        effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, field.value, foundation.type_none(), span, nodes, calls, solved, ^batch, depth + 1)
                     }
                 }
             }
@@ -1155,7 +1155,7 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner,
             }
             if foundation.type_is_none(elem_ty) || shared3.effect_type_may_hold_fn(type_table, type_delta, elem_ty) {
                 loop item in values {
-                    sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, item, elem_ty, span, nodes, calls, solved, ^batch, depth + 1)
+                    effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, item, elem_ty, span, nodes, calls, solved, ^batch, depth + 1)
                 }
             }
         }
@@ -1163,7 +1163,7 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner,
             val_ty: if !foundation.type_is_none(eff_ty) && foundation.types_view(type_table, type_delta, eff_ty) == .Map(_, _, v) { v } else { foundation.type_none() }
             if foundation.type_is_none(val_ty) || shared3.effect_type_may_hold_fn(type_table, type_delta, val_ty) {
                 loop entry in entries {
-                    sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, entry.value, val_ty, span, nodes, calls, solved, ^batch, depth + 1)
+                    effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, entry.value, val_ty, span, nodes, calls, solved, ^batch, depth + 1)
                 }
             }
         }
@@ -1176,12 +1176,12 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner,
                 }
                 else -> foundation.type_none()
             }
-            sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, inner, inner_ty, span, nodes, calls, solved, ^batch, depth + 1)
+            effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, inner, inner_ty, span, nodes, calls, solved, ^batch, depth + 1)
         }
         .Failed(report) -> {
             if report == .Told(inner) {
                 err_ty: if !foundation.type_is_none(eff_ty) && foundation.types_view(type_table, type_delta, eff_ty) == .Result(_, e) { e } else { foundation.type_none() }
-                sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, inner, err_ty, span, nodes, calls, solved, ^batch, depth + 1)
+                effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, inner, err_ty, span, nodes, calls, solved, ^batch, depth + 1)
             }
         }
         .Enum(type_name, variant, args) -> {
@@ -1207,13 +1207,13 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner,
             if {
                 !foundation.type_is_none(payload_ty) && foundation.types_view(type_table, type_delta, payload_ty) == .Tuple(tfields) && tfields.len() == args.len() -> {
                     loop i in 0..<args.len() {
-                        sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, args[i].value, tfields[i].ty, span, nodes, calls, solved, ^batch, depth + 1)
+                        effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, args[i].value, tfields[i].ty, span, nodes, calls, solved, ^batch, depth + 1)
                     }
                 }
                 else -> {
                     loop i in 0..<args.len() {
                         arg_ty: if args.len() == 1 { payload_ty } else { foundation.type_none() }
-                        sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, args[i].value, arg_ty, span, nodes, calls, solved, ^batch, depth + 1)
+                        effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, args[i].value, arg_ty, span, nodes, calls, solved, ^batch, depth + 1)
                     }
                 }
             }
@@ -1225,7 +1225,7 @@ priv sema_effect_check_comptime_struct_caps: fn(type_table: foundation.Interner,
 
 // ── Escaped parameter matching, lock position summaries, and E0743 fixes ─────
 
-priv sema_effect_pass_resolve_escaped_param: fn(tree: foundation.Tree, expr_id: Int, escaped: [shared3.EffectEscapedParam]) -> Int {
+priv effect_pass_resolve_escaped_param: fn(tree: foundation.Tree, expr_id: Int, escaped: [shared3.EffectEscapedParam]) -> Int {
     ^cur: expr_id
     ^steps: 0
     loop steps < 16 {
@@ -1262,7 +1262,7 @@ priv sema_effect_pass_resolve_escaped_param: fn(tree: foundation.Tree, expr_id: 
     -1
 }
 
-priv sema_effect_format_row_text: fn(effects: [String]) -> String {
+priv effect_format_row_text: fn(effects: [String]) -> String {
     ^grantable: [String]{}
     loop e in effects {
         root: shared3.effect_root2(e)
@@ -1273,7 +1273,7 @@ priv sema_effect_format_row_text: fn(effects: [String]) -> String {
     "-[{shared3.effect_show(grantable)}]>"
 }
 
-priv sema_effect_find_fix_target: fn(inputs: [shared3.EffectModuleInput], module_index: Int, owner_name: String, member_name: String, is_trait: Bool) -> Int {
+priv effect_find_fix_target: fn(inputs: [shared3.EffectModuleInput], module_index: Int, owner_name: String, member_name: String, is_trait: Bool) -> Int {
     if module_index < 0 || module_index >= inputs.len() { return -1 }
     loop ti in 0..<inputs[module_index].row_fix_targets.len() {
         t: inputs[module_index].row_fix_targets[ti]
@@ -1284,14 +1284,14 @@ priv sema_effect_find_fix_target: fn(inputs: [shared3.EffectModuleInput], module
     -1
 }
 
-priv sema_effect_type_is_public: fn(inputs: [shared3.EffectModuleInput], leaf_name: String) -> Bool {
+priv effect_type_is_public: fn(inputs: [shared3.EffectModuleInput], leaf_name: String) -> Bool {
     loop input in inputs {
         if input.public_types.contains(leaf_name) { return true }
     }
     false
 }
 
-priv sema_effect_collect_fn_expr_effects: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], host_node: Int, calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], host_slot: shared3.EffectCaller, tree: foundation.Tree, expr_id: Int, solved: [[String]], out: ^[String]) -> Bool {
+priv effect_collect_fn_expr_effects: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], nodes: ^[shared3.EffectNode], host_node: Int, calls: shared3.EffectCallIndex, module_facts: [shared3.CallSiteFact], host_slot: shared3.EffectCaller, tree: foundation.Tree, expr_id: Int, solved: [[String]], out: ^[String]) -> Bool {
     // 1. Written lambda.
     if shared3.effect_pass_find_lambda(tree, expr_id) == .Val(lambda_idx) {
         if body_mod.kind_at(tree, lambda_idx) == .Lambda(lambda) {
@@ -1330,7 +1330,7 @@ priv sema_effect_collect_fn_expr_effects: fn(type_table: foundation.Interner, ty
     false
 }
 
-priv sema_effect_collect_caller_param_rows: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], callee_key: String, param_index: Int, rows_out: ^[String], union_out: ^[String]) -> Bool {
+priv effect_collect_caller_param_rows: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], callee_key: String, param_index: Int, rows_out: ^[String], union_out: ^[String]) -> Bool {
     target_idx: shared3.effect_node_index(calls.node_by_key, callee_key) ?? return false
     ^seen_call: false
     ^all_known: true
@@ -1360,8 +1360,8 @@ priv sema_effect_collect_caller_param_rows: fn(type_table: foundation.Interner, 
                 if arg_expr == .Val(aexpr) {
                     seen_call = true
                     ^arg_effects: [String]{}
-                    if sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, caller_node, calls, modules[gm].call_facts, caller_slot, tree, aexpr, solved, ^arg_effects) {
-                        row_text: sema_effect_format_row_text(arg_effects)
+                    if effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, caller_node, calls, modules[gm].call_facts, caller_slot, tree, aexpr, solved, ^arg_effects) {
+                        row_text: effect_format_row_text(arg_effects)
                         if !rows_out.contains(row_text) { rows_out.push(row_text) }
                         shared3.effect_set_union(^union_out, arg_effects)
                     } else {
@@ -1374,7 +1374,7 @@ priv sema_effect_collect_caller_param_rows: fn(type_table: foundation.Interner, 
     seen_call && all_known
 }
 
-priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], node_index: Int, dispatch_name: String, dispatch_span: foundation.Span, meta_kind: Int, meta_owner_key: String, meta_owner_sym_id: Int, meta_member_name: String, meta_method_row: Int, meta_fn_key: String, meta_param_index: Int, meta_param_name: String, meta_param_span: foundation.Span) -> shared3.EffectDispatchResolved {
+priv effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], modules: [shared3.GraphModuleResult], inputs: [shared3.EffectModuleInput], nodes: ^[shared3.EffectNode], calls: shared3.EffectCallIndex, solved: [[String]], node_index: Int, dispatch_name: String, dispatch_span: foundation.Span, meta_kind: Int, meta_owner_key: String, meta_owner_sym_id: Int, meta_member_name: String, meta_method_row: Int, meta_fn_key: String, meta_param_index: Int, meta_param_name: String, meta_param_span: foundation.Span) -> shared3.EffectDispatchResolved {
     mod_index: nodes[node_index].module_index
     if meta_kind == shared3.DISPATCH_KIND_TRAIT {
         trait_leaf: if meta_owner_key != "" { foundation.symbol_key_leaf(meta_owner_key) } else { if dispatch_name.split_once(".") == .Val(p) { p.before } else { "{dispatch_name}" } }
@@ -1383,7 +1383,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
         why: "A stored trait value can select any implementation at runtime, so an enclosing effect ceiling needs a declared effect row on the trait method or an `#FX(…)` cap on `{trait_leaf}`."
         // Attach a Safe auto-fix only when the trait and every implementation
         // are local to this module and private (`!is_pub`).
-        ti: sema_effect_find_fix_target(inputs, mod_index, trait_leaf, meta_member_name, true)
+        ti: effect_find_fix_target(inputs, mod_index, trait_leaf, meta_member_name, true)
         if ti >= 0 && inputs[mod_index].row_fix_targets[ti].is_private {
             if meta_method_row >= 0 && meta_method_row < calls.impls.dyn_lists.len() {
                 ^all_local_priv: true
@@ -1391,7 +1391,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
                 if trait_row >= 0 && trait_row < calls.impls.implementers.len() {
                     loop owner_idx in calls.impls.implementers[trait_row] {
                         owner_leaf: calls.impls.names.texts[owner_idx]
-                        if sema_effect_type_is_public(inputs, owner_leaf) {
+                        if effect_type_is_public(inputs, owner_leaf) {
                             all_local_priv = false
                             break
                         }
@@ -1425,7 +1425,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
                     }
                 }
                 if all_local_priv && impl_count > 0 {
-                    row_text: sema_effect_format_row_text(minimal)
+                    row_text: effect_format_row_text(minimal)
                     edit_text: if inputs[mod_index].row_fix_targets[ti].replaces_arrow { "{row_text}" } else { " {row_text}" }
                     fix: "Write `{row_text}` on `{method_label}` (covers all private implementations), or put an `#FX(…)` cap above `{trait_leaf}`."
                     return shared3.EffectDispatchResolved{span: dispatch_span, what: what.move(), why: why.move(), fix: fix.move(), edit: Val(foundation.TextEdit{span: inputs[mod_index].row_fix_targets[ti].edit_span, new_text: edit_text.move()})}
@@ -1442,7 +1442,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
         why: "A stored function field can hold any closure at runtime, so an enclosing effect ceiling needs a declared effect row on `{field_label}` or an `#FX(…)` cap on `{owner_leaf}`."
         // Attach a Safe auto-fix only when the struct and every store to the
         // field are local to this module and private (`!is_pub`).
-        ti: sema_effect_find_fix_target(inputs, mod_index, owner_leaf, meta_member_name, false)
+        ti: effect_find_fix_target(inputs, mod_index, owner_leaf, meta_member_name, false)
         if ti >= 0 && inputs[mod_index].row_fix_targets[ti].is_private {
             ^minimal: [String]{}
             ^store_count: 0
@@ -1469,7 +1469,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
                                 }
                                 store_count += 1
                                 val_id: fields[f_i].value
-                                if !sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, modules[gm].call_facts, host_slot, tree, val_id, solved, ^minimal) {
+                                if !effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, modules[gm].call_facts, host_slot, tree, val_id, solved, ^minimal) {
                                     // If storing an unrowed `fn` parameter of this local function,
                                     // check all callers in this module.
                                     ^resolved_param_store: false
@@ -1478,7 +1478,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
                                         loop pi in 0..<func.params.len() {
                                             if func.params[pi].local.symbol_id == loc.symbol_id {
                                                 ^dummy_rows: [String]{}
-                                                if sema_effect_collect_caller_param_rows(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved, func.key, pi, ^dummy_rows, ^minimal) {
+                                                if effect_collect_caller_param_rows(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved, func.key, pi, ^dummy_rows, ^minimal) {
                                                     resolved_param_store = true
                                                 }
                                                 break
@@ -1507,7 +1507,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
                                             all_known = false
                                         } else {
                                             store_count += 1
-                                            if !sema_effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, modules[gm].call_facts, host_slot, tree, value, solved, ^minimal) {
+                                            if !effect_collect_fn_expr_effects(type_table, ^type_delta, ^nodes, host_node, calls, modules[gm].call_facts, host_slot, tree, value, solved, ^minimal) {
                                                 all_known = false
                                             }
                                         }
@@ -1519,7 +1519,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
                 }
             }
             if store_count > 0 && all_known {
-                row_text: sema_effect_format_row_text(minimal)
+                row_text: effect_format_row_text(minimal)
                 edit_text: if inputs[mod_index].row_fix_targets[ti].replaces_arrow { "{row_text}" } else { " {row_text}" }
                 fix: "Write `{row_text}` on `{field_label}` (covers all known stored closures), or put an `#FX(…)` cap above `{owner_leaf}`."
                 return shared3.EffectDispatchResolved{span: dispatch_span, what: what.move(), why: why.move(), fix: fix.move(), edit: Val(foundation.TextEdit{span: inputs[mod_index].row_fix_targets[ti].edit_span, new_text: edit_text.move()})}
@@ -1533,7 +1533,7 @@ priv sema_effect_resolve_one_dispatch: fn(type_table: foundation.Interner, type_
     fn_leaf: foundation.symbol_key_leaf(meta_fn_key)
     ^passed_rows: [String]{}
     ^passed_union: [String]{}
-    ^_: sema_effect_collect_caller_param_rows(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved, meta_fn_key, meta_param_index, ^passed_rows, ^passed_union)
+    ^_: effect_collect_caller_param_rows(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved, meta_fn_key, meta_param_index, ^passed_rows, ^passed_union)
     what: "Escaping callback parameter `{meta_param_name}` on `{fn_leaf}` has no effect bound."
     why: "Because `{meta_param_name}` escapes pass-through (it is stored, reassigned, or captured), an enclosing effect ceiling requires a written effect row on `{meta_param_name}`."
     fix: if passed_rows.len() > 0 {
@@ -1714,7 +1714,7 @@ effect_pass_collect_params: fn(type_table: foundation.Interner, type_delta: [fou
         wide_row: if function.tree.stmts[stmt_i] == .Wide(slot) { slot } else { skip }
         if function.tree.wide_stmts[wide_row] == .Let(bound, _, init, _) {
             if effect_pass_node_index(function.tree, init) >= 0 && !bound.mutable && bound.symbol_id == .Val(bsym) {
-                found: sema_effect_pass_direct_candidate(function.tree, init, candidates)
+                found: effect_pass_direct_candidate(function.tree, init, candidates)
                 if found >= 0 {
                     effect_pass_mark_chain(function.tree, init, ^safe)
                     alias_syms.push(bsym)
@@ -1789,12 +1789,12 @@ effect_pass_collect_params: fn(type_table: foundation.Interner, type_delta: [fou
         slot: if function.tree.nodes[id].kind == .Wide(wide) { wide } else { skip }
         if function.tree.wide_nodes[slot] == .Local(local) {
             sym: local.symbol_id ?? skip
-            cand: sema_effect_pass_lookup_symbol(sym, candidates, alias_syms, alias_cand)
+            cand: effect_pass_lookup_symbol(sym, candidates, alias_syms, alias_cand)
             if cand >= 0 { escaped[cand] = true }
         } else if function.tree.wide_nodes[slot] == .Lambda(lambda) {
             // An escaping lambda escapes every candidate parameter it captures
             // or references in its body.
-            sema_effect_pass_mark_lambda_escaped(function.tree, lambda, candidates, alias_syms, alias_cand, ^escaped)
+            effect_pass_mark_lambda_escaped(function.tree, lambda, candidates, alias_syms, alias_cand, ^escaped)
         }
     }
 
@@ -1931,7 +1931,7 @@ effect_pass_lambda_call: fn(nodes: ^[EffectNode], node_index: Int, facts: Effect
         if node.kind == .Wide(slot) && tree.wide_nodes[slot] == .IndirectCall(callee, _, _, _) {
             resolved: effect_pass_resolve_expr(tree, callee, rare.pass_params, facts.symbols) ?? return false
             if resolved.kind != PASS_KIND_FN || resolved.field_path.len() != 0 { return false }
-            sema_effect_pass_record_fn(^nodes, node_index, resolved.param_index, span)
+            effect_pass_record_fn(^nodes, node_index, resolved.param_index, span)
             return true
         }
     }
@@ -1951,7 +1951,7 @@ effect_pass_record_indirect: fn(type_table: foundation.Interner, type_delta: [fo
     if nodes[node_index].rare == .Val(rare_ro) && rare_ro.pass_params.len() > 0 {
         if effect_pass_resolve_expr(tree, callee, rare_ro.pass_params, facts.symbols) == .Val(resolved) {
             if resolved.kind == PASS_KIND_FN && resolved.field_path.len() == 0 {
-                sema_effect_pass_record_fn(^nodes, node_index, resolved.param_index, call_span)
+                effect_pass_record_fn(^nodes, node_index, resolved.param_index, call_span)
                 return true
             }
             if resolved.kind == PASS_KIND_FIELD && resolved.field_path.len() > 0 {
@@ -1999,7 +1999,7 @@ effect_pass_record_indirect: fn(type_table: foundation.Interner, type_delta: [fo
     ^esc_param_name: ""
     ^esc_param_span: foundation.Span{start: 0, end: 0}
     if nodes[node_index].rare == .Val(rare_esc) && rare_esc.escaped_fn_params.len() > 0 {
-        found_esc: sema_effect_pass_resolve_escaped_param(tree, callee, rare_esc.escaped_fn_params)
+        found_esc: effect_pass_resolve_escaped_param(tree, callee, rare_esc.escaped_fn_params)
         if found_esc >= 0 {
             esc_param_idx = rare_esc.escaped_fn_params[found_esc].param_index
             esc_param_name = "{rare_esc.escaped_fn_params[found_esc].name}"
@@ -2030,7 +2030,7 @@ effect_pass_record_erased_indirect: fn(type_table: foundation.Interner, type_del
     if names.module_is_core(nodes[node_index].module_identity) { return }
     callee_ty: foundation.expr_type_id(tree.expr_types, callee) ?? foundation.type_none()
     if !foundation.type_is_none(callee_ty) && effect_callback_row(type_table, type_delta, callee_ty) == .Val(row) {
-        if effect_row_admits_state(row.bound) { effect_node_add_erased_bounded(^nodes, node_index, sema_effect_pass_erased_label(facts, tree, callee), call_span, row.bound) }
+        if effect_row_admits_state(row.bound) { effect_node_add_erased_bounded(^nodes, node_index, effect_pass_erased_label(facts, tree, callee), call_span, row.bound) }
         return
     }
     if nodes[node_index].rare == .Val(rare) && rare.pass_params.len() > 0 {
@@ -2047,7 +2047,7 @@ effect_pass_record_erased_indirect: fn(type_table: foundation.Interner, type_del
             }
         }
     }
-    effect_node_add_erased(^nodes, node_index, sema_effect_pass_erased_label(facts, tree, callee), call_span)
+    effect_node_add_erased(^nodes, node_index, effect_pass_erased_label(facts, tree, callee), call_span)
 }
 
 // Handles a `MethodCall` on a non-escaping `TraitObject` parameter whose trait
@@ -2104,7 +2104,7 @@ effect_pass_record_forwards: fn(nodes: ^[EffectNode], facts: EffectCallIndex, no
     loop arg_i in 0..<args.len() {
         if args[arg_i].mut_borrow { skip }
         if effect_pass_resolve_expr(tree, args[arg_i].value, pass_params, facts.symbols) == .Val(resolved) {
-            fwd: EffectPassForward{caller_param: resolved.param_index, caller_field_path: resolved.field_path.move(), caller_owner_key: resolved.owner_key.move(), caller_owner_sym_id: resolved.field_owner_id, callee_key: "{callee_key}", callee_param: arg_i, span: call_span, region_caps: sema_effect_pass_clone_regions(regions), prohibited: sema_effect_pass_clone_strings(prohibited)}
+            fwd: EffectPassForward{caller_param: resolved.param_index, caller_field_path: resolved.field_path.move(), caller_owner_key: resolved.owner_key.move(), caller_owner_sym_id: resolved.field_owner_id, callee_key: "{callee_key}", callee_param: arg_i, span: call_span, region_caps: effect_pass_clone_regions(regions), prohibited: effect_pass_clone_strings(prohibited)}
             if nodes[node_index].rare.in_place() == .Val(rare) { rare.pass_forwards.push(^^fwd) }
         }
     }
@@ -2129,11 +2129,11 @@ effect_resolve_pass_through: fn(type_table: foundation.Interner, type_delta: ^[f
                 ceiling: effect_cap_ceiling(cap.cap)
                 loop i in 0..<rare.pass_through.len() {
                     ^_: effect_set_union(^rare.pass_through[i].prohibited, denied)
-                    if ceiling == .Val(row) { ^_: sema_effect_pass_add_region(^rare.pass_through[i].region_caps, row) }
+                    if ceiling == .Val(row) { ^_: effect_pass_add_region(^rare.pass_through[i].region_caps, row) }
                 }
                 loop i in 0..<rare.pass_forwards.len() {
                     ^_: effect_set_union(^rare.pass_forwards[i].prohibited, denied)
-                    if ceiling == .Val(row) { ^_: sema_effect_pass_add_region(^rare.pass_forwards[i].region_caps, row) }
+                    if ceiling == .Val(row) { ^_: effect_pass_add_region(^rare.pass_forwards[i].region_caps, row) }
                 }
             }
         }
@@ -2168,11 +2168,11 @@ effect_resolve_pass_through: fn(type_table: foundation.Interner, type_delta: ^[f
                     ^merged_regions: [[String]]{}
                     ^merged_prohibited: [String]{}
                     if nodes[index].rare == .Val(r) {
-                        loop ri in 0..<r.pass_forwards[fwd_i].region_caps.len() { ^_: sema_effect_pass_add_region(^merged_regions, r.pass_forwards[fwd_i].region_caps[ri]) }
+                        loop ri in 0..<r.pass_forwards[fwd_i].region_caps.len() { ^_: effect_pass_add_region(^merged_regions, r.pass_forwards[fwd_i].region_caps[ri]) }
                         loop di in 0..<r.pass_forwards[fwd_i].prohibited.len() { ^_: effect_set_add(^merged_prohibited, r.pass_forwards[fwd_i].prohibited[di]) }
                     }
                     if nodes[callee].rare == .Val(cr) {
-                        loop ri in 0..<cr.pass_through[pt_i].region_caps.len() { ^_: sema_effect_pass_add_region(^merged_regions, cr.pass_through[pt_i].region_caps[ri]) }
+                        loop ri in 0..<cr.pass_through[pt_i].region_caps.len() { ^_: effect_pass_add_region(^merged_regions, cr.pass_through[pt_i].region_caps[ri]) }
                         loop di in 0..<cr.pass_through[pt_i].prohibited.len() { ^_: effect_set_add(^merged_prohibited, cr.pass_through[pt_i].prohibited[di]) }
                     }
                     ^caller_path: [String]{}
@@ -2216,7 +2216,7 @@ effect_resolve_pass_through: fn(type_table: foundation.Interner, type_delta: ^[f
 
     // Enforce `#FX(…)` struct caps on `fn`-typed fields at `StructLit`
     // construction and field assignment, even when no pass-through helpers exist.
-    sema_effect_check_struct_cap_stores(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls)
+    effect_check_struct_cap_stores(type_table, ^type_delta, modules, inputs, function_nodes, ^nodes, calls)
 
     // Identify the sparse set of nodes that have any pass-through obligation.
     ^has_pass: [loop _ in 0..<nodes.len() { false }]
@@ -2265,17 +2265,17 @@ effect_resolve_pass_through: fn(type_table: foundation.Interner, type_delta: ^[f
                 caller_slot: effect_caller_slot(calls, input_index, modules[graph_module].functions[fn_index].key)
                 if calls_pass {
                     before_edges: nodes[caller_node].call_edges.len()
-                    sema_effect_pass_charge_body(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
+                    effect_pass_charge_body(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
                     if nodes[caller_node].call_edges.len() > before_edges {
                         effect_node_settle_edges(^nodes[caller_node])
                     }
                 }
                 if has_lambda_bounds {
-                    sema_effect_pass_charge_lambda_bounds(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
+                    effect_pass_charge_lambda_bounds(type_table, ^type_delta, ^nodes, calls, modules[graph_module].call_facts, has_pass, caller_node, caller_slot, modules[graph_module].functions[fn_index].tree)
                 }
             }
             if takes_pass_value {
-                sema_effect_pass_check_value_uses(type_table, type_delta, ^nodes, calls, has_pass, caller_node, modules[graph_module].functions[fn_index].tree)
+                effect_pass_check_value_uses(type_table, type_delta, ^nodes, calls, has_pass, caller_node, modules[graph_module].functions[fn_index].tree)
             }
         }
     }
@@ -2301,9 +2301,9 @@ effect_pass_charge_site: fn(type_table: foundation.Interner, type_delta: ^[found
         pt_method_row: if nodes[target].rare == .Val(tr) { tr.pass_through[pt_i].method_row } else { -1 }
         pt_owner_key: if nodes[target].rare == .Val(tr) { "{tr.pass_through[pt_i].owner_key}" } else { "" }
         pt_owner_sym_id: if nodes[target].rare == .Val(tr) { tr.pass_through[pt_i].owner_sym_id } else { -1 }
-        pt_field_path: if nodes[target].rare == .Val(tr) { sema_effect_pass_clone_strings(tr.pass_through[pt_i].field_path) } else { [String]{} }
-        pt_regions: if nodes[target].rare == .Val(tr) { sema_effect_pass_clone_regions(tr.pass_through[pt_i].region_caps) } else { [[String]]{} }
-        pt_prohibited: if nodes[target].rare == .Val(tr) { sema_effect_pass_clone_strings(tr.pass_through[pt_i].prohibited) } else { [String]{} }
+        pt_field_path: if nodes[target].rare == .Val(tr) { effect_pass_clone_strings(tr.pass_through[pt_i].field_path) } else { [String]{} }
+        pt_regions: if nodes[target].rare == .Val(tr) { effect_pass_clone_regions(tr.pass_through[pt_i].region_caps) } else { [[String]]{} }
+        pt_prohibited: if nodes[target].rare == .Val(tr) { effect_pass_clone_strings(tr.pass_through[pt_i].prohibited) } else { [String]{} }
 
         if pt_param < 0 || pt_param >= args.len() { skip }
         arg_expr: args[pt_param].value
@@ -2322,13 +2322,13 @@ effect_pass_charge_site: fn(type_table: foundation.Interner, type_delta: ^[found
 
         if {
             pt_kind == PASS_KIND_FN -> {
-                sema_effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+                effect_pass_charge_fn_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, helper_name, ^^pt_regions, ^^pt_prohibited, has_restrictions)
             }
             pt_kind == PASS_KIND_TRAIT -> {
-                sema_effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, arg_expr, has_arg_box, arg_span, call_span, helper_name, pt_trait_key, pt_owner_sym_id, pt_method_name, pt_method_row, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+                effect_pass_charge_trait_value(type_table, type_delta, ^nodes, calls, caller_node, tree, arg_expr, has_arg_box, arg_span, call_span, helper_name, pt_trait_key, pt_owner_sym_id, pt_method_name, pt_method_row, ^^pt_regions, ^^pt_prohibited, has_restrictions)
             }
             pt_kind == PASS_KIND_FIELD -> {
-                sema_effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, call_span, helper_name, pt_owner_key, pt_owner_sym_id, ^^pt_field_path, ^^pt_regions, ^^pt_prohibited, has_restrictions)
+                effect_pass_charge_struct_value(type_table, ^type_delta, ^nodes, calls, module_facts, caller_node, caller_slot, tree, arg_expr, arg_span, call_span, helper_name, pt_owner_key, pt_owner_sym_id, ^^pt_field_path, ^^pt_regions, ^^pt_prohibited, has_restrictions)
             }
         }
     }
@@ -2354,7 +2354,7 @@ effect_pass_extract_branches: fn(tree: foundation.Tree, expr_id: Int, out: ^[Int
             }
             row_kind == .OrFallback(base, fallback, _) -> {
                 if fallback == .Value(fb_val) {
-                    base_idx: sema_effect_pass_unwrap_option_base(tree, base)
+                    base_idx: effect_pass_unwrap_option_base(tree, base)
                     if {
                         base_idx >= 0 && tree.nodes[base_idx].kind == .Present(inner) -> {
                             if !effect_pass_extract_branches(tree, inner, ^out, depth + 1) { out.push(inner) }
@@ -2376,7 +2376,7 @@ effect_pass_extract_branches: fn(tree: foundation.Tree, expr_id: Int, out: ^[Int
                 return false
             }
             row_kind == .InlineBlock(stmts) -> {
-                return sema_effect_pass_extract_block_branches(tree, stmts, ^out, depth + 1)
+                return effect_pass_extract_block_branches(tree, stmts, ^out, depth + 1)
             }
             row_kind == .Borrow(place, convention) -> {
                 if convention == foundation.AccessConvention.Write { return false }
@@ -2617,7 +2617,7 @@ effect_check_constant_struct_cap_stores: fn(type_table: foundation.Interner, typ
             }
             if !foundation.type_is_none(expected_ty) && !effect_type_may_hold_fn(type_table, type_delta, expected_ty) { skip }
             span: effect_constant_span(modules, graph_module, calls.symbols, constant)
-            sema_effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, constant.value, expected_ty, span, nodes, calls, solved, ^batch, 0)
+            effect_check_comptime_struct_caps(type_table, type_delta, modules, registration_modules, ^nominal_index, graph_module, constant.value, expected_ty, span, nodes, calls, solved, ^batch, 0)
         }
         if batch.len() > 0 {
             effect_publish_diagnostics(^diagnostics, inputs[input_index].source_segments, batch)
@@ -2687,7 +2687,7 @@ effect_prepare_dispatch_diagnostics: fn(type_table: foundation.Interner, type_de
         if meta_kind >= 0 {
             d_name: "{nodes[i].dispatches[0].name}"
             d_span: nodes[i].dispatches[0].span
-            resolved: sema_effect_resolve_one_dispatch(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved, i, d_name, d_span, meta_kind, meta_owner_key, meta_owner_sym_id, meta_member_name, meta_method_row, meta_fn_key, meta_param_index, meta_param_name, meta_param_span)
+            resolved: effect_resolve_one_dispatch(type_table, ^type_delta, modules, inputs, ^nodes, calls, solved, i, d_name, d_span, meta_kind, meta_owner_key, meta_owner_sym_id, meta_member_name, meta_method_row, meta_fn_key, meta_param_index, meta_param_name, meta_param_span)
             effect_node_rare_open(^nodes[i])
             if nodes[i].rare.in_place() == .Val(rare) {
                 rare.dispatch_resolved.push(^^resolved)

@@ -461,7 +461,7 @@ unread2: fn(graph: shared3.RegistrationGraph, core_cache: shared3.CoreBodiesCach
 
 // Per-reader memoization of `input.spellings` id -> resolved id in a frozen
 // `SemaRegistrationGraph`: 0 = uncached, -1 = missing, >0 = `id + 1`.
-priv SemaCoreBodyKeyCache: struct {
+priv CoreBodyKeyCache: struct {
     ids: [Int]{[Int]{}},
     symbols: [Int]{[Int]{}},
     decl_state: [Int]{[Int]{}},
@@ -472,7 +472,7 @@ priv SemaCoreBodyKeyCache: struct {
 
 // Reads one unindexed length-prefixed UTF-8 string from `bytes` into
 // `input.spellings`, returning its spelling id without copying a `String`.
-priv sema_core_body_get_spelling_id: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> Int {
+priv core_body_get_spelling_id: fn(bytes: [U8], input: ^codec.BodyCodecIn) -> Int {
     size: codec.body_codec_get_count(bytes, ^input, 1)
     if input.failed || size == 0 { return 0 }
     at: input.at
@@ -485,22 +485,22 @@ priv sema_core_body_get_spelling_id: fn(bytes: [U8], input: ^codec.BodyCodecIn) 
 }
 
 // Append the three key lists to one worker-local buffer, returning each end.
-priv sema_core_body_read_spelling_ids: fn(bytes: [U8], input: ^codec.BodyCodecIn, ids: ^[Int]) -> Int {
+priv core_body_read_spelling_ids: fn(bytes: [U8], input: ^codec.BodyCodecIn, ids: ^[Int]) -> Int {
     count: codec.body_codec_get_count(bytes, ^input, 1)
     ids.try_reserve(count) !! ()
     loop _ in 0..<count {
-        ids.push(sema_core_body_get_spelling_id(bytes, ^input))
+        ids.push(core_body_get_spelling_id(bytes, ^input))
         if input.failed { break }
     }
     ids.len()
 }
 
-priv sema_core_body_cache_set: fn(slots: ^[Int], id: Int, value: Int) {
+priv core_body_cache_set: fn(slots: ^[Int], id: Int, value: Int) {
     loop slots.len() <= id { slots.push(0) }
     slots[id] = value
 }
 
-priv sema_core_body_resolve_symbol: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^SemaCoreBodyKeyCache) -> foundation.SymbolID? {
+priv core_body_resolve_symbol: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^CoreBodyKeyCache) -> foundation.SymbolID? {
     if use_cache && id < cache.symbols.len() {
         cached: cache.symbols[id]
         if cached > 0 { return Val(foundation.SymbolID{id: U32{cached - 1}}) }
@@ -513,12 +513,12 @@ priv sema_core_body_resolve_symbol: fn(graph: shared3.RegistrationGraph, text: S
         }
     }
     if use_cache {
-        sema_core_body_cache_set(^cache.symbols, id, if found == .Val(s) { Int{s.id} + 1 } else { -1 })
+        core_body_cache_set(^cache.symbols, id, if found == .Val(s) { Int{s.id} + 1 } else { -1 })
     }
     found
 }
 
-priv sema_core_body_resolve_decl: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^SemaCoreBodyKeyCache) -> foundation.DeclID? {
+priv core_body_resolve_decl: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^CoreBodyKeyCache) -> foundation.DeclID? {
     if use_cache && id < cache.decl_state.len() {
         cached: cache.decl_state[id]
         if cached != 0 { return cache.decl_values[id].copy() }
@@ -540,7 +540,7 @@ priv sema_core_body_resolve_decl: fn(graph: shared3.RegistrationGraph, text: Str
     found
 }
 
-priv sema_core_body_resolve_module: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^SemaCoreBodyKeyCache) -> names.ModuleID? {
+priv core_body_resolve_module: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^CoreBodyKeyCache) -> names.ModuleID? {
     if use_cache && id < cache.modules.len() {
         cached: cache.modules[id]
         if cached > 0 { return Val(names.ModuleID{id: U32{cached - 1}}) }
@@ -548,12 +548,12 @@ priv sema_core_body_resolve_module: fn(graph: shared3.RegistrationGraph, text: S
     }
     found: names.module_find(graph.module_table, text)
     if use_cache {
-        sema_core_body_cache_set(^cache.modules, id, if found == .Val(m) { Int{m.id} + 1 } else { -1 })
+        core_body_cache_set(^cache.modules, id, if found == .Val(m) { Int{m.id} + 1 } else { -1 })
     }
     found
 }
 
-priv sema_core_body_resolve_name: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^SemaCoreBodyKeyCache) -> names.Name {
+priv core_body_resolve_name: fn(graph: shared3.RegistrationGraph, text: String, id: Int, use_cache: Bool, cache: ^CoreBodyKeyCache) -> names.Name {
     if use_cache && id < cache.names.len() {
         cached: cache.names[id]
         if cached > 0 { return names.Name{id: U32{cached - 1}} }
@@ -561,7 +561,7 @@ priv sema_core_body_resolve_name: fn(graph: shared3.RegistrationGraph, text: Str
     }
     found: names.name_find(graph.interner.names, text)
     if use_cache {
-        sema_core_body_cache_set(^cache.names, id, if found == .Val(n) { Int{n.id} + 1 } else { -1 })
+        core_body_cache_set(^cache.names, id, if found == .Val(n) { Int{n.id} + 1 } else { -1 })
     }
     found ?? names.Name{id: U32{2147483647}}
 }
@@ -573,11 +573,11 @@ priv sema_core_body_resolve_name: fn(graph: shared3.RegistrationGraph, text: Str
 // a key does not resolve in this compile, and when the record does not read,
 // which is a row of `unread`.
 core_body_decode: fn(bytes: [U8], at: Int, graph: shared3.RegistrationGraph, position: Int, input: ^codec.BodyCodecIn, type_delta: ^[foundation.InternerDelta], unread: ^[String]) -> shared3.ParallelBody? {
-    ^no_cache: SemaCoreBodyKeyCache{}
-    sema_core_body_decode_with(bytes, at, graph, position, ^input, ^type_delta, ^unread, false, ^no_cache)
+    ^no_cache: CoreBodyKeyCache{}
+    core_body_decode_with(bytes, at, graph, position, ^input, ^type_delta, ^unread, false, ^no_cache)
 }
 
-priv sema_core_body_decode_with: fn(bytes: [U8], at: Int, graph: shared3.RegistrationGraph, position: Int, input: ^codec.BodyCodecIn, type_delta: ^[foundation.InternerDelta], unread: ^[String], use_cache: Bool, key_cache: ^SemaCoreBodyKeyCache) -> shared3.ParallelBody? {
+priv core_body_decode_with: fn(bytes: [U8], at: Int, graph: shared3.RegistrationGraph, position: Int, input: ^codec.BodyCodecIn, type_delta: ^[foundation.InternerDelta], unread: ^[String], use_cache: Bool, key_cache: ^CoreBodyKeyCache) -> shared3.ParallelBody? {
     if at < 0 || at > bytes.len() {
         note_unread(^unread, "record {position} of the Core bodies file does not read")
         return None
@@ -587,9 +587,9 @@ priv sema_core_body_decode_with: fn(bytes: [U8], at: Int, graph: shared3.Registr
     input.failed = false
     input.indexed = false
     key_cache.ids.clear()
-    symbol_end: sema_core_body_read_spelling_ids(bytes, ^input, ^key_cache.ids)
-    decl_end: sema_core_body_read_spelling_ids(bytes, ^input, ^key_cache.ids)
-    module_end: sema_core_body_read_spelling_ids(bytes, ^input, ^key_cache.ids)
+    symbol_end: core_body_read_spelling_ids(bytes, ^input, ^key_cache.ids)
+    decl_end: core_body_read_spelling_ids(bytes, ^input, ^key_cache.ids)
+    module_end: core_body_read_spelling_ids(bytes, ^input, ^key_cache.ids)
     if input.failed {
         note_unread(^unread, "record {position} of the Core bodies file does not read")
         return None
@@ -598,19 +598,19 @@ priv sema_core_body_decode_with: fn(bytes: [U8], at: Int, graph: shared3.Registr
     input.symbols.try_reserve(symbol_end) !! ()
     loop idx in 0..<symbol_end {
         sid: key_cache.ids[idx]
-        input.symbols.push(sema_core_body_resolve_symbol(graph, input.spellings.texts[sid], sid, use_cache, ^key_cache) ?? return None)
+        input.symbols.push(core_body_resolve_symbol(graph, input.spellings.texts[sid], sid, use_cache, ^key_cache) ?? return None)
     }
     input.decls.clear()
     input.decls.try_reserve(decl_end - symbol_end) !! ()
     loop idx in symbol_end..<decl_end {
         did: key_cache.ids[idx]
-        input.decls.push(sema_core_body_resolve_decl(graph, input.spellings.texts[did], did, use_cache, ^key_cache) ?? return None)
+        input.decls.push(core_body_resolve_decl(graph, input.spellings.texts[did], did, use_cache, ^key_cache) ?? return None)
     }
     input.modules.clear()
     input.modules.try_reserve(module_end - decl_end) !! ()
     loop idx in decl_end..<module_end {
         mid: key_cache.ids[idx]
-        input.modules.push(sema_core_body_resolve_module(graph, input.spellings.texts[mid], mid, use_cache, ^key_cache) ?? return None)
+        input.modules.push(core_body_resolve_module(graph, input.spellings.texts[mid], mid, use_cache, ^key_cache) ?? return None)
     }
     string_count: codec.body_codec_get_count(bytes, ^input, 1)
     input.string_ids.clear()
@@ -618,10 +618,10 @@ priv sema_core_body_decode_with: fn(bytes: [U8], at: Int, graph: shared3.Registr
     input.names.clear()
     input.names.try_reserve(string_count) !! ()
     loop _ in 0..<string_count {
-        tid: sema_core_body_get_spelling_id(bytes, ^input)
+        tid: core_body_get_spelling_id(bytes, ^input)
         if input.failed { break }
         input.string_ids.push(tid)
-        input.names.push(sema_core_body_resolve_name(graph, input.spellings.texts[tid], tid, use_cache, ^key_cache))
+        input.names.push(core_body_resolve_name(graph, input.spellings.texts[tid], tid, use_cache, ^key_cache))
     }
     // Resolve and release each syntax tree before decoding the next. Only
     // the packet's position -> TypeID mapping survives this loop.
@@ -683,7 +683,7 @@ CoreBodyRecord: struct {
     module_index: Int{-1},
 }
 
-priv sema_inc_bodies_any_held: fn(graph: shared3.RegistrationGraph, cache: shared3.CoreBodiesCache) -> Bool {
+priv inc_bodies_any_held: fn(graph: shared3.RegistrationGraph, cache: shared3.CoreBodiesCache) -> Bool {
     limit: if cache.inc_bodies.len() < graph.inc_held_modules.len() { cache.inc_bodies.len() } else { graph.inc_held_modules.len() }
     loop mod_idx in 0..<limit {
         if graph.inc_held_modules[mod_idx] && cache.inc_bodies[mod_idx] != None { return true }
@@ -691,7 +691,7 @@ priv sema_inc_bodies_any_held: fn(graph: shared3.RegistrationGraph, cache: share
     false
 }
 
-priv sema_inc_bodies_ahead_find: fn(graph: shared3.RegistrationGraph, cache: shared3.CoreBodiesCache, records: ^[CoreBodyRecord]) {
+priv inc_bodies_ahead_find: fn(graph: shared3.RegistrationGraph, cache: shared3.CoreBodiesCache, records: ^[CoreBodyRecord]) {
     context: shared3.context2(graph)
     limit: if cache.inc_bodies.len() < graph.inc_held_modules.len() { cache.inc_bodies.len() } else { graph.inc_held_modules.len() }
     loop mod_idx in 0..<limit {
@@ -755,10 +755,10 @@ ahead_load: fn(graph: shared3.RegistrationGraph, hooks: shared3.RegistrationHost
 // Partitions lent-bytes records across `workers` threads by byte size (LPT)
 // and decodes each record in place from `core_bodies` or `inc_bodies` with
 // zero record-slice copies, zero channel traffic, and per-worker key caching.
-priv sema_core_bodies_ahead_direct: fn(graph: shared3.RegistrationGraph, core_bodies: shared3.CoreBodies?, inc_bodies: [shared3.CoreBodies?], found: ^^[CoreBodyRecord], workers: Int, decoded: ^[shared3.CoreBodyDecoded]) {
+priv core_bodies_ahead_direct: fn(graph: shared3.RegistrationGraph, core_bodies: shared3.CoreBodies?, inc_bodies: [shared3.CoreBodies?], found: ^^[CoreBodyRecord], workers: Int, decoded: ^[shared3.CoreBodyDecoded]) {
     ^records: found.move()
     if workers <= 1 || records.len() <= 1 {
-        part: sema_core_bodies_ahead_direct_worker(graph, core_bodies, inc_bodies, ^^records)
+        part: core_bodies_ahead_direct_worker(graph, core_bodies, inc_bodies, ^^records)
         decoded.extend(^^part)
         return
     }
@@ -788,28 +788,28 @@ priv sema_core_bodies_ahead_direct: fn(graph: shared3.RegistrationGraph, core_bo
         bucket: buckets.pop() ?? break
         if bucket.len() > 0 { non_empty.push(^^bucket) }
     }
-    sema_core_bodies_ahead_direct_parts(graph, core_bodies, inc_bodies, ^non_empty, ^decoded)
+    core_bodies_ahead_direct_parts(graph, core_bodies, inc_bodies, ^non_empty, ^decoded)
 }
 
-priv sema_core_bodies_ahead_direct_parts: fn(graph: shared3.RegistrationGraph, core_bodies: shared3.CoreBodies?, inc_bodies: [shared3.CoreBodies?], parts: ^[[CoreBodyRecord]], decoded: ^[shared3.CoreBodyDecoded]) {
+priv core_bodies_ahead_direct_parts: fn(graph: shared3.RegistrationGraph, core_bodies: shared3.CoreBodies?, inc_bodies: [shared3.CoreBodies?], parts: ^[[CoreBodyRecord]], decoded: ^[shared3.CoreBodyDecoded]) {
     if parts.len() == 0 { return }
     part: parts.pop() ?? return
     if parts.len() == 0 {
-        thread: sema_core_bodies_ahead_direct_worker(graph, core_bodies, inc_bodies, ^^part)
+        thread: core_bodies_ahead_direct_worker(graph, core_bodies, inc_bodies, ^^part)
         decoded.extend(^^thread)
         return
     }
     sema_core_bodies_ahead_direct_group: #Task(.Group) {
-        head: #Task sema_core_bodies_ahead_direct_worker(graph, core_bodies, inc_bodies, ^^part)
-        sema_core_bodies_ahead_direct_parts(graph, core_bodies, inc_bodies, ^parts, ^decoded)
+        head: #Task core_bodies_ahead_direct_worker(graph, core_bodies, inc_bodies, ^^part)
+        core_bodies_ahead_direct_parts(graph, core_bodies, inc_bodies, ^parts, ^decoded)
         thread: threads_mod.compiler_threads_joined(head)
         decoded.extend(^^thread)
     }
 }
 
-priv sema_core_bodies_ahead_direct_worker: fn(graph: shared3.RegistrationGraph, core_bodies: shared3.CoreBodies?, inc_bodies: [shared3.CoreBodies?], bucket: ^^[CoreBodyRecord]) -> [shared3.CoreBodyDecoded] {
+priv core_bodies_ahead_direct_worker: fn(graph: shared3.RegistrationGraph, core_bodies: shared3.CoreBodies?, inc_bodies: [shared3.CoreBodies?], bucket: ^^[CoreBodyRecord]) -> [shared3.CoreBodyDecoded] {
     ^reader: codec.BodyCodecIn{at: 0, end: 0, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}}
-    ^key_cache: SemaCoreBodyKeyCache{}
+    ^key_cache: CoreBodyKeyCache{}
     ^decoded: [shared3.CoreBodyDecoded]{}
     ^unread: [String]{}
     ^pending: bucket.move()
@@ -822,11 +822,11 @@ priv sema_core_bodies_ahead_direct_worker: fn(graph: shared3.RegistrationGraph, 
         if record.module_index >= 0 {
             if record.module_index < inc_bodies.len() {
                 if inc_bodies[record.module_index] == .Val(file) {
-                    packet = sema_inc_body_decode(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
+                    packet = inc_body_decode(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
                 }
             }
         } else if core_bodies == .Val(file) {
-            packet = sema_core_body_decode_with(file.bytes, record.at, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
+            packet = core_body_decode_with(file.bytes, record.at, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
         }
         decoded.push(shared3.CoreBodyDecoded{record: record.move(), packet: packet.move(), type_delta: delta.move()})
     }
@@ -880,9 +880,9 @@ ahead_feed: fn(hooks: shared3.RegistrationHostHooks, found: ^^[CoreBodyRecord], 
     }
 }
 
-priv sema_inc_body_decode: fn(file: shared3.CoreBodies, record: CoreBodyRecord, graph: shared3.RegistrationGraph, reader: ^codec.BodyCodecIn, delta: ^[foundation.InternerDelta], unread: ^[String], key_cache: ^SemaCoreBodyKeyCache) -> shared3.ParallelBody? {
+priv inc_body_decode: fn(file: shared3.CoreBodies, record: CoreBodyRecord, graph: shared3.RegistrationGraph, reader: ^codec.BodyCodecIn, delta: ^[foundation.InternerDelta], unread: ^[String], key_cache: ^CoreBodyKeyCache) -> shared3.ParallelBody? {
     if record.at < 0 || record.size < 0 || record.at > file.bytes.len() - record.size { return None }
-    sema_core_body_decode_with(file.bytes[record.at..<record.at + record.size], 0, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
+    core_body_decode_with(file.bytes[record.at..<record.at + record.size], 0, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
 }
 
 // A compiler thread of sema_core_bodies_ahead: decodes each record it takes
@@ -894,7 +894,7 @@ priv sema_inc_body_decode: fn(file: shared3.CoreBodies, record: CoreBodyRecord, 
 // does not hold; the thread's own notes are dropped.
 ahead_decoder: fn(graph: shared3.RegistrationGraph, inc_bodies: [shared3.CoreBodies?], taken: ^^Receiver<CoreBodyRecord>) -> [shared3.CoreBodyDecoded] {
     ^reader: codec.BodyCodecIn{at: 0, end: 0, failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names.ModuleID]{}}
-    ^key_cache: SemaCoreBodyKeyCache{}
+    ^key_cache: CoreBodyKeyCache{}
     ^decoded: [shared3.CoreBodyDecoded]{}
     ^unread: [String]{}
     loop {
@@ -903,10 +903,10 @@ ahead_decoder: fn(graph: shared3.RegistrationGraph, inc_bodies: [shared3.CoreBod
         packet: if {
             record.module_index < 0 -> {
                 bytes: foundation.compiler_take_rows<U8>(^record.bytes)
-                sema_core_body_decode_with(bytes, 0, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
+                core_body_decode_with(bytes, 0, graph, record.position, ^reader, ^delta, ^unread, true, ^key_cache)
             }
             record.module_index >= inc_bodies.len() -> skip
-            inc_bodies[record.module_index] == .Val(file) -> sema_inc_body_decode(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
+            inc_bodies[record.module_index] == .Val(file) -> inc_body_decode(file, record, graph, ^reader, ^delta, ^unread, ^key_cache)
             else -> skip
         }
         decoded.push(shared3.CoreBodyDecoded{record: record, packet: packet, type_delta: delta})
@@ -1319,13 +1319,13 @@ AheadKey: struct {
 // it. The pass's end drops what it did not take
 // (sema_core_bodies_ahead_drop).
 ahead2: fn(graph: RegistrationGraph, wanted: ^^[AheadKey], hooks: RegistrationHostHooks, cache: ^CoreBodiesCache, threads: threads_mod.CompilerThreads, include_inc: Bool{false}) Err! {
-    has_inc: include_inc && sema_inc_bodies_any_held(graph, cache)
+    has_inc: include_inc && inc_bodies_any_held(graph, cache)
     if graph.core_seal || (!graph.core_bodies_held && !has_inc) || threads_mod.compiler_threads_limit(threads) < 2 {
         return
     }
     ^found: ahead_records(graph, ^^wanted, hooks)
     if has_inc {
-        sema_inc_bodies_ahead_find(graph, cache, ^found)
+        inc_bodies_ahead_find(graph, cache, ^found)
     }
     ahead_load(graph, hooks, ^cache, ^^found, threads)!
 }
@@ -1360,7 +1360,7 @@ decode_records: fn(graph: RegistrationGraph, hooks: RegistrationHostHooks, inc_b
     decoded.try_reserve(records.len()) !! ()
     if hooks.core_bodies_records == None {
         workers: threads_mod.compiler_threads_admit(threads, records.len(), work, AHEAD_BYTES_PER_THREAD, 0, 0)
-        sema_core_bodies_ahead_direct(graph, hooks.core_bodies, inc_bodies, ^^records, workers, ^decoded)
+        core_bodies_ahead_direct(graph, hooks.core_bodies, inc_bodies, ^^records, workers, ^decoded)
     } else {
         decoders: threads_mod.compiler_threads_admit(threads_mod.compiler_threads_beside(threads, 1), records.len(), work, AHEAD_BYTES_PER_THREAD, 0, 0)
         held: AHEAD_HELD_BYTES * records.len() /% work

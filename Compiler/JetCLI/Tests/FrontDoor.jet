@@ -6,7 +6,7 @@ use {
 }
 use front: jet_cli.front
 
-cli_front_fixture_done: fn(plan: shared5.Plan4, stdout: String, stderr: String, code: Int) {
+front_fixture_done: fn(plan: shared5.Plan4, stdout: String, stderr: String, code: Int) {
     if plan == {
         .Done(output) -> {
             if output.stdout != stdout || output.stderr != stderr || output.exit_code != code {
@@ -19,7 +19,7 @@ cli_front_fixture_done: fn(plan: shared5.Plan4, stdout: String, stderr: String, 
     }
 }
 
-cli_front_fixture_engine: fn(plan: shared5.Plan4, verb: String, argv: [String]) {
+front_fixture_engine: fn(plan: shared5.Plan4, verb: String, argv: [String]) {
     if plan == {
         .InspectB(.Engine(engine, actual_verb, actual_argv)) -> {
             if engine != shared5.JETPACK_BINARY || actual_verb != verb || actual_argv != argv {
@@ -35,26 +35,26 @@ cli_front_fixture_engine: fn(plan: shared5.Plan4, verb: String, argv: [String]) 
 #Test("front_door") {
     loop verb in ([String]{"cc", "c++"}) {
         argv: [String]{verb.copy(), "--version", "--help", "--unknown-compiler-option", "--", "source with spaces.c", "-Werror"}
-        cli_front_fixture_engine(front.plan7(argv), verb, argv)
+        front_fixture_engine(front.plan7(argv), verb, argv)
     }
     loop verb in ([String]{"trust", "image", "bridge", "services", "config", "search", "clean"}) {
         argv: [String]{verb.copy(), "--unknown-engine-option", "--", "argument with spaces", "--json"}
         forwarded: shared5.engine_commands(verb, argv) ?? panic("registered engine verb")
-        cli_front_fixture_engine(forwarded, verb, argv)
+        front_fixture_engine(forwarded, verb, argv)
     }
     env_argv: [String]{"--quiet", "env", "run", "--", "--help", "argument with spaces"}
     forwarded_env: shared5.engine_commands("env", env_argv) ?? panic("env forwarding")
-    cli_front_fixture_engine(forwarded_env, "env", [String]{"env", "--quiet", "run", "--", "--help", "argument with spaces"})
+    front_fixture_engine(forwarded_env, "env", [String]{"env", "--quiet", "run", "--", "--help", "argument with spaces"})
     if shared5.engine_commands("check", [String]{"check", "source.jet"}) != None {
         panic("compiler verbs must not become engine dispatch")
     }
-    cli_front_fixture_done(shared5.renderable("human\n", false), "human\n", "", 0)
-    cli_front_fixture_done(shared5.renderable("human\n", true), "", "", 0)
+    front_fixture_done(shared5.renderable("human\n", false), "human\n", "", 0)
+    front_fixture_done(shared5.renderable("human\n", true), "", "", 0)
     // Version has a machine record; help has none.
-    cli_front_fixture_done(front.plan7([String]{"version", "--json"}), manifest.pkg_version_json(manifest.pkg_jet_build()), "", 0)
-    cli_front_fixture_done(front.plan7([String]{"help", "--json"}), "", "", 0)
-    cli_front_fixture_done(front.plan7([String]{"--version", "--json"}), manifest.pkg_version_json(manifest.pkg_jet_build()), "", 0)
-    cli_front_fixture_done(front.plan7([String]{"help", "diff"}), shared5.structural_help("diff") ?? panic("diff help"), "", 0)
+    front_fixture_done(front.plan7([String]{"version", "--json"}), manifest.pkg_version_json(manifest.pkg_jet_build()), "", 0)
+    front_fixture_done(front.plan7([String]{"help", "--json"}), "", "", 0)
+    front_fixture_done(front.plan7([String]{"--version", "--json"}), manifest.pkg_version_json(manifest.pkg_jet_build()), "", 0)
+    front_fixture_done(front.plan7([String]{"help", "diff"}), shared5.structural_help("diff") ?? panic("diff help"), "", 0)
     invalid: shared5.help2([String]{"help", "--sort", "not-an-order"}, [String]{"help"}, None, false, true, manifest.pkg_jet_build().version)
     if invalid == {
         .Refused(report, _, code, _) -> {
@@ -86,12 +86,12 @@ cli_front_fixture_engine: fn(plan: shared5.Plan4, verb: String, argv: [String]) 
             }
         }
     }
-    cli_front_fixture_done(front.plan7([String]{"try"}), "", shared5.command_help("try"), verbs.EXIT_USAGE2)
-    cli_front_fixture_done(front.plan7([String]{"try", "--keep", "--quiet"}), "", "", verbs.EXIT_USAGE2)
-    cli_front_fixture_done(front.plan7([String]{"try", "--json"}), "", "", verbs.EXIT_USAGE2)
+    front_fixture_done(front.plan7([String]{"try"}), "", shared5.command_help("try"), verbs.EXIT_USAGE2)
+    front_fixture_done(front.plan7([String]{"try", "--keep", "--quiet"}), "", "", verbs.EXIT_USAGE2)
+    front_fixture_done(front.plan7([String]{"try", "--json"}), "", "", verbs.EXIT_USAGE2)
 }
 
-cli_front_alias_fixture: fn(alias: String, verb: String) {
+front_alias_fixture: fn(alias: String, verb: String) {
     tail: [String]{"-c", "main.c", "--", "source with spaces.c"}
     ^argv: [String]{alias}
     ^expected: [String]{}
@@ -102,18 +102,18 @@ cli_front_alias_fixture: fn(alias: String, verb: String) {
     }
     assert_eq(shared5.alias_args(argv), expected)
     if verb != "" {
-        cli_front_fixture_engine(front.plan7(shared5.alias_args(argv)), verb, expected)
+        front_fixture_engine(front.plan7(shared5.alias_args(argv)), verb, expected)
     }
 }
 
 // cc-driver.md: `jet-cc` is `jet cc`; `jet-cxx` and `jet-c++` are `jet c++`.
 #Test("compiler aliases select their verb from argv0") {
-    cli_front_alias_fixture("jet-cc", "cc")
-    cli_front_alias_fixture("/opt/jet/bin/jet-cxx", "c++")
-    cli_front_alias_fixture("../bin/jet-c++", "c++")
-    cli_front_alias_fixture("C:\\jet\\jet-cc.exe", "cc")
+    front_alias_fixture("jet-cc", "cc")
+    front_alias_fixture("/opt/jet/bin/jet-cxx", "c++")
+    front_alias_fixture("../bin/jet-c++", "c++")
+    front_alias_fixture("C:\\jet\\jet-cc.exe", "cc")
     loop name in ([String]{"jet", "/usr/bin/jet", "jet-ccx", "xjet-cc", "jet-cc.sh"}) {
-        cli_front_alias_fixture(name, "")
+        front_alias_fixture(name, "")
     }
     assert_eq(shared5.alias_args([String]{}), [String]{})
     assert_eq(shared5.alias_args([String]{"jet-cc"}), [String]{"cc"})

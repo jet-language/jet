@@ -18,7 +18,7 @@ use {
 }
 
 // A binding stays in the probe's merged interner until shadowing is settled.
-priv SemaScriptBinding: struct {
+priv ScriptBinding: struct {
     ty: foundation.TypeID,
     mutable: Bool,
 }
@@ -48,7 +48,7 @@ script_entry_local_types: fn(type_delta: ^[foundation.InternerDelta], ast_names:
     ^found: [loop _ in names { ScriptVariable?{None} }]
     ^probe: script_probe_open(^type_delta, stage) ?? return found
     function: script_probe_check(^type_delta, ast_names, ^probe, "run") ?? return found
-    ^bindings: [loop _ in names { SemaScriptBinding{ty: foundation.type_none(), mutable: false} }]
+    ^bindings: [loop _ in names { ScriptBinding{ty: foundation.type_none(), mutable: false} }]
     script_entry_bound_types(function, names, ^bindings)
     loop (row, binding) in bindings {
         if foundation.type_is_none(binding.ty) { skip }
@@ -509,14 +509,14 @@ script_entry_function_item: fn(ast_names: names_mod.NameTable, items: [foundatio
 
 // Each top-level binding of `function` named in `names`, at its name's row
 // in `found`; a later binding of a name replaces an earlier one.
-script_entry_bound_types: fn(function: foundation.FnBody, names: [String], found: ^[SemaScriptBinding]) {
+script_entry_bound_types: fn(function: foundation.FnBody, names: [String], found: ^[ScriptBinding]) {
     ^table: names_mod.name_column_table()
     ^rows: names_mod.name_column()
     loop (row, name) in names { names_mod.name_column_set_first(^table, ^rows, name, row) }
     loop index in function.body {
         if body.stmt2(function.tree, index) == .Let(local, _, _, _) {
             if names_mod.name_column_get(table, rows, local.name) == .Val(row) {
-                found[row] = SemaScriptBinding{ty: local.ty, mutable: local.mutable}
+                found[row] = ScriptBinding{ty: local.ty, mutable: local.mutable}
             }
         }
     }
@@ -676,7 +676,7 @@ script_function_hides: fn(ast_names: names_mod.NameTable, tables: foundation.AST
     false
 }
 
-priv sema_script_unbound_variable_for: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], locals: [String], helper: String, name: String, call_span: foundation.Span) -> foundation.Diagnostic {
+priv script_unbound_variable_for: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], locals: [String], helper: String, name: String, call_span: foundation.Span) -> foundation.Diagnostic {
     chain_text: script_chain_formatted(type_table, ^type_delta, ast_names, tables, items, locals, helper, name)
     through: if chain_text == "" { "" } else { " through {chain_text}" }
     in_lines: shared3.script_lines_hold(items, call_span)
@@ -786,7 +786,7 @@ script_unbound_variable: fn(type_delta: ^[foundation.InternerDelta], declared: f
     items: graph.modules[module_index].program.items
     helper_index: script_function_at(items, declared) ?? return unknown_name_in(name, call_span, check.scopes)
     if items[helper_index] == .Func(helper_fn) {
-        return sema_script_unbound_variable_for(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, items, graph.modules[module_index].program.entry_locals, name_text2(program, check.context, helper_fn.name), name, call_span)
+        return script_unbound_variable_for(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, graph.modules[module_index].program.tables, items, graph.modules[module_index].program.entry_locals, name_text2(program, check.context, helper_fn.name), name, call_span)
     }
     unknown_name_in(name, call_span, check.scopes)
 }

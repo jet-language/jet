@@ -426,7 +426,7 @@ CORE_CARRIED_FIX: "Build the Core library from the tree's sources: `jet build Co
 // The bytes of the part `name` (JET_CLI_RUNTIME_PART_PREFIX then `name`) the
 // executable `path` carries; None when it carries none.
 carried_part: fn(path: String, name: String) -[FS.Read]> [U8]? {
-    found: jet_cli_file_part_range(path, "{shared5.RUNTIME_PART_PREFIX}{name}") ?? return None
+    found: file_part_range(path, "{shared5.RUNTIME_PART_PREFIX}{name}") ?? return None
     bytes: cli_files.read_at(path, found.at, found.size) !! return None
     if bytes.len() != found.size { return None }
     Val(bytes)
@@ -929,7 +929,7 @@ ToolchainRoot: enum {
 // Reads the running process's command line from `/proc/self/cmdline` so
 // `jet_cli_named_toolchain` stays within `-[FS, Env]>` for callers that do not
 // carry `Exec.Args` (such as `LSP.jet jet_cli_lsp_mismatch`).
-priv jet_cli_process_cmdline_words: fn() -[FS.Read]> [String] {
+priv process_cmdline_words: fn() -[FS.Read]> [String] {
     bytes: cli_files.read_bytes("/proc/self/cmdline") !! return [String]{}
     ^words: [String]{}
     ^start: 0
@@ -949,8 +949,8 @@ priv jet_cli_process_cmdline_words: fn() -[FS.Read]> [String] {
 // Whether this process was asked to compile against its built-in Core even
 // inside a toolchain checkout (`--bootstrap-builtin-core` or
 // `JET_CORE=builtin`; `--no-bootstrap-builtin-core` turns it off).
-priv jet_cli_bootstrap_builtin_core: fn() -[FS, Env]> Bool {
-    raw: jet_cli_process_cmdline_words()
+priv bootstrap_builtin_core: fn() -[FS, Env]> Bool {
+    raw: process_cmdline_words()
     if raw.len() > 1 && (raw.contains("--bootstrap-builtin-core") || raw.contains("--no-bootstrap-builtin-core")) {
         flags: shared5.flag_words(shared5.owned_flags(shared5.alias_args(raw)))
         if flags.contains("--no-bootstrap-builtin-core") { return false }
@@ -962,7 +962,7 @@ priv jet_cli_bootstrap_builtin_core: fn() -[FS, Env]> Bool {
 // The toolchain tree `input` names on disk, without checking
 // `--bootstrap-builtin-core` / `JET_CORE=builtin`, so `toolchain:` comptime
 // reads and `jet test Core/...` continue resolving the checkout tree.
-priv jet_cli_raw_toolchain: fn(input: String) -[FS, Env]> String? {
+priv raw_toolchain: fn(input: String) -[FS, Env]> String? {
     if cli_sys.get(shared5.TOOLCHAIN_ROOT_ENV) == .Val(root) { return Val(root) }
     ^parts: [String]{}
     if !input.starts_with("/") { parts.extend((cli_files.cwd() !! ".").split("/").to_list()) }
@@ -1866,12 +1866,12 @@ core_interface: fn() -[FS.Read, Env, FFI, State]> CoreInterface {
 }
 
 // The toolchain tree `toolchain:` comptime inputs of `input`'s compile read:
-// the tree it names (jet_cli_raw_toolchain), by its physical path, else
+// the tree it names (raw_toolchain), by its physical path, else
 // the tree that holds the reading package (JetDriverToolchainTree). None
 // when the named tree has no physical path, so those reads refuse.
 toolchain_tree2: fn(input: String) -[FS, Env]> shared4.ToolchainTree? {
     ^root: String?{None}
-    if jet_cli_raw_toolchain(input) == .Val(toolchain) {
+    if raw_toolchain(input) == .Val(toolchain) {
         root = Val(cli_files.realpath(toolchain) !! return None)
     }
     Val(shared4.ToolchainTree{root: root, reader: ToolchainPackages{}})
@@ -1945,7 +1945,7 @@ ToolchainPackages: struct {
     }
 }
 
-priv jet_cli_batch_native_session_probe: fn() -> {has: Bool, path: String, embedded: Bool, host_part: String} {
+priv batch_native_session_probe: fn() -> {has: Bool, path: String, embedded: Bool, host_part: String} {
     runtime_dir: shared5.runtime_dir2()
     if shared5.runtime_key2(runtime_dir) != None {
         if shared5.runtime_embedded() {
@@ -1962,7 +1962,7 @@ priv jet_cli_batch_native_session_probe: fn() -> {has: Bool, path: String, embed
         return {has: true, path: "{peer_dir}/{shared5.RUNTIME_IMAGE_FILE}", embedded: false, host_part: ""}
     }
     part_name: "{shared5.RUNTIME_PART_PREFIX}{shared5.RUNTIME_IMAGE_FILE}"
-    if jet_cli_file_part_range(jet_path, part_name) != None {
+    if file_part_range(jet_path, part_name) != None {
         return {has: true, path: jet_path, embedded: false, host_part: part_name}
     }
     {has: false, path: "", embedded: false, host_part: ""}
@@ -1998,7 +1998,7 @@ native_session_at: fn(runtime_dir: String) -> eval.Session? {
     Val(native.session2("{runtime_dir}/{shared5.RUNTIME_IMAGE_FILE}", NativeImageReader{embedded: false}))
 }
 
-priv jet_cli_file_part_range: fn(path: String, part_name: String) -[FS.Read]> {at: Int, size: Int}? {
+priv file_part_range: fn(path: String, part_name: String) -[FS.Read]> {at: Int, size: Int}? {
     header: cli_files.read_at(path, 0, 64) !! return None
     if header.len() < 64 || header[0] != (U8{127}) || header[1] != (U8{69}) || header[2] != (U8{76}) || header[3] != (U8{70}) {
         return None
@@ -2036,7 +2036,7 @@ native_session_from_jet_env: fn() -> eval.Session? {
         return Val(native.session2("{peer_dir}/{shared5.RUNTIME_IMAGE_FILE}", NativeImageReader{embedded: false}))
     }
     part_name: "{shared5.RUNTIME_PART_PREFIX}{shared5.RUNTIME_IMAGE_FILE}"
-    if jet_cli_file_part_range(jet_path, part_name) != None {
+    if file_part_range(jet_path, part_name) != None {
         return Val(native.session2(jet_path, NativeImageReader{embedded: false, host_part: part_name}))
     }
     None
@@ -2055,7 +2055,7 @@ NativeImageReader: struct {
         read: fn(self, file: String) -[FS.Read, Env, FFI, Time.Wait, State]> loader_mod.X64ImageFile? {
             if self.embedded { return Val(shared5.runtime_image_lent()) }
             if self.host_part != "" {
-                found: jet_cli_file_part_range(file, self.host_part) ?? return None
+                found: file_part_range(file, self.host_part) ?? return None
                 bytes: cli_files.read_at(file, found.at, found.size) !! return None
                 if bytes.len() != found.size { return None }
                 return Val(loader_mod.X64ImageFile{bytes: bytes.move(), at: 0, stamp: [Int]{}, gap_at: 0, gap: 0, failure: ""})
@@ -2391,7 +2391,7 @@ CoreInventory: struct {
     extra: [shared5.CoreAsset],
 }
 
-priv jet_cli_core_inventory: fn() -> CoreInventory {
+priv core_inventory: fn() -> CoreInventory {
     ^covered: [String:Bool]{}
     covered[shared5.CORE_MANIFEST_PATH] = true
     loop file in shared5.CORE_BUNDLE.sources { covered[file.path] = true }
@@ -2406,9 +2406,9 @@ priv jet_cli_core_inventory: fn() -> CoreInventory {
     CoreInventory{paths: paths, extra: extra}
 }
 
-CORE_INVENTORY: #run jet_cli_core_inventory()
+CORE_INVENTORY: #run core_inventory()
 
-priv jet_cli_core_inventory_matches: fn(root: String) -[FS.Read]> Bool {
+priv core_inventory_matches: fn(root: String) -[FS.Read]> Bool {
     ^paths: [String]{}
     if source_key_walk(root, "Core", ^paths) != None { return false }
     paths.sort()
@@ -2426,9 +2426,9 @@ priv jet_cli_core_inventory_matches: fn(root: String) -[FS.Read]> Bool {
 // and assets in parallel. Pin a matching checkout to those immutable bytes
 // (as Batch.jet does), not a second read of a possibly changed tree. Keep
 // toolchain_tree: toolchain: reads still resolve against the checkout.
-priv jet_cli_bind_request_core: fn(request: ^shared4.CompileRequest, entry: String, known: Bool?{None}) -> Bool {
+priv bind_request_core: fn(request: ^shared4.CompileRequest, entry: String, known: Bool?{None}) -> Bool {
     if request.core_entry || request.core_tests != "" || request.every_core_body || request.deep_checks.all || request.deep_checks.scopes.len() > 0 { return false }
-    if request.build_args.contains("--rebuild-core") || (request.artifact_build && jet_cli_process_cmdline_words().contains("--rebuild-core")) { return false }
+    if request.build_args.contains("--rebuild-core") || (request.artifact_build && process_cmdline_words().contains("--rebuild-core")) { return false }
     // A row with supplied text or an authorized Core document can include
     // an overlay which the on-disk comparison cannot see. Replacements of
     // existing files retain their original authority identity.
@@ -3195,8 +3195,8 @@ enclosing_toolchain: fn(input: String) -> String? {
 // built-in Core. The test reads the path string, so such an entry touches no
 // tree.
 named_toolchain: fn(input: String) -[FS, Env]> String? {
-    if jet_cli_bootstrap_builtin_core() { return None }
-    jet_cli_raw_toolchain(input)
+    if bootstrap_builtin_core() { return None }
+    raw_toolchain(input)
 }
 
 Compiled: enum {
@@ -3498,7 +3498,7 @@ batch_host_facts_prepare: fn(workspace_root: String, resolve_keep_going: Bool{fa
     compiler_identity: compiler_identity2()
     compiler_source: compiler_source2()
     iface: core_interface()
-    {has: native_has, path: native_path, embedded: native_embedded, host_part: native_host_part}: jet_cli_batch_native_session_probe()
+    {has: native_has, path: native_path, embedded: native_embedded, host_part: native_host_part}: batch_native_session_probe()
     recheck_verify: cli_sys.get(environment_names.ENV_JET_RECHECK_VERIFY) == Val("1")
     settled_verify: control_on("opt_verify")
     tests_optional_env: cli_sys.get(TEST_SUITE_ENV) != None || cli_sys.get(ENV) != None || evidence_io.handoff_get(TEST_WORKSPACE_MEMBER_KEY) != None
@@ -3870,7 +3870,7 @@ compile_prepared: fn(prepared: ^^Prepared, trace_sink: TraceSink?, settings: [bu
             // runtime-library build seam, Prelude checks, and `jet check Core`),
             // and checks sealed Core functions as stand-ins of this jet's Core
             // seal when its profile and flags match the seal's build.
-            bound: (selected.mode == shared4.CompileMode.Check || (selected.mode == shared4.CompileMode.Doc && library_prefix == None)) && !prelude && !every_core_body && jet_cli_bind_request_core(^selected, snapshot.entry_path)
+            bound: (selected.mode == shared4.CompileMode.Check || (selected.mode == shared4.CompileMode.Doc && library_prefix == None)) && !prelude && !every_core_body && bind_request_core(^selected, snapshot.entry_path)
             // The generation probe may supply the final load.
             if bound { core_jci_attach(^selected) }
             // A Prelude source's check and `jet check Core` check no package
@@ -3994,7 +3994,7 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
             // Core and its registration image before that first load, with
             // exactly the deep-check policy the final compile will use.
             selected.deep_checks = options.deep_checks.copy()
-            built_in: jet_cli_bind_request_core(^selected, snapshot.entry_path, core_bound)
+            built_in: bind_request_core(^selected, snapshot.entry_path, core_bound)
             if built_in { core_jci_attach(^selected) }
             // A `jet build` compile already carries what its build generated.
             contributed: contributed_request(selected, options.command != "build", color)!
@@ -4099,7 +4099,7 @@ verified_core_binding: fn(toolchain: String?) -> Bool {
     root: toolchain.copy() ?? return true
     ^matches: false
     verify: #Task(.Group) {
-        inventory: #Task jet_cli_core_inventory_matches(root)
+        inventory: #Task core_inventory_matches(root)
         sources: core_tree_matches(root)
         complete: threads_mod.compiler_threads_joined(inventory)
         matches = sources && complete
@@ -4236,13 +4236,13 @@ core_check_source: fn() -> String {
 }
 
 // The Core row path of `file` when it is a source of the Core library of the
-// toolchain a compile there reads (jet_cli_raw_toolchain), a runtime unit
+// toolchain a compile there reads (raw_toolchain), a runtime unit
 // included: `jet test Core/Encoding/CBOR.jet` runs that Core unit's #Tests
 // and doctests in the unit itself (jet_cli_core_test_source), so they see
 // what the unit sees, as `jet test Core/Text/Runtime/KernelTextWidth.jet`
 // does for a unit only its area may import.
 core_test_path: fn(file: String) -[FS, Env]> String? {
-    root: cli_files.realpath(jet_cli_raw_toolchain(file) ?? return None) !! return None
+    root: cli_files.realpath(raw_toolchain(file) ?? return None) !! return None
     path: cli_files.realpath(file) !! return None
     prefix: "{root}/"
     if !path.starts_with(prefix) { return None }
@@ -4261,7 +4261,7 @@ core_test_path: fn(file: String) -[FS, Env]> String? {
 // `core.text.runtime.kernel_text_width` through its `priv(package) runtime`
 // module, which no entry outside Core may name), else the module itself.
 core_test_source: fn(file: String, path: String) -[FS, Env]> String {
-    toolchain: jet_cli_raw_toolchain(file) ?? return ""
+    toolchain: raw_toolchain(file) ?? return ""
     rows: toolchain_core_rows2(toolchain) !! return ""
     loop row in rows {
         if row.path == path {
@@ -4277,7 +4277,7 @@ core_test_source: fn(file: String, path: String) -[FS, Env]> String {
 }
 
 core_test_files: fn(directory: String) -[FS, Env]> CoreTestFiles? {
-    root: cli_files.realpath(jet_cli_raw_toolchain(directory) ?? return None) !! return None
+    root: cli_files.realpath(raw_toolchain(directory) ?? return None) !! return None
     path: cli_files.realpath(directory) !! return None
     if path != "{root}/Core" && !path.starts_with("{root}/Core/") { return None }
     within: "{path.removeprefix("{root}/")}/"

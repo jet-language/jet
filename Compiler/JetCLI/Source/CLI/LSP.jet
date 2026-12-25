@@ -154,10 +154,10 @@ reports3: fn(entry: String, given: [source_documents.SourceDocument], slot: Int,
 // (CORE_DECLARATIONS_BUILT_DIGESTS), or a project that pins another
 // toolchain (trust_pin_other). It lands at the start of the document.
 mismatch2: fn(entry: String) -[FS, Env]> foundation.Diagnostic? {
-    jet_cli_lsp_mismatch_for(entry, shared5.named_toolchain(entry))
+    lsp_mismatch_for(entry, shared5.named_toolchain(entry))
 }
 
-priv jet_cli_lsp_mismatch_for: fn(entry: String, toolchain: String?) -[FS, Env]> foundation.Diagnostic? {
+priv lsp_mismatch_for: fn(entry: String, toolchain: String?) -[FS, Env]> foundation.Diagnostic? {
     if toolchain == .Val(tree) {
         changed: tree_changed(tree) ?? return None
         server: shared5.compiler_identity2() ?? "jet {shared4_mod.JET_VERSION}"
@@ -190,7 +190,7 @@ priv jet_cli_lsp_mismatch_for: fn(entry: String, toolchain: String?) -[FS, Env]>
 tree_changed: fn(tree: String) -[FS]> String? {
     loop built in declarations.CORE_DECLARATIONS_BUILT_DIGESTS {
         text: cli_files.read(shared5.authority_path(tree, built.path)) !! return Val(built.path.copy())
-        if jet_cli_lsp_syntax_text(built.path) == .Val(expected) {
+        if lsp_syntax_text(built.path) == .Val(expected) {
             if text != expected { return Val(built.path.copy()) }
             skip
         }
@@ -199,7 +199,7 @@ tree_changed: fn(tree: String) -[FS]> String? {
     None
 }
 
-priv jet_cli_lsp_syntax_text: fn(path: String) -> String? {
+priv lsp_syntax_text: fn(path: String) -> String? {
     loop file in foundation.CORE_DECLARATIONS_SYNTAX_FILES {
         if file.path == path { return Val(file.text.copy()) }
     }
@@ -470,7 +470,7 @@ JetCLILSPSessionHook: struct {
 // `jet_cli_finish` once `lsp_serve` has flushed its responses, so exiting
 // after `shutdown` does not spin waiting for detached `release_state_aside`
 // compile-graph drops to finish walking freed memory.
-priv jet_cli_lsp_serve_direct: fn() -> verbs.VerbOutput {
+priv lsp_serve_direct: fn() -> verbs.VerbOutput {
     lsp_stack: #Task(.Group, stack: shared5.COMPILE_STACK_BYTES) {
         serving: #Task {
             code: loop_mod.serve(shared5.JetCLILSPChecker{})
@@ -481,7 +481,7 @@ priv jet_cli_lsp_serve_direct: fn() -> verbs.VerbOutput {
     verbs.VerbOutput{stdout: "", stderr: "", exit_code: 1}
 }
 
-priv jet_cli_lsp_serve_hooked: fn(owner: ^^shared5.JetSessionOwner) -> verbs.VerbOutput {
+priv lsp_serve_hooked: fn(owner: ^^shared5.JetSessionOwner) -> verbs.VerbOutput {
     lsp_stack: #Task(.Group, stack: shared5.COMPILE_STACK_BYTES) {
         serving: #Task {
             code: loop_mod.serve_with_hook(shared5.JetCLILSPChecker{}, JetCLILSPSessionHook{owner: owner})
@@ -499,7 +499,7 @@ handoff2: fn(selected: String, serve: Bool) -> verbs.VerbOutput {
     if serve { command.push("--serve") }
     receipt: cli_process.cmd(command).env(syntax_registry.TOOLCHAIN_EXEC_MARKER_ENV, shared4_mod.JET_VERSION).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run() !! {
         lsp_mod.write_log("couldn't start the workspace's jet `{selected}`: {shared5.io_error_text(err)}; serving with this jet").drop("standard error is the log; a failed log write has nowhere to go")
-        return jet_cli_lsp_serve_direct()
+        return lsp_serve_direct()
     }
     exit_code: if receipt.signal != None { 1 } else { receipt.code }
     verbs.VerbOutput{stdout: "", stderr: "", exit_code: exit_code}
@@ -600,7 +600,7 @@ JetCLILSPChecker: struct {
             ^core_bound: false
             ^snapshotted: Snapshotted?{None}
             prep: #Task(.Group) {
-                mismatch_task: #Task jet_cli_lsp_mismatch_for(entry, toolchain)
+                mismatch_task: #Task lsp_mismatch_for(entry, toolchain)
                 core_task: #Task core_binding2(toolchain)
                 snapshotted = Val(shared5.prepare_snapshot(entry, entry, given, false, alone, ignore_outside_overlays: true))
                 mismatch = threads_mod.compiler_threads_joined(mismatch_task)
@@ -702,18 +702,18 @@ lsp: fn(serve: Bool{false}) -> verbs.VerbOutput {
         }
     }
     if !serve {
-        return jet_cli_lsp_serve_direct()
+        return lsp_serve_direct()
     }
     workspace: session_workspace_root(cli_files.cwd() !! ".")
     if session_owner_acquire(workspace, "lsp") == {
         .Owned(owner) -> {
             session_id: "{owner.session_id}"
             lsp_mod.write_log("serving workspace session {session_id} for {workspace}").drop("standard error is the log; a failed log write has nowhere to go")
-            jet_cli_lsp_serve_hooked(^^owner)
+            lsp_serve_hooked(^^owner)
         }
         .AlreadyOwned(desc) -> {
             lsp_mod.write_log("workspace session {desc.session_id} is already owned by {desc.owner} (pid {desc.pid}); attached as a client").drop("standard error is the log; a failed log write has nowhere to go")
-            jet_cli_lsp_serve_direct()
+            lsp_serve_direct()
         }
         .Failed(reason) -> {
             report_output("", "E2104", "could not start workspace session for `jet self lsp --serve`: {reason}", why3("E2104"), "ensure `{workspace}/.jet` and your runtime directory are private and contain no symlinks", false, verbs.EXIT_USAGE2)

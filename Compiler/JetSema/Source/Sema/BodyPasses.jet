@@ -58,7 +58,7 @@ BodySize: struct {
     expressions: Int{0},
 }
 
-priv sema_body_size: fn(declaration: foundation.Func) -> BodySize {
+priv body_size: fn(declaration: foundation.Func) -> BodySize {
     // Generated declarations can all point to the same marker. Only
     // charge their own roots, never another body's rows at that marker.
     if declaration.compiler_generated || declaration.span.end <= declaration.span.start {
@@ -67,19 +67,19 @@ priv sema_body_size: fn(declaration: foundation.Func) -> BodySize {
     BodySize{span: declaration.span, nodes: declaration.params.len()}
 }
 
-priv sema_body_job_size: fn(source: shared3.RegistrationModule, job: shared3.BodyJob) -> BodySize {
+priv body_job_size: fn(source: shared3.RegistrationModule, job: shared3.BodyJob) -> BodySize {
     if job.kind == {
         .TopLevel -> {
             if source.program.items[job.owner] == .Func(declaration) {
-                sema_body_size(declaration)
+                body_size(declaration)
             } else { BodySize{span: foundation.Span{start: -1, end: -1}, nodes: 0} }
         }
-        .NominalMethod -> sema_body_size(source.nominals[job.owner].methods[job.method_index].declaration)
-        .ImplMethod -> sema_body_size(source.impls[job.owner].methods[job.method_index].declaration)
+        .NominalMethod -> body_size(source.nominals[job.owner].methods[job.method_index].declaration)
+        .ImplMethod -> body_size(source.impls[job.owner].methods[job.method_index].declaration)
     }
 }
 
-priv sema_body_at_offset: fn(sizes: [BodySize], descending: [Int], last: Int, offset: Int) -> Int {
+priv body_at_offset: fn(sizes: [BodySize], descending: [Int], last: Int, offset: Int) -> Int {
     if last >= 0 && sizes[last].span.start <= offset && offset < sizes[last].span.end { return last }
     ^lo: 0
     ^hi: descending.len()
@@ -95,31 +95,31 @@ priv sema_body_at_offset: fn(sizes: [BodySize], descending: [Int], last: Int, of
 // body's syntax suggests. Give each one the scheduling weight of a large
 // body, both when preparing its module and when claiming the body. This
 // estimate never enters byte admission or expression storage sizing.
-priv SEMA_FALLIBLE_LAMBDA_WEIGHT: 2048
+priv FALLIBLE_LAMBDA_WEIGHT: 2048
 
-priv sema_body_count_nodes: fn(tables: foundation.ASTTables, sizes: ^[BodySize]) {
+priv body_count_nodes: fn(tables: foundation.ASTTables, sizes: ^[BodySize]) {
     if sizes.len() == 0 { return }
     // Only the counters escape; ordering and AST overlays die together.
     #Context(allocator: context.scratch) {
-        sema_body_count_nodes_in_scratch(tables, ^sizes)
+        body_count_nodes_in_scratch(tables, ^sizes)
     }
 }
 
-priv sema_body_count_nodes_in_scratch: fn(tables: foundation.ASTTables, sizes: ^[BodySize]) {
+priv body_count_nodes_in_scratch: fn(tables: foundation.ASTTables, sizes: ^[BodySize]) {
     starts: [loop size in sizes { size.span.start }]
     descending: threads_mod.compiler_threads_heaviest_first(starts)
     if starts[descending[0]] < 0 { return }
     ^last: -1
     loop offset in tables.expr_span_start {
-        last = sema_body_at_offset(sizes, descending, last, Int{offset})
+        last = body_at_offset(sizes, descending, last, Int{offset})
         if last < 0 { skip }
         sizes[last].expressions += 1
         sizes[last].nodes += 1
     }
     loop lambda in tables.lambdas {
         if lambda.result == .Val(result) && result == .Result(_, _) {
-            last = sema_body_at_offset(sizes, descending, last, lambda.span.start)
-            if last >= 0 { sizes[last].nodes += SEMA_FALLIBLE_LAMBDA_WEIGHT }
+            last = body_at_offset(sizes, descending, last, lambda.span.start)
+            if last >= 0 { sizes[last].nodes += FALLIBLE_LAMBDA_WEIGHT }
         }
     }
     // Statements (including nested ones) have no parallel span column.
@@ -127,12 +127,12 @@ priv sema_body_count_nodes_in_scratch: fn(tables: foundation.ASTTables, sizes: ^
     loop row in 0..<tables.stmt_tag.len() {
         stmt: foundation.StmtNode{id: tables.stmt_base + U32{row}}
         offset: shared3.compiler_index_stmt_span(tables, own, stmt).start
-        last = sema_body_at_offset(sizes, descending, last, offset)
+        last = body_at_offset(sizes, descending, last, offset)
         if last >= 0 { sizes[last].nodes += 1 }
     }
 }
 
-priv sema_body_claim_order: fn(sizes: [BodySize]) -> [Int] {
+priv body_claim_order: fn(sizes: [BodySize]) -> [Int] {
     threads_mod.compiler_threads_heaviest_first([loop size in sizes { size.nodes }])
 }
 
@@ -202,13 +202,13 @@ check_prepare_method_body: fn(type_delta: ^[foundation.InternerDelta], tables: f
     shared3.ParallelBody{job_index: ordinal, checked: Val(walked), diagnostics: diagnostics, call_facts: call_facts, comptime_requests: comptime_requests, name_references: name_references, method_input: Val(input)}
 }
 
-priv SemaStreamSharedInputs: struct {
+priv StreamSharedInputs: struct {
     prep_environment: shared3.ScopeEnvironment,
     program_shared: Shared<shared3.SemaBodyProgramShared>,
     args: StreamFinishArgs,
 }
 
-priv sema_body_part_init: fn(shared_prog: Shared<shared3.SemaBodyProgramShared>, type_delta: ^[foundation.InternerDelta], light: Shared<shared3.ScopeTable>, module_index_value: Int) -> BodyPart {
+priv body_part_init: fn(shared_prog: Shared<shared3.SemaBodyProgramShared>, type_delta: ^[foundation.InternerDelta], light: Shared<shared3.ScopeTable>, module_index_value: Int) -> BodyPart {
     prog_guard: shared_prog.guard_read()
     light_guard: light.guard_read()
     scopes: shared3.scope_light_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, light_guard.value)
@@ -217,7 +217,7 @@ priv sema_body_part_init: fn(shared_prog: Shared<shared3.SemaBodyProgramShared>,
 
 check_body_part: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, pass: BodyPass, trace_sink: trace.CompilerTraceSink?) -> BodyPart {
     ^type_delta: [foundation.InternerDelta]{}
-    ^part: sema_body_part_init(shared_prog, ^type_delta, pass.light, pass.module_index)
+    ^part: body_part_init(shared_prog, ^type_delta, pass.light, pass.module_index)
     if part.apart {
         #Context(thread_demand: Val(shared3.thread_demand_new())) {
             check_body_part_claims(^type_delta, shared_env, shared_prog, ^part, pass, trace_sink)
@@ -232,18 +232,18 @@ check_body_part_claims: fn(type_delta: ^[foundation.InternerDelta], shared_env: 
     // The tracing lead must stay on the caller and catch stops at
     // item boundaries. Other workers already run under a task join.
     if !part.keep_going && trace_sink == None {
-        sema_check_body_batch(shared_env, shared_prog, ^part, pass)
+        check_body_batch(shared_env, shared_prog, ^part, pass)
         return
     }
     loop {
         claim: check_body_claim(pass.plan, pass.queue, trace_sink)
         if claim.position < 0 { break }
-        sema_check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, pass.module_index, pass.services)
+        check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, pass.module_index, pass.services)
     }
 }
 
 // Both inputs stay frozen to the join of this single-module pass.
-priv sema_check_body_batch: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, pass: BodyPass) {
+priv check_body_batch: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, pass: BodyPass) {
     env_guard: shared_env.guard_read()
     prog_guard: shared_prog.guard_read()
     ^scratch: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
@@ -253,13 +253,13 @@ priv sema_check_body_batch: fn(shared_env: Shared<shared3.ScopeEnvironment>, sha
         // Only this private preparation delta is disposable. A body's
         // own output delta travels with its packet until ordered merge.
         // The frozen program gives every claim the same fork marks.
-        if scratch.len() > 0 { sema_body_delta_reset(^scratch[0]) }
+        if scratch.len() > 0 { body_delta_reset(^scratch[0]) }
         ^_: check_body_claimed(^scratch, prog_guard.value.program.registration_graph.modules[env_guard.value.module_row].program.tables, env_guard.value, prog_guard.value.program, prog_guard.value.memory_plan, ^part, claim, pass.module_index, pass.services)
     }
     part.preparation = scratch.move()
 }
 
-priv sema_body_delta_reset: fn(delta: ^foundation.InternerDelta) {
+priv body_delta_reset: fn(delta: ^foundation.InternerDelta) {
     names.name_table_truncate(^delta.names, 1)
     type_i_ds.type_columns_truncate(^delta.types, 0)
     type_i_ds.type_sides_truncate(^delta.key_spans, 0)
@@ -267,18 +267,18 @@ priv sema_body_delta_reset: fn(delta: ^foundation.InternerDelta) {
     type_i_ds.type_sides_truncate(^delta.nodes, 0)
 }
 
-priv sema_check_body_claim_stop_fallback: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, claim: shared3.BodyClaim, module_index_value: Int, failure: TaskFailure) -> BodyPart {
+priv check_body_claim_stop_fallback: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, claim: shared3.BodyClaim, module_index_value: Int, failure: TaskFailure) -> BodyPart {
     env_guard: shared_env.guard_read()
     prog_guard: shared_prog.guard_read()
     if !prog_guard.value.program.registration_graph.keep_going { threads_mod.compiler_threads_failed(failure) }
     BodyPart{scopes: check_body_scope_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, env_guard.value), bodies: [shared3.ClaimedBody]{shared3.stop_packet(prog_guard.value.program.registration_graph, module_index_value, claim, threads_mod.compiler_threads_failure_text(failure))}}
 }
 
-priv sema_check_body_claim_checked_shared: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int, services: shared3.HostServices) {
+priv check_body_claim_checked_shared: fn(type_delta: ^[foundation.InternerDelta], shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int, services: shared3.HostServices) {
     item: BodyPart{scopes: replace(^part.scopes, shared3.scope_init(names.module_none(), false)), bodies: [shared3.ClaimedBody]{}, apart: part.apart, preparation: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)}
     sema_body_item_guard: #Task(.Group) {
         worker: #Task check_body_item(shared_env, shared_prog, ^^item, claim, module_index_value, services)
-        ^checked: threads_mod.compiler_threads_try_join(worker) !! sema_check_body_claim_stop_fallback(^type_delta, shared_env, shared_prog, claim, module_index_value, err)
+        ^checked: threads_mod.compiler_threads_try_join(worker) !! check_body_claim_stop_fallback(^type_delta, shared_env, shared_prog, claim, module_index_value, err)
         part.scopes = checked.scopes.move()
         part.preparation = checked.preparation.move()
         loop {
@@ -300,18 +300,18 @@ priv sema_check_body_claim_checked_shared: fn(type_delta: ^[foundation.InternerD
 check_body_claim_checked: fn(type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, memory_plan: shared3.Plan, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int, services: shared3.HostServices) {
     shared_env: Shared{environment.copy()}
     shared_prog: Shared{shared3.SemaBodyProgramShared{program: program.copy(), memory_plan: memory_plan.copy()}}
-    sema_check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, module_index_value, services)
+    check_body_claim_checked_shared(^type_delta, shared_env, shared_prog, ^part, claim, module_index_value, services)
 }
 
 check_body_item: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, item: ^^BodyPart, claim: shared3.BodyClaim, module_index_value: Int, services: shared3.HostServices) -> BodyPart {
     ^part: item.move()
-    sema_check_body_item_into(shared_env, shared_prog, ^part, claim, module_index_value, services)
+    check_body_item_into(shared_env, shared_prog, ^part, claim, module_index_value, services)
     part
 }
 
-priv sema_check_body_item_into: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int, services: shared3.HostServices) {
+priv check_body_item_into: fn(shared_env: Shared<shared3.ScopeEnvironment>, shared_prog: Shared<shared3.SemaBodyProgramShared>, part: ^BodyPart, claim: shared3.BodyClaim, module_index_value: Int, services: shared3.HostServices) {
     ^type_delta: foundation.compiler_take_rows<foundation.InternerDelta>(^part.preparation)
-    if type_delta.len() > 0 { sema_body_delta_reset(^type_delta[0]) }
+    if type_delta.len() > 0 { body_delta_reset(^type_delta[0]) }
     env_guard: shared_env.guard_read()
     prog_guard: shared_prog.guard_read()
     #Context(reflection_root_names: Val(prog_guard.value.root_names), crossing_sendable: Val(prog_guard.value.crossing_sendable)) {
@@ -380,7 +380,7 @@ StreamNote: struct {
     job_count: Int{0},
     added_jobs: Int{0},
     worker: Int{-1},
-    slow: [SemaStreamTiming]{[SemaStreamTiming]{}},
+    slow: [StreamTiming]{[StreamTiming]{}},
     last_claim_us: Int{0},
     prepared: Bool{false},
     summary_checked: Int{0},
@@ -400,13 +400,13 @@ check_body_stream_tell: fn(notes: Sender<StreamNote>, note: ^^StreamNote) Err! {
     notes.send(note)!
 }
 
-priv sema_check_stream_module_prep_shared: fn(type_delta: ^[foundation.InternerDelta], shared: Shared<SemaStreamSharedInputs>, work: StreamModuleWork, kind: shared3.WaveKind) -> StreamModulePrep {
+priv check_stream_module_prep_shared: fn(type_delta: ^[foundation.InternerDelta], shared: Shared<StreamSharedInputs>, work: StreamModuleWork, kind: shared3.WaveKind) -> StreamModulePrep {
     stream_guard: shared.guard_read()
     prog_guard: stream_guard.value.program_shared.guard_read()
     check_stream_module_prep(^type_delta, stream_guard.value.prep_environment, prog_guard.value.program, stream_guard.value.args.services, prog_guard.value.memory_plan, work.module_index, work.tops, work.view_jobs, kind)
 }
 
-priv sema_check_stream_module_finish_shared: fn(type_delta: ^[foundation.InternerDelta], shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], entered: ^[shared3.ScopeEnvironment], bodies: ^^shared3.PreparedBodies, module_index_value: Int, inc_body: ^^shared3.CoreBodies?, note: ^StreamNote) {
+priv check_stream_module_finish_shared: fn(type_delta: ^[foundation.InternerDelta], shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], entered: ^[shared3.ScopeEnvironment], bodies: ^^shared3.PreparedBodies, module_index_value: Int, inc_body: ^^shared3.CoreBodies?, note: ^StreamNote) {
     stream_guard: shared.guard_read()
     prog_guard: stream_guard.value.program_shared.guard_read()
     ^finish_env: if entered.len() > 0 { threads_mod.compiler_threads_taken(^entered) } else { stream_guard.value.prep_environment.copy() }
@@ -440,7 +440,7 @@ priv sema_check_stream_module_finish_shared: fn(type_delta: ^[foundation.Interne
 // The heap contains only small indices. No scope, program or result is
 // touched while claiming. A negative position enters the module graph; all
 // other positions are compact source ordinals, independent of heap rank.
-priv SemaStreamTicket: struct {
+priv StreamTicket: struct {
     slot: Int,
     module_index: Int,
     claim: shared3.BodyClaim,
@@ -450,39 +450,39 @@ priv SemaStreamTicket: struct {
     ready_us: Int{0},
 }
 
-priv SemaStreamTiming: struct {
-    ticket: SemaStreamTicket,
+priv StreamTiming: struct {
+    ticket: StreamTicket,
     span: task_graph.CompilerTaskSpan,
 }
 
-priv SemaStreamReady: struct {
+priv StreamReady: struct {
     schedule: task_graph.CompilerTaskSchedule,
     module_count: Int,
-    admitted: [SemaStreamTicket]{[SemaStreamTicket]{}},
+    admitted: [StreamTicket]{[StreamTicket]{}},
     heap: [Int]{[Int]{}},
     weights: [Int]{[Int]{}},
-    tickets: [SemaStreamTicket]{[SemaStreamTicket]{}},
+    tickets: [StreamTicket]{[StreamTicket]{}},
     // Includes both running preparations and modules awaiting byte credit.
     unprepared: Int,
     waiters: Int{0},
 }
 
-priv SemaStreamQueue: struct {
-    ready: Shared<SemaStreamReady>,
+priv StreamQueue: struct {
+    ready: Shared<StreamReady>,
     changed: Condition,
-    slots: [Shared<SemaStreamSlot>],
+    slots: [Shared<StreamSlot>],
     apart: [Bool],
     clock: task_graph.CompilerTaskClock,
 }
 
-priv SemaStreamSlot: struct {
+priv StreamSlot: struct {
     waiting: StreamModuleWork?{None},
-    active: [SemaStreamActive]{[SemaStreamActive]{}},
+    active: [StreamActive]{[StreamActive]{}},
 }
 
 // One writer for preparation, one for finish. In between, the slot lock
 // protects scope checkout and publication only, never a function check.
-priv SemaStreamActive: struct {
+priv StreamActive: struct {
     remaining: Int,
     finish: Bool,
     note: StreamNote,
@@ -494,20 +494,20 @@ priv SemaStreamActive: struct {
     idle: [shared3.ScopeTable]{[shared3.ScopeTable]{}},
 }
 
-priv sema_stream_push: fn(ready: ^SemaStreamReady, ticket: SemaStreamTicket, weight: Int) {
+priv stream_push: fn(ready: ^StreamReady, ticket: StreamTicket, weight: Int) {
     index: ready.tickets.len()
     ready.tickets.push(ticket.copy())
     ready.weights.push(weight)
     task_graph.compiler_task_heap_push(^ready.heap, ready.weights, index)
 }
 
-priv sema_stream_runnable: fn(state: SemaStreamReady) -> Bool {
+priv stream_runnable: fn(state: StreamReady) -> Bool {
     state.heap.len() > 0 || state.unprepared == 0 || shared3.sema_module_body_ready(state.schedule, state.module_count, state.admitted.len())
 }
 
 // Compare the next credit-eligible graph node with dynamically discovered
 // bodies. The worker holds a graph slot only while executing that node.
-priv sema_stream_claim: fn(state: ^SemaStreamReady) -> SemaStreamTicket? {
+priv stream_claim: fn(state: ^StreamReady) -> StreamTicket? {
     if shared3.sema_module_body_ready(state.schedule, state.module_count, state.admitted.len()) {
         node: state.schedule.ready[0]
         declaration: node < state.module_count
@@ -525,17 +525,17 @@ priv sema_stream_claim: fn(state: ^SemaStreamReady) -> SemaStreamTicket? {
     Val(state.tickets[index].copy())
 }
 
-priv sema_stream_next: fn(queue: SemaStreamQueue) -> SemaStreamTicket? {
+priv stream_next: fn(queue: StreamQueue) -> StreamTicket? {
     ^guard: queue.ready.guard_edit()
-    if !sema_stream_runnable(guard.value) {
+    if !stream_runnable(guard.value) {
         guard.value.waiters += 1
-        guard.wait(queue.changed, fn(state) { sema_stream_runnable(state) }) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
+        guard.wait(queue.changed, fn(state) { stream_runnable(state) }) !! threads_mod.compiler_threads_failed(TaskFailure.Canceled)
         guard.value.waiters -= 1
     }
-    sema_stream_claim(^guard.value)
+    stream_claim(^guard.value)
 }
 
-priv sema_stream_release: fn(queue: SemaStreamQueue, work: StreamModuleWork, methods: [shared3.BodyJob], prepared: Bool, start: task_graph.CompilerTaskStart?) {
+priv stream_release: fn(queue: StreamQueue, work: StreamModuleWork, methods: [shared3.BodyJob], prepared: Bool, start: task_graph.CompilerTaskStart?) {
     ready_us: task_graph.compiler_task_clock_start(queue.clock).start_us
     ^guard: queue.ready.guard_edit()
     if prepared {
@@ -546,17 +546,17 @@ priv sema_stream_release: fn(queue: SemaStreamQueue, work: StreamModuleWork, met
             index: if top { position } else { work.tops + job.ordinal }
             size: work.sizes[index]
             claim: shared3.BodyClaim{position: position, job: job, size: size.expressions}
-            ticket: SemaStreamTicket{slot: work.slot, module_index: work.module_index, claim: claim, span_start: size.span.start, ready_us: ready_us}
+            ticket: StreamTicket{slot: work.slot, module_index: work.module_index, claim: claim, span_start: size.span.start, ready_us: ready_us}
             // Prefer a runnable body to another preparation on a tie.
-            sema_stream_push(^guard.value, ticket, size.nodes * 2 + 1)
+            stream_push(^guard.value, ticket, size.nodes * 2 + 1)
         }
     }
     if start == .Val(ran) { task_graph.compiler_task_schedule_finish(^guard.value.schedule, ran) }
     guard.value.unprepared -= 1
-    if guard.value.waiters > 0 && sema_stream_runnable(guard.value) { queue.changed.notify_all() }
+    if guard.value.waiters > 0 && stream_runnable(guard.value) { queue.changed.notify_all() }
 }
 
-priv sema_check_body_scope_shared: fn(shared_prog: Shared<shared3.SemaBodyProgramShared>, type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, wanted: Int) -> Shared<shared3.ScopeTable> {
+priv check_body_scope_shared: fn(shared_prog: Shared<shared3.SemaBodyProgramShared>, type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment, wanted: Int) -> Shared<shared3.ScopeTable> {
     // A single body needs no shared light template.
     if wanted == 1 {
         // copy: share the handle, not the bindings, until final placement.
@@ -566,41 +566,41 @@ priv sema_check_body_scope_shared: fn(shared_prog: Shared<shared3.SemaBodyProgra
     Shared{check_body_scope_copy(prog_guard.value.program.registration_graph.interner, ^type_delta, environment)}
 }
 
-priv sema_stream_finish: fn(shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], notes: Sender<StreamNote>, finish: Bool, delta: ^[foundation.InternerDelta], entered: ^[shared3.ScopeEnvironment], bodies: ^^shared3.PreparedBodies, inc_body: ^^shared3.CoreBodies?, note: ^^StreamNote) {
+priv stream_finish: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], notes: Sender<StreamNote>, finish: Bool, delta: ^[foundation.InternerDelta], entered: ^[shared3.ScopeEnvironment], bodies: ^^shared3.PreparedBodies, inc_body: ^^shared3.CoreBodies?, note: ^^StreamNote) {
     ^done: note.move()
     if finish {
         // This worker still owns the preparation delta and its original ids.
         ^prepared: bodies.move()
         if prepared.scopes.len() > 0 { prepared.scopes[0].type_seed = None }
         module_index_value: done.module_index
-        sema_check_stream_module_finish_shared(^delta, shared, values, ^entered, ^^prepared, module_index_value, ^^inc_body, ^done)
+        check_stream_module_finish_shared(^delta, shared, values, ^entered, ^^prepared, module_index_value, ^^inc_body, ^done)
     } else {
         done.bodies = Val(bodies.move())
     }
     check_body_stream_tell(notes, done) !! ()
 }
 
-priv sema_stream_take_work: fn(slot: Shared<SemaStreamSlot>) -> StreamModuleWork {
+priv stream_take_work: fn(slot: Shared<StreamSlot>) -> StreamModuleWork {
     ^guard: slot.guard_edit()
     threads_mod.compiler_threads_slot_taken(replace(^guard.value.waiting, None))
 }
 
 // The declaration worker exclusively owns the packet until deposit. Release
 // the slot lock before waking its consumer; never nest it with the ready lock.
-priv sema_stream_declare: fn(shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], queue: SemaStreamQueue, ticket: SemaStreamTicket) {
+priv stream_declare: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], queue: StreamQueue, ticket: StreamTicket) {
     start: ticket.start ?? panic("declaration missing its scheduled node")
-    ^work: sema_stream_take_work(queue.slots[ticket.slot])
+    ^work: stream_take_work(queue.slots[ticket.slot])
     if true {
         inputs: shared.guard_read()
         prog: inputs.value.program_shared.guard_read()
         checked: shared3.check_declaration_module(inputs.value.prep_environment, prog.value.program, work.module_index, work.source_position, values, false)
         held: shared3.inc_bodies_held(prog.value.program.registration_graph, prog.value.program.registration_graph.modules[work.module_index])
-        sema_stream_attach_declaration(^work, ^^checked, held)
+        stream_attach_declaration(^work, ^^checked, held)
     }
-    sema_stream_publish_declaration(queue, start, ^^work)
+    stream_publish_declaration(queue, start, ^^work)
 }
 
-priv sema_stream_attach_declaration: fn(work: ^StreamModuleWork, checked: ^^shared3.DeclarationCheck, held: Bool) {
+priv stream_attach_declaration: fn(work: ^StreamModuleWork, checked: ^^shared3.DeclarationCheck, held: Bool) {
     ^packet: checked.move()
     if !held { work.view_jobs = replace(^packet.view_summary_jobs, None) }
     work.started = Val(packet.move())
@@ -608,7 +608,7 @@ priv sema_stream_attach_declaration: fn(work: ^StreamModuleWork, checked: ^^shar
 
 // Without a prepared scope the module check still needs the declaration's
 // jobs, even an empty list. Held declarations never lent their jobs out.
-priv sema_stream_take_declaration: fn(work: ^StreamModuleWork, prepared: Bool) -> shared3.DeclarationCheck? {
+priv stream_take_declaration: fn(work: ^StreamModuleWork, prepared: Bool) -> shared3.DeclarationCheck? {
     ^started: replace(^work.started, None)
     if !prepared && work.view_jobs != None && started.in_place() == .Val(packet) {
         packet.view_summary_jobs = replace(^work.view_jobs, None)
@@ -616,40 +616,40 @@ priv sema_stream_take_declaration: fn(work: ^StreamModuleWork, prepared: Bool) -
     started.move()
 }
 
-priv sema_stream_publish_declaration: fn(queue: SemaStreamQueue, start: task_graph.CompilerTaskStart, work: ^^StreamModuleWork) {
+priv stream_publish_declaration: fn(queue: StreamQueue, start: task_graph.CompilerTaskStart, work: ^^StreamModuleWork) {
     if true {
         ^slot: queue.slots[work.slot].guard_edit()
         slot.value.waiting = Val(work.move())
     }
     ^ready: queue.ready.guard_edit()
     task_graph.compiler_task_schedule_finish(^ready.value.schedule, start)
-    if ready.value.waiters > 0 && sema_stream_runnable(ready.value) { queue.changed.notify_all() }
+    if ready.value.waiters > 0 && stream_runnable(ready.value) { queue.changed.notify_all() }
 }
 
 #Test("body stream consumes only the completed declaration and preserves its source position") {
-    ^ready: SemaStreamReady{schedule: shared3.sema_module_body_schedule(2, 2), module_count: 2, unprepared: 2}
+    ^ready: StreamReady{schedule: shared3.sema_module_body_schedule(2, 2), module_count: 2, unprepared: 2}
     loop slot in 0..<2 {
         claim: shared3.BodyClaim{position: -1, job: shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel}, size: 10}
-        ready.admitted.push(SemaStreamTicket{slot: slot, module_index: 9 - slot, claim: claim})
+        ready.admitted.push(StreamTicket{slot: slot, module_index: 9 - slot, claim: claim})
     }
-    first: sema_stream_claim(^ready) ?? panic("missing first declaration")
-    second: sema_stream_claim(^ready) ?? panic("missing second declaration")
+    first: stream_claim(^ready) ?? panic("missing first declaration")
+    second: stream_claim(^ready) ?? panic("missing second declaration")
     assert_eq(first.declaration && second.declaration, true)
-    assert_eq(sema_stream_runnable(ready), false)
-    queue: SemaStreamQueue{ready: Shared{ready.move()}, changed: Condition.new(), slots: [loop _ in 0..<2 { Shared{SemaStreamSlot{}} }], apart: [Bool]{false, false}, clock: task_graph.CompilerTaskClock{on: false}}
+    assert_eq(stream_runnable(ready), false)
+    queue: StreamQueue{ready: Shared{ready.move()}, changed: Condition.new(), slots: [loop _ in 0..<2 { Shared{StreamSlot{}} }], apart: [Bool]{false, false}, clock: task_graph.CompilerTaskClock{on: false}}
     ^work: StreamModuleWork{slot: second.slot, source_position: 0, module_index: second.module_index, jobs: [shared3.BodyJob]{}, tops: 0, sizes: [BodySize]{}, nodes: 5, job_count: 0, can_finish: true, view_jobs: None, started: None}
     checked: shared3.DeclarationCheck{position: work.source_position, module_result: shared3.graph_module_result_empty(), items_scanned: 7, view_summary_jobs: Val([Int]{3, 5})}
-    sema_stream_attach_declaration(^work, ^^checked, false)
+    stream_attach_declaration(^work, ^^checked, false)
     start: second.start ?? panic("missing declaration start")
-    sema_stream_publish_declaration(queue, start, ^^work)
+    stream_publish_declaration(queue, start, ^^work)
     if true {
         ^guard: queue.ready.guard_edit()
-        prep: sema_stream_claim(^guard.value) ?? panic("missing preparation")
+        prep: stream_claim(^guard.value) ?? panic("missing preparation")
         assert_eq(prep.declaration, false)
         assert_eq(prep.slot, 1)
         assert_eq(prep.module_index, 8)
     }
-    packet: sema_stream_take_work(queue.slots[1])
+    packet: stream_take_work(queue.slots[1])
     assert_eq(packet.view_jobs ?? panic("lost view jobs"), [Int]{3, 5})
     landed: packet.started ?? panic("lost declaration")
     assert_eq(landed.position, 0)
@@ -660,19 +660,19 @@ priv sema_stream_publish_declaration: fn(queue: SemaStreamQueue, start: task_gra
 #Test("bodyless stream preparation preserves precomputed, held and absent view jobs") {
     ^work: StreamModuleWork{slot: 0, module_index: 0, jobs: [shared3.BodyJob]{}, tops: 0, sizes: [BodySize]{}, nodes: 0, job_count: 0, can_finish: true, view_jobs: None, started: None}
     empty: shared3.DeclarationCheck{position: 0, module_result: shared3.graph_module_result_empty(), items_scanned: 1, view_summary_jobs: Val([Int]{})}
-    sema_stream_attach_declaration(^work, ^^empty, false)
-    restored: sema_stream_take_declaration(^work, false) ?? panic("lost bodyless declaration")
+    stream_attach_declaration(^work, ^^empty, false)
+    restored: stream_take_declaration(^work, false) ?? panic("lost bodyless declaration")
     assert_eq(restored.view_summary_jobs ?? panic("lost empty view jobs"), [Int]{})
     assert_eq(work.view_jobs == None, true)
 
     held: shared3.DeclarationCheck{position: 0, module_result: shared3.graph_module_result_empty(), items_scanned: 1, view_summary_jobs: Val([Int]{3, 5})}
-    sema_stream_attach_declaration(^work, ^^held, true)
-    retained: sema_stream_take_declaration(^work, false) ?? panic("lost held declaration")
+    stream_attach_declaration(^work, ^^held, true)
+    retained: stream_take_declaration(^work, false) ?? panic("lost held declaration")
     assert_eq(retained.view_summary_jobs ?? panic("lost held view jobs"), [Int]{3, 5})
 
     absent: shared3.DeclarationCheck{position: 0, module_result: shared3.graph_module_result_empty(), items_scanned: 1, view_summary_jobs: None}
-    sema_stream_attach_declaration(^work, ^^absent, false)
-    missing: sema_stream_take_declaration(^work, false) ?? panic("lost declaration without view jobs")
+    stream_attach_declaration(^work, ^^absent, false)
+    missing: stream_take_declaration(^work, false) ?? panic("lost declaration without view jobs")
     assert_eq(missing.view_summary_jobs == None, true)
 }
 
@@ -688,19 +688,19 @@ priv sema_stream_publish_declaration: fn(queue: SemaStreamQueue, start: task_gra
     threads: threads_mod.CompilerThreads{cap: Val(2), cores: 4, memory_available: None}
     selected: [Int]{0, 1}
     ^weights: [Int]{}
-    workers: sema_stream_workers(threads, 0, 0, 1, program, selected, true, ^weights)
+    workers: stream_workers(threads, 0, 0, 1, program, selected, true, ^weights)
     assert_eq(workers, 2)
     assert_eq(threads_mod.compiler_threads_heaviest_first(weights), [Int]{1, 0})
     // A byte short, or unable to afford two scopes, stays on the lead.
     ^small: [Int]{}
-    assert_eq(sema_stream_workers(threads, 1, 1, 1, program, [Int]{0, 2}, true, ^small), 1)
+    assert_eq(stream_workers(threads, 1, 1, 1, program, [Int]{0, 2}, true, ^small), 1)
     tight: threads_mod.CompilerThreads{cap: None, cores: 4, memory_available: Val(shared3.BODY_SCOPE_BYTES_PER_BINDING)}
     ^limited: [Int]{}
-    assert_eq(sema_stream_workers(tight, 0, 0, 1, program, selected, true, ^limited), 1)
+    assert_eq(stream_workers(tight, 0, 0, 1, program, selected, true, ^limited), 1)
     // Demand waves and already parallel bodies never scan declaration weights.
     ^unused: [Int]{}
-    assert_eq(sema_stream_workers(threads, 0, 0, 1, program, selected, false, ^unused), 1)
-    assert_eq(sema_stream_workers(threads, 2, 2 * shared3.BODY_MIN_BYTES_PER_THREAD, 1, program, selected, true, ^unused), 2)
+    assert_eq(stream_workers(threads, 0, 0, 1, program, selected, false, ^unused), 1)
+    assert_eq(stream_workers(threads, 2, 2 * shared3.BODY_MIN_BYTES_PER_THREAD, 1, program, selected, true, ^unused), 2)
     assert_eq(unused.len(), 0)
 }
 
@@ -711,7 +711,7 @@ priv sema_stream_publish_declaration: fn(queue: SemaStreamQueue, start: task_gra
     ^stream: BodyStream{waiting: [StreamModuleWork]{}, workers: 2, costs: [Int]{0, 0, 0}, arrived: [StreamNote?]{}, host_slots: [Int]{}, held_bytes: 0, lead: 3, parallel_finish: true, job_total: 0, claimed: 0}
     weights: [Int]{10, 30, 20}
     order: threads_mod.compiler_threads_heaviest_first(weights)
-    slots: sema_stream_source_slots(order)
+    slots: stream_source_slots(order)
     loop (slot, position) in order {
         ^checked: shared3.graph_module_result_empty()
         checked.module_name = "module{position}"
@@ -727,16 +727,16 @@ priv sema_stream_publish_declaration: fn(queue: SemaStreamQueue, start: task_gra
     assert_eq(functions, 0)
 }
 
-priv sema_stream_prepare: fn(shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: SemaStreamQueue, notes: Sender<StreamNote>, slot: Int, start: task_graph.CompilerTaskStart?) {
-    ^work: sema_stream_take_work(queue.slots[slot])
+priv stream_prepare: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, slot: Int, start: task_graph.CompilerTaskStart?) {
+    ^work: stream_take_work(queue.slots[slot])
     if kind == shared3.WaveKind.Modules && work.started == None { panic("module preparation before declaration publication") }
     ^delta: [foundation.InternerDelta]{}
-    ^made: sema_check_stream_module_prep_shared(^delta, shared, work, kind)
+    ^made: check_stream_module_prep_shared(^delta, shared, work, kind)
     ^entered: foundation.compiler_take_rows<shared3.ScopeEnvironment>(^made.environments)
     prepared: entered.len() > 0
     finish: kind == shared3.WaveKind.Modules && work.can_finish
     inc_body: replace(^work.inc_body, None)
-    started: sema_stream_take_declaration(^work, prepared)
+    started: stream_take_declaration(^work, prepared)
     count: if prepared { work.tops + made.method_jobs.len() } else { 0 }
     note: StreamNote{
         slot: slot, module_index: work.module_index, done: true, prepared: prepared,
@@ -752,33 +752,33 @@ priv sema_stream_prepare: fn(shared: Shared<SemaStreamSharedInputs>, values: [sh
         bodies.impl_rows_scanned = made.impl_rows_scanned
     }
     if count == 0 {
-        sema_stream_release(queue, work, made.method_jobs, prepared, start)
+        stream_release(queue, work, made.method_jobs, prepared, start)
         if prepared { bodies.scopes.push(check_body_scope_back(^entered[0])) }
-        sema_stream_finish(shared, values, notes, finish, ^delta, ^entered, ^^bodies, ^^inc_body, ^^note)
+        stream_finish(shared, values, notes, finish, ^delta, ^entered, ^^bodies, ^^inc_body, ^^note)
         return
     }
-    bodies.bodies = [loop _ in 0..<work.tops { sema_check_body_slot() }]
+    bodies.bodies = [loop _ in 0..<work.tops { check_body_slot() }]
     bodies.body_deltas = [loop _ in 0..<work.tops { foundation.InternerDelta?{None} }]
-    bodies.methods = [loop _ in made.method_jobs { sema_check_body_slot() }]
+    bodies.methods = [loop _ in made.method_jobs { check_body_slot() }]
     bodies.method_deltas = [loop _ in made.method_jobs { foundation.InternerDelta?{None} }]
     if true {
         inputs: shared.guard_read()
-        light: sema_check_body_scope_shared(inputs.value.program_shared, ^delta, entered[0], count)
+        light: check_body_scope_shared(inputs.value.program_shared, ^delta, entered[0], count)
         environment: Shared{threads_mod.compiler_threads_taken(^entered)}
-        active: SemaStreamActive{remaining: count, finish: finish, note: note, inc_body: inc_body, delta: delta.move(), bodies: bodies.move(), environment: environment, light: light}
+        active: StreamActive{remaining: count, finish: finish, note: note, inc_body: inc_body, delta: delta.move(), bodies: bodies.move(), environment: environment, light: light}
         ^guard: queue.slots[slot].guard_edit()
         guard.value.active.push(active)
     }
-    sema_stream_release(queue, work, made.method_jobs, prepared, start)
+    stream_release(queue, work, made.method_jobs, prepared, start)
 }
 
-priv sema_check_body_slot: fn() -> shared3.ParallelBody {
+priv check_body_slot: fn() -> shared3.ParallelBody {
     shared3.ParallelBody{job_index: -1, checked: None, diagnostics: [foundation.Diagnostic]{}, call_facts: [shared3.CallSiteFact]{}, comptime_requests: [shared3.ComptimeRequest]{}, name_references: [shared3.NameReferenceFact]{}, method_input: None}
 }
 
 // Keep the worker's scratch and disposable interner fork across modules;
 // the bindings themselves may circulate only within their own slot.
-priv sema_stream_checkout: fn(slot: Shared<SemaStreamSlot>) -> {environment: Shared<shared3.ScopeEnvironment>, light: Shared<shared3.ScopeTable>, scopes: shared3.ScopeTable?} {
+priv stream_checkout: fn(slot: Shared<StreamSlot>) -> {environment: Shared<shared3.ScopeEnvironment>, light: Shared<shared3.ScopeTable>, scopes: shared3.ScopeTable?} {
     ^guard: slot.guard_edit()
     // copy: retain only the two shared handles, never their tables.
     environment: guard.value.active[0].environment.copy()
@@ -786,7 +786,7 @@ priv sema_stream_checkout: fn(slot: Shared<SemaStreamSlot>) -> {environment: Sha
     {environment: environment, light: light, scopes: guard.value.active[0].idle.pop()}
 }
 
-priv sema_stream_light: fn(program: Shared<shared3.SemaBodyProgramShared>, light: Shared<shared3.ScopeTable>, delta: ^[foundation.InternerDelta]) -> shared3.ScopeTable {
+priv stream_light: fn(program: Shared<shared3.SemaBodyProgramShared>, light: Shared<shared3.ScopeTable>, delta: ^[foundation.InternerDelta]) -> shared3.ScopeTable {
     prog_guard: program.guard_read()
     light_guard: light.guard_read()
     shared3.scope_light_copy(prog_guard.value.program.registration_graph.interner, ^delta, light_guard.value)
@@ -794,7 +794,7 @@ priv sema_stream_light: fn(program: Shared<shared3.SemaBodyProgramShared>, light
 
 // The reverse stacks are consumed by sema_check_take_body. An invalid
 // top-level item leaves a -1 slot, discarded together with its empty delta.
-priv sema_stream_publish: fn(active: ^SemaStreamActive, scopes: ^^shared3.ScopeTable, rows: ^[shared3.ClaimedBody]) {
+priv stream_publish: fn(active: ^StreamActive, scopes: ^^shared3.ScopeTable, rows: ^[shared3.ClaimedBody]) {
     if rows.pop() == .Val(packet) {
         ^claimed: packet.move()
         tops: active.bodies.bodies.len()
@@ -812,31 +812,31 @@ priv sema_stream_publish: fn(active: ^SemaStreamActive, scopes: ^^shared3.ScopeT
     if active.idle.len() < active.remaining { active.idle.push(^^scopes) }
 }
 
-priv sema_stream_check: fn(shared: Shared<SemaStreamSharedInputs>, slot: Shared<SemaStreamSlot>, ticket: SemaStreamTicket, part: ^BodyPart) -> [SemaStreamActive] {
-    lease: sema_stream_checkout(slot)
+priv stream_check: fn(shared: Shared<StreamSharedInputs>, slot: Shared<StreamSlot>, ticket: StreamTicket, part: ^BodyPart) -> [StreamActive] {
+    lease: stream_checkout(slot)
     inputs: shared.guard_read()
     ^delta: [foundation.InternerDelta]{}
-    ^scope: lease.scopes.move() ?? sema_stream_light(inputs.value.program_shared, lease.light, ^delta)
+    ^scope: lease.scopes.move() ?? stream_light(inputs.value.program_shared, lease.light, ^delta)
     swap(^scope.scratch, ^part.scopes.scratch)
     swap(^scope, ^part.scopes)
     if part.keep_going {
-        sema_check_body_claim_checked_shared(^delta, lease.environment, inputs.value.program_shared, ^part, ticket.claim, ticket.module_index, inputs.value.args.services)
+        check_body_claim_checked_shared(^delta, lease.environment, inputs.value.program_shared, ^part, ticket.claim, ticket.module_index, inputs.value.args.services)
     } else {
-        sema_check_body_item_into(lease.environment, inputs.value.program_shared, ^part, ticket.claim, ticket.module_index, inputs.value.args.services)
+        check_body_item_into(lease.environment, inputs.value.program_shared, ^part, ticket.claim, ticket.module_index, inputs.value.args.services)
     }
     swap(^scope, ^part.scopes)
     swap(^scope.scratch, ^part.scopes.scratch)
     ^guard: slot.guard_edit()
-    sema_stream_publish(^guard.value.active[0], ^^scope, ^part.bodies)
+    stream_publish(^guard.value.active[0], ^^scope, ^part.bodies)
     if guard.value.active[0].remaining == 0 {
-        return foundation.compiler_take_rows<SemaStreamActive>(^guard.value.active)
+        return foundation.compiler_take_rows<StreamActive>(^guard.value.active)
     }
-    [SemaStreamActive]{}
+    [StreamActive]{}
 }
 
 // Only the last publisher can take the module. No other worker waits for
 // its ordered merge, scope invalidation checks or serial fallbacks.
-priv sema_stream_complete: fn(shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], notes: Sender<StreamNote>, active: ^^SemaStreamActive) {
+priv stream_complete: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], notes: Sender<StreamNote>, active: ^^StreamActive) {
     ^taken: active.move()
     ^entered: [shared3.ScopeEnvironment]{}
     if true {
@@ -844,13 +844,13 @@ priv sema_stream_complete: fn(shared: Shared<SemaStreamSharedInputs>, values: [s
         taken.bodies.scopes.push(check_body_scope_back(^guard.value))
         entered.push(replace(^guard.value, shared3.scope_environment_init(names.module_none(), "", "", "", shared3.SourceOrigin.Snapshot, [shared3.SourceSegment]{}, [shared3.ScopeDeclaration]{})))
     }
-    sema_stream_finish(shared, values, notes, taken.finish, ^taken.delta, ^entered, taken.bodies.move(), taken.inc_body.move(), taken.note.move())
+    stream_finish(shared, values, notes, taken.finish, ^taken.delta, ^entered, taken.bodies.move(), taken.inc_body.move(), taken.note.move())
 }
 
 // Keep bounded, actual body timings, not the last packet of a batch.
-priv sema_stream_record: fn(stats: ^StreamNote, ticket: SemaStreamTicket, span: task_graph.CompilerTaskSpan) {
+priv stream_record: fn(stats: ^StreamNote, ticket: StreamTicket, span: task_graph.CompilerTaskSpan) {
     stats.last_claim_us = span.start_us
-    ^candidate: SemaStreamTiming{ticket: ticket.copy(), span: span}
+    ^candidate: StreamTiming{ticket: ticket.copy(), span: span}
     loop i in 0..<stats.slow.len() {
         if candidate.span.end_us - candidate.span.start_us > stats.slow[i].span.end_us - stats.slow[i].span.start_us {
             swap(^candidate, ^stats.slow[i])
@@ -859,7 +859,7 @@ priv sema_stream_record: fn(stats: ^StreamNote, ticket: SemaStreamTicket, span: 
     if stats.slow.len() < 4 { stats.slow.push(candidate) }
 }
 
-priv sema_body_stream_report: fn(stats: StreamNote, phase: String, trace_sink: trace.CompilerTraceSink?) {
+priv body_stream_report: fn(stats: StreamNote, phase: String, trace_sink: trace.CompilerTraceSink?) {
     if trace_sink == .Val(sink) {
         prefix: "counters.{phase}.worker_{stats.worker}"
         sink.progress("{prefix}.last_claim_us", stats.last_claim_us, -1)
@@ -876,25 +876,25 @@ priv sema_body_stream_report: fn(stats: StreamNote, phase: String, trace_sink: t
     }
 }
 
-priv sema_stream_run_ticket: fn(shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: SemaStreamQueue, notes: Sender<StreamNote>, ticket: SemaStreamTicket, part: ^BodyPart, stats: ^StreamNote) {
+priv stream_run_ticket: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, ticket: StreamTicket, part: ^BodyPart, stats: ^StreamNote) {
     if ticket.claim.position < 0 {
-        sema_stream_prepare(shared, values, kind, queue, notes, ticket.slot, ticket.start)
+        stream_prepare(shared, values, kind, queue, notes, ticket.slot, ticket.start)
         return
     }
     clock: task_graph.compiler_task_clock_start(queue.clock)
-    ^completed: sema_stream_check(shared, queue.slots[ticket.slot], ticket, ^part)
-    if clock.on { sema_stream_record(^stats, ticket, task_graph.compiler_task_clock_stop(clock)) }
+    ^completed: stream_check(shared, queue.slots[ticket.slot], ticket, ^part)
+    if clock.on { stream_record(^stats, ticket, task_graph.compiler_task_clock_stop(clock)) }
     stats.checked += 1
     if stats.checked == shared3.CHECK_PROGRESS_STRIDE {
         check_body_stream_tell(notes, StreamNote{slot: ticket.slot, checked: stats.checked}) !! ()
         stats.checked = 0
     }
     if completed.len() > 0 {
-        sema_stream_complete(shared, values, notes, threads_mod.compiler_threads_taken(^completed))
+        stream_complete(shared, values, notes, threads_mod.compiler_threads_taken(^completed))
     }
 }
 
-priv sema_stream_worker: fn(shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: SemaStreamQueue, notes: Sender<StreamNote>, id: Int) -> StreamNote {
+priv stream_worker: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: Sender<StreamNote>, id: Int) -> StreamNote {
     ^part: BodyPart{scopes: shared3.scope_init(names.module_none(), false), bodies: [shared3.ClaimedBody]{}}
     if true {
         inputs: shared.guard_read()
@@ -903,20 +903,20 @@ priv sema_stream_worker: fn(shared: Shared<SemaStreamSharedInputs>, values: [sha
     }
     ^stats: StreamNote{slot: -1, worker: id}
     loop {
-        ticket: sema_stream_next(queue) ?? break
+        ticket: stream_next(queue) ?? break
         // Declaration checks use the pass demand context, never the
         // disposable per-body capture installed below.
         if ticket.declaration {
-            sema_stream_declare(shared, values, queue, ticket)
+            stream_declare(shared, values, queue, ticket)
             skip
         }
         part.apart = queue.apart[ticket.slot]
         if part.apart {
             #Context(thread_demand: Val(shared3.thread_demand_new())) {
-                sema_stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
+                stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
             }
         } else {
-            sema_stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
+            stream_run_ticket(shared, values, kind, queue, notes, ticket, ^part, ^stats)
         }
     }
     stats
@@ -924,10 +924,10 @@ priv sema_stream_worker: fn(shared: Shared<SemaStreamSharedInputs>, values: [sha
 
 // Catch stops once per worker. A lost publisher must fail the lead,
 // never leave it waiting for a completion that cannot be sent.
-priv sema_stream_worker_guard: fn(shared: Shared<SemaStreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: SemaStreamQueue, notes: ^^Sender<StreamNote>, id: Int) {
+priv stream_worker_guard: fn(shared: Shared<StreamSharedInputs>, values: [shared3.ComptimeItemValue], kind: shared3.WaveKind, queue: StreamQueue, notes: ^^Sender<StreamNote>, id: Int) {
     ^note: StreamNote{slot: -1}
     sema_stream_guard: #Task(.Group) {
-        run: #Task sema_stream_worker(shared, values, kind, queue, notes, id)
+        run: #Task stream_worker(shared, values, kind, queue, notes, id)
         note = threads_mod.compiler_threads_try_join(run) !! StreamNote{slot: -1, done: true, failure: Val(err)}
     }
     check_body_stream_tell(notes, note) !! ()
@@ -939,13 +939,13 @@ priv sema_stream_worker_guard: fn(shared: Shared<SemaStreamSharedInputs>, values
 check_body_scope_copy: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], environment: shared3.ScopeEnvironment) -> shared3.ScopeTable {
     if environment.module_scope == .Val(source) {
         guard: source.guard_read()
-        return sema_check_body_light_template(type_table, ^type_delta, guard.value)
+        return check_body_light_template(type_table, ^type_delta, guard.value)
     }
     panic("the environment holds no module scope to copy")
 }
 
 // The immutable template shares its root buckets across body workers.
-priv sema_check_body_light_template: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], scopes: shared3.ScopeTable) -> shared3.ScopeTable {
+priv check_body_light_template: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], scopes: shared3.ScopeTable) -> shared3.ScopeTable {
     ^light: shared3.scope_light_copy(type_table, ^type_delta, scopes)
     if scopes.base_binding_count == 0 {
         light.root_buckets = shared3.scope_root_buckets(light)
@@ -1073,7 +1073,7 @@ BodyPass: struct {
 }
 
 // Takes the module scope a body pass moved into `environment` for its
-// threads back out (sema_check_bodies_parallel, sema_stream_complete).
+// threads back out (sema_check_bodies_parallel, stream_complete).
 check_body_scope_back: fn(environment: ^shared3.ScopeEnvironment) -> shared3.ScopeTable {
     restored: replace(^environment.module_scope, None)
     if restored == .Val(shared_scope) {
@@ -1087,10 +1087,10 @@ check_body_scope_back: fn(environment: ^shared3.ScopeEnvironment) -> shared3.Sco
 check_body_part_place: fn(part: ^^BodyPart, placed: ^[shared3.ParallelBody?], placed_deltas: ^[foundation.InternerDelta?]) {
     ^taken: part
     rows: replace(^taken.bodies, [shared3.ClaimedBody]{})
-    sema_check_body_rows_place(^^rows, ^placed, ^placed_deltas)
+    check_body_rows_place(^^rows, ^placed, ^placed_deltas)
 }
 
-priv sema_check_body_rows_place: fn(bodies: ^^[shared3.ClaimedBody], placed: ^[shared3.ParallelBody?], placed_deltas: ^[foundation.InternerDelta?]) {
+priv check_body_rows_place: fn(bodies: ^^[shared3.ClaimedBody], placed: ^[shared3.ParallelBody?], placed_deltas: ^[foundation.InternerDelta?]) {
     ^rows: bodies.move()
     loop {
         claimed: rows.pop() ?? break
@@ -1194,10 +1194,10 @@ check_body_stream_scan_range: fn(environment: shared3.ScopeEnvironment, program:
         // A held file is charged separately and has no parallel body jobs.
         held: kind == shared3.WaveKind.Modules && (core_held || shared3.inc_bodies_held(program.registration_graph, program.registration_graph.modules[module_index_value]))
         source: program.registration_graph.modules[module_index_value]
-        ^sizes: [loop job in module_jobs { sema_body_job_size(source, job) }]
+        ^sizes: [loop job in module_jobs { body_job_size(source, job) }]
         wave_methods: if held { 0 } else { check_registered_wave_method_jobs(^type_delta, environment, program, module_index_value, ^method_bytes, ^sizes) }
         // A one-job wave admits just the caller; it has no queue to order.
-        if selected.len() > 1 || sizes.len() > 1 { sema_body_count_nodes(source.program.tables, ^sizes) }
+        if selected.len() > 1 || sizes.len() > 1 { body_count_nodes(source.program.tables, ^sizes) }
         ^nodes: 0
         loop size in sizes { if size.nodes > nodes { nodes = size.nodes } }
         ^top_work: 0
@@ -1260,7 +1260,7 @@ check_body_stream_scan: fn(type_delta: ^[foundation.InternerDelta], environment:
 // A pass with few parallel bodies can still admit a declaration team.
 // Use that team for the same declaration -> preparation edges, not a
 // separate batch. Count neither the threads nor the source bytes twice.
-priv sema_stream_workers: fn(threads: threads_mod.CompilerThreads, jobs: Int, work: Int, scope_rows: Int, program: shared3.ProgramTables, selected: [Int], deferred: Bool, declaration_weights: ^[Int]) -> Int {
+priv stream_workers: fn(threads: threads_mod.CompilerThreads, jobs: Int, work: Int, scope_rows: Int, program: shared3.ProgramTables, selected: [Int], deferred: Bool, declaration_weights: ^[Int]) -> Int {
     workers: threads_mod.compiler_threads_admit(threads, jobs, work, shared3.BODY_MIN_BYTES_PER_THREAD, scope_rows * shared3.BODY_SCOPE_BYTES_PER_BINDING, 0)
     if workers > 1 || !deferred || selected.len() < 2 { return workers }
     ^rows: scope_rows
@@ -1269,7 +1269,7 @@ priv sema_stream_workers: fn(threads: threads_mod.CompilerThreads, jobs: Int, wo
 }
 
 // Invert the final launch order, including any host-credit adjustments.
-priv sema_stream_source_slots: fn(order: [Int]) -> [Int] {
+priv stream_source_slots: fn(order: [Int]) -> [Int] {
     ^slots: [loop _ in order { 0 }]
     loop (slot, position) in order { slots[position] = slot }
     slots
@@ -1277,7 +1277,7 @@ priv sema_stream_source_slots: fn(order: [Int]) -> [Int] {
 
 // Budget modules until acceptance, not threads until module completion.
 // Deposit every admitted preparation before the team starts claiming.
-priv sema_check_body_stream_admit: fn(stream: ^BodyStream, queue: SemaStreamQueue) {
+priv check_body_stream_admit: fn(stream: ^BodyStream, queue: StreamQueue) {
     loop stream.waiting.len() > 0 {
         slot: stream.waiting[stream.waiting.len() - 1].slot
         cost: stream.costs[slot]
@@ -1287,7 +1287,7 @@ priv sema_check_body_stream_admit: fn(stream: ^BodyStream, queue: SemaStreamQueu
         work: threads_mod.compiler_threads_taken(^stream.waiting)
         weight: work.nodes * 2
         claim: shared3.BodyClaim{position: -1, job: shared3.BodyJob{kind: shared3.BodyJobKind.TopLevel, owner: -1}, size: weight}
-        ticket: SemaStreamTicket{slot: slot, module_index: work.module_index, claim: claim}
+        ticket: StreamTicket{slot: slot, module_index: work.module_index, claim: claim}
         if true {
             ^guard: queue.slots[slot].guard_edit()
             guard.value.waiting = Val(work.move())
@@ -1296,9 +1296,9 @@ priv sema_check_body_stream_admit: fn(stream: ^BodyStream, queue: SemaStreamQueu
         if stream.parallel_finish {
             ready.value.admitted.push(ticket)
         } else {
-            sema_stream_push(^ready.value, ticket, weight)
+            stream_push(^ready.value, ticket, weight)
         }
-        if ready.value.waiters > 0 && sema_stream_runnable(ready.value) { queue.changed.notify_all() }
+        if ready.value.waiters > 0 && stream_runnable(ready.value) { queue.changed.notify_all() }
     }
 }
 
@@ -1320,25 +1320,25 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
     moved_plan: replace(^memory_plan, shared3.Plan{functions: [shared3.Function]{}, positions: [shared3.Key:Int]{}, diagnostics: [foundation.Diagnostic]{}, complete: true})
     moved_prep: replace(^prep_environment, shared3.scope_environment_init(names.module_none(), "", "", "", shared3.SourceOrigin.Snapshot, [shared3.SourceSegment]{}, [shared3.ScopeDeclaration]{}))
     shared_prog: Shared{shared3.SemaBodyProgramShared{program: moved_program.move(), memory_plan: moved_plan.move()}}
-    shared_stream: Shared{SemaStreamSharedInputs{prep_environment: moved_prep.move(), program_shared: shared_prog, args: args.move()}}
+    shared_stream: Shared{StreamSharedInputs{prep_environment: moved_prep.move(), program_shared: shared_prog, args: args.move()}}
     count: stream.costs.len()
     module_count: if stream.parallel_finish { count } else { 0 }
-    ^ready: SemaStreamReady{unprepared: count, module_count: module_count, schedule: shared3.sema_module_body_schedule(module_count, stream.workers)}
+    ^ready: StreamReady{unprepared: count, module_count: module_count, schedule: shared3.sema_module_body_schedule(module_count, stream.workers)}
     ready.admitted.try_reserve(module_count) !! ()
     capacity: count + stream.job_total
     ready.heap.try_reserve(capacity) !! ()
     ready.tickets.try_reserve(capacity) !! ()
     ready.weights.try_reserve(capacity) !! ()
-    queue: SemaStreamQueue{ready: Shared{ready.move()}, changed: Condition.new(), slots: [loop _ in 0..<count { Shared{SemaStreamSlot{}} }], apart: apart.move(), clock: task_graph.CompilerTaskClock{on: trace_sink != None}}
-    sema_check_body_stream_admit(^stream, queue)
+    queue: StreamQueue{ready: Shared{ready.move()}, changed: Condition.new(), slots: [loop _ in 0..<count { Shared{StreamSlot{}} }], apart: apart.move(), clock: task_graph.CompilerTaskClock{on: trace_sink != None}}
+    check_body_stream_admit(^stream, queue)
     ^running: stream.workers
     sema_body_stream_group: #Task(.Group) {
         loop id in 0..<stream.workers {
             // copy: one channel end per persistent worker.
-            #Task sema_stream_worker_guard(shared_stream, values, kind, queue, notes.copy(), id)
+            #Task stream_worker_guard(shared_stream, values, kind, queue, notes.copy(), id)
         }
         loop stream.lead < count || running > 0 {
-            if stream.waiting.len() > 0 { sema_check_body_stream_admit(^stream, queue) }
+            if stream.waiting.len() > 0 { check_body_stream_admit(^stream, queue) }
             if !stream.parallel_finish && stream.lead < count {
                 held: replace(^stream.arrived[stream.lead], None)
                 if held != None {
@@ -1354,7 +1354,7 @@ check_body_stream_lead: fn(type_delta: ^[foundation.InternerDelta], environment:
             check_body_stream_progress(^stream, note.checked, trace_sink)
             if note.worker >= 0 {
                 running -= 1
-                sema_body_stream_report(note, phase, trace_sink)
+                body_stream_report(note, phase, trace_sink)
                 skip
             }
             if note.done {
@@ -1556,7 +1556,7 @@ check_stream_module_prep: fn(type_delta: ^[foundation.InternerDelta], environmen
     ^prep: StreamModulePrep{environments: held.move(), method_jobs: method_jobs.move(), summary_checked: summary_checked}
     // Coherence probes may intern syntax in the receiving delta. Keep
     // those probes at ordered apply, even when we have prepared bodies.
-    if kind == shared3.WaveKind.Modules && !sema_stream_needs_coherence(graph.modules[module_index_value]) {
+    if kind == shared3.WaveKind.Modules && !stream_needs_coherence(graph.modules[module_index_value]) {
         prep.selected_methods = Val(all_method_jobs.move())
         prep.impl_rows_scanned = scanned
     }
@@ -1568,7 +1568,7 @@ check_stream_module_prep: fn(type_delta: ^[foundation.InternerDelta], environmen
     prep
 }
 
-priv sema_stream_needs_coherence: fn(source: shared3.RegistrationModule) -> Bool {
+priv stream_needs_coherence: fn(source: shared3.RegistrationModule) -> Bool {
     loop implementation in source.impls {
         if implementation.declaration.trait_name != names.name_empty() && names.module_is_none(implementation.target_module_identity) { return true }
     }
@@ -1588,7 +1588,7 @@ check_registered_wave_method_jobs: fn(type_delta: ^[foundation.InternerDelta], e
     graph: program.registration_graph
     sizes.try_reserve(jobs.len()) !! ()
     loop job in jobs {
-        sizes.push(sema_body_job_size(graph.modules[module_index_value], shared3.method_body_job(job)))
+        sizes.push(body_job_size(graph.modules[module_index_value], shared3.method_body_job(job)))
         span: if job.kind == {
             .Nominal -> graph.modules[module_index_value].nominals[job.owner].methods[job.method_index].declaration.span
             .Impl -> graph.modules[module_index_value].impls[job.owner].methods[job.method_index].declaration.span
@@ -2047,12 +2047,12 @@ check_bodies_parallel: fn(type_delta: ^[foundation.InternerDelta], environment: 
     ^prepared: PreparedBodies{scopes: [ScopeTable]{}, bodies: [ParallelBody]{}}
     job_count: jobs.len()
     if weights.len() != job_count { panic("body admission weights do not match the jobs") }
-    ^light: sema_check_body_light_template(program.registration_graph.interner, ^type_delta, scopes)
+    ^light: check_body_light_template(program.registration_graph.interner, ^type_delta, scopes)
     scope_share_types(program.registration_graph.interner, type_delta, ^light)
     source: program.registration_graph.modules[module_index_value]
-    ^sizes: [loop job in jobs { sema_body_job_size(source, job) }]
-    if job_count > 1 { sema_body_count_nodes(source.program.tables, ^sizes) }
-    order: sema_body_claim_order(sizes)
+    ^sizes: [loop job in jobs { body_job_size(source, job) }]
+    if job_count > 1 { body_count_nodes(source.program.tables, ^sizes) }
+    order: body_claim_order(sizes)
     pass: BodyPass{plan: BodyPlan{jobs: jobs, order: order.move(), sizes: sizes.move()}, queue: BodyQueue{next: 0}, module_index: module_index_value, light: Shared{light.move()}, services: host_hooks}
     environment.module_scope = Val(Shared{scopes.move()})
     shared_env: Shared{environment.copy()}
@@ -2143,7 +2143,7 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
     }]
     deferred: kind == WaveKind.Modules && starts.len() == 0
     ^declaration_weights: [Int]{}
-    workers: sema_stream_workers(threads, admit_jobs, admit_work, scope_rows, pass.program, selected, deferred, ^declaration_weights)
+    workers: stream_workers(threads, admit_jobs, admit_work, scope_rows, pass.program, selected, deferred, ^declaration_weights)
     if trace_sink == .Val(sink) {
         sink.progress("counters.{phase}.wave_workers", workers, -1)
     }
@@ -2205,7 +2205,7 @@ check_body_stream: fn(type_delta: ^[foundation.InternerDelta], pass: ^CheckPass,
             next_host += 1
         }
     }
-    slot_of_orig: sema_stream_source_slots(schedule_order)
+    slot_of_orig: stream_source_slots(schedule_order)
     ^host_slots: [Int]{}
     if parallel_finish {
         loop (position, row) in scanned {

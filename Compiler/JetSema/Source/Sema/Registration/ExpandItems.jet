@@ -62,7 +62,7 @@ batch_data_name: fn(name: String) -> String {
 
 // Extracts the `Data` associated type spelling from an `impl ExpandItems`
 // block's associated type assignments; "" when absent or `Unit`.
-priv sema_expand_items_data_type: fn(ast_names: names.NameTable, assoc_types: [foundation.NamedType]) -> String {
+priv expand_items_data_type: fn(ast_names: names.NameTable, assoc_types: [foundation.NamedType]) -> String {
     loop entry in assoc_types {
         if names.ast_name_text(ast_names, entry.name) == "Data" {
             spelled: foundation.type_name(entry.ty)
@@ -72,14 +72,14 @@ priv sema_expand_items_data_type: fn(ast_names: names.NameTable, assoc_types: [f
     ""
 }
 
-priv sema_expand_items_is_trait_name: fn(text: String) -> Bool {
+priv expand_items_is_trait_name: fn(text: String) -> Bool {
     text == TRAIT || text.ends_with(".{TRAIT}")
 }
 
-priv sema_expand_items_block_data_type: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock]) -> String? {
+priv expand_items_block_data_type: fn(ast_names: names.NameTable, blocks: [foundation.TraitImplBlock]) -> String? {
     loop block in blocks {
-        if sema_expand_items_is_trait_name(names.ast_name_text(ast_names, block.trait_name)) {
-            return Val(sema_expand_items_data_type(ast_names, block.assoc_type_impls))
+        if expand_items_is_trait_name(names.ast_name_text(ast_names, block.trait_name)) {
+            return Val(expand_items_data_type(ast_names, block.assoc_type_impls))
         }
     }
     None
@@ -91,7 +91,7 @@ module_providers: fn(ast_names: names.NameTable, module_identity: String, module
     loop item in items {
         if item == {
             .Struct(definition) -> {
-                if sema_expand_items_block_data_type(ast_names, definition.trait_impls) == .Val(data_ty) {
+                if expand_items_block_data_type(ast_names, definition.trait_impls) == .Val(data_ty) {
                     out.push(Provider{
                         module_identity: "{module_identity}",
                         module_name: "{module_name}",
@@ -102,7 +102,7 @@ module_providers: fn(ast_names: names.NameTable, module_identity: String, module
                 }
             }
             .Enum(definition) -> {
-                if sema_expand_items_block_data_type(ast_names, definition.trait_impls) == .Val(data_ty) {
+                if expand_items_block_data_type(ast_names, definition.trait_impls) == .Val(data_ty) {
                     out.push(Provider{
                         module_identity: "{module_identity}",
                         module_name: "{module_name}",
@@ -113,13 +113,13 @@ module_providers: fn(ast_names: names.NameTable, module_identity: String, module
                 }
             }
             .Impl(definition) -> {
-                if definition.trait_name != names.name_empty() && sema_expand_items_is_trait_name(names.ast_name_text(ast_names, definition.trait_name)) {
+                if definition.trait_name != names.name_empty() && expand_items_is_trait_name(names.ast_name_text(ast_names, definition.trait_name)) {
                     out.push(Provider{
                         module_identity: "{module_identity}",
                         module_name: "{module_name}",
                         package_identity: "{package_identity}",
                         type_name: names.ast_name_text(ast_names, definition.type_name),
-                        data_type: sema_expand_items_data_type(ast_names, definition.assoc_type_impls),
+                        data_type: expand_items_data_type(ast_names, definition.assoc_type_impls),
                     })
                 }
             }
@@ -240,23 +240,23 @@ pack2: fn(definition_module: String, data_type: String, items_ct: ^^foundation.C
 
 // One range of the generated source the literal's text was written into
 // unchanged (`ExpandItemsResult.copied`), and the raw-body range it came from.
-priv SemaExpandItemsCopy: struct {
+priv ExpandItemsCopy: struct {
     copied: foundation.Span,
     written: foundation.Span,
 }
 
-priv SemaExpandItemsUnpacked: struct {
+priv ExpandItemsUnpacked: struct {
     definition_module: String,
     data_type: String,
     source: String,
     errors: [foundation.CtValue],
     members: [String],
-    copies: [SemaExpandItemsCopy],
+    copies: [ExpandItemsCopy],
     data: foundation.CtValue,
 }
 
 // A `DSLSpan` value's `[start, end)`.
-priv sema_expand_items_span_value: fn(value: foundation.CtValue) -> foundation.Span? {
+priv expand_items_span_value: fn(value: foundation.CtValue) -> foundation.Span? {
     ^start: -1
     ^end: -1
     if value == .Struct(_, fields) {
@@ -274,19 +274,19 @@ priv sema_expand_items_span_value: fn(value: foundation.CtValue) -> foundation.S
 
 // The copies `copied` and `copied_from` pair up: a pair whose ranges differ
 // in length, or either is no range, wrote no unchanged text and is dropped.
-priv sema_expand_items_copies: fn(copied: [foundation.CtValue], copied_from: [foundation.CtValue]) -> [SemaExpandItemsCopy] {
-    ^copies: [SemaExpandItemsCopy]{}
+priv expand_items_copies: fn(copied: [foundation.CtValue], copied_from: [foundation.CtValue]) -> [ExpandItemsCopy] {
+    ^copies: [ExpandItemsCopy]{}
     loop index in 0..<copied.len() {
         if index >= copied_from.len() { break }
-        target: sema_expand_items_span_value(copied[index]) ?? skip
-        written: sema_expand_items_span_value(copied_from[index]) ?? skip
+        target: expand_items_span_value(copied[index]) ?? skip
+        written: expand_items_span_value(copied_from[index]) ?? skip
         if target.end - target.start != written.end - written.start { skip }
-        copies.push(SemaExpandItemsCopy{copied: target, written: written})
+        copies.push(ExpandItemsCopy{copied: target, written: written})
     }
     copies
 }
 
-priv sema_expand_items_unpack: fn(value: ^^foundation.CtValue) -> SemaExpandItemsUnpacked? {
+priv expand_items_unpack: fn(value: ^^foundation.CtValue) -> ExpandItemsUnpacked? {
     if value.move() == .Struct(type_name_value, fields) {
         if type_name_value != shared3.PACK_TYPE { return None }
         ^def_mod: ""
@@ -314,14 +314,14 @@ priv sema_expand_items_unpack: fn(value: ^^foundation.CtValue) -> SemaExpandItem
                 else -> {}
             }
         }
-        return Val(SemaExpandItemsUnpacked{definition_module: def_mod, data_type: data_type, source: source, errors: errors, members: members, copies: sema_expand_items_copies(copied, copied_from), data: data})
+        return Val(ExpandItemsUnpacked{definition_module: def_mod, data_type: data_type, source: source, errors: errors, members: members, copies: expand_items_copies(copied, copied_from), data: data})
     }
     None
 }
 
 // The raw body of the DSL literal binding `value`, where its text sits in
 // the module's source; None when the binding is no DSL literal.
-priv sema_expand_items_raw_span: fn(tables: foundation.ASTTables, value: foundation.ExprNode) -> foundation.Span? {
+priv expand_items_raw_span: fn(tables: foundation.ASTTables, value: foundation.ExprNode) -> foundation.Span? {
     if foundation.ast_expr_kind(tables, value) != .TypedLit { return None }
     dsl: expressions.typed_lit_body_as_dsl(foundation.ast_expr_typed_lit(tables, value).body) ?? return None
     Val(dsl.raw_span.copy())
@@ -333,7 +333,7 @@ priv sema_expand_items_raw_span: fn(tables: foundation.ASTTables, value: foundat
 // offsets, which key the generated functions. Returns the source the parser
 // reads token text from: the generated text, with each copy's text also at
 // its moved range.
-priv sema_expand_items_place_copies: fn(lexed: ^lexer.Lexed, source_bytes: [U8], copies: [SemaExpandItemsCopy], raw: foundation.Span) -> [U8] {
+priv expand_items_place_copies: fn(lexed: ^lexer.Lexed, source_bytes: [U8], copies: [ExpandItemsCopy], raw: foundation.Span) -> [U8] {
     loop token_index in 0..<lexed.tokens.len() {
         token_span: lexed.tokens[token_index].span
         loop copy in copies {
@@ -362,7 +362,7 @@ priv sema_expand_items_place_copies: fn(lexed: ^lexer.Lexed, source_bytes: [U8],
     placed
 }
 
-priv sema_expand_items_report_error: fn(error_val: ^^foundation.CtValue, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
+priv expand_items_report_error: fn(error_val: ^^foundation.CtValue, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
     ^code: ""
     ^message: ""
     ^why: ""
@@ -385,7 +385,7 @@ priv sema_expand_items_report_error: fn(error_val: ^^foundation.CtValue, span: f
     }
 }
 
-priv sema_expand_items_stamp_func: fn(function: ^foundation.Func, span: foundation.Span, name_span: foundation.Span, is_pub: Bool, is_package_pub: Bool, def_mod: String, site_names: [String], fn_counter: ^Int) {
+priv expand_items_stamp_func: fn(function: ^foundation.Func, span: foundation.Span, name_span: foundation.Span, is_pub: Bool, is_package_pub: Bool, def_mod: String, site_names: [String], fn_counter: ^Int) {
     offset: fn_counter
     fn_counter += 1
     function.span = foundation.Span{start: span.start + offset, end: span.start + offset}
@@ -402,7 +402,7 @@ priv sema_expand_items_stamp_func: fn(function: ^foundation.Func, span: foundati
 }
 
 // Whether `span` lies inside one of the author's written ranges.
-priv sema_expand_items_written: fn(written: [foundation.Span], span: foundation.Span) -> Bool {
+priv expand_items_written: fn(written: [foundation.Span], span: foundation.Span) -> Bool {
     loop range in written {
         if span.start >= range.start && span.end <= range.end && span.end > span.start { return true }
     }
@@ -415,7 +415,7 @@ priv sema_expand_items_written: fn(written: [foundation.Span], span: foundation.
 // the names no word of the text spells (the data constant, and a nested
 // type's `Binding.Leaf`, which the text writes as `Leaf`). An item that holds
 // text of the author (`written`) or a non-ASCII byte keeps the full list.
-priv sema_expand_items_own_names: fn(source_bytes: [U8], span: foundation.Span, written: [foundation.Span], site_names: [String], site_set: [String:Bool], always: [String]) -> [String] {
+priv expand_items_own_names: fn(source_bytes: [U8], span: foundation.Span, written: [foundation.Span], site_names: [String], site_set: [String:Bool], always: [String]) -> [String] {
     if span.end <= span.start || span.end > source_bytes.len() { return [loop s in site_names { "{s}" }] }
     if written.any(fn(range) { range.start < span.end && span.start < range.end }) { return [loop s in site_names { "{s}" }] }
     ^at: span.start
@@ -440,7 +440,7 @@ priv sema_expand_items_own_names: fn(source_bytes: [U8], span: foundation.Span, 
     kept
 }
 
-priv sema_expand_items_stamp_item: fn(item: ^foundation.Item, span: foundation.Span, name_span: foundation.Span, written: [foundation.Span], is_pub: Bool, is_package_pub: Bool, def_mod: String, site_names: [String], fn_counter: ^Int) {
+priv expand_items_stamp_item: fn(item: ^foundation.Item, span: foundation.Span, name_span: foundation.Span, written: [foundation.Span], is_pub: Bool, is_package_pub: Bool, def_mod: String, site_names: [String], fn_counter: ^Int) {
     if item.in_place() == {
         .Struct(definition) -> {
             definition.span = span
@@ -455,11 +455,11 @@ priv sema_expand_items_stamp_item: fn(item: ^foundation.Item, span: foundation.S
             }
             // A field the author wrote (moved into a copy) keeps its spans.
             loop idx in 0..<definition.fields.len() {
-                if !sema_expand_items_written(written, definition.fields[idx].name_span) { definition.fields[idx].name_span = name_span }
-                if !sema_expand_items_written(written, definition.fields[idx].ty_span) { definition.fields[idx].ty_span = name_span }
+                if !expand_items_written(written, definition.fields[idx].name_span) { definition.fields[idx].name_span = name_span }
+                if !expand_items_written(written, definition.fields[idx].ty_span) { definition.fields[idx].ty_span = name_span }
             }
             loop idx in 0..<definition.methods.len() {
-                sema_expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
+                expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
             }
         }
         .Enum(definition) -> {
@@ -477,11 +477,11 @@ priv sema_expand_items_stamp_item: fn(item: ^foundation.Item, span: foundation.S
                 definition.variants[idx].name_span = name_span
             }
             loop idx in 0..<definition.methods.len() {
-                sema_expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
+                expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
             }
         }
         .Func(function) -> {
-            sema_expand_items_stamp_func(^function, span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
+            expand_items_stamp_func(^function, span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
         }
         .Const(definition) -> {
             definition.span = span
@@ -502,7 +502,7 @@ priv sema_expand_items_stamp_item: fn(item: ^foundation.Item, span: foundation.S
                 definition.site_names = [loop s in site_names { "{s}" }]
             }
             loop idx in 0..<definition.methods.len() {
-                sema_expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
+                expand_items_stamp_func(^definition.methods[idx], span, name_span, is_pub, is_package_pub, def_mod, site_names, ^fn_counter)
             }
         }
         .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -512,7 +512,7 @@ priv sema_expand_items_stamp_item: fn(item: ^foundation.Item, span: foundation.S
 // A generated struct or enum the result names in `members` takes the
 // binding's qualified name (`Client` in binding `Payment` is `Payment.Client`),
 // because a written type name is one identifier.
-priv sema_expand_items_nest: fn(ast_names: ^names.NameTable, items: ^[foundation.Item], binding: String, members: [String]) {
+priv expand_items_nest: fn(ast_names: ^names.NameTable, items: ^[foundation.Item], binding: String, members: [String]) {
     if members.len() == 0 { return }
     loop index in 0..<items.len() {
         if items[index].in_place() == {
@@ -534,7 +534,7 @@ priv sema_expand_items_nest: fn(ast_names: ^names.NameTable, items: ^[foundation
 // A written signature naming a generated owner's state (`h: ^^Payment.Client.S0`)
 // found no owner then, so it is rewritten here against the generated owners
 // alone: a written owner's states were already rewritten.
-priv sema_expand_items_state_types: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names.NameTable, written: ^[foundation.Item], expanded: ^[foundation.Item]) {
+priv expand_items_state_types: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: ^names.NameTable, written: ^[foundation.Item], expanded: ^[foundation.Item]) {
     ^owners: shared3.owners3()
     shared3.collect4(ast_names, written, ^owners)
     shared3.collect4(ast_names, expanded, ^owners)
@@ -568,11 +568,11 @@ apply3: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDel
             }
         }
         if index < 0 { skip }
-        unpacked: sema_expand_items_unpack(entry.value.copy()) ?? skip
+        unpacked: expand_items_unpack(entry.value.copy()) ?? skip
         if unpacked.errors.len() > 0 {
             if program.items[index] == .Const(definition) {
                 loop err in unpacked.errors.move() {
-                    sema_expand_items_report_error(^^err, definition.name_span, ^diagnostics)
+                    expand_items_report_error(^^err, definition.name_span, ^diagnostics)
                 }
             }
             skip
@@ -595,16 +595,16 @@ apply3: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDel
                 ^resolved: names.name_table_resolve(ast_names, lexed.tables.names)
                 names.name_table_merge_resolved(^ast_names, lexed.tables.names, ^resolved)
                 lexer.lexed_sweep_names(^lexed, resolved.remap)
-                raw_span: if unpacked.copies.len() > 0 { sema_expand_items_raw_span(program.tables, definition.value) } else { None }
+                raw_span: if unpacked.copies.len() > 0 { expand_items_raw_span(program.tables, definition.value) } else { None }
                 written: if raw_span == .Val(raw) { [loop copy in unpacked.copies { foundation.Span{start: raw.start + copy.written.start, end: raw.start + copy.written.end} }] } else { [foundation.Span]{} }
-                source_bytes: if raw_span == .Val(raw) { sema_expand_items_place_copies(^lexed, generated_bytes, unpacked.copies, raw) } else { generated_bytes }
+                source_bytes: if raw_span == .Val(raw) { expand_items_place_copies(^lexed, generated_bytes, unpacked.copies, raw) } else { generated_bytes }
                 parsed: remap.ast_merge_late_names(^ast_names, entry_mod.parse_lexed_with_source(^^lexed, source_bytes, parser.line_starts2(source_bytes)))
                 if parsed.diagnostics.len() > 0 {
                     loop diag in parsed.diagnostics { diagnostics.push(diag) }
                     skip
                 }
                 ^parsed_prog: parsed.program.move()
-                sema_expand_items_nest(^ast_names, ^parsed_prog.items, entry.name, unpacked.members)
+                expand_items_nest(^ast_names, ^parsed_prog.items, entry.name, unpacked.members)
                 loop parsed_item in parsed_prog.items {
                     root: registration_root_name(ast_names, parsed_item)
                     if root != "" { site_names.push(root) }
@@ -617,13 +617,13 @@ apply3: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDel
                 }
                 ^fn_counter: 0
                 loop parsed_item in parsed_prog.items.move() {
-                    own_names: sema_expand_items_own_names(source_bytes, shared3.compiler_index_item_span(parsed_item), written, site_names, site_set, always)
+                    own_names: expand_items_own_names(source_bytes, shared3.compiler_index_item_span(parsed_item), written, site_names, site_set, always)
                     ^copied: views.ast_copy_item(parsed_prog.tables, parsed_prog.tables, parsed_item, ^program.tables)
-                    sema_expand_items_stamp_item(^copied, span, name_span, written, is_pub, is_package_pub, unpacked.definition_module, own_names, ^fn_counter)
+                    expand_items_stamp_item(^copied, span, name_span, written, is_pub, is_package_pub, unpacked.definition_module, own_names, ^fn_counter)
                     expanded.push(copied)
                 }
                 states_lower_generated(^ast_names, ^expanded, states_values, entry.name, name_span, ^diagnostics)
-                sema_expand_items_state_types(type_table, ^type_delta, ^ast_names, ^program.items, ^expanded)
+                expand_items_state_types(type_table, ^type_delta, ^ast_names, ^program.items, ^expanded)
             }
             if unpacked.data_type != "" {
                 init: views.ast_add_expr_absent(^program.tables, span, foundation.AST_NODE_GENERATED)

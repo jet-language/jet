@@ -37,7 +37,7 @@ UnsafeBlockResult: struct {
     complete: Bool,
 }
 
-priv SemaMarkedWrapKind: enum {
+priv MarkedWrapKind: enum {
     Context{guards: [shared3.TContextGuard]},
     Unsafe{gate: foundation.TUnsafeGate},
     Shield,
@@ -49,12 +49,12 @@ priv SemaMarkedWrapKind: enum {
 
 // Emit children before their wrapper. Nested checks number their rows after
 // the enclosing arena even though their local statement list starts at zero.
-priv sema_marked_stmt: fn(context: ^shared3.CheckContext, kind: ^^foundation.StmtKind) -> Int {
+priv marked_stmt: fn(context: ^shared3.CheckContext, kind: ^^foundation.StmtKind) -> Int {
     body_mod.push_stmt(^context.arena.tree, ^^kind)
     context.arena.tree.stmt_base + context.arena.tree.stmts.len() - 1
 }
 
-priv sema_marked_wrap_stmt: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], wrap: SemaMarkedWrapKind, body: ^^[Int], span: foundation.Span, context: ^shared3.CheckContext) -> Int {
+priv marked_wrap_stmt: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], wrap: MarkedWrapKind, body: ^^[Int], span: foundation.Span, context: ^shared3.CheckContext) -> Int {
     kind: if wrap == {
         .Context(guards) -> foundation.StmtKind.ContextBlock{guards: shared3.body_flat_list_context_guard(type_table, type_delta, guards, ^context.arena), body: body.move(), span: span}
         .Unsafe(gate) -> foundation.StmtKind.UnsafeBlock{gate: gate.copy(), body: body.move(), span: span}
@@ -64,47 +64,47 @@ priv sema_marked_wrap_stmt: fn(type_table: foundation.Interner, type_delta: [fou
         .Impure -> foundation.StmtKind.Impure{body: body.move(), span: span}
         .Transact(snapshots, stm) -> foundation.StmtKind.Transact{snapshots: snapshots.copy(), stm: stm.copy(), body: body.move(), span: span}
     }
-    sema_marked_stmt(^context, ^^kind)
+    marked_stmt(^context, ^^kind)
 }
 
-priv sema_marked_expr_stmt: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, value: shared3.TExpr) -> Int {
+priv marked_expr_stmt: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, value: shared3.TExpr) -> Int {
     row: shared3.arena_adopt(type_table, ^context, value)
-    sema_marked_stmt(^context, foundation.StmtKind.ExprStmt{value: row, span: value.span})
+    marked_stmt(^context, foundation.StmtKind.ExprStmt{value: row, span: value.span})
 }
 
 // Keep the result outside the wrapper so its scope unwinds before the move.
 // A deadline seeds the slot with its timeout error instead of Uninit.
-priv sema_marked_result_block: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], body: [shared3.TStmt], tail: shared3.TExpr?, wrap: SemaMarkedWrapKind, local: foundation.TLocal, initial: shared3.TExpr, span: foundation.Span, context: ^shared3.CheckContext) -> shared3.TExpr {
+priv marked_result_block: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], body: [shared3.TStmt], tail: shared3.TExpr?, wrap: MarkedWrapKind, local: foundation.TLocal, initial: shared3.TExpr, span: foundation.Span, context: ^shared3.CheckContext) -> shared3.TExpr {
     init: shared3.arena_adopt(type_table, ^context, initial)
     let_ty: foundation.TLetTy.Annotated{ty: local.ty, wrapper: checked_mod.TLetWrapper.Plain}
-    binding: sema_marked_stmt(^context, foundation.StmtKind.Let{local: local.copy(), let_ty: let_ty, init: init, span: span})
+    binding: marked_stmt(^context, foundation.StmtKind.Let{local: local.copy(), let_ty: let_ty, init: init, span: span})
     ^rows: shared3.body_flat_list_stmt(type_table, type_delta, body, ^context.arena)
     if tail == .Val(value) {
         row: shared3.arena_adopt(type_table, ^context, value)
-        rows.push(sema_marked_stmt(^context, foundation.StmtKind.Assign{place: foundation.Place.Local{local: local.copy()}, op: None, value: row, line: 0, span: value.span}))
+        rows.push(marked_stmt(^context, foundation.StmtKind.Assign{place: foundation.Place.Local{local: local.copy()}, op: None, value: row, line: 0, span: value.span}))
     }
-    wrapped: sema_marked_wrap_stmt(type_table, type_delta, wrap, ^^rows, span, ^context)
+    wrapped: marked_wrap_stmt(type_table, type_delta, wrap, ^^rows, span, ^context)
     read: shared3.node2(type_table, ^context, local.ty, foundation.NodeKind.Local{local: local.copy()}, span)
     read_row: shared3.arena_adopt(type_table, ^context, read)
     moved: shared3.node2(type_table, ^context, local.ty, foundation.NodeKind.Move{value: read_row}, span)
-    result: sema_marked_expr_stmt(type_table, ^context, moved)
+    result: marked_expr_stmt(type_table, ^context, moved)
     shared3.node2(type_table, ^context, local.ty, foundation.NodeKind.InlineBlock{body: [Int]{binding, wrapped, result}}, span)
 }
 
-priv sema_marked_wrap_value_expr: fn(type_delta: ^[foundation.InternerDelta], body: [shared3.TStmt], tail: shared3.TExpr?, wrap: SemaMarkedWrapKind, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv marked_wrap_value_expr: fn(type_delta: ^[foundation.InternerDelta], body: [shared3.TStmt], tail: shared3.TExpr?, wrap: MarkedWrapKind, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     graph: program.registration_graph
     if tail == .Val(checked_tail) && checked_tail.ty != foundation.TYPE_ID_UNIT && checked_tail.ty != foundation.TYPE_ID_NEVER {
         out_local: checked_mod.marked_result_local(span, checked_tail.ty)
         initial: shared3.node2(graph.interner, ^check.context, checked_tail.ty, foundation.NodeKind.Uninit, span)
-        block: sema_marked_result_block(graph.interner, type_delta, body, tail, wrap, out_local, initial, span, ^check.context)
+        block: marked_result_block(graph.interner, type_delta, body, tail, wrap, out_local, initial, span, ^check.context)
         return shared3.expr_expected_owned(^type_delta, block, expected, environment, program, ^check.diagnostics)
     }
     ^rows: shared3.body_flat_list_stmt(graph.interner, type_delta, body, ^check.context.arena)
     result_ty: if tail == .Val(value) {
-        rows.push(sema_marked_expr_stmt(graph.interner, ^check.context, value))
+        rows.push(marked_expr_stmt(graph.interner, ^check.context, value))
         value.ty
     } else if !shared3.stmt_tree_block_can_fall_through(body) { foundation.TYPE_ID_NEVER } else { foundation.TYPE_ID_UNIT }
-    wrapped: sema_marked_wrap_stmt(graph.interner, type_delta, wrap, ^^rows, span, ^check.context)
+    wrapped: marked_wrap_stmt(graph.interner, type_delta, wrap, ^^rows, span, ^check.context)
     inline_block: shared3.node2(graph.interner, ^check.context, result_ty, foundation.NodeKind.InlineBlock{body: [Int]{wrapped}}, span)
     shared3.expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
 }
@@ -112,7 +112,7 @@ priv sema_marked_wrap_value_expr: fn(type_delta: ^[foundation.InternerDelta], bo
 // The type a value-position `#Deadline` block's body is checked against: the
 // success side of the `T TimeoutError!` the block is expected to give, or
 // nothing when no fallible type is expected.
-priv sema_marked_deadline_expected: fn(type_delta: [foundation.InternerDelta], expected: foundation.TypeID, program: shared3.ProgramTables) -> foundation.TypeID {
+priv marked_deadline_expected: fn(type_delta: [foundation.InternerDelta], expected: foundation.TypeID, program: shared3.ProgramTables) -> foundation.TypeID {
     if foundation.type_is_none(expected) { return foundation.type_none() }
     if foundation.types_view(program.registration_graph.interner, type_delta, expected) == .Result(ok, _) { return ok }
     foundation.type_none()
@@ -128,7 +128,7 @@ priv sema_marked_deadline_expected: fn(type_delta: [foundation.InternerDelta], e
 // block's and still stops through it. A body whose value already fails with
 // `TimeoutError` gives that result as it is; one that fails another way is
 // E1808, its failure handled inside the block.
-priv sema_marked_deadline_boundary: fn(type_delta: ^[foundation.InternerDelta], body: ^^[shared3.TStmt], tail: shared3.TExpr?, guards: ^^[shared3.TContextGuard], span: foundation.Span, program: shared3.ProgramTables, check: ^shared3.BodyCheck, output: ^[shared3.TStmt], inline_value: Bool{false}) -> shared3.TExpr? {
+priv marked_deadline_boundary: fn(type_delta: ^[foundation.InternerDelta], body: ^^[shared3.TStmt], tail: shared3.TExpr?, guards: ^^[shared3.TContextGuard], span: foundation.Span, program: shared3.ProgramTables, check: ^shared3.BodyCheck, output: ^[shared3.TStmt], inline_value: Bool{false}) -> shared3.TExpr? {
     graph: program.registration_graph
     timeout_ty: foundation.types_make(graph.interner, ^type_delta, foundation.TypeView.Named{name: core_heads.CORE_TIMEOUT_ERROR})
     ^ok_ty: foundation.TYPE_ID_UNIT
@@ -170,8 +170,8 @@ priv sema_marked_deadline_boundary: fn(type_delta: ^[foundation.InternerDelta], 
     ^catching: guards.move()
     catching.push(shared3.TContextGuard{field: body_mod.CONTEXT_DEADLINE_CATCH_FIELD, value: shared3.node2(graph.interner, ^check.context, foundation.TYPE_ID_INT, foundation.NodeKind.IntLit{value: 0, width: None}, span)})
     if inline_value {
-        wrap: SemaMarkedWrapKind.Context{guards: catching.move()}
-        return Val(sema_marked_result_block(graph.interner, type_delta, body, finished, wrap, out_local, timed_out, span, ^check.context))
+        wrap: MarkedWrapKind.Context{guards: catching.move()}
+        return Val(marked_result_block(graph.interner, type_delta, body, finished, wrap, out_local, timed_out, span, ^check.context))
     }
     // A bare block shares its output with the preceding statements.
     ^inner_body: body.move()
@@ -185,13 +185,13 @@ priv sema_marked_deadline_boundary: fn(type_delta: ^[foundation.InternerDelta], 
     Val(shared3.node2(graph.interner, ^check.context, result_ty, foundation.NodeKind.Move{value: read_row}, span))
 }
 
-priv sema_marked_deadline_value: fn(type_delta: ^[foundation.InternerDelta], body: ^^[shared3.TStmt], tail: shared3.TExpr?, guards: ^^[shared3.TContextGuard], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+priv marked_deadline_value: fn(type_delta: ^[foundation.InternerDelta], body: ^^[shared3.TStmt], tail: shared3.TExpr?, guards: ^^[shared3.TContextGuard], span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
     ^output: [shared3.TStmt]{}
-    inline_block: sema_marked_deadline_boundary(^type_delta, ^^body, tail, ^^guards, span, program, ^check, ^output, inline_value: true) ?? return None
+    inline_block: marked_deadline_boundary(^type_delta, ^^body, tail, ^^guards, span, program, ^check, ^output, inline_value: true) ?? return None
     shared3.expr_expected_owned(^type_delta, inline_block, expected, environment, program, ^check.diagnostics)
 }
 
-priv sema_marked_context_fields: fn(tables: foundation.ASTTables, marker: foundation.Marker, params: [String], single: String?, program: shared3.ProgramTables, check: ^shared3.BodyCheck) -> [foundation.ContextField] {
+priv marked_context_fields: fn(tables: foundation.ASTTables, marker: foundation.Marker, params: [String], single: String?, program: shared3.ProgramTables, check: ^shared3.BodyCheck) -> [foundation.ContextField] {
     ^fields: [foundation.ContextField]{}
     loop (index, arg) in marker.args {
         if arg == .Expr(raw_expr) {
@@ -222,7 +222,7 @@ priv sema_marked_context_fields: fn(tables: foundation.ASTTables, marker: founda
     fields
 }
 
-priv sema_marked_find_paren_rule: fn(span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> {row: Int, index: Int, site: items.RuleSite}? {
+priv marked_find_paren_rule: fn(span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> {row: Int, index: Int, site: items.RuleSite}? {
     graph: program.registration_graph
     row: shared3.scope_caller_row(environment, graph)
     if row < 0 { return None }
@@ -238,7 +238,7 @@ priv sema_marked_find_paren_rule: fn(span: foundation.Span, program: shared3.Pro
     None
 }
 
-priv sema_marked_block_policy_declarations: fn(span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> [foundation.PolicyDeclaration] {
+priv marked_block_policy_declarations: fn(span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> [foundation.PolicyDeclaration] {
     ^declarations: [foundation.PolicyDeclaration]{}
     graph: program.registration_graph
     row: shared3.scope_caller_row(environment, graph)
@@ -257,7 +257,7 @@ priv sema_marked_block_policy_declarations: fn(span: foundation.Span, program: s
 // module, to the declaration its Intrinsics `bare_markers` row gives it. A
 // user's own or imported marker of the same name is an ordinary library
 // marker and gets no text-block header checks.
-priv sema_marked_dsl_block_is_core: fn(marker_name: String, marker: foundation.Marker, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> Bool {
+priv marked_dsl_block_is_core: fn(marker_name: String, marker: foundation.Marker, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment) -> Bool {
     if marker_name != marker_names.MARKER_HTML && marker_name != marker_names.MARKER_SQL { return false }
     graph: program.registration_graph
     core: shared3.marker_module_core_bare(graph, marker_name) ?? return false
@@ -313,7 +313,7 @@ marked_check_body_or_value: fn(type_delta: ^[foundation.InternerDelta], tables: 
 // so returns and loop jumps bypass this step and defers stay visible.
 marked_deadline_function: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, body: ^^[TStmt], guards: ^^[TContextGuard], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, output: ^[TStmt]) -> Bool {
     span: guards[0].value.span
-    result: sema_marked_deadline_boundary(^type_delta, ^^body, None, ^^guards, span, program, ^check, ^output) ?? return false
+    result: marked_deadline_boundary(^type_delta, ^^body, None, ^^guards, span, program, ^check, ^output) ?? return false
     conversion: expression_propagation_conversion(^type_delta, tables, check.tables_own, result.ty, None, None, span, true, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return false
     propagated: expression_propagated(program.registration_graph.interner, type_delta, result, conversion, span) ?? return false
     output.push(TStmt.ExprStmt{value: propagated, span: span})
@@ -587,7 +587,7 @@ marked_unsafe_reason: fn(ast_names: names.NameTable, tables: foundation.ASTTable
 // the path a stacked `#A #B { … }` outer marker takes.
 expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: foundation.ExprNode, span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> SpecialCheck {
     unhandled: SpecialCheck{handled: false, value: None}
-    found: sema_marked_find_paren_rule(span, program, environment) ?? return unhandled
+    found: marked_find_paren_rule(span, program, environment) ?? return unhandled
     marker: fact_marker(tables, program, found.row, found.index, ^check)
     marker_name: name_text2(program, check.context, marker.name)
     carrier_root: check.context.failure_carrier_root
@@ -602,7 +602,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             unsafe_arg: marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
             checked: stmt_check_unsafe_core(^type_delta, tables, unsafe_arg.reason, unsafe_arg.has_reason_expr, [foundation.StmtNode]{}, Val(value), false, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
             return SpecialCheck{handled: true, value: wrapped}
         }
         if !marker_is_inline_block_name(marker_name) { return unhandled }
@@ -615,7 +615,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         }
     }
 
-    dsl_block: sema_marked_dsl_block_is_core(marker_name, marker, program, environment)
+    dsl_block: marked_dsl_block_is_core(marker_name, marker, program, environment)
     if !dsl_block && !marker_is_inline_block_name(marker_name) { return unhandled }
 
     // A consumer around the block (`!`, `!!`) claims the block's own value,
@@ -659,29 +659,29 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             unsafe_arg: marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
             checked: stmt_check_unsafe_core(^type_delta, tables, unsafe_arg.reason, unsafe_arg.has_reason_expr, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Unsafe{gate: checked.gate.move()}, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_CONTEXT -> {
-            fields: sema_marked_context_fields(tables, marker, [String]{"allocator", "logger"}, None, program, ^check)
+            fields: marked_context_fields(tables, marker, [String]{"allocator", "logger"}, None, program, ^check)
             checked: stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Context{guards: checked.guards.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Context{guards: checked.guards.move()}, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_DEADLINE -> {
-            fields: sema_marked_context_fields(tables, marker, [String]{"limit"}, Val("deadline"), program, ^check)
-            checked: stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, sema_marked_deadline_expected(type_delta, expected, program), span, return_type, program, environment, ^check, loop_depth, carrier_root)
+            fields: marked_context_fields(tables, marker, [String]{"limit"}, Val("deadline"), program, ^check)
+            checked: stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, marked_deadline_expected(type_delta, expected, program), span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_deadline_value(^type_delta, checked.stmts.move(), checked.tail, checked.guards.move(), span, expected, program, environment, ^check)
+            wrapped: marked_deadline_value(^type_delta, checked.stmts.move(), checked.tail, checked.guards.move(), span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         "Frame" -> {
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
-            fields: sema_marked_context_fields(tables, marker, [String]{"text"}, Val("frame"), program, ^check)
+            fields: marked_context_fields(tables, marker, [String]{"text"}, Val("frame"), program, ^check)
             checked: stmt_check_context_block_core(^type_delta, tables, fields, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Context{guards: checked.guards.move()}, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Context{guards: checked.guards.move()}, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_FX -> {
@@ -695,12 +695,12 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             caps: marker_named_caps(program.registration_graph.interner.names, tables, check.tables_own, ^check.context, marker)
             checked: stmt_check_authority_scope_core(^type_delta, tables, caps, binding, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Region, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Region, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_POLICY | marker_names.MARKER_RUNTIME -> {
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
-            declarations: sema_marked_block_policy_declarations(span, program, environment)
+            declarations: marked_block_policy_declarations(span, program, environment)
             checked: stmt_check_policy_core(^type_delta, tables, declarations, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
             graph: program.registration_graph
@@ -710,7 +710,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             }
             ^rows: body_flat_list_stmt(graph.interner, type_delta, checked.stmts, ^check.context.arena)
             result_ty: if checked.tail == .Val(checked_tail) {
-                rows.push(sema_marked_expr_stmt(graph.interner, ^check.context, checked_tail))
+                rows.push(marked_expr_stmt(graph.interner, ^check.context, checked_tail))
                 checked_tail.ty
             } else if !stmt_tree_block_can_fall_through(checked.stmts) { foundation.TYPE_ID_NEVER } else { foundation.TYPE_ID_UNIT }
             inline_block: node2(graph.interner, ^check.context, result_ty, foundation.NodeKind.InlineBlock{body: rows.move()}, span)
@@ -720,29 +720,29 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             checked: stmt_check_shield_core(^type_delta, tables, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Shield, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Shield, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_TRANSACT -> {
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             checked: stmt_check_transaction_core(^type_delta, tables, body_stmts, tail, is_value_block, expected, false, span, program, environment, ^check, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrap_kind: if checked.inside_transaction { SemaMarkedWrapKind.Region } else { SemaMarkedWrapKind.Transact{snapshots: checked.snapshots.move(), stm: checked.stm.move()} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, wrap_kind, span, expected, program, environment, ^check)
+            wrap_kind: if checked.inside_transaction { MarkedWrapKind.Region } else { MarkedWrapKind.Transact{snapshots: checked.snapshots.move(), stm: checked.stm.move()} }
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, wrap_kind, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         "Region" -> {
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             checked: stmt_check_region_core(^type_delta, tables, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Region, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Region, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         "Live" -> {
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             checked: stmt_check_live_core(^type_delta, tables, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Live, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Live, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         "Impure" -> {
@@ -750,7 +750,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             impure_arg: marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
             checked: stmt_check_impure_core(^type_delta, tables, impure_arg.reason, impure_arg.has_reason_expr, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Impure, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Impure, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         "Nondeterministic" -> {
@@ -758,14 +758,14 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             det_arg: marked_unsafe_reason(program.registration_graph.interner.names, tables, check.tables_own, marker)
             checked: stmt_check_assume_det_core(^type_delta, tables, det_arg.reason, det_arg.has_reason_expr, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Region, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Region, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_UNCHECKED -> {
             check_statement_facts(^type_delta, tables, span, program, environment, ^check)
             checked: stmt_check_unchecked_core(^type_delta, tables, marker, body_stmts, tail, is_value_block, expected, span, return_type, program, environment, ^check, loop_depth, carrier_root)
             if !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Region, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Region, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         marker_names.MARKER_HTML | marker_names.MARKER_SQL -> {
@@ -774,7 +774,7 @@ expr_check_marked_paren: fn(type_delta: ^[foundation.InternerDelta], tables: fou
             dsl_args_valid: marked_check_dsl_header(^type_delta, tables, marker_name, marker.args.len(), first_arg, marker.span, span, program, environment, ^check)
             checked: marked_check_body_or_value(^type_delta, tables, body_stmts, tail, is_value_block, expected, "scope-dsl@{span.start}", return_type, program, environment, ^check, loop_depth, carrier_root)
             if !dsl_args_valid || !checked.complete { return SpecialCheck{handled: true, value: None} }
-            wrapped: sema_marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, SemaMarkedWrapKind.Region, span, expected, program, environment, ^check)
+            wrapped: marked_wrap_value_expr(^type_delta, checked.stmts, checked.tail, MarkedWrapKind.Region, span, expected, program, environment, ^check)
             SpecialCheck{handled: true, value: wrapped}
         }
         else -> unhandled

@@ -14,14 +14,14 @@ use {
 }
 
 // The saved workspace below `/w/app`: `main.jet` imports `parts/gear`.
-LSPFileRenameChecker: struct {
+FileRenameChecker: struct {
     impl check_mod.Checker {
         check: fn(self, entry: String, overlays: [source_documents.SourceDocument]) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> check_mod.Checked {
-            fixture.LSPFixtureChecker{}.check(entry, overlays)
+            fixture.FixtureChecker{}.check(entry, overlays)
         }
 
         stage: fn(self, entry: String, overlays: ^^[source_documents.SourceDocument], stage: String, bodies: [foundation.Span], program: ^^String) -[FS, Env, Exec, IO, Time, Net, FFI, Context.Read]> [[tool_stages.ToolStageItem]] {
-            fixture.LSPFixtureChecker{}.stage(entry, overlays, stage, bodies, program)
+            fixture.FixtureChecker{}.stage(entry, overlays, stage, bodies, program)
         }
 
         sources: fn(self, root: String) -[FS]> [source_documents.SourceDocument] {
@@ -35,59 +35,59 @@ LSPFileRenameChecker: struct {
 }
 
 // Each edit as `range newText`.
-lsp_test_file_edits: fn(rows: [Dyn]) -> [String] {
+test_file_edits: fn(rows: [Dyn]) -> [String] {
     ^edits: [String]{}
     loop row in rows {
-        edits.push("{fixture.lsp_test_range(fixture.lsp_test_field(row, "range"))} {fixture.lsp_test_text(row, "newText")}")
+        edits.push("{fixture.test_range(fixture.test_field(row, "range"))} {fixture.test_text(row, "newText")}")
     }
     edits
 }
 
 #Test("initialize advertises will-rename for .jet files and folders") {
-    ^server: fixture.lsp_test_server()
-    capabilities: fixture.lsp_test_field(fixture.lsp_test_result(^server, "initialize", "{{}}"), "capabilities")
-    will_rename: fixture.lsp_test_field(fixture.lsp_test_field(fixture.lsp_test_field(capabilities, "workspace"), "fileOperations"), "willRename")
+    ^server: fixture.test_server()
+    capabilities: fixture.test_field(fixture.test_result(^server, "initialize", "{{}}"), "capabilities")
+    will_rename: fixture.test_field(fixture.test_field(fixture.test_field(capabilities, "workspace"), "fileOperations"), "willRename")
     ^patterns: [String]{}
-    loop filter in fixture.lsp_test_rows(fixture.lsp_test_field(will_rename, "filters")) {
-        pattern: fixture.lsp_test_field(filter, "pattern")
-        patterns.push("{fixture.lsp_test_text(pattern, "glob")} {fixture.lsp_test_text(pattern, "matches")}")
+    loop filter in fixture.test_rows(fixture.test_field(will_rename, "filters")) {
+        pattern: fixture.test_field(filter, "pattern")
+        patterns.push("{fixture.test_text(pattern, "glob")} {fixture.test_text(pattern, "matches")}")
     }
     assert_eq(patterns, [String]{"**/*.jet file", "** folder"})
 }
 
 #Test("renaming files rewrites the file imports that name them and a moved file's own imports") {
-    ^server: fixture.lsp_test_server()
-    fixture.lsp_test_open(^server, "file:///w/main.jet", "use \"helper\"\nuse {{\n    store: \"./lib/store.jet\"\n    other: \"other\"\n}}\n")
-    fixture.lsp_test_open(^server, "file:///w/lib/store.jet", "use \"deep/x\"\n")
+    ^server: fixture.test_server()
+    fixture.test_open(^server, "file:///w/main.jet", "use \"helper\"\nuse {{\n    store: \"./lib/store.jet\"\n    other: \"other\"\n}}\n")
+    fixture.test_open(^server, "file:///w/lib/store.jet", "use \"deep/x\"\n")
     files: "{{\"files\":[{{\"oldUri\":\"file:///w/helper.jet\",\"newUri\":\"file:///w/util/tools.jet\"}},{{\"oldUri\":\"file:///w/lib/store.jet\",\"newUri\":\"file:///w/store.jet\"}}]}}"
-    changes: fixture.lsp_test_field(fixture.lsp_test_result(^server, "workspace/willRenameFiles", files), "changes")
-    assert_eq(fixture.lsp_test_member_count(changes), 2)
+    changes: fixture.test_field(fixture.test_result(^server, "workspace/willRenameFiles", files), "changes")
+    assert_eq(fixture.test_member_count(changes), 2)
     // The name `helper` took from its path stays, written as its alias.
-    assert_eq(lsp_test_file_edits(fixture.lsp_test_rows(fixture.lsp_test_field(changes, "file:///w/main.jet"))), [String]{"0:4-0:12 helper: \"util/tools\"", "2:11-2:28 \"./store.jet\""})
-    assert_eq(lsp_test_file_edits(fixture.lsp_test_rows(fixture.lsp_test_field(changes, "file:///w/lib/store.jet"))), [String]{"0:4-0:12 \"lib/deep/x\""})
+    assert_eq(test_file_edits(fixture.test_rows(fixture.test_field(changes, "file:///w/main.jet"))), [String]{"0:4-0:12 helper: \"util/tools\"", "2:11-2:28 \"./store.jet\""})
+    assert_eq(test_file_edits(fixture.test_rows(fixture.test_field(changes, "file:///w/lib/store.jet"))), [String]{"0:4-0:12 \"lib/deep/x\""})
 }
 
 #Test("moving a folder rewrites saved and open importers, bound to the versions they have") {
-    ^server: lsp.server2(LSPFileRenameChecker{})
+    ^server: lsp.server2(FileRenameChecker{})
     server.workspace_named = true
     server.workspace_roots = [String]{"/w/app"}
     server.document_changes = true
-    fixture.lsp_test_open(^server, "file:///w/app/run.jet", "use {{\n    g: \"parts/gear.jet\"\n}}\n")
+    fixture.test_open(^server, "file:///w/app/run.jet", "use {{\n    g: \"parts/gear.jet\"\n}}\n")
     // Its import names a file outside the folder, which still lies one level up.
-    fixture.lsp_test_open(^server, "file:///w/app/parts/gear.jet", "use \"../shared\"\n")
+    fixture.test_open(^server, "file:///w/app/parts/gear.jet", "use \"../shared\"\n")
     files: "{{\"files\":[{{\"oldUri\":\"file:///w/app/parts\",\"newUri\":\"file:///w/app/pieces\"}}]}}"
     ^changed: [String]{}
-    loop change in fixture.lsp_test_rows(fixture.lsp_test_field(fixture.lsp_test_result(^server, "workspace/willRenameFiles", files), "documentChanges")) {
-        document: fixture.lsp_test_field(change, "textDocument")
-        version: if fixture.lsp_test_field(document, "version") == .Null { "saved" } else { "v{fixture.lsp_test_int(document, "version")}" }
-        changed.push("{fixture.lsp_test_text(document, "uri")} {version} {lsp_test_file_edits(fixture.lsp_test_rows(fixture.lsp_test_field(change, "edits"))).join(";")}")
+    loop change in fixture.test_rows(fixture.test_field(fixture.test_result(^server, "workspace/willRenameFiles", files), "documentChanges")) {
+        document: fixture.test_field(change, "textDocument")
+        version: if fixture.test_field(document, "version") == .Null { "saved" } else { "v{fixture.test_int(document, "version")}" }
+        changed.push("{fixture.test_text(document, "uri")} {version} {test_file_edits(fixture.test_rows(fixture.test_field(change, "edits"))).join(";")}")
     }
     changed.sort()
     assert_eq(changed, [String]{"file:///w/app/main.jet saved 0:4-0:16 \"pieces/gear\"", "file:///w/app/run.jet v1 1:7-1:23 \"pieces/gear.jet\""})
 }
 
 #Test("a rename no file import names changes nothing") {
-    ^server: fixture.lsp_test_main_server()
+    ^server: fixture.test_main_server()
     files: "{{\"files\":[{{\"oldUri\":\"file:///w/other.jet\",\"newUri\":\"file:///w/else.jet\"}}]}}"
-    assert(fixture.lsp_test_result(^server, "workspace/willRenameFiles", files) == .Null, "no edits")
+    assert(fixture.test_result(^server, "workspace/willRenameFiles", files) == .Null, "no edits")
 }

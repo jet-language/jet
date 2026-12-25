@@ -9,39 +9,39 @@ use {
     types: jet_foundation.types
 }
 
-priv SemaStreamWalk: struct {
+priv StreamWalk: struct {
     seen: [Int]{[Int]{}},
     proof: shared3.StreamProof{shared3.StreamProof{}},
 }
 
-priv sema_stream_direct: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+priv stream_direct: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
     if foundation.types_view(table, delta, ty) == .Apply(name, args) { return name == "Stream" && args.len() == 1 }
     false
 }
 
 // A fixed list can widen to a list at a call. Its checked expression still
 // has the fixed type, so the transfer must see the same elements either way.
-priv sema_stream_list_item: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
+priv stream_list_item: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> foundation.TypeID {
     if foundation.type_is_none(ty) { return foundation.type_none() }
     view: foundation.types_view(table, delta, ty)
-    if view == .List(item) && sema_stream_direct(table, delta, item) { return item }
-    if view == .FixedList(item, _) && sema_stream_direct(table, delta, item) { return item }
+    if view == .List(item) && stream_direct(table, delta, item) { return item }
+    if view == .FixedList(item, _) && stream_direct(table, delta, item) { return item }
     foundation.type_none()
 }
 
-priv sema_stream_input: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID, callbacks: Bool{true}) -> Bool {
+priv stream_input: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID, callbacks: Bool{true}) -> Bool {
     if foundation.type_is_none(ty) { return false }
     view: foundation.types_view(table, delta, ty)
     if view == .Fn(_, _, _, _, _, _) { return callbacks }
-    if view == .List(item) { return sema_stream_direct(table, delta, item) }
-    if view == .FixedList(item, _) { return sema_stream_direct(table, delta, item) }
+    if view == .List(item) { return stream_direct(table, delta, item) }
+    if view == .FixedList(item, _) { return stream_direct(table, delta, item) }
     if view == .Apply(name, args) { return name == "Stream" && args.len() == 1 }
     false
 }
 
 // Use the strict walk for values without an inspectable environment. A
 // callback inside a record cannot be certified from its signature alone.
-priv sema_stream_stored: fn(delta: [foundation.InternerDelta], ty: foundation.TypeID, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^SemaStreamWalk) {
+priv stream_stored: fn(delta: [foundation.InternerDelta], ty: foundation.TypeID, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^StreamWalk) {
     table: program.registration_graph.interner
     if walk.proof.problem != "" || shared3.generic_crossing_plain(table, delta, ty) { return }
     if shared3.handle_type(table, delta, ty) {
@@ -58,11 +58,11 @@ priv sema_stream_stored: fn(delta: [foundation.InternerDelta], ty: foundation.Ty
     }
 }
 
-priv sema_stream_local: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, local: foundation.TLocal, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^SemaStreamWalk) {
+priv stream_local: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, local: foundation.TLocal, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^StreamWalk) {
     if walk.proof.problem != "" { return }
     table: program.registration_graph.interner
-    if !sema_stream_input(table, delta, local.ty) {
-        sema_stream_stored(delta, local.ty, env, program, ^context, ^walk)
+    if !stream_input(table, delta, local.ty) {
+        stream_stored(delta, local.ty, env, program, ^context, ^walk)
         return
     }
     if local.mutable || local.symbol_id == None {
@@ -85,7 +85,7 @@ priv sema_stream_local: fn(delta: [foundation.InternerDelta], function: foundati
     loop stmt_row in 0..<function.tree.stmts.len() {
         stmt: body_mod.stmt_at(function.tree, stmt_row)
         if stmt == .Let(binding, _, init, _) && binding.symbol_id == local.symbol_id {
-            sema_stream_value(delta, function, init, env, program, ^context, ^walk)
+            stream_value(delta, function, init, env, program, ^context, ^walk)
             return
         }
         if stmt == .ForIn(_, first, second, _, collection, _, _, _, _, _, _, _) {
@@ -95,8 +95,8 @@ priv sema_stream_local: fn(delta: [foundation.InternerDelta], function: foundati
                 } else { skip }
             }
             ty: foundation.expr_type_id(function.tree.expr_types, collection) ?? skip
-            if !foundation.type_is_none(sema_stream_list_item(table, delta, ty)) {
-                sema_stream_value(delta, function, collection, env, program, ^context, ^walk)
+            if !foundation.type_is_none(stream_list_item(table, delta, ty)) {
+                stream_value(delta, function, collection, env, program, ^context, ^walk)
                 return
             }
         }
@@ -108,25 +108,25 @@ priv sema_stream_local: fn(delta: [foundation.InternerDelta], function: foundati
     walk.proof.problem = "the origin of `{local.name}` is unknown"
 }
 
-priv sema_stream_callback: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, lambda: foundation.Lambda2, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^SemaStreamWalk) {
+priv stream_callback: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, lambda: foundation.Lambda2, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^StreamWalk) {
     facts: lambda.capture_facts
     if facts.confined.len() > 0 || facts.mutable.len() > 0 || facts.guards.len() > 0 || facts.lent.len() > 0 || lambda.uses_stack_sentry {
         walk.proof.problem = "a producer callback holds a confined or borrowed capture"
         return
     }
     loop capture in lambda.captures {
-        sema_stream_local(delta, function, capture.local, env, program, ^context, ^walk)
+        stream_local(delta, function, capture.local, env, program, ^context, ^walk)
     }
 }
 
 // BuildGenerator stores the receiver and *every* argument, even unused
 // ones. Dropping before first pull destroys those fields on the new owner;
 // checking only the values referenced by emit would miss that path.
-priv sema_stream_producer: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, key: ^^String, receiver: Int?, args: [foundation.CallArg2], env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^SemaStreamWalk) {
+priv stream_producer: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, key: ^^String, receiver: Int?, args: [foundation.CallArg2], env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^StreamWalk) {
     ^arity: args.len()
     if receiver == .Val(id) {
         arity += 1
-        sema_stream_value(delta, function, id, env, program, ^context, ^walk)
+        stream_value(delta, function, id, env, program, ^context, ^walk)
     }
     walk.proof.producers.push(shared3.StreamProducer{key: key, arity: arity})
     loop arg in args {
@@ -134,11 +134,11 @@ priv sema_stream_producer: fn(delta: [foundation.InternerDelta], function: found
             walk.proof.problem = "the producer stores an unproven argument pack or write borrow"
             return
         }
-        sema_stream_value(delta, function, arg.value, env, program, ^context, ^walk)
+        stream_value(delta, function, arg.value, env, program, ^context, ^walk)
     }
 }
 
-priv sema_stream_value: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, id: Int, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^SemaStreamWalk) {
+priv stream_value: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, id: Int, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, walk: ^StreamWalk) {
     if walk.proof.problem != "" || walk.seen.contains(id) { return }
     table: program.registration_graph.interner
     tree: function.tree
@@ -148,18 +148,18 @@ priv sema_stream_value: fn(delta: [foundation.InternerDelta], function: foundati
         return
     }
     callback: if foundation.types_view(table, delta, ty) == .Fn(_, _, _, _, _, _) { true } else { false }
-    element: sema_stream_list_item(table, delta, ty)
+    element: stream_list_item(table, delta, ty)
     item: if foundation.type_is_none(element) { ty } else { element }
     output: shared3.stmt_stream_element_type(table, delta, item)
     if !callback && foundation.type_is_none(output) {
-        sema_stream_stored(delta, ty, env, program, ^context, ^walk)
+        stream_stored(delta, ty, env, program, ^context, ^walk)
         return
     }
     walk.seen.push(id)
     if !callback {
-        sema_stream_stored(delta, output, env, program, ^context, ^walk)
+        stream_stored(delta, output, env, program, ^context, ^walk)
         if foundation.types_view(table, delta, ty) == .Result(_, failure) {
-            sema_stream_stored(delta, failure, env, program, ^context, ^walk)
+            stream_stored(delta, failure, env, program, ^context, ^walk)
         }
     }
     index: shared3.effect_pass_node_index(tree, id)
@@ -169,55 +169,55 @@ priv sema_stream_value: fn(delta: [foundation.InternerDelta], function: foundati
     }
     row_kind: body_mod.kind_at(tree, index)
     if {
-        row_kind == .Local(local) -> sema_stream_local(delta, function, local, env, program, ^context, ^walk)
-        row_kind == .Move(value) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
-        row_kind == .Borrow(value, access) && access == .Read -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
-        row_kind == .Clone(value, _) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
-        row_kind == .ExplicitCopy(value) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
-        row_kind == .Try(value, _, _) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
-        row_kind == .TryWithContext(value, _, _, _, _, _) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
+        row_kind == .Local(local) -> stream_local(delta, function, local, env, program, ^context, ^walk)
+        row_kind == .Move(value) -> stream_value(delta, function, value, env, program, ^context, ^walk)
+        row_kind == .Borrow(value, access) && access == .Read -> stream_value(delta, function, value, env, program, ^context, ^walk)
+        row_kind == .Clone(value, _) -> stream_value(delta, function, value, env, program, ^context, ^walk)
+        row_kind == .ExplicitCopy(value) -> stream_value(delta, function, value, env, program, ^context, ^walk)
+        row_kind == .Try(value, _, _) -> stream_value(delta, function, value, env, program, ^context, ^walk)
+        row_kind == .TryWithContext(value, _, _, _, _, _) -> stream_value(delta, function, value, env, program, ^context, ^walk)
         row_kind == .IfExpr(_, _, yes, _, no) -> {
-            sema_stream_value(delta, function, yes, env, program, ^context, ^walk)
-            sema_stream_value(delta, function, no, env, program, ^context, ^walk)
+            stream_value(delta, function, yes, env, program, ^context, ^walk)
+            stream_value(delta, function, no, env, program, ^context, ^walk)
         }
         row_kind == .List(values, _) -> {
-            loop value in values { sema_stream_value(delta, function, value, env, program, ^context, ^walk) }
+            loop value in values { stream_value(delta, function, value, env, program, ^context, ^walk) }
         }
         row_kind == .ListLit(values) -> {
-            loop value in values { sema_stream_value(delta, function, value, env, program, ^context, ^walk) }
+            loop value in values { stream_value(delta, function, value, env, program, ^context, ^walk) }
         }
         row_kind == .ListSpread(parts) -> {
             loop part in parts {
                 if part == {
-                    .Element(value) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
-                    .Spread(value) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
+                    .Element(value) -> stream_value(delta, function, value, env, program, ^context, ^walk)
+                    .Spread(value) -> stream_value(delta, function, value, env, program, ^context, ^walk)
                 }
             }
         }
-        row_kind == .Index(base, _, _, _, _, _) && foundation.expr_type_id(tree.expr_types, base) == .Val(base_ty) && !foundation.type_is_none(sema_stream_list_item(table, delta, base_ty)) -> sema_stream_value(delta, function, base, env, program, ^context, ^walk)
-        row_kind == .Lambda(lambda) && callback -> sema_stream_callback(delta, function, lambda, env, program, ^context, ^walk)
+        row_kind == .Index(base, _, _, _, _, _) && foundation.expr_type_id(tree.expr_types, base) == .Val(base_ty) && !foundation.type_is_none(stream_list_item(table, delta, base_ty)) -> stream_value(delta, function, base, env, program, ^context, ^walk)
+        row_kind == .Lambda(lambda) && callback -> stream_callback(delta, function, lambda, env, program, ^context, ^walk)
         row_kind == .FnValue(kind) && callback -> {
             if kind == {
                 .NamedFn(decl, lambda) -> {
                     if lambda == .Val(body) {
-                        sema_stream_callback(delta, function, body, env, program, ^context, ^walk)
+                        stream_callback(delta, function, body, env, program, ^context, ^walk)
                     } else if decl == None { walk.proof.problem = "a producer callback has no checked target" }
                 }
-                .Send(value) -> sema_stream_value(delta, function, value, env, program, ^context, ^walk)
+                .Send(value) -> stream_value(delta, function, value, env, program, ^context, ^walk)
                 .Call(_, _) -> { walk.proof.problem = "a callback factory hides its captures" }
             }
         }
         row_kind == .ConstRef(symbol) && callback && !types.symbol_is_none(symbol) && !types.symbol_is_local(symbol) && shared3.registration_callable_id(program.registration_graph, symbol) != None -> return
-        row_kind == .Call(callee, _, args) && !callback -> sema_stream_producer(delta, function, shared3.program_decl_key(program, callee), None, args, env, program, ^context, ^walk)
-        row_kind == .MethodCall(receiver, method, _, args) && !callback && method.trait_owner == None && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> sema_stream_producer(delta, function, shared3.program_symbol_key(program, method.symbol), Val(receiver), args, env, program, ^context, ^walk)
-        row_kind == .StaticCall(_, _, method, _, args) && !callback && method.trait_owner == None && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> sema_stream_producer(delta, function, shared3.program_symbol_key(program, method.symbol), None, args, env, program, ^context, ^walk)
+        row_kind == .Call(callee, _, args) && !callback -> stream_producer(delta, function, shared3.program_decl_key(program, callee), None, args, env, program, ^context, ^walk)
+        row_kind == .MethodCall(receiver, method, _, args) && !callback && method.trait_owner == None && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> stream_producer(delta, function, shared3.program_symbol_key(program, method.symbol), Val(receiver), args, env, program, ^context, ^walk)
+        row_kind == .StaticCall(_, _, method, _, args) && !callback && method.trait_owner == None && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> stream_producer(delta, function, shared3.program_symbol_key(program, method.symbol), None, args, env, program, ^context, ^walk)
         else -> { walk.proof.problem = "the producer or its callback has an unknown origin" }
     }
 }
 
 // This is deliberately a property of the *declared* result. Instantiating
 // identity<T> at Stream<Int> does not turn identity into a generator.
-priv sema_stream_producer_arity: fn(table: foundation.Interner, delta: [foundation.InternerDelta], function: foundation.FnBody) -> Int {
+priv stream_producer_arity: fn(table: foundation.Interner, delta: [foundation.InternerDelta], function: foundation.FnBody) -> Int {
     if foundation.type_is_none(shared3.stmt_stream_element_type(table, delta, function.ret)) || function.foreign != None || function.role != "" { return -1 }
     ^arity: function.params.len()
     if function.kind == {
@@ -236,39 +236,39 @@ priv sema_stream_producer_arity: fn(table: foundation.Interner, delta: [foundati
 }
 
 // Delay getting the key until a call actually has a relevant input.
-priv sema_stream_target: fn(program: shared3.ProgramTables, decl: foundation.DeclID?, symbol: foundation.SymbolID) -> String {
+priv stream_target: fn(program: shared3.ProgramTables, decl: foundation.DeclID?, symbol: foundation.SymbolID) -> String {
     if decl == .Val(id) { return shared3.program_decl_key(program, id) }
     shared3.program_symbol_key(program, symbol)
 }
 
-priv sema_stream_call: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, decl: foundation.DeclID?, symbol: foundation.SymbolID, receiver: Int?, args: [foundation.CallArg2], span: foundation.Span, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, sites: ^[shared3.StreamSite]) {
+priv stream_call: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, decl: foundation.DeclID?, symbol: foundation.SymbolID, receiver: Int?, args: [foundation.CallArg2], span: foundation.Span, env: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, sites: ^[shared3.StreamSite]) {
     table: program.registration_graph.interner
     if receiver == .Val(id) && shared3.stream_slot(table, delta, foundation.expr_type_id(function.tree.expr_types, id) ?? foundation.type_none()) {
-        ^walk: SemaStreamWalk{}
-        sema_stream_value(delta, function, id, env, program, ^context, ^walk)
-        sites.push(shared3.StreamSite{target: sema_stream_target(program, decl, symbol), position: -1, label: None, span: span, proof: walk.proof.move()})
+        ^walk: StreamWalk{}
+        stream_value(delta, function, id, env, program, ^context, ^walk)
+        sites.push(shared3.StreamSite{target: stream_target(program, decl, symbol), position: -1, label: None, span: span, proof: walk.proof.move()})
     }
     loop (index, arg) in args {
         ty: foundation.expr_type_id(function.tree.expr_types, arg.value) ?? foundation.type_none()
-        if !foundation.type_is_none(ty) && !sema_stream_input(table, delta, ty) { skip }
-        ^walk: SemaStreamWalk{}
-        sema_stream_value(delta, function, arg.value, env, program, ^context, ^walk)
-        sites.push(shared3.StreamSite{target: sema_stream_target(program, decl, symbol), position: index, label: arg.label.copy(), span: span, proof: walk.proof.move()})
+        if !foundation.type_is_none(ty) && !stream_input(table, delta, ty) { skip }
+        ^walk: StreamWalk{}
+        stream_value(delta, function, arg.value, env, program, ^context, ^walk)
+        sites.push(shared3.StreamSite{target: stream_target(program, decl, symbol), position: index, label: arg.label.copy(), span: span, proof: walk.proof.move()})
     }
 }
 
 // A callable taken as a value loses its parameter-to-boundary map. Record
 // the use, not an unconditional ban on taking functions that use streams.
-priv sema_stream_reference: fn(target: ^^String, span: foundation.Span, sites: ^[shared3.StreamSite]) {
+priv stream_reference: fn(target: ^^String, span: foundation.Span, sites: ^[shared3.StreamSite]) {
     sites.push(shared3.StreamSite{target: target, position: -2, label: None, span: span, proof: shared3.StreamProof{problem: "an indirect call would erase the stream transfer requirement"}})
 }
 
-priv SemaStreamDemand: struct {
+priv StreamDemand: struct {
     producer_arity: Int{-1},
     inputs: [shared3.StreamInput]{[shared3.StreamInput]{}},
 }
 
-priv sema_stream_required: fn(site: shared3.StreamSite, names: names_mod.NameTable, rows: [SemaStreamDemand]) -> Bool {
+priv stream_required: fn(site: shared3.StreamSite, names: names_mod.NameTable, rows: [StreamDemand]) -> Bool {
     if site.target == "" { return true }
     target: shared3.id2(names, site.target)
     if target == 0 { return false }
@@ -281,7 +281,7 @@ priv sema_stream_required: fn(site: shared3.StreamSite, names: names_mod.NameTab
     false
 }
 
-priv sema_stream_require: fn(row: ^SemaStreamDemand, input: shared3.StreamInput) -> Bool {
+priv stream_require: fn(row: ^StreamDemand, input: shared3.StreamInput) -> Bool {
     loop prior in row.inputs {
         if prior.position == input.position { return false }
     }
@@ -289,7 +289,7 @@ priv sema_stream_require: fn(row: ^SemaStreamDemand, input: shared3.StreamInput)
     true
 }
 
-priv sema_stream_problem: fn(proof: shared3.StreamProof, names: names_mod.NameTable, rows: [SemaStreamDemand]) -> String {
+priv stream_problem: fn(proof: shared3.StreamProof, names: names_mod.NameTable, rows: [StreamDemand]) -> String {
     if proof.problem != "" { return proof.problem.copy() }
     loop producer in proof.producers {
         target: shared3.id2(names, producer.key)
@@ -300,7 +300,7 @@ priv sema_stream_problem: fn(proof: shared3.StreamProof, names: names_mod.NameTa
     ""
 }
 
-priv sema_stream_report: fn(module_index: Int, span: foundation.Span, reason: String) -> shared3.GenericCrossingReport {
+priv stream_report: fn(module_index: Int, span: foundation.Span, reason: String) -> shared3.GenericCrossingReport {
     diagnostic: shared3.error2("E1102", span, "this stream cannot cross into a task", "{reason}; the task owns the producer's state even if it never pulls an item", "keep the stream local or construct it from owned, sendable values and callbacks")
     shared3.GenericCrossingReport{module_index: module_index, diagnostic: diagnostic}
 }
@@ -339,41 +339,41 @@ StreamTransfers: struct {
 }
 
 stream_slot: fn(table: foundation.Interner, delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
-    sema_stream_input(table, delta, ty, false)
+    stream_input(table, delta, ty, false)
 }
 
 stream_transfers: fn(delta: [foundation.InternerDelta], function: foundation.FnBody, env: ScopeEnvironment, program: ProgramTables, context: ^CheckContext) -> StreamTransfers? {
     if program.registration_graph.mode == .Snapshot { return None }
     table: program.registration_graph.interner
     tree: function.tree
-    ^facts: StreamTransfers{producer_arity: sema_stream_producer_arity(table, delta, function)}
+    ^facts: StreamTransfers{producer_arity: stream_producer_arity(table, delta, function)}
     loop node_row in 0..<tree.nodes.len() {
         span: tree.nodes[node_row].span
         // Of the rows a transfer can start at only a constant's is narrow.
         if tree.nodes[node_row].kind == .ConstRef(symbol) && !types.symbol_is_none(symbol) && !types.symbol_is_local(symbol) && foundation.expr_type_id(tree.expr_types, tree.nodes[node_row].id) == .Val(ty) && !foundation.type_is_none(ty) && foundation.types_view(table, delta, ty) == .Fn(_, _, _, _, _, _) {
-            sema_stream_reference(program_symbol_key(program, symbol), span, ^facts.sites)
+            stream_reference(program_symbol_key(program, symbol), span, ^facts.sites)
         }
         slot: if tree.nodes[node_row].kind == .Wide(wide) { wide } else { skip }
         if {
             tree.wide_nodes[slot] == .CoreClosureCall(kind) && kind == .Spawn(_, _, _, lambda) -> {
                 loop (index, capture) in lambda.captures {
                     if !stream_slot(table, delta, capture.ty) || !taskgroup_contains_name(lambda.capture_facts.moved, capture.source) { skip }
-                    ^walk: SemaStreamWalk{}
-                    sema_stream_local(delta, function, capture.local, env, program, ^context, ^walk)
+                    ^walk: StreamWalk{}
+                    stream_local(delta, function, capture.local, env, program, ^context, ^walk)
                     facts.sites.push(StreamSite{target: "", position: index, label: None, span: span, proof: walk.proof.move()})
                 }
             }
             tree.wide_nodes[slot] == .Call(callee, _, args) && args.len() > 0 -> {
-                sema_stream_call(delta, function, Val(callee), foundation.symbol_none(), None, args, span, env, program, ^context, ^facts.sites)
+                stream_call(delta, function, Val(callee), foundation.symbol_none(), None, args, span, env, program, ^context, ^facts.sites)
             }
             tree.wide_nodes[slot] == .MethodCall(receiver, method, _, args) && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> {
-                sema_stream_call(delta, function, None, method.symbol, Val(receiver), args, span, env, program, ^context, ^facts.sites)
+                stream_call(delta, function, None, method.symbol, Val(receiver), args, span, env, program, ^context, ^facts.sites)
             }
             tree.wide_nodes[slot] == .StaticCall(_, _, method, _, args) && args.len() > 0 && !types.symbol_is_none(method.symbol) && !types.symbol_is_local(method.symbol) -> {
-                sema_stream_call(delta, function, None, method.symbol, None, args, span, env, program, ^context, ^facts.sites)
+                stream_call(delta, function, None, method.symbol, None, args, span, env, program, ^context, ^facts.sites)
             }
             tree.wide_nodes[slot] == .FnValue(kind) && kind == .NamedFn(decl, _) && decl == .Val(id) -> {
-                sema_stream_reference(program_decl_key(program, id), span, ^facts.sites)
+                stream_reference(program_decl_key(program, id), span, ^facts.sites)
             }
         }
     }
@@ -391,7 +391,7 @@ stream_check_erased: fn(facts: GenericCrossingFacts, module_index: Int, keys: na
             if target == 0 { skip }
             loop crossing in crossings[target] {
                 if crossing.stream_state {
-                    reports.push(sema_stream_report(module_index, site.span, site.proof.problem))
+                    reports.push(stream_report(module_index, site.span, site.proof.problem))
                     break
                 }
             }
@@ -404,13 +404,13 @@ stream_check_erased: fn(facts: GenericCrossingFacts, module_index: Int, keys: na
 // Type substitutions then flow through the ordinary generic crossing solve.
 validate4: fn(modules: [GraphModuleResult], keys: ^names_mod.NameTable, crossings: ^[[GenericCrossing]], reports: ^[GenericCrossingReport]) {
     ^names: names_mod.name_table_sized(32)
-    ^rows: [SemaStreamDemand]{SemaStreamDemand{}}
+    ^rows: [StreamDemand]{StreamDemand{}}
     ^has_spawn: false
     loop module_row in modules {
         loop facts in module_row.generic_crossing_facts {
             if facts.streams == .Val(streams) {
                 row: names_mod.name_index(names_mod.name_intern(^names, facts.function_key))
-                if row == rows.len() { rows.push(SemaStreamDemand{}) }
+                if row == rows.len() { rows.push(StreamDemand{}) }
                 rows[row].producer_arity = streams.producer_arity
                 loop site in streams.sites {
                     if site.target == "" { has_spawn = true }
@@ -427,9 +427,9 @@ validate4: fn(modules: [GraphModuleResult], keys: ^names_mod.NameTable, crossing
                 if facts.streams == .Val(streams) {
                     caller: id2(names, facts.function_key)
                     loop site in streams.sites {
-                        if site.proof.inputs.len() == 0 || !sema_stream_required(site, names, rows) { skip }
+                        if site.proof.inputs.len() == 0 || !stream_required(site, names, rows) { skip }
                         loop input in site.proof.inputs {
-                            if sema_stream_require(^rows[caller], input) { changed = true }
+                            if stream_require(^rows[caller], input) { changed = true }
                         }
                     }
                 }
@@ -440,10 +440,10 @@ validate4: fn(modules: [GraphModuleResult], keys: ^names_mod.NameTable, crossing
         loop facts in module_row.generic_crossing_facts {
             if facts.streams == .Val(streams) {
                 loop site in streams.sites {
-                    if !sema_stream_required(site, names, rows) { skip }
-                    problem: sema_stream_problem(site.proof, names, rows)
+                    if !stream_required(site, names, rows) { skip }
+                    problem: stream_problem(site.proof, names, rows)
                     if problem != "" {
-                        reports.push(sema_stream_report(module_index, site.span, problem))
+                        reports.push(stream_report(module_index, site.span, problem))
                         skip
                     }
                     if site.proof.generic.len() == 0 { skip }

@@ -11,11 +11,11 @@ use {
 }
 use fixture
 
-LSP_TEST_LENS_URI: "file:///w/app.jet"
+TEST_LENS_URI: "file:///w/app.jet"
 
 // The `run: fn` entry on line 4 and a `#Test` on line 8; the method `run` on
 // line 13 is no entry.
-LSP_TEST_LENS: `helper: fn() -> Int {
+TEST_LENS: `helper: fn() -> Int {
     1
 }
 
@@ -36,106 +36,106 @@ Job: struct {
 `
 
 // Each lens as `range title command arguments`.
-lsp_test_lens_rows: fn(result: Dyn) -> [String] {
+test_lens_rows: fn(result: Dyn) -> [String] {
     ^rows: [String]{}
-    loop lens in fixture.lsp_test_rows(result) {
-        command: fixture.lsp_test_field(lens, "command")
+    loop lens in fixture.test_rows(result) {
+        command: fixture.test_field(lens, "command")
         ^arguments: [String]{}
-        loop argument in fixture.lsp_test_rows(fixture.lsp_test_field(command, "arguments")) {
+        loop argument in fixture.test_rows(fixture.test_field(command, "arguments")) {
             if argument == .Text(text) { arguments.push("{text}") }
         }
-        rows.push("{fixture.lsp_test_range(fixture.lsp_test_field(lens, "range"))} {fixture.lsp_test_text(command, "title")} {fixture.lsp_test_text(command, "command")} {arguments.join(",")}")
+        rows.push("{fixture.test_range(fixture.test_field(lens, "range"))} {fixture.test_text(command, "title")} {fixture.test_text(command, "command")} {arguments.join(",")}")
     }
     rows
 }
 
 #Test("code lenses run the file on its run entry and its tests on each #Test") {
-    ^server: fixture.lsp_test_server()
-    fixture.lsp_test_open(^server, LSP_TEST_LENS_URI, LSP_TEST_LENS)
-    result: fixture.lsp_test_result(^server, "textDocument/codeLens", "{{{fixture.lsp_test_text_document(LSP_TEST_LENS_URI)}}}")
+    ^server: fixture.test_server()
+    fixture.test_open(^server, TEST_LENS_URI, TEST_LENS)
+    result: fixture.test_result(^server, "textDocument/codeLens", "{{{fixture.test_text_document(TEST_LENS_URI)}}}")
     assert_eq(
-        lsp_test_lens_rows(result),
+        test_lens_rows(result),
         [String]{
-            "4:0-4:11 Run file jet.runFile {LSP_TEST_LENS_URI}",
-            "8:0-8:16 Run test jet.testFile {LSP_TEST_LENS_URI}",
+            "4:0-4:11 Run file jet.runFile {TEST_LENS_URI}",
+            "8:0-8:16 Run test jet.testFile {TEST_LENS_URI}",
         },
     )
 }
 
-lsp_test_impact_params: fn(arguments: String) -> String {
+test_impact_params: fn(arguments: String) -> String {
     "{{\"command\":\"jet.impact\",\"arguments\":{arguments}}}"
 }
 
 #Test("jet.impact reports a symbol's call sites, callers and callees over the checked index") {
-    ^server: fixture.lsp_test_main_server()
-    uri: json.quote2(fixture.LSP_TEST_MAIN_URI)
-    result: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",2]"))
-    assert_eq(fixture.lsp_test_text(result, "symbol"), "add")
-    assert(fixture.lsp_test_field(result, "found") == Dyn.Bool(true), "add is found")
-    assert_eq(fixture.lsp_test_int(result, "depth_limit"), 2)
-    assert_eq(fixture.lsp_test_text(result, "definition_module"), "/w/main.jet")
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(result, "call_sites")).len(), 2)
-    upstream: fixture.lsp_test_rows(fixture.lsp_test_field(result, "upstream_callers"))
+    ^server: fixture.test_main_server()
+    uri: json.quote2(fixture.TEST_MAIN_URI)
+    result: fixture.test_result(^server, "workspace/executeCommand", test_impact_params("[{uri},\"add\",2]"))
+    assert_eq(fixture.test_text(result, "symbol"), "add")
+    assert(fixture.test_field(result, "found") == Dyn.Bool(true), "add is found")
+    assert_eq(fixture.test_int(result, "depth_limit"), 2)
+    assert_eq(fixture.test_text(result, "definition_module"), "/w/main.jet")
+    assert_eq(fixture.test_rows(fixture.test_field(result, "call_sites")).len(), 2)
+    upstream: fixture.test_rows(fixture.test_field(result, "upstream_callers"))
     assert_eq(upstream.len(), 1)
-    assert_eq(fixture.lsp_test_text(upstream[0], "caller"), "run")
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(result, "downstream_callees")).len(), 0)
-    callees: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"run\"]"))
-    assert_eq(fixture.lsp_test_int(callees, "depth_limit"), 3)
-    assert_eq(fixture.lsp_test_text(fixture.lsp_test_rows(fixture.lsp_test_field(callees, "downstream_callees"))[0], "callee"), "add")
-    clamped: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",0]"))
-    assert_eq(fixture.lsp_test_int(clamped, "depth_limit"), 1)
+    assert_eq(fixture.test_text(upstream[0], "caller"), "run")
+    assert_eq(fixture.test_rows(fixture.test_field(result, "downstream_callees")).len(), 0)
+    callees: fixture.test_result(^server, "workspace/executeCommand", test_impact_params("[{uri},\"run\"]"))
+    assert_eq(fixture.test_int(callees, "depth_limit"), 3)
+    assert_eq(fixture.test_text(fixture.test_rows(fixture.test_field(callees, "downstream_callees"))[0], "callee"), "add")
+    clamped: fixture.test_result(^server, "workspace/executeCommand", test_impact_params("[{uri},\"add\",0]"))
+    assert_eq(fixture.test_int(clamped, "depth_limit"), 1)
 }
 
 #Test("executeCommand refuses an unknown command, malformed arguments and a closed document") {
-    ^server: fixture.lsp_test_main_server()
-    uri: json.quote2(fixture.LSP_TEST_MAIN_URI)
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", "{{\"command\":\"jet.unknown\",\"arguments\":[]}}"), -32602)
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", "{{}}"), -32602)
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri}]")), -32602)
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_impact_params("[{uri},\"add\",\"deep\"]")), -32602)
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_impact_params("[\"file:///w/closed.jet\",\"add\"]")), -32602)
+    ^server: fixture.test_main_server()
+    uri: json.quote2(fixture.TEST_MAIN_URI)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", "{{\"command\":\"jet.unknown\",\"arguments\":[]}}"), -32602)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", "{{}}"), -32602)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", test_impact_params("[{uri}]")), -32602)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", test_impact_params("[{uri},\"add\",\"deep\"]")), -32602)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", test_impact_params("[\"file:///w/closed.jet\",\"add\"]")), -32602)
 }
 
-lsp_test_reasoning_params: fn(arguments: String) -> String {
+test_reasoning_params: fn(arguments: String) -> String {
     "{{\"command\":\"jet.reasoning\",\"arguments\":{arguments}}}"
 }
 
 #Test("jet.reasoning answers the reasoning projection of the open document") {
-    ^server: fixture.lsp_test_main_server()
-    uri: json.quote2(fixture.LSP_TEST_MAIN_URI)
-    result: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{uri},\"\",true]"))
-    assert_eq(fixture.lsp_test_text(result, "kind"), "jet.reasoning/v1")
-    assert_eq(fixture.lsp_test_text(result, "selection"), "all")
-    records: fixture.lsp_test_rows(fixture.lsp_test_field(result, "records"))
+    ^server: fixture.test_main_server()
+    uri: json.quote2(fixture.TEST_MAIN_URI)
+    result: fixture.test_result(^server, "workspace/executeCommand", test_reasoning_params("[{uri},\"\",true]"))
+    assert_eq(fixture.test_text(result, "kind"), "jet.reasoning/v1")
+    assert_eq(fixture.test_text(result, "selection"), "all")
+    records: fixture.test_rows(fixture.test_field(result, "records"))
     assert(records.len() > 0, "the checked definitions have derivations")
-    limits: fixture.lsp_test_field(result, "limits")
-    assert_eq(fixture.lsp_test_int(limits, "records"), records.len())
-    assert(fixture.lsp_test_field(limits, "records_truncated") == Dyn.Bool(false), "an expanded projection is whole")
-    lenses: fixture.lsp_test_rows(fixture.lsp_test_field(result, "lenses"))
+    limits: fixture.test_field(result, "limits")
+    assert_eq(fixture.test_int(limits, "records"), records.len())
+    assert(fixture.test_field(limits, "records_truncated") == Dyn.Bool(false), "an expanded projection is whole")
+    lenses: fixture.test_rows(fixture.test_field(result, "lenses"))
     assert_eq(lenses.len(), 9)
-    assert_eq(fixture.lsp_test_text(lenses[8], "name"), "relationships")
+    assert_eq(fixture.test_text(lenses[8], "name"), "relationships")
     ^filed: 0
-    loop lens in lenses { filed += fixture.lsp_test_rows(fixture.lsp_test_field(lens, "records")).len() }
+    loop lens in lenses { filed += fixture.test_rows(fixture.test_field(lens, "records")).len() }
     assert_eq(filed, records.len())
-    subject: fixture.lsp_test_text(records[0], "subject")
-    chosen: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{uri},{json.quote2(subject)}]"))
-    assert_eq(fixture.lsp_test_text(chosen, "selection"), subject)
-    loop record in fixture.lsp_test_rows(fixture.lsp_test_field(chosen, "records")) {
-        assert_eq(fixture.lsp_test_text(record, "subject"), subject)
+    subject: fixture.test_text(records[0], "subject")
+    chosen: fixture.test_result(^server, "workspace/executeCommand", test_reasoning_params("[{uri},{json.quote2(subject)}]"))
+    assert_eq(fixture.test_text(chosen, "selection"), subject)
+    loop record in fixture.test_rows(fixture.test_field(chosen, "records")) {
+        assert_eq(fixture.test_text(record, "subject"), subject)
     }
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_reasoning_params("[]")), -32602)
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_reasoning_params("[\"file:///w/closed.jet\"]")), -32602)
-    obligations: fixture.lsp_test_field(result, "local_obligations")
-    assert_eq(fixture.lsp_test_text(obligations, "schema"), "jet.local-obligations/v1")
-    assert_eq(fixture.lsp_test_text(obligations, "method"), "static_derivation")
-    assert_eq(fixture.lsp_test_text(obligations, "freshness"), "current")
-    assert_eq(fixture.lsp_test_text(obligations, "coverage"), "checked")
-    assert_eq(fixture.lsp_test_text(obligations, "runtime_execution"), "not_observed")
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(obligations, "availability_matrix")).len(), 12)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", test_reasoning_params("[]")), -32602)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", test_reasoning_params("[\"file:///w/closed.jet\"]")), -32602)
+    obligations: fixture.test_field(result, "local_obligations")
+    assert_eq(fixture.test_text(obligations, "schema"), "jet.local-obligations/v1")
+    assert_eq(fixture.test_text(obligations, "method"), "static_derivation")
+    assert_eq(fixture.test_text(obligations, "freshness"), "current")
+    assert_eq(fixture.test_text(obligations, "coverage"), "checked")
+    assert_eq(fixture.test_text(obligations, "runtime_execution"), "not_observed")
+    assert_eq(fixture.test_rows(fixture.test_field(obligations, "availability_matrix")).len(), 12)
 }
 
 #Test("jet.reasoning gates local_obligations on clean check: current, stale after edit/error, and unavailable when never clean") {
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     clean_uri: "file:///w/obligations.jet"
     clean_src: `run: fn() {
     ^values: [Int]{1, 2}
@@ -143,7 +143,7 @@ lsp_test_reasoning_params: fn(arguments: String) -> String {
     print("{values.len()}")
 }
 `
-    fixture.lsp_test_open(^server, clean_uri, clean_src)
+    fixture.test_open(^server, clean_uri, clean_src)
     clean_doc: server.diagnostic_state.docs.get(clean_uri) ?? panic("open doc missing")
     clean_checked: server.check(clean_doc)
     assert(lsp.checked_is_clean(clean_checked), "initial document must check clean")
@@ -153,10 +153,10 @@ lsp_test_reasoning_params: fn(arguments: String) -> String {
     server.published[clean_uri] = clean_checked
 
     quoted_uri: json.quote2(clean_uri)
-    fresh_res: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
-    fresh_lo: fixture.lsp_test_field(fresh_res, "local_obligations")
-    assert_eq(fixture.lsp_test_text(fresh_lo, "freshness"), "current")
-    assert_eq(fixture.lsp_test_text(fresh_lo, "coverage"), "checked")
+    fresh_res: fixture.test_result(^server, "workspace/executeCommand", test_reasoning_params("[{quoted_uri}]"))
+    fresh_lo: fixture.test_field(fresh_res, "local_obligations")
+    assert_eq(fixture.test_text(fresh_lo, "freshness"), "current")
+    assert_eq(fixture.test_text(fresh_lo, "coverage"), "checked")
 
     // 1. Edit document text without a fresh check -> digest mismatch makes retained facts `stale`.
     edited_src: `run: fn() {
@@ -165,12 +165,12 @@ lsp_test_reasoning_params: fn(arguments: String) -> String {
     print("{values.len()}")
 }
 `
-    edit_params: fixture.lsp_test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":2}},\"contentChanges\":[{{\"text\":{json.quote2(edited_src)}}}]}}")
+    edit_params: fixture.test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":2}},\"contentChanges\":[{{\"text\":{json.quote2(edited_src)}}}]}}")
     assert_eq(lsp.update_document(^server.diagnostic_state, Val(edit_params), is_open: false), Val(clean_uri))
-    edited_res: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
-    edited_lo: fixture.lsp_test_field(edited_res, "local_obligations")
-    assert_eq(fixture.lsp_test_text(edited_lo, "freshness"), "stale")
-    assert_eq(fixture.lsp_test_text(edited_lo, "coverage"), "stale")
+    edited_res: fixture.test_result(^server, "workspace/executeCommand", test_reasoning_params("[{quoted_uri}]"))
+    edited_lo: fixture.test_field(edited_res, "local_obligations")
+    assert_eq(fixture.test_text(edited_lo, "freshness"), "stale")
+    assert_eq(fixture.test_text(edited_lo, "coverage"), "stale")
 
     // 2. Edit document into invalid syntax and re-check -> clean-check gate must NOT present
     // partial recovered state as fresh; it retains last clean check marked `stale`.
@@ -178,29 +178,29 @@ lsp_test_reasoning_params: fn(arguments: String) -> String {
     ^values: [Int]{1, 2}
     values.push(
 `
-    bad_params: fixture.lsp_test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":3}},\"contentChanges\":[{{\"text\":{json.quote2(invalid_src)}}}]}}")
+    bad_params: fixture.test_json("{{\"textDocument\":{{\"uri\":{quoted_uri},\"version\":3}},\"contentChanges\":[{{\"text\":{json.quote2(invalid_src)}}}]}}")
     assert_eq(lsp.update_document(^server.diagnostic_state, Val(bad_params), is_open: false), Val(clean_uri))
     bad_doc: server.diagnostic_state.docs.get(clean_uri) ?? panic("open doc missing")
     bad_checked: server.check(bad_doc)
     assert(!lsp.checked_is_clean(bad_checked), "invalid syntax must not check clean")
     server.published[clean_uri] = bad_checked
-    stale_res: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{quoted_uri}]"))
-    stale_lo: fixture.lsp_test_field(stale_res, "local_obligations")
-    assert_eq(fixture.lsp_test_text(stale_lo, "freshness"), "stale")
-    assert_eq(fixture.lsp_test_text(stale_lo, "coverage"), "stale")
+    stale_res: fixture.test_result(^server, "workspace/executeCommand", test_reasoning_params("[{quoted_uri}]"))
+    stale_lo: fixture.test_field(stale_res, "local_obligations")
+    assert_eq(fixture.test_text(stale_lo, "freshness"), "stale")
+    assert_eq(fixture.test_text(stale_lo, "coverage"), "stale")
 
     // 3. A document that has never passed a clean check has no current facts:
     // coverage says its input is invalid, never empty checked facts.
     broken_uri: "file:///w/never_clean.jet"
-    fixture.lsp_test_open(^server, broken_uri, "run: fn() {{ values.push(\n")
-    broken_res: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_reasoning_params("[{json.quote2(broken_uri)}]"))
-    broken_lo: fixture.lsp_test_field(broken_res, "local_obligations")
-    assert_eq(fixture.lsp_test_text(broken_lo, "freshness"), "unavailable")
-    assert_eq(fixture.lsp_test_text(broken_lo, "coverage"), "invalid")
-    assert_eq(fixture.lsp_test_rows(fixture.lsp_test_field(broken_lo, "points")).len(), 0)
+    fixture.test_open(^server, broken_uri, "run: fn() {{ values.push(\n")
+    broken_res: fixture.test_result(^server, "workspace/executeCommand", test_reasoning_params("[{json.quote2(broken_uri)}]"))
+    broken_lo: fixture.test_field(broken_res, "local_obligations")
+    assert_eq(fixture.test_text(broken_lo, "freshness"), "unavailable")
+    assert_eq(fixture.test_text(broken_lo, "coverage"), "invalid")
+    assert_eq(fixture.test_rows(fixture.test_field(broken_lo, "points")).len(), 0)
 }
 
-LSPBudgetTestRoot: struct {
+BudgetTestRoot: struct {
     path: String,
 
     impl Close {
@@ -208,14 +208,14 @@ LSPBudgetTestRoot: struct {
     }
 }
 
-lsp_test_budget_params: fn(arguments: String) -> String {
+test_budget_params: fn(arguments: String) -> String {
     "{{\"command\":\"jet.budgetReports\",\"arguments\":{arguments}}}"
 }
 
 #Test("jet.budgetReports projects verified canonical reports read-only and flags corrupted files") {
     root: "{cmd_sys.temp_dir()}/jet-lsp-budget-reports-{cmd_process.current_pid()}"
     cmd_files.create_dir_all("{root}/src") !! panic("create budget fixture dir")
-    owner: LSPBudgetTestRoot{path: root.copy()}
+    owner: BudgetTestRoot{path: root.copy()}
     #Defer { close(owner) }
     cmd_files.write(
         "{root}/package.jet",
@@ -244,19 +244,19 @@ run: fn() {}
     cmd_files.write("{reports_dir}/zzz_corrupt.json", "{{\"bad\":true}}\n") !! panic("write corrupt report")
     before_entries: cmd_files.list_dir(reports_dir) !! panic("list reports before")
 
-    ^server: fixture.lsp_test_server()
+    ^server: fixture.test_server()
     uri: json.quote2("file://{root}/src/run.jet")
-    result: fixture.lsp_test_result(^server, "workspace/executeCommand", lsp_test_budget_params("[{uri}]"))
-    assert_eq(fixture.lsp_test_text(result, "kind"), "jet.budget-reports/v1")
-    assert_eq(fixture.lsp_test_text(result, "mode"), "read_only")
-    reports: fixture.lsp_test_rows(fixture.lsp_test_field(result, "reports"))
+    result: fixture.test_result(^server, "workspace/executeCommand", test_budget_params("[{uri}]"))
+    assert_eq(fixture.test_text(result, "kind"), "jet.budget-reports/v1")
+    assert_eq(fixture.test_text(result, "mode"), "read_only")
+    reports: fixture.test_rows(fixture.test_field(result, "reports"))
     assert_eq(reports.len(), 1)
-    measurements: fixture.lsp_test_rows(fixture.lsp_test_field(reports[0], "measurements"))
+    measurements: fixture.test_rows(fixture.test_field(reports[0], "measurements"))
     assert_eq(measurements.len(), 1)
-    assert_eq(fixture.lsp_test_text(measurements[0], "budget_id"), "package:api")
-    rejected: fixture.lsp_test_rows(fixture.lsp_test_field(result, "rejected"))
+    assert_eq(fixture.test_text(measurements[0], "budget_id"), "package:api")
+    rejected: fixture.test_rows(fixture.test_field(result, "rejected"))
     assert_eq(rejected.len(), 1)
     after_entries: cmd_files.list_dir(reports_dir) !! panic("list reports after")
     assert_eq(after_entries.len(), before_entries.len())
-    assert_eq(fixture.lsp_test_error_code(^server, "workspace/executeCommand", lsp_test_budget_params("[]")), -32602)
+    assert_eq(fixture.test_error_code(^server, "workspace/executeCommand", test_budget_params("[]")), -32602)
 }

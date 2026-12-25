@@ -38,7 +38,7 @@ Uses: struct {
                 member: field_view.member
                 span: field_view.span
                 if self_span2(tables, base) == .Val(self_span) {
-                    note_field(^self, sema_footprint_field_index(known, member), span)
+                    note_field(^self, footprint_field_index(known, member), span)
                     self.settled[self_span.start] = true
                 }
             }
@@ -48,7 +48,7 @@ Uses: struct {
                 members: member_spread_view.members
                 if self_span2(tables, base) == .Val(self_span) {
                     loop member in members {
-                        note_field(^self, sema_footprint_field_index(known, member.name), member.span)
+                        note_field(^self, footprint_field_index(known, member.name), member.span)
                     }
                     self.settled[self_span.start] = true
                 }
@@ -60,7 +60,7 @@ Uses: struct {
                 method_span: method_call_view.method_span
                 if self_span2(tables, receiver) == .Val(self_span) {
                     // A stored function value called through its field.
-                    field_index: sema_footprint_field_index(known, method)
+                    field_index: footprint_field_index(known, method)
                     if field_index >= 0 {
                         note_field(^self, field_index, method_span)
                     } else { self.calls.push(foundation.NamedSpan{name: method, span: method_span}) }
@@ -101,7 +101,7 @@ self_span2: fn(tables: foundation.ASTTables, expression: foundation.ExprNode) ->
     }
 }
 
-priv sema_footprint_field_index: fn(known: [names_mod.Name], name: names_mod.Name) -> Int {
+priv footprint_field_index: fn(known: [names_mod.Name], name: names_mod.Name) -> Int {
     loop (index, known_name) in known {
         if known_name == name { return index }
     }
@@ -244,7 +244,7 @@ Call2: struct {
     span: foundation.Span,
 }
 
-priv sema_footprint_record_method_uses: fn(tables: foundation.ASTTables, known: [names_mod.Name], method: foundation.Func, index: ^[Int:Int], calls: ^[Call2], solved: ^[Footprint]) {
+priv footprint_record_method_uses: fn(tables: foundation.ASTTables, known: [names_mod.Name], method: foundation.Func, index: ^[Int:Int], calls: ^[Call2], solved: ^[Footprint]) {
     position: solved.len()
     receiver: shared3.has_receiver2(method)
     id: Int{method.name.id}
@@ -261,20 +261,20 @@ priv sema_footprint_record_method_uses: fn(tables: foundation.ASTTables, known: 
     solved.push(Footprint{fields: body.fields.move(), spans: body.spans.move(), whole: body.whole.move()})
 }
 
-priv sema_footprint_record_item: fn(tables: foundation.ASTTables, known: [names_mod.Name], item: foundation.Item, method_ref: MethodRef, index: ^[Int:Int], calls: ^[Call2], solved: ^[Footprint]) {
+priv footprint_record_item: fn(tables: foundation.ASTTables, known: [names_mod.Name], item: foundation.Item, method_ref: MethodRef, index: ^[Int:Int], calls: ^[Call2], solved: ^[Footprint]) {
     if item == .Struct(definition) {
         if method_ref.block_index < 0 {
-            sema_footprint_record_method_uses(tables, known, definition.methods[method_ref.method_index], ^index, ^calls, ^solved)
+            footprint_record_method_uses(tables, known, definition.methods[method_ref.method_index], ^index, ^calls, ^solved)
         } else {
-            sema_footprint_record_method_uses(tables, known, definition.trait_impls[method_ref.block_index].methods[method_ref.method_index], ^index, ^calls, ^solved)
+            footprint_record_method_uses(tables, known, definition.trait_impls[method_ref.block_index].methods[method_ref.method_index], ^index, ^calls, ^solved)
         }
     } else if item == .Impl(implementation) {
-        sema_footprint_record_method_uses(tables, known, implementation.methods[method_ref.method_index], ^index, ^calls, ^solved)
+        footprint_record_method_uses(tables, known, implementation.methods[method_ref.method_index], ^index, ^calls, ^solved)
     }
 }
 
 // Sort positions by borrowed spelling. Only the published result owns text.
-priv sema_footprint_names: fn(ast_names: names_mod.NameTable, known: [names_mod.Name], fields: [Int]) -> [String] {
+priv footprint_names: fn(ast_names: names_mod.NameTable, known: [names_mod.Name], fields: [Int]) -> [String] {
     ^order: [Int]{}
     loop field in fields {
         if order.contains(field) { skip }
@@ -285,19 +285,19 @@ priv sema_footprint_names: fn(ast_names: names_mod.NameTable, known: [names_mod.
     [loop field in order { names_mod.ast_name_text(ast_names, known[field]) }]
 }
 
-priv sema_footprint_finish_method: fn(ast_names: names_mod.NameTable, owner: Owner, known: [names_mod.Name], footprint: Footprint, method: foundation.Func, diagnostics: ^[foundation.Diagnostic], footprints: ^[SolvedMethodFootprint]) {
+priv footprint_finish_method: fn(ast_names: names_mod.NameTable, owner: Owner, known: [names_mod.Name], footprint: Footprint, method: foundation.Func, diagnostics: ^[foundation.Diagnostic], footprints: ^[SolvedMethodFootprint]) {
     if !shared3.has_receiver2(method) { return }
     ^effective: [String]?{None}
     if method.params[0].declared_footprint == .Val(declared) {
         ^stated: [Int]{}
         loop entry in declared {
-            field: sema_footprint_field_index(known, entry.name)
+            field: footprint_field_index(known, entry.name)
             if field < 0 {
                 diagnostics.push(shared3.error2("E0231", entry.span, "`self.{names_mod.ast_name_text(ast_names, entry.name)}` in the receiver of `{names_mod.ast_name_text(ast_names, method.name)}` names no field of `{owner.name}`", "a stated footprint lists the stored fields the method may read or change", "name fields of `{owner.name}` only, or remove `.{names_mod.ast_name_text(ast_names, entry.name)}` from the receiver"))
             } else { stated.push(field) }
         }
         if stated.len() == declared.len() {
-            effective = Val(sema_footprint_names(ast_names, known, stated))
+            effective = Val(footprint_names(ast_names, known, stated))
             ^outside: {what: "", span: foundation.Span{start: 0, end: 0}}
             ^found: false
             if footprint.whole == .Val(whole_span) {
@@ -325,20 +325,20 @@ priv sema_footprint_finish_method: fn(ast_names: names_mod.NameTable, owner: Own
         }
     }
     if effective == None && footprint.whole == None {
-        effective = Val(sema_footprint_names(ast_names, known, footprint.fields))
+        effective = Val(footprint_names(ast_names, known, footprint.fields))
     }
     footprints.push(SolvedMethodFootprint{owner: owner.name.copy(), method: names_mod.ast_name_text(ast_names, method.name), span: method.span, fields: effective})
 }
 
-priv sema_footprint_finish_item: fn(ast_names: names_mod.NameTable, owner: Owner, known: [names_mod.Name], footprint: Footprint, item: foundation.Item, method_ref: MethodRef, diagnostics: ^[foundation.Diagnostic], footprints: ^[SolvedMethodFootprint]) {
+priv footprint_finish_item: fn(ast_names: names_mod.NameTable, owner: Owner, known: [names_mod.Name], footprint: Footprint, item: foundation.Item, method_ref: MethodRef, diagnostics: ^[foundation.Diagnostic], footprints: ^[SolvedMethodFootprint]) {
     if item == .Struct(definition) {
         if method_ref.block_index < 0 {
-            sema_footprint_finish_method(ast_names, owner, known, footprint, definition.methods[method_ref.method_index], ^diagnostics, ^footprints)
+            footprint_finish_method(ast_names, owner, known, footprint, definition.methods[method_ref.method_index], ^diagnostics, ^footprints)
         } else {
-            sema_footprint_finish_method(ast_names, owner, known, footprint, definition.trait_impls[method_ref.block_index].methods[method_ref.method_index], ^diagnostics, ^footprints)
+            footprint_finish_method(ast_names, owner, known, footprint, definition.trait_impls[method_ref.block_index].methods[method_ref.method_index], ^diagnostics, ^footprints)
         }
     } else if item == .Impl(implementation) {
-        sema_footprint_finish_method(ast_names, owner, known, footprint, implementation.methods[method_ref.method_index], ^diagnostics, ^footprints)
+        footprint_finish_method(ast_names, owner, known, footprint, implementation.methods[method_ref.method_index], ^diagnostics, ^footprints)
     }
 }
 
@@ -351,7 +351,7 @@ solve_owner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, it
     ^calls: [Call2]{}
     ^solved: [Footprint]{}
     loop method_ref in owner.methods {
-        sema_footprint_record_item(tables, known, items[method_ref.item_index], method_ref, ^index, ^calls, ^solved)
+        footprint_record_item(tables, known, items[method_ref.item_index], method_ref, ^index, ^calls, ^solved)
     }
     loop ^call in calls {
         call.target = index.get(call.target) ?? -1
@@ -379,7 +379,7 @@ solve_owner: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, it
         }
     }
     loop (position, method_ref) in owner.methods {
-        sema_footprint_finish_item(ast_names, owner, known, solved[position], items[method_ref.item_index], method_ref, ^diagnostics, ^footprints)
+        footprint_finish_item(ast_names, owner, known, solved[position], items[method_ref.item_index], method_ref, ^diagnostics, ^footprints)
     }
 }
 

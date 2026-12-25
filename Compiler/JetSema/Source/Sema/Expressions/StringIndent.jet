@@ -23,31 +23,31 @@ expr_needs_indent: fn(type_table: foundation.Interner, type_delta: [foundation.I
     }
 }
 
-priv sema_expr_indent_local: fn(name: String, ty: foundation.TypeID, mutable: Bool, span: foundation.Span) -> foundation.TLocal {
+priv expr_indent_local: fn(name: String, ty: foundation.TypeID, mutable: Bool, span: foundation.Span) -> foundation.TLocal {
     ^local: checked_mod.generated_local(name, span, ty)
     local.mutable = mutable
     local
 }
 
-priv sema_expr_indent_local_read: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, name: String, ty: foundation.TypeID, mutable: Bool, span: foundation.Span) -> shared3.TExpr {
-    shared3.node2(type_table, ^context, ty, foundation.NodeKind.Local{local: sema_expr_indent_local(name, ty, mutable, span)}, span)
+priv expr_indent_local_read: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, name: String, ty: foundation.TypeID, mutable: Bool, span: foundation.Span) -> shared3.TExpr {
+    shared3.node2(type_table, ^context, ty, foundation.NodeKind.Local{local: expr_indent_local(name, ty, mutable, span)}, span)
 }
 
-priv sema_expr_indent_str_lit: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, text: String, span: foundation.Span) -> shared3.TExpr {
+priv expr_indent_str_lit: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, text: String, span: foundation.Span) -> shared3.TExpr {
     shared3.node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Literal{text: text.copy()}}}, span)
 }
 
-priv sema_expr_indent_builtin: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, raw_name: String, ty: foundation.TypeID, op: foundation.TBuiltinOp, span: foundation.Span) -> shared3.TExpr {
-    raw: sema_expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span)
-    newline: sema_expr_indent_str_lit(type_table, ^context, "\n", span)
+priv expr_indent_builtin: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, raw_name: String, ty: foundation.TypeID, op: foundation.TBuiltinOp, span: foundation.Span) -> shared3.TExpr {
+    raw: expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span)
+    newline: expr_indent_str_lit(type_table, ^context, "\n", span)
     receiver: shared3.arena_adopt(type_table, ^context, raw)
     arg: shared3.arena_adopt(type_table, ^context, newline)
     shared3.node2(type_table, ^context, ty, foundation.NodeKind.BuiltinMethod{receiver: receiver, operation: op.copy(), args: [Int]{arg}}, span)
 }
 
-priv sema_expr_indent_append: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, out_name: String, line_name: String, indent: String, span: foundation.Span) -> shared3.TExpr {
-    out_value: sema_expr_indent_local_read(type_table, ^context, out_name, foundation.TYPE_ID_STRING, true, span)
-    line_value: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
+priv expr_indent_append: fn(type_table: foundation.Interner, context: ^shared3.CheckContext, out_name: String, line_name: String, indent: String, span: foundation.Span) -> shared3.TExpr {
+    out_value: expr_indent_local_read(type_table, ^context, out_name, foundation.TYPE_ID_STRING, true, span)
+    line_value: expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
     prefix: shared3.arena_adopt(type_table, ^context, out_value)
     suffix: shared3.arena_adopt(type_table, ^context, line_value)
     shared3.node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{
@@ -83,30 +83,30 @@ priv sema_expr_indent_append: fn(type_table: foundation.Interner, context: ^shar
 // walk (`ir_text_walk`) and lowers `__out = "{__out}..."` to in-place O(n)
 // appends (`ir_self_append`), preserving comptime, native O0/O1/O2, `print`,
 // and Wasm parity without adding runtime exports.
-priv sema_expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, text_expr: ^^shared3.TExpr, indent: String, span: foundation.Span, part_index: Int, context: ^shared3.CheckContext) -> shared3.TExpr {
+priv expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta], type_table: foundation.Interner, text_expr: ^^shared3.TExpr, indent: String, span: foundation.Span, part_index: Int, context: ^shared3.CheckContext) -> shared3.TExpr {
     raw_name: "__jet_interp_raw_{span.start}_{part_index}"
     out_name: "__jet_interp_out_{span.start}_{part_index}"
     first_name: "__jet_interp_first_{span.start}_{part_index}"
     line_name: "__jet_interp_line_{span.start}_{part_index}"
 
     bind_raw: shared3.TStmt.Let{
-        local: sema_expr_indent_local(raw_name, foundation.TYPE_ID_STRING, false, span),
+        local: expr_indent_local(raw_name, foundation.TYPE_ID_STRING, false, span),
         let_ty: foundation.TLetTy.Inferred,
         init: text_expr,
         span: span,
     }
 
-    has_newline: sema_expr_indent_builtin(type_table, ^context, raw_name, foundation.TYPE_ID_BOOL, foundation.TBuiltinOp.Contains, span)
+    has_newline: expr_indent_builtin(type_table, ^context, raw_name, foundation.TYPE_ID_BOOL, foundation.TBuiltinOp.Contains, span)
     single_line: shared3.expr_unary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.TUnaryOp.Not, has_newline, span)
 
     bind_out: shared3.TStmt.Let{
-        local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span),
+        local: expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span),
         let_ty: foundation.TLetTy.Inferred,
-        init: sema_expr_indent_str_lit(type_table, ^context, "", span),
+        init: expr_indent_str_lit(type_table, ^context, "", span),
         span: span,
     }
     bind_first: shared3.TStmt.Let{
-        local: sema_expr_indent_local(first_name, foundation.TYPE_ID_BOOL, true, span),
+        local: expr_indent_local(first_name, foundation.TYPE_ID_BOOL, true, span),
         let_ty: foundation.TLetTy.Inferred,
         init: shared3.node2(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: true}, span),
         span: span,
@@ -114,14 +114,14 @@ priv sema_expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta],
 
     // First line keeps whatever prefix precedes the hole on the template line.
     first_assign_out: shared3.TStmt.Assign{
-        place: shared3.TPlace.Local{local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
+        place: shared3.TPlace.Local{local: expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
         op: None,
-        value: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span),
+        value: expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span),
         line: 0,
         span: span,
     }
     first_clear_flag: shared3.TStmt.Assign{
-        place: shared3.TPlace.Local{local: sema_expr_indent_local(first_name, foundation.TYPE_ID_BOOL, true, span)},
+        place: shared3.TPlace.Local{local: expr_indent_local(first_name, foundation.TYPE_ID_BOOL, true, span)},
         op: None,
         value: shared3.node2(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.NodeKind.BoolLit{value: false}, span),
         line: 0,
@@ -129,25 +129,25 @@ priv sema_expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta],
     }
 
     // Blank lines (`""` or `"\r"` for CRLF) stay unindented to avoid trailing whitespace.
-    first_read: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
-    empty: sema_expr_indent_str_lit(type_table, ^context, "", span)
+    first_read: expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
+    empty: expr_indent_str_lit(type_table, ^context, "", span)
     is_empty: shared3.expr_binary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.BinOp.Eq, false, 0, first_read, empty, span)
-    second_read: sema_expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
-    cr: sema_expr_indent_str_lit(type_table, ^context, "\r", span)
+    second_read: expr_indent_local_read(type_table, ^context, line_name, foundation.TYPE_ID_STRING, false, span)
+    cr: expr_indent_str_lit(type_table, ^context, "\r", span)
     is_cr: shared3.expr_binary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.BinOp.Eq, false, 0, second_read, cr, span)
     is_blank: shared3.expr_binary_node(type_table, ^context, foundation.TYPE_ID_BOOL, foundation.BinOp.Or, false, 0, is_empty, is_cr, span)
 
     append_blank: shared3.TStmt.Assign{
-        place: shared3.TPlace.Local{local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
+        place: shared3.TPlace.Local{local: expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
         op: None,
-        value: sema_expr_indent_append(type_table, ^context, out_name, line_name, "", span),
+        value: expr_indent_append(type_table, ^context, out_name, line_name, "", span),
         line: 0,
         span: span,
     }
     append_indented: shared3.TStmt.Assign{
-        place: shared3.TPlace.Local{local: sema_expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
+        place: shared3.TPlace.Local{local: expr_indent_local(out_name, foundation.TYPE_ID_STRING, true, span)},
         op: None,
-        value: sema_expr_indent_append(type_table, ^context, out_name, line_name, indent, span),
+        value: expr_indent_append(type_table, ^context, out_name, line_name, indent, span),
         line: 0,
         span: span,
     }
@@ -160,7 +160,7 @@ priv sema_expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta],
         span: span,
     }
     step_body: shared3.TStmt.If{
-        condition: shared3.TIfCond.Plain{value: sema_expr_indent_local_read(type_table, ^context, first_name, foundation.TYPE_ID_BOOL, true, span)},
+        condition: shared3.TIfCond.Plain{value: expr_indent_local_read(type_table, ^context, first_name, foundation.TYPE_ID_BOOL, true, span)},
         then_body: [shared3.TStmt]{first_assign_out, first_clear_flag},
         else_body: Val([shared3.TStmt]{later_line}),
         else_is_elseif: false,
@@ -168,12 +168,12 @@ priv sema_expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta],
     }
 
     split_iter_ty: foundation.types_make(type_table, ^type_delta, foundation.TypeView.Apply{name: "Iter", args: [foundation.TypeID]{foundation.TYPE_ID_STRING}})
-    split_call: sema_expr_indent_builtin(type_table, ^context, raw_name, split_iter_ty, foundation.TBuiltinOp.Split, span)
+    split_call: expr_indent_builtin(type_table, ^context, raw_name, split_iter_ty, foundation.TBuiltinOp.Split, span)
     walk: shared3.TStmt.ForIn{
         label: None,
-        variable: sema_expr_indent_local(line_name, foundation.TYPE_ID_STRING, false, span),
+        variable: expr_indent_local(line_name, foundation.TYPE_ID_STRING, false, span),
         variable_two: None,
-        source: sema_expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span),
+        source: expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span),
         collection: split_call,
         step: None,
         method_kind: None,
@@ -184,8 +184,8 @@ priv sema_expr_indent_interpolation: fn(type_delta: ^[foundation.InternerDelta],
         span: span,
     }
 
-    raw: sema_expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span)
-    joined: sema_expr_indent_local_read(type_table, ^context, out_name, foundation.TYPE_ID_STRING, true, span)
+    raw: expr_indent_local_read(type_table, ^context, raw_name, foundation.TYPE_ID_STRING, false, span)
+    joined: expr_indent_local_read(type_table, ^context, out_name, foundation.TYPE_ID_STRING, true, span)
     choose: shared3.expr_plain_if_node(type_table, ^context, foundation.TYPE_ID_STRING, single_line, [shared3.TStmt]{}, raw, [shared3.TStmt]{bind_out, bind_first, walk}, joined, span)
     shared3.expr_inline_node(type_table, ^context, foundation.TYPE_ID_STRING, [shared3.TStmt]{bind_raw, shared3.TStmt.ExprStmt{value: choose, span: span}}, span)
 }
@@ -307,13 +307,13 @@ expr_indent_selected_parts: fn(type_delta: ^[foundation.InternerDelta], type_tab
                 row: arena_adopt(type_table, ^context, value)
                 node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: row, debug: debug_value}}}, span)
             }
-            indented: sema_expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context)
+            indented: expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context)
             return [TStrPart]{TStrPart.Interpolation{value: indented, debug: false}}
         }
     }
     parts: body_flat_list_str_part(type_table, type_delta, selected, ^context.arena)
     text: node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: parts}, span)
-    indented: sema_expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context)
+    indented: expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context)
     [TStrPart]{TStrPart.Interpolation{value: indented, debug: false}}
 }
 
@@ -327,6 +327,6 @@ expr_indent_plain_part: fn(type_delta: ^[foundation.InternerDelta], type_table: 
         row: arena_adopt(type_table, ^context, value)
         node2(type_table, ^context, foundation.TYPE_ID_STRING, foundation.NodeKind.StrLit{parts: [body.StrPart2]{body.StrPart2.Interpolation{value: row, debug: false}}}, span)
     }
-    TStrPart.Interpolation{value: sema_expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context), debug: false}
+    TStrPart.Interpolation{value: expr_indent_interpolation(^type_delta, type_table, text, indent, span, part_index, ^context), debug: false}
 }
 }

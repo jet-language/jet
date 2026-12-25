@@ -61,7 +61,7 @@ char_value: fn(character: Char) -> foundation.TComptimeValue {
     foundation.TComptimeValue.Char{value: code}
 }
 
-priv jet_eval_fold_bind: fn(body: ^foundation.Tree, binding: foundation.TLocal, value: foundation.TComptimeValue) -> Bool {
+priv fold_bind: fn(body: ^foundation.Tree, binding: foundation.TLocal, value: foundation.TComptimeValue) -> Bool {
     if binding.mutable || binding.deref || binding.symbol_id == None || binding.uninit_scalar || binding.uninit_fixed { return false }
     loop at in 0..<body.nodes.len() {
         if body.nodes[at].kind == .Wide(slot) && body.wide_nodes[slot] == .Local(local) && local.symbol_id == binding.symbol_id {
@@ -75,13 +75,13 @@ priv jet_eval_fold_bind: fn(body: ^foundation.Tree, binding: foundation.TLocal, 
 // The budget bounds speculative expansion, not language fuel. Only an
 // acyclic stack of helpers with immutable initializers and a final return
 // can succeed; loops, recursive calls and contracts stay on the fuel path.
-priv JetEvalInline: struct {
+priv InlineFold: struct {
     by_decl: [Int:Int]{[Int:Int]{}},
     remaining: Int{128},
     limit: Int,
 }
 
-priv jet_eval_fold_call: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, state: ^JetEvalInline, tree: foundation.Tree, at: Int, function: foundation.FnBody) -> foundation.TComptimeValue? {
+priv fold_call: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, state: ^InlineFold, tree: foundation.Tree, at: Int, function: foundation.FnBody) -> foundation.TComptimeValue? {
     if function.kind != .TopLevel || function.failure_carrier != .Infallible || function.role != "" || function.is_unsafe || function.foreign != None || function.stand_in || function.synthetic || function.is_reactive { return None }
     if function.pre.len() != 0 || function.generic_params.len() != 0 || function.body.len() == 0 || function.tree.stmts.len() != function.body.len() || function.effect_scope != "" || function.max_depth != 0 { return None }
     if function.predicates.len() != 0 || function.effect_scope_regions.len() != 0 || function.memo_bound != None || function.memo_unbounded || function.fixed_tags.len() > 0 { return None }
@@ -104,26 +104,26 @@ priv jet_eval_fold_call: fn(program: shared3.ProgramTables, checked: [shared3.Co
         }
         ^body: function.tree.copy()
         loop (position, param) in function.params {
-            if !jet_eval_fold_bind(^body, param.local, bindings[position]) { return None }
+            if !fold_bind(^body, param.local, bindings[position]) { return None }
         }
         loop (position, stmt) in function.body {
             statement: body_mod.stmt2(function.tree, stmt)
             if statement == .Return(returned, _) {
                 result: returned ?? return None
                 if position + 1 != function.body.len() || body_mod.type_id(body, result) != function.ret { return None }
-                return jet_eval_fold_expression(program, checked, values, ^rows, ^state, ^body, result)
+                return fold_expression(program, checked, values, ^rows, ^state, ^body, result)
             }
             if statement == .Let(local, let_ty, init, _) {
                 if let_ty != .Inferred || local.ty != body_mod.type_id(body, init) || local.persist_key != None { return None }
-                value: jet_eval_fold_expression(program, checked, values, ^rows, ^state, ^body, init) ?? return None
-                if !fold.comptime_fold_data(value, limit: state.limit) || !jet_eval_fold_bind(^body, local, value) { return None }
+                value: fold_expression(program, checked, values, ^rows, ^state, ^body, init) ?? return None
+                if !fold.comptime_fold_data(value, limit: state.limit) || !fold_bind(^body, local, value) { return None }
             } else { return None }
         }
     }
     None
 }
 
-priv jet_eval_fold_expression: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, state: ^JetEvalInline, tree: ^foundation.Tree, root: Int) -> foundation.TComptimeValue? {
+priv fold_expression: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, state: ^InlineFold, tree: ^foundation.Tree, root: Int) -> foundation.TComptimeValue? {
     loop {
         if fold.comptime_fold_landed_in(^rows, program, tree, root, values) == .Val(value) { return Val(value) }
         if state.remaining == 0 { return None }
@@ -136,7 +136,7 @@ priv jet_eval_fold_expression: fn(program: shared3.ProgramTables, checked: [shar
                 if checked[row].function == .Val(function) {
                     if state.remaining == 0 { break }
                     state.remaining -= 1
-                    folded: jet_eval_fold_call(program, checked, values, ^rows, ^state, tree, at, function)
+                    folded: fold_call(program, checked, values, ^rows, ^state, tree, at, function)
                     if folded == .Val(value) && fold.comptime_fold_data(value, limit: state.limit) {
                         body_mod.set_kind(^tree, at, foundation.NodeKind.CtLit{value: value})
                         progress = true
@@ -151,7 +151,7 @@ priv jet_eval_fold_expression: fn(program: shared3.ProgramTables, checked: [shar
 // Fuel is spent on entry to a recursive body, even if a particular
 // invocation takes a nonrecursive branch. Admit a declaration only after
 // all its call edges, including those in untaken branches, are admitted.
-priv jet_eval_fold_order: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], ready: [Int], state: ^JetEvalInline) -> Bool {
+priv fold_order: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], ready: [Int], state: ^InlineFold) -> Bool {
     graph: program.registration_graph
     ^known: [String:Bool]{}
     loop known.len() < ready.len() {
@@ -188,17 +188,17 @@ priv jet_eval_fold_order: fn(program: shared3.ProgramTables, checked: [shared3.C
 // can't prove a binding or result, the original tree remains available
 // for native evaluation.
 fold_helpers: fn(program: shared3.ProgramTables, checked: [shared3.ComptimeFunctionResult], ready: [Int], values: [shared3.ComptimeItemValue], rows: ^fold.ComptimeFoldRows, limit: Int, tree: foundation.Tree, root: Int) -> foundation.TComptimeValue? {
-    ^state: JetEvalInline{limit: limit}
-    if !jet_eval_fold_order(program, checked, ready, ^state) { return None }
+    ^state: InlineFold{limit: limit}
+    if !fold_order(program, checked, ready, ^state) { return None }
     // Preserve the no-copy root path for an ordinary leaf call.
     at: body_mod.node_index(tree, root)
     if ready.len() == 1 && tree.nodes[at].kind == .Wide(slot) && tree.wide_nodes[slot] == .Call(callee, _, args) && args.len() == 0 && state.by_decl.has_key(types.decl_id_index(callee)) {
         if checked[ready[0]].function == .Val(function) {
-            return jet_eval_fold_call(program, checked, values, ^rows, ^state, tree, at, function)
+            return fold_call(program, checked, values, ^rows, ^state, tree, at, function)
         }
     }
     ^body: tree.copy()
-    jet_eval_fold_expression(program, checked, values, ^rows, ^state, ^body, root)
+    fold_expression(program, checked, values, ^rows, ^state, ^body, root)
 }
 
 shared: module {

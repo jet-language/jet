@@ -179,10 +179,10 @@ check_registration_top_level_declared: fn(type_delta: ^[foundation.InternerDelta
             result.incomplete_reasons.push("function `{names_mod.ast_name_text(program.registration_graph.interner.names, function_name)}`: checked function could not be recorded")
         }
     }
-    sema_check_push_failure(^result.failure_facts, checked.failure.move())
+    check_push_failure(^result.failure_facts, checked.failure.move())
 }
 
-priv sema_check_push_failure: fn(target: ^[shared3.FunctionFailureFacts], failure: ^^shared3.FunctionFailureFacts?) {
+priv check_push_failure: fn(target: ^[shared3.FunctionFailureFacts], failure: ^^shared3.FunctionFailureFacts?) {
     facts: failure ?? return
     target.push(facts)
 }
@@ -243,48 +243,48 @@ check_item_kind_label: fn(ast_names: names_mod.NameTable, item: foundation.Item)
     }
 }
 
-priv sema_state_name_push_unique: fn(names: ^[names_mod.Name], name: names_mod.Name) {
+priv state_name_push_unique: fn(names: ^[names_mod.Name], name: names_mod.Name) {
     loop existing in names {
         if existing == name { return }
     }
     names.push(names_mod.Name{id: name.id})
 }
 
-priv sema_state_name_in: fn(names: [names_mod.Name], name: names_mod.Name) -> Bool {
+priv state_name_in: fn(names: [names_mod.Name], name: names_mod.Name) -> Bool {
     loop existing in names {
         if existing == name { return true }
     }
     false
 }
 
-priv sema_state_collect_func_owners: fn(methods: [foundation.Func], owners: ^[names_mod.Name]) {
+priv state_collect_func_owners: fn(methods: [foundation.Func], owners: ^[names_mod.Name]) {
     loop method in methods {
         loop typed in method.state_types {
-            sema_state_name_push_unique(^owners, typed.owner)
+            state_name_push_unique(^owners, typed.owner)
         }
     }
 }
 
 // Collects the struct names whose `States{…}` members this module validates and
 // the owner type names referenced by state-typed functions/methods here.
-priv sema_state_collect_module_targets: fn(items: [foundation.Item], state_struct_names: ^[names_mod.Name], referenced_owners: ^[names_mod.Name]) {
+priv state_collect_module_targets: fn(items: [foundation.Item], state_struct_names: ^[names_mod.Name], referenced_owners: ^[names_mod.Name]) {
     loop item in items {
         if item == {
             .Struct(definition) -> {
                 if definition.state != None {
-                    sema_state_name_push_unique(^state_struct_names, definition.name)
+                    state_name_push_unique(^state_struct_names, definition.name)
                 }
-                sema_state_collect_func_owners(definition.methods, ^referenced_owners)
+                state_collect_func_owners(definition.methods, ^referenced_owners)
             }
             .Enum(definition) -> {
-                sema_state_collect_func_owners(definition.methods, ^referenced_owners)
+                state_collect_func_owners(definition.methods, ^referenced_owners)
             }
             .Impl(implementation) -> {
-                sema_state_collect_func_owners(implementation.methods, ^referenced_owners)
+                state_collect_func_owners(implementation.methods, ^referenced_owners)
             }
             .Func(function) -> {
                 loop typed in function.state_types {
-                    sema_state_name_push_unique(^referenced_owners, typed.owner)
+                    state_name_push_unique(^referenced_owners, typed.owner)
                 }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
@@ -294,15 +294,15 @@ priv sema_state_collect_module_targets: fn(items: [foundation.Item], state_struc
 
 // Whether `item` from another module can affect typestate validation for
 // `state_struct_names` or `referenced_owners`.
-priv sema_state_bundle_item_relevant: fn(item: foundation.Item, state_struct_names: [names_mod.Name], referenced_owners: [names_mod.Name]) -> Bool {
+priv state_bundle_item_relevant: fn(item: foundation.Item, state_struct_names: [names_mod.Name], referenced_owners: [names_mod.Name]) -> Bool {
     if item == {
-        .Struct(definition) -> (state_struct_names.len() > 0 && sema_state_name_in(state_struct_names, definition.name)) || (definition.state != None && sema_state_name_in(referenced_owners, definition.name))
-        .Enum(definition) -> definition.state != None && sema_state_name_in(referenced_owners, definition.name)
-        .Impl(implementation) -> implementation.derive == None && state_struct_names.len() > 0 && sema_state_name_in(state_struct_names, implementation.type_name)
+        .Struct(definition) -> (state_struct_names.len() > 0 && state_name_in(state_struct_names, definition.name)) || (definition.state != None && state_name_in(referenced_owners, definition.name))
+        .Enum(definition) -> definition.state != None && state_name_in(referenced_owners, definition.name)
+        .Impl(implementation) -> implementation.derive == None && state_struct_names.len() > 0 && state_name_in(state_struct_names, implementation.type_name)
         .Func(function) -> {
             if state_struct_names.len() == 0 || function.state_types.len() == 0 { return false }
             loop typed in function.state_types {
-                if sema_state_name_in(state_struct_names, typed.owner) { return true }
+                if state_name_in(state_struct_names, typed.owner) { return true }
             }
             false
         }
@@ -618,11 +618,11 @@ check_registration_module_program: fn(type_delta: ^[foundation.InternerDelta], t
     if state_items_use_typestate(graph.modules[module_index_value].program.items) {
         ^state_struct_names: [names_mod.Name]{}
         ^referenced_owners: [names_mod.Name]{}
-        sema_state_collect_module_targets(graph.modules[module_index_value].program.items, ^state_struct_names, ^referenced_owners)
+        state_collect_module_targets(graph.modules[module_index_value].program.items, ^state_struct_names, ^referenced_owners)
         ^bundle_items: [foundation.Item]{}
         loop registered_module_index in 0..<graph.modules.len() {
             loop item_index in 0..<graph.modules[registered_module_index].program.items.len() {
-                if sema_state_bundle_item_relevant(graph.modules[registered_module_index].program.items[item_index], state_struct_names, referenced_owners) {
+                if state_bundle_item_relevant(graph.modules[registered_module_index].program.items[item_index], state_struct_names, referenced_owners) {
                     bundle_items.push(graph.modules[registered_module_index].program.items[item_index].copy())
                 }
             }
@@ -941,7 +941,7 @@ check_registration_method: fn(tables: foundation.ASTTables, method: MethodJob, d
     recorded_calls.extend(checked.recorded_calls.move())
     // A method's failure row joins the bundle failure solve, which infers
     // the contract of an inherent method as it does a top-level function's.
-    sema_check_push_failure(^failure_facts, checked.failure.move())
+    check_push_failure(^failure_facts, checked.failure.move())
     name_references.extend(function_name_references)
     if !memory_complete || !owner_generic_complete {
         ^causes: [String]{}

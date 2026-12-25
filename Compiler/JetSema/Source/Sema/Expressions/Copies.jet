@@ -8,7 +8,7 @@ expr_copy_name_string_view: fn(name: String, scopes: shared3.ScopeTable) -> Bool
     shared3.binding_flag(scopes.bindings[index], shared3.BINDING_FLAG_STRING_VIEW)
 }
 
-priv SemaStorageWindowCopyCheck: struct {
+priv StorageWindowCopyCheck: struct {
     handled: Bool,
     value: shared3.TExpr?,
 }
@@ -16,18 +16,18 @@ priv SemaStorageWindowCopyCheck: struct {
 // `owner[range].copy()` for any Core type filling `#Builtin.Role(.StorageWindow)`
 // and `#Builtin.Role(.StorageWindowCopy)`: materializes an independent owner
 // through the module's copy helper instead of copying the backing list.
-priv sema_expr_storage_window_copy: fn(type_delta: ^[foundation.InternerDelta], value: shared3.TExpr, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> SemaStorageWindowCopyCheck {
+priv expr_storage_window_copy: fn(type_delta: ^[foundation.InternerDelta], value: shared3.TExpr, span: foundation.Span, expected: foundation.TypeID, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> StorageWindowCopyCheck {
     if value.kind == .Slice(backing, _, _, window, _) {
         if backing.kind == .Field(owner, field) && window == .Val(flat) {
             if flat.kind == .Call(_, _, window_args) && window_args.len() == 2 {
                 if shared3.core_storage_window_provider(^type_delta, owner.ty, program, environment, check) == .Val(provider) && field.name == provider.field_name {
-                    copied: shared3.call_core_source(^type_delta, provider.module_name, provider.copy_fn, [shared3.TExpr]{owner.copy(), window_args[1].value.copy(), value}, provider.owner_ty, true, span, program, environment, ^check) ?? return SemaStorageWindowCopyCheck{handled: true, value: None}
-                    return SemaStorageWindowCopyCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, copied, expected, environment, program, ^check.diagnostics)}
+                    copied: shared3.call_core_source(^type_delta, provider.module_name, provider.copy_fn, [shared3.TExpr]{owner.copy(), window_args[1].value.copy(), value}, provider.owner_ty, true, span, program, environment, ^check) ?? return StorageWindowCopyCheck{handled: true, value: None}
+                    return StorageWindowCopyCheck{handled: true, value: shared3.expr_expected_owned(^type_delta, copied, expected, environment, program, ^check.diagnostics)}
                 }
             }
         }
     }
-    SemaStorageWindowCopyCheck{handled: false, value: None}
+    StorageWindowCopyCheck{handled: false, value: None}
 }
 
 shared3: module {
@@ -85,7 +85,7 @@ expr_check_copy: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
     check.context.borrow_ctx = previous_borrow
     check.context.allow_string_view_read = previous_string_view_read
     checked: checked_value ?? return None
-    window_copy: sema_expr_storage_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
+    window_copy: expr_storage_window_copy(^type_delta, checked, span, expected, program, environment, ^check)
     if window_copy.handled { return window_copy.value.move() }
     expr_check_copy_typed(^type_delta, checked, span, expected, environment, program, ^check.context, ^check.diagnostics, expr_copy_string_view(program.registration_graph.interner.names, tables, check.tables_own, value, ^check.scopes))
 }

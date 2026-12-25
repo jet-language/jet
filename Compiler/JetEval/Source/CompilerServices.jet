@@ -497,7 +497,7 @@ parse: fn(input: JetCompilerServicesSourceInput) -> JetCompilerServicesParseFact
     Val(JetCompilerServicesParseFacts{source: input.source.copy(), compiler_source: lex_facts.compiler_source.copy(), lexed: lex_facts.lexed.copy(), parsed: parsed, value: value})
 }
 
-priv jet_eval_compiler_services_module_has_kernel: fn(names: names_mod.NameTable, modules: names_mod.ModuleTable, registration_module: shared3.RegistrationModule) -> Bool {
+priv compiler_services_module_has_kernel: fn(names: names_mod.NameTable, modules: names_mod.ModuleTable, registration_module: shared3.RegistrationModule) -> Bool {
     loop registered in registration_module.functions {
         if items_mod.ast_func_marker(names, modules, registered.declaration, marker_names.MARKER_KERNEL) != None { return true }
     }
@@ -518,7 +518,7 @@ priv jet_eval_compiler_services_module_has_kernel: fn(names: names_mod.NameTable
 // rule_expr_value): the settled round is written into the comptime run by
 // its declared layout. The body is read as written, so no node has a
 // resolved type or `target`.
-priv jet_eval_compiler_services_expr_node: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, kind: String, text: String, span: foundation.Span, file: String, args: ^^[foundation.TComptimeValue]) -> foundation.TComptimeValue {
+priv compiler_services_expr_node: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, kind: String, text: String, span: foundation.Span, file: String, args: ^^[foundation.TComptimeValue]) -> foundation.TComptimeValue {
     foundation.TComptimeValue.Struct{
         type_name: "ExprInfo",
         fields: [comptime_mod.TComptimeField]{
@@ -532,53 +532,53 @@ priv jet_eval_compiler_services_expr_node: fn(registration: shared3.Registration
     }
 }
 
-priv jet_eval_compiler_services_expr_leaf: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, kind: String, text: String, span: foundation.Span, file: String) -> foundation.TComptimeValue {
-    jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, kind, text, span, file, [foundation.TComptimeValue]{})
+priv compiler_services_expr_leaf: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, kind: String, text: String, span: foundation.Span, file: String) -> foundation.TComptimeValue {
+    compiler_services_expr_node(registration, ^types, module_index, unknown_ty, kind, text, span, file, [foundation.TComptimeValue]{})
 }
 
-priv jet_eval_compiler_services_body_expr_node: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, compute_aliases: [String], file: String) -> foundation.TComptimeValue {
+priv compiler_services_body_expr_node: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, names: names_mod.NameTable, tables: foundation.ASTTables, expression: foundation.ExprNode, compute_aliases: [String], file: String) -> foundation.TComptimeValue {
     if foundation.ast_expr_kind(tables, expression) == {
-        .Int | .Char -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Int", "", foundation.ast_expr_span(tables, expression), file)
-        .Float -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Float", "", foundation.ast_expr_span(tables, expression), file)
-        .Bool -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Bool", "", foundation.ast_expr_span(tables, expression), file)
+        .Int | .Char -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Int", "", foundation.ast_expr_span(tables, expression), file)
+        .Float -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Float", "", foundation.ast_expr_span(tables, expression), file)
+        .Bool -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Bool", "", foundation.ast_expr_span(tables, expression), file)
         .Ident -> {
             ident_view: foundation.ast_expr_ident(tables, expression)
-            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Name", names_mod.ast_name_text(names, ident_view.name), ident_view.span, file)
+            return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Name", names_mod.ast_name_text(names, ident_view.name), ident_view.span, file)
         }
         .Unary -> {
-            inner: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_unary(tables, expression).operand, compute_aliases, file)
-            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Unary", "", foundation.ast_expr_span(tables, expression), file, [foundation.TComptimeValue]{inner})
+            inner: compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_unary(tables, expression).operand, compute_aliases, file)
+            return compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Unary", "", foundation.ast_expr_span(tables, expression), file, [foundation.TComptimeValue]{inner})
         }
-        .Paren -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_paren(tables, expression).value, compute_aliases, file)
-        .Copy -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_copy(tables, expression).value, compute_aliases, file)
-        .Ok -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_ok(tables, expression).value, compute_aliases, file)
-        .Err -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_err(tables, expression).value, compute_aliases, file)
-        .Present -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_present(tables, expression).value, compute_aliases, file)
-        .Tainted -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_tainted(tables, expression).value, compute_aliases, file)
+        .Paren -> return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_paren(tables, expression).value, compute_aliases, file)
+        .Copy -> return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_copy(tables, expression).value, compute_aliases, file)
+        .Ok -> return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_ok(tables, expression).value, compute_aliases, file)
+        .Err -> return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_err(tables, expression).value, compute_aliases, file)
+        .Present -> return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_present(tables, expression).value, compute_aliases, file)
+        .Tainted -> return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_tainted(tables, expression).value, compute_aliases, file)
         .Field -> {
-            inner: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_field(tables, expression).base, compute_aliases, file)
-            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Field", "", foundation.ast_expr_span(tables, expression), file, [foundation.TComptimeValue]{inner})
+            inner: compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_expr_field(tables, expression).base, compute_aliases, file)
+            return compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Field", "", foundation.ast_expr_span(tables, expression), file, [foundation.TComptimeValue]{inner})
         }
         .Place -> {
             place_view: foundation.ast_expr_place(tables, expression)
             if place_view.access == foundation.PlaceAccess.Read {
-                return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, place_view.value, compute_aliases, file)
+                return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, place_view.value, compute_aliases, file)
             }
-            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "race", place_view.span, file)
+            return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "race", place_view.span, file)
         }
         .Binary -> {
             binary_view: foundation.ast_expr_binary(tables, expression)
-            left: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binary_view.left, compute_aliases, file)
-            right: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binary_view.right, compute_aliases, file)
-            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Binary", "", foundation.ast_expr_span(tables, expression), file, [foundation.TComptimeValue]{left, right})
+            left: compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binary_view.left, compute_aliases, file)
+            right: compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binary_view.right, compute_aliases, file)
+            return compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Binary", "", foundation.ast_expr_span(tables, expression), file, [foundation.TComptimeValue]{left, right})
         }
         .ListLit -> {
             list_lit_view: foundation.ast_expr_list_lit(tables, expression)
             ^items: [foundation.TComptimeValue]{}
             loop item in list_lit_view.elements {
-                items.push(jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, item, compute_aliases, file))
+                items.push(compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, item, compute_aliases, file))
             }
-            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "List", "", foundation.ast_expr_span(tables, expression), file, ^^items)
+            return compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "List", "", foundation.ast_expr_span(tables, expression), file, ^^items)
         }
         .MethodCall -> {
             method_call_view: foundation.ast_expr_method_call(tables, expression)
@@ -589,28 +589,28 @@ priv jet_eval_compiler_services_body_expr_node: fn(registration: shared3.Registr
                 false
             }
             recv_node: if is_compute_alias {
-                jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Name", "core.compute", foundation.ast_expr_span(tables, receiver), file)
+                compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Name", "core.compute", foundation.ast_expr_span(tables, receiver), file)
             } else {
-                jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, receiver, compute_aliases, file)
+                compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, receiver, compute_aliases, file)
             }
             ^margs: [foundation.TComptimeValue]{recv_node}
             loop arg in method_call_view.args {
-                margs.push(jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, arg.expr, compute_aliases, file))
+                margs.push(compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, arg.expr, compute_aliases, file))
             }
-            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Method", names_mod.ast_name_text(names, method_call_view.method), method_call_view.method_span, file, ^^margs)
+            return compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Method", names_mod.ast_name_text(names, method_call_view.method), method_call_view.method_span, file, ^^margs)
         }
         .Call -> {
             call: foundation.ast_expr_call(tables, expression).call
             ^cargs: [foundation.TComptimeValue]{}
             loop arg in call.args {
-                cargs.push(jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, arg.expr, compute_aliases, file))
+                cargs.push(compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, arg.expr, compute_aliases, file))
             }
-            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Call", names_mod.ast_name_text(names, call.name), call.name_span, file, ^^cargs)
+            return compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Call", names_mod.ast_name_text(names, call.name), call.name_span, file, ^^cargs)
         }
-        .Index -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "index", foundation.ast_expr_index(tables, expression).span, file)
-        .Slice -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "slice", foundation.ast_expr_slice(tables, expression).span, file)
-        .Lambda -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Lambda", "", foundation.ast_expr_lambda(tables, expression).lambda.span, file)
-        .CallValue -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "call_value", foundation.ast_expr_call_value(tables, expression).span, file)
+        .Index -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "index", foundation.ast_expr_index(tables, expression).span, file)
+        .Slice -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "slice", foundation.ast_expr_slice(tables, expression).span, file)
+        .Lambda -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Lambda", "", foundation.ast_expr_lambda(tables, expression).lambda.span, file)
+        .CallValue -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "call_value", foundation.ast_expr_call_value(tables, expression).span, file)
         .TypedLit -> {
             typed_lit_view: foundation.ast_expr_typed_lit(tables, expression)
             fixed: typed_lit_view.head == .Val(.FixedList(_, _))
@@ -619,39 +619,39 @@ priv jet_eval_compiler_services_body_expr_node: fn(registration: shared3.Registr
                 .Fields(_) | .Value(_) | .Empty -> false
             }
             tag: if collection && !fixed { "alloc_collection" } else { "other" }
-            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", tag, typed_lit_view.span, file)
+            return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", tag, typed_lit_view.span, file)
         }
-        .MapLit -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "map_lit", foundation.ast_expr_map_lit(tables, expression).span, file)
-        .Str | .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .OptField | .OptMethodCall | .StructLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "other", foundation.ast_expr_span(tables, expression), file)
+        .MapLit -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "map_lit", foundation.ast_expr_map_lit(tables, expression).span, file)
+        .Str | .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .OptField | .OptMethodCall | .StructLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "other", foundation.ast_expr_span(tables, expression), file)
     }
 }
 
-priv jet_eval_compiler_services_body_stmt_node: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, compute_aliases: [String], file: String) -> foundation.TComptimeValue {
+priv compiler_services_body_stmt_node: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, unknown_ty: foundation.TypeID, names: names_mod.NameTable, tables: foundation.ASTTables, statement: foundation.StmtNode, compute_aliases: [String], file: String) -> foundation.TComptimeValue {
     if foundation.ast_stmt_kind(tables, statement) == {
-        .Expr -> return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_stmt_expr(tables, statement).expr, compute_aliases, file)
+        .Expr -> return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, foundation.ast_stmt_expr(tables, statement).expr, compute_aliases, file)
         .Return -> {
             return_view: foundation.ast_stmt_return(tables, statement)
             if return_view.value == .Val(returned) {
-                return jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, returned, compute_aliases, file)
+                return compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, returned, compute_aliases, file)
             }
-            return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Block", "return", foundation.Span{start: 0, end: 0}, file)
+            return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Block", "return", foundation.Span{start: 0, end: 0}, file)
         }
         .Val -> {
             binding: foundation.ast_stmt_val(tables, statement).binding
             if binding.mutable || binding.pattern != None {
-                return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "mut_local", binding.name_span, file)
+                return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "mut_local", binding.name_span, file)
             }
-            init: jet_eval_compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binding.init, compute_aliases, file)
-            return jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Let", names_mod.ast_name_text(names, binding.name), binding.name_span, file, [foundation.TComptimeValue]{init})
+            init: compiler_services_body_expr_node(registration, ^types, module_index, unknown_ty, names, tables, binding.init, compute_aliases, file)
+            return compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Let", names_mod.ast_name_text(names, binding.name), binding.name_span, file, [foundation.TComptimeValue]{init})
         }
-        .Assign | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> return jet_eval_compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "control_flow", user_templates.user_text_stmt_span(tables, statement), file)
+        .Assign | .Switch | .Jump | .Loop | .Marked | .Defer | .TaskGroup | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose -> return compiler_services_expr_leaf(registration, ^types, module_index, unknown_ty, "Other", "control_flow", user_templates.user_text_stmt_span(tables, statement), file)
     }
 }
 
-priv jet_eval_compiler_services_function_body: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, function: foundation.Func, is_test: Bool, identity: String?) -> foundation.TComptimeValue {
+priv compiler_services_function_body: fn(registration: shared3.RegistrationGraph, types: ^[foundation.InternerDelta], module_index: Int, function: foundation.Func, is_test: Bool, identity: String?) -> foundation.TComptimeValue {
     expr_info_ty: foundation.types_make(registration.interner, ^types, foundation.TypeView.Named{name: "ExprInfo"})
     registration_module: registration.modules[module_index]
-    if is_test || identity != None || !jet_eval_compiler_services_module_has_kernel(registration.interner.names, registration.module_table, registration_module) {
+    if is_test || identity != None || !compiler_services_module_has_kernel(registration.interner.names, registration.module_table, registration_module) {
         return foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: expr_info_ty}}
     }
     compute_aliases: [loop row in core_usage.core_registration_imports(registration.interner.names, registration_module, registration.module_table) if row.module_name == "core.compute" && row.item == None { "{row.alias}" }]
@@ -661,9 +661,9 @@ priv jet_eval_compiler_services_function_body: fn(registration: shared3.Registra
     file: registration_module.source_file
     ^stmts: [foundation.TComptimeValue]{}
     loop statement in function.body {
-        stmts.push(jet_eval_compiler_services_body_stmt_node(registration, ^types, module_index, unknown_ty, names, tables, statement, compute_aliases, file))
+        stmts.push(compiler_services_body_stmt_node(registration, ^types, module_index, unknown_ty, names, tables, statement, compute_aliases, file))
     }
-    foundation.TComptimeValue.Present{value: jet_eval_compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Block", "", function.span, file, ^^stmts)}
+    foundation.TComptimeValue.Present{value: compiler_services_expr_node(registration, ^types, module_index, unknown_ty, "Block", "", function.span, file, ^^stmts)}
 }
 
 // `package` is the identity of the package that declares the function, as
@@ -726,7 +726,7 @@ function_info: fn(registration: shared3.RegistrationGraph, types: ^[foundation.I
         }
     }
     facts: reflection_mod.comptime_reflection_declared_function_facts(registration.interner, ^types, function, identity_text)
-    body_info: jet_eval_compiler_services_function_body(registration, ^types, module_index, function, is_test, identity)
+    body_info: compiler_services_function_body(registration, ^types, module_index, function, is_test, identity)
     foundation.TComptimeValue.Struct{
         type_name: "FunctionInfo",
         fields: [comptime_mod.TComptimeField]{

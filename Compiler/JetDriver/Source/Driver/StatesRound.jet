@@ -21,17 +21,17 @@ use {
 
 // One member the round evaluates: the module that holds it, the value's
 // name there, and its helper constant's name in the batch.
-priv JetDriverStatesWait: struct {
+priv StatesWait: struct {
     module_identity: String,
     name: String,
     helper: String,
     raw: String,
 }
 
-priv jet_driver_states_waits: fn(waits: ^[JetDriverStatesWait], module_identity: String, members: [states_members.StatesRoundMember]) {
+priv states_waits: fn(waits: ^[StatesWait], module_identity: String, members: [states_members.StatesRoundMember]) {
     loop member in members {
         helper: "__jet_states_round__{waits.len()}"
-        waits.push(JetDriverStatesWait{module_identity: module_identity.copy(), name: member.name.copy(), helper: helper, raw: member.raw.copy()})
+        waits.push(StatesWait{module_identity: module_identity.copy(), name: member.name.copy(), helper: helper, raw: member.raw.copy()})
     }
 }
 
@@ -39,7 +39,7 @@ priv jet_driver_states_waits: fn(waits: ^[JetDriverStatesWait], module_identity:
 // holding only the helper constants `priv <helper>: States.parse("<raw>")`.
 // `States` there is the Prelude's name for Core's, and no user module is
 // needed to read a body.
-priv jet_driver_states_load: fn(load: shared4.LoadResult, waits: [JetDriverStatesWait]) -> shared4.LoadResult {
+priv states_load: fn(load: shared4.LoadResult, waits: [StatesWait]) -> shared4.LoadResult {
     ^batch_names: load.compilation_names.copy()
     ^modules: [shared4.LoadedModule]{}
     ^kept: [U32:Bool]{}
@@ -123,7 +123,7 @@ states_round: fn(request: CompileRequest, core_cache: ^shared3.CoreBodiesCache, 
 // document's text).
 over: fn(request: CompileRequest, core_cache: ^shared3.CoreBodiesCache, load: LoadResult, expanded: [user_templates.RootLoopValue], internal_problem: ^String?, keep_going: Bool, entry_items: [foundation.Item], entry_override: Bool) -> [user_templates.RootLoopValue] Err! {
     if !keep_going && (!load.complete || has_errors2(load.diagnostics)) { return [user_templates.RootLoopValue]{} }
-    ^waits: [JetDriverStatesWait]{}
+    ^waits: [StatesWait]{}
     loop loaded in load.modules {
         ^members: [states_members.StatesRoundMember]{}
         if entry_override && loaded.module_identity == load.entry_module_identity {
@@ -131,19 +131,19 @@ over: fn(request: CompileRequest, core_cache: ^shared3.CoreBodiesCache, load: Lo
         } else {
             states_members.states_round_members(loaded.program.items, "", ^members)
         }
-        jet_driver_states_waits(^waits, names.module_text(load.module_table, loaded.module_identity), members)
+        states_waits(^waits, names.module_text(load.module_table, loaded.module_identity), members)
     }
     loop entry in expanded {
         value: entry.value ?? skip
         ^members: [states_members.StatesRoundMember]{}
         states_members.states_generated_round_members(entry.name, value, ^members)
-        jet_driver_states_waits(^waits, entry.module_identity, members)
+        states_waits(^waits, entry.module_identity, members)
     }
     if waits.len() == 0 { return [user_templates.RootLoopValue]{} }
     if request.trace_sink == .Val(sink) { sink.begin("states", "", -1, -1) }
     entry_identity: names.module_text(load.module_table, load.entry_module_identity)
     eval_waits: [loop wait in waits { user_templates.RootLoopValue{module_identity: entry_identity.copy(), name: wait.helper.copy(), value: None} }]
-    batch_load: jet_driver_states_load(load, waits)
+    batch_load: states_load(load, waits)
     ^batch_log: keep_going_log(if keep_going { Val(KeepGoing{skip: [String]{}}) } else { None })
     ^batch_capture: CheckedProjectionCapture{}
     batch: compile_loaded_stages(request, ^core_cache, ^batch_log, batch_load, false, ^batch_capture, ^^eval_waits, [user_templates.RootLoopValue]{}, StagesPass.ComptimeBatch)!

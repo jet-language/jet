@@ -26,7 +26,7 @@ use {
     diagnostics: jet_foundation.diagnostics
     effect_vocabulary: jet_foundation.effect_vocabulary
     eval: jet_eval.shared
-    eval_values: jet_eval.eval_values
+    evaluated_values: jet_eval.evaluated_values
     build_options: jet_foundation.build_options
     build_services
     foundation: jet_foundation.common
@@ -75,7 +75,7 @@ Facts: struct {
 ComptimeCompiler: struct {
     context: Context2,
 
-    impl eval_values.CompilerQueryHost {
+    impl evaluated_values.CompilerQueryHost {
         compiler_query: fn(self, query: String, args: [foundation.TComptimeValue], span: foundation.Span) -[Env, Exec, FFI, FS, Net, Time, Rand, State, Context.Read]> eval.BuildReply? {
             if query == {
                 "lex" -> {
@@ -109,19 +109,19 @@ ComptimeCompiler: struct {
                     mod_name: if args[0] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
                     caller: if args[1] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
                     file: if args[2] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
-                    return Val(eval.BuildReply.Value{value: compiler_services.string(jet_driver_compiler_call_target(self.context.facts, mod_name, caller, file))})
+                    return Val(eval.BuildReply.Value{value: compiler_services.string(compiler_call_target(self.context.facts, mod_name, caller, file))})
                 }
                 "__list_source_dir" -> {
                     if args.len() != 2 { return Val(compiler_query_lost(query, span)) }
                     caller_file: if args[0] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
                     relative_dir: if args[1] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
-                    return Val(eval.BuildReply.Value{value: jet_driver_compiler_list_source_dir(self.context.facts, caller_file, relative_dir)})
+                    return Val(eval.BuildReply.Value{value: compiler_list_source_dir(self.context.facts, caller_file, relative_dir)})
                 }
                 "__read_authorized_source" -> {
                     if args.len() != 2 { return Val(compiler_query_lost(query, span)) }
                     caller_file: if args[0] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
                     relative_path: if args[1] == .String(text) { "{text}" } else { return Val(compiler_query_lost(query, span)) }
-                    return Val(eval.BuildReply.Value{value: jet_driver_compiler_read_authorized_source(self.context.facts, caller_file, relative_path)})
+                    return Val(eval.BuildReply.Value{value: compiler_read_authorized_source(self.context.facts, caller_file, relative_path)})
                 }
                 "output_options" -> return Val(eval.BuildReply.Value{value: output_options_value(self.context.facts)})
                 "output_change" -> {
@@ -227,7 +227,7 @@ entry_root_sources: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> [shared4.A
     held
 }
 
-priv jet_driver_comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView], output_files: ^^[String]) -> eval_values.CompilerQueryHost {
+priv comptime_compiler_build: fn(request: shared4.CompileRequest, purposes: ^^[String], default_web: Bool, module_targets: ^^[String: String], file_targets: ^^[String: String], function_targets: ^^[String: String], source_outputs: ^^[package_views.OutputView], output_files: ^^[String]) -> evaluated_values.CompilerQueryHost {
     ^directories: [String:Int]{}
     loop (ri, root) in request.authorized_sources.roots {
         loop (di, listing) in root.directories {
@@ -258,7 +258,7 @@ priv jet_driver_comptime_compiler_build: fn(request: shared4.CompileRequest, pur
     ComptimeCompiler{context: context}
 }
 
-priv jet_driver_compiler_call_target: fn(facts: Facts, mod_name: String, caller: String, file: String) -> String {
+priv compiler_call_target: fn(facts: Facts, mod_name: String, caller: String, file: String) -> String {
     leaf: if caller.cut_last(".") == .Val(p) { p.after } else { "{caller}" }
     if facts.function_targets.get("{file}|{leaf}") == .Val(t) { return "{t}" }
     if facts.function_targets.get("{mod_name}|{leaf}") == .Val(t) { return "{t}" }
@@ -268,7 +268,7 @@ priv jet_driver_compiler_call_target: fn(facts: Facts, mod_name: String, caller:
     ""
 }
 
-priv jet_driver_compiler_caller_dir: fn(facts: Facts, caller_file: String) -> String {
+priv compiler_caller_dir: fn(facts: Facts, caller_file: String) -> String {
     if facts.files.paths.has_key(caller_file) { return shared4.parent_path(caller_file) }
     loop root in facts.snapshot.roots {
         loop f in root.files {
@@ -280,12 +280,12 @@ priv jet_driver_compiler_caller_dir: fn(facts: Facts, caller_file: String) -> St
     shared4.parent_path(caller_file)
 }
 
-priv jet_driver_compiler_walk_dir: fn(facts: Facts, directory: String, relative: String, out: ^[String]) -> Bool {
+priv compiler_walk_dir: fn(facts: Facts, directory: String, relative: String, out: ^[String]) -> Bool {
     at: facts.directories.get(directory) ?? return false
     loop entry in facts.snapshot.roots[at >> 32].directories[at & 0xffffffff].entries {
         child: if relative == "" { "{entry.name}" } else { "{relative}/{entry.name}" }
         if entry.is_directory {
-            _: jet_driver_compiler_walk_dir(facts, entry.path, child, ^out)
+            _: compiler_walk_dir(facts, entry.path, child, ^out)
             skip
         }
         if !entry.name.ends_with(".jet") || (entry.name.starts_with("_") && entry.name_is_unicode) {
@@ -296,11 +296,11 @@ priv jet_driver_compiler_walk_dir: fn(facts: Facts, directory: String, relative:
     true
 }
 
-priv jet_driver_compiler_list_source_dir: fn(facts: Facts, caller_file: String, relative_dir: String) -> foundation.TComptimeValue {
-    base_dir: jet_driver_compiler_caller_dir(facts, caller_file)
+priv compiler_list_source_dir: fn(facts: Facts, caller_file: String, relative_dir: String) -> foundation.TComptimeValue {
+    base_dir: compiler_caller_dir(facts, caller_file)
     target_dir: shared4.app_route_directory(base_dir, relative_dir)
     ^files: [String]{}
-    found: jet_driver_compiler_walk_dir(facts, target_dir, "", ^files)
+    found: compiler_walk_dir(facts, target_dir, "", ^files)
     if !found {
         return foundation.TComptimeValue.Failed{report: comptime_mod.TComptimeReport.Clean{ty: foundation.TYPE_ID_UNIT}}
     }
@@ -309,8 +309,8 @@ priv jet_driver_compiler_list_source_dir: fn(facts: Facts, caller_file: String, 
     foundation.TComptimeValue.Present{value: foundation.TComptimeValue.List{values: items}}
 }
 
-priv jet_driver_compiler_read_authorized_source: fn(facts: Facts, caller_file: String, relative_path: String) -> foundation.TComptimeValue {
-    base_dir: jet_driver_compiler_caller_dir(facts, caller_file)
+priv compiler_read_authorized_source: fn(facts: Facts, caller_file: String, relative_path: String) -> foundation.TComptimeValue {
+    base_dir: compiler_caller_dir(facts, caller_file)
     full_path: shared4.app_route_directory(base_dir, relative_path)
     if facts.files.paths.get(full_path) == .Val(at) {
         return foundation.TComptimeValue.Present{value: compiler_services.string(facts.snapshot.roots[at >> 32].files[at & 0xffffffff].source)}
@@ -512,13 +512,13 @@ compiler_query_check: fn(context: Context2, args: [foundation.TComptimeValue], s
 
 shared4: module {
 // The compiler query host of `request`'s compile-time code.
-for: fn(request: CompileRequest) -> eval_values.CompilerQueryHost {
-    jet_driver_comptime_compiler_build(request, [String]{}, false, [String: String]{}, [String: String]{}, [String: String]{}, [package_views.OutputView]{}, [String]{})
+for: fn(request: CompileRequest) -> evaluated_values.CompilerQueryHost {
+    comptime_compiler_build(request, [String]{}, false, [String: String]{}, [String: String]{}, [String: String]{}, [package_views.OutputView]{}, [String]{})
 }
 
 // The compiler query host of `request`'s comptime evaluation with checked
 // build facts (permission purposes and per-module/function target ceilings).
-for_graph: fn(request: CompileRequest, graph: shared3.RegistrationGraph) -> eval_values.CompilerQueryHost {
+for_graph: fn(request: CompileRequest, graph: shared3.RegistrationGraph) -> evaluated_values.CompilerQueryHost {
     web: declarations_mod.target_os_name(declarations_mod.TTargetOS.Web)
     purposes: [loop p in graph.build_facts.purposes { p.copy() }]
     ^module_targets: [String: String]{}
@@ -562,6 +562,6 @@ for_graph: fn(request: CompileRequest, graph: shared3.RegistrationGraph) -> eval
             }
         }
     }
-    jet_driver_comptime_compiler_build(request, ^^purposes, graph.build_facts.os == web, ^^module_targets, ^^file_targets, ^^function_targets, ^^source_outputs, ^^output_files)
+    comptime_compiler_build(request, ^^purposes, graph.build_facts.os == web, ^^module_targets, ^^file_targets, ^^function_targets, ^^source_outputs, ^^output_files)
 }
 }

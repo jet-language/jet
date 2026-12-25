@@ -155,10 +155,10 @@ call_value_not_callable: fn(type_table: foundation.Interner, type_delta: [founda
     shared3.error2("E0803", arguments, "this is {shared3.type_show(type_table, type_delta, ty)}, not a function", "parentheses call functions and lambdas only", "call a defined `fn` by name, or a function value with `(…)`")
 }
 
-priv sema_call_value_unwrap_paren: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
+priv call_value_unwrap_paren: fn(tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> foundation.ExprNode {
     if foundation.ast_over_expr_kind(tables, own, expr) == .Paren {
         paren_view: foundation.ast_over_expr_paren(tables, own, expr)
-        return sema_call_value_unwrap_paren(tables, own, paren_view.value)
+        return call_value_unwrap_paren(tables, own, paren_view.value)
     }
     expr
 }
@@ -166,9 +166,9 @@ priv sema_call_value_unwrap_paren: fn(tables: foundation.ASTTables, own: foundat
 // The `^`-captured write places a local closure binding or inline lambda holds
 // across the call, modeled as reserved write accesses so explicit call
 // arguments cannot alias them.
-priv sema_call_value_closure_write_accesses: fn(ast_names: names.NameTable, tables: foundation.ASTTables, callee: foundation.ExprNode, callee_value: shared3.TExpr, check: ^shared3.BodyCheck) -> [shared3.OwnershipCallAccess] {
+priv call_value_closure_write_accesses: fn(ast_names: names.NameTable, tables: foundation.ASTTables, callee: foundation.ExprNode, callee_value: shared3.TExpr, check: ^shared3.BodyCheck) -> [shared3.OwnershipCallAccess] {
     ^accesses: [shared3.OwnershipCallAccess]{}
-    unwrapped: sema_call_value_unwrap_paren(tables, check.tables_own, callee)
+    unwrapped: call_value_unwrap_paren(tables, check.tables_own, callee)
     callee_span: overlay.ast_over_expr_span(tables, check.tables_own, unwrapped)
     ^write_names: [String]{}
     ^bound_id: foundation.symbol_none()
@@ -234,8 +234,8 @@ priv sema_call_value_closure_write_accesses: fn(ast_names: names.NameTable, tabl
     accesses
 }
 
-priv sema_call_value_collect_forwarded_writer_events: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess]) {
-    unwrapped: sema_call_value_unwrap_paren(tables, own, expr)
+priv call_value_collect_forwarded_writer_events: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^shared3.OwnershipState, expr: foundation.ExprNode, scopes: shared3.ScopeTable, events: ^[shared3.OwnershipEvaluatedAccess]) {
+    unwrapped: call_value_unwrap_paren(tables, own, expr)
     if foundation.ast_over_expr_kind(tables, own, unwrapped) != .Ident { return }
     binding: shared3.ownership_binding_for_expr(ast_names, tables, own, ^state, unwrapped, scopes) ?? return
     write_names: shared3.ownership_closure_write_names(state, binding.symbol.id)
@@ -252,8 +252,8 @@ priv sema_call_value_collect_forwarded_writer_events: fn(ast_names: names.NameTa
 // A closure call writes its `^`-captured places for the whole call, so no
 // explicit argument may retain a read, write, move, capture, or view that
 // overlaps any of those captured write places (E0204).
-priv sema_call_value_check_closure_write_arg_aliases: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, callee: foundation.ExprNode, callee_value: shared3.TExpr, params: [shared3.CallParam], args: [foundation.CallArg], known: Int) -> Bool {
-    capture_accesses: sema_call_value_closure_write_accesses(program.registration_graph.interner.names, tables, callee, callee_value, ^check)
+priv call_value_check_closure_write_arg_aliases: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, callee: foundation.ExprNode, callee_value: shared3.TExpr, params: [shared3.CallParam], args: [foundation.CallArg], known: Int) -> Bool {
+    capture_accesses: call_value_closure_write_accesses(program.registration_graph.interner.names, tables, callee, callee_value, ^check)
     if capture_accesses.len() == 0 { return true }
     ^accepted: true
     loop index in 0..<args.len() {
@@ -299,7 +299,7 @@ priv sema_call_value_check_closure_write_arg_aliases: fn(type_delta: ^[foundatio
             ^checks: [shared3.OwnershipNestedCheck]{}
             ^bound: shared3.OwnershipBoundNames{}
             shared3.ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, arg.expr, shared3.OwnershipAccessWalk.ConstructCaptures, ^bound, true, check.scopes, ^events, ^checks)
-            sema_call_value_collect_forwarded_writer_events(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, arg.expr, check.scopes, ^events)
+            call_value_collect_forwarded_writer_events(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, arg.expr, check.scopes, ^events)
             if !shared3.ownership_check_nested_accesses(capture_accesses, checks, known, ^check.diagnostics) {
                 accepted = false
             }
@@ -372,7 +372,7 @@ call_value_checked_from_type: fn(type_delta: ^[foundation.InternerDelta], tables
         resolved_binding = resolved
     }
     // A call reads the lambda's captures: not after one moved.
-    unwrapped_callee: sema_call_value_unwrap_paren(tables, check.tables_own, callee)
+    unwrapped_callee: call_value_unwrap_paren(tables, check.tables_own, callee)
     ownership_check_closure_captures(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, unwrapped_callee)
     // Calling a `#Once fn(...)` value moves the callee place.
     if !ownership_call_once_fn(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, ^check, callee, resolved_signature, span) { return None }
@@ -409,7 +409,7 @@ call_value_checked_from_type: fn(type_delta: ^[foundation.InternerDelta], tables
     }
     // A closure that writes a `^`-captured place borrows it exclusively for
     // the call: no explicit argument may retain an overlapping access.
-    if !sema_call_value_check_closure_write_arg_aliases(^type_delta, tables, program, environment, ^check, callee, callee_value, params, checked_args, known_before_args) {
+    if !call_value_check_closure_write_arg_aliases(^type_delta, tables, program, environment, ^check, callee, callee_value, params, checked_args, known_before_args) {
         return None
     }
     if !ownership_signature_denies_panic(program.registration_graph.interner, type_delta, resolved_signature) {
@@ -525,7 +525,7 @@ call_check_value_owned: fn(type_delta: ^[foundation.InternerDelta], tables: foun
             ^entered_splice: false
             if check.scopes.lowering_rules.len() > 0 {
                 top: check.scopes.lowering_rules.len() - 1
-                unwrapped_callee: sema_call_value_unwrap_paren(tables, check.tables_own, callee)
+                unwrapped_callee: call_value_unwrap_paren(tables, check.tables_own, callee)
                 if check.scopes.lowering_rules[top].in_splice == 0 && scope_is_lowering_splice_root(check.scopes.lowering_rules[top].splice_roots, unwrapped_callee) {
                     check.scopes.lowering_rules[top].in_splice = 1
                     entered_splice = true

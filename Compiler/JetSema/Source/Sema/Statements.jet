@@ -114,7 +114,7 @@ stmt_leave_statements: fn(check: ^shared3.BodyCheck, depth: Int, body_id: Int, n
     if nested { shared3.leave_source_nesting(^check.context) }
 }
 
-priv sema_stmt_append_checked: fn(output: ^[shared3.TStmt], checked: ^^shared3.TStmt?) -> Bool {
+priv stmt_append_checked: fn(output: ^[shared3.TStmt], checked: ^^shared3.TStmt?) -> Bool {
     statement: checked.move() ?? return false
     output.push(^^statement)
     true
@@ -257,7 +257,7 @@ stmt_check_expression_statement: fn(type_delta: ^[foundation.InternerDelta], tab
     dropped: shared3.stmt_check_drop(^type_delta, tables, expr, program, environment, ^check)
     drop_handled: dropped.handled
     if drop_handled {
-        if !sema_stmt_append_checked(^output, dropped.value.move()) { complete = false }
+        if !stmt_append_checked(^output, dropped.value.move()) { complete = false }
     }
     // `link?.path.method(args)` through a `Shared.Weak<T>` link checks as
     // the `if` it means (sema_stmt_link_call).
@@ -287,7 +287,7 @@ stmt_check_expression_statement: fn(type_delta: ^[foundation.InternerDelta], tab
         if shared3.place_call_bound(^type_delta, tables, expr, program, environment, ^check) == .Val(bound) {
             checked: shared3.stmt_check_shared_bound(^type_delta, tables, bound, program, environment, ^check)
             shared3.shared_cycle_check_hoisted_call(^type_delta, tables, expr, program, environment, ^check)
-            if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+            if !stmt_append_checked(^output, ^^checked) { complete = false }
             return complete
         }
     }
@@ -550,7 +550,7 @@ stmt_check_scoped_statement: fn(type_delta: ^[foundation.InternerDelta], tables:
                 }
                 .Transact(implicit) -> {
                     checked: shared3.stmt_check_transaction(^type_delta, tables, body, implicit, span, program, environment, ^check)
-                    if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+                    if !stmt_append_checked(^output, ^^checked) { complete = false }
                 }
                 .Policy(declarations) -> {
                     ^checked: shared3.stmt_check_policy_core(^type_delta, tables, declarations, body, None, true, foundation.type_none(), span, return_type, program, environment, ^check, loop_depth, false)
@@ -581,7 +581,7 @@ stmt_check_scoped_statement: fn(type_delta: ^[foundation.InternerDelta], tables:
         // ends (sema_ownership_note_defer_reads).
         .Defer -> {
             checked: shared3.stmt_check_defer(^type_delta, tables, statement, return_type, program, environment, ^check, loop_depth)
-            if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+            if !stmt_append_checked(^output, ^^checked) { complete = false }
         }
         .ScopeMember -> {
             name: foundation.ast_over_stmt_scope_member(tables, check.tables_own, statement).name
@@ -595,7 +595,7 @@ stmt_check_scoped_statement: fn(type_delta: ^[foundation.InternerDelta], tables:
             // name, site and header were validated by the scope-member pass
             // (ScopeMembers.jet, E0927/E0355/E0617); its body is ordinary
             // checked Jet statements.
-            if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+            if !stmt_append_checked(^output, ^^checked) { complete = false }
         }
         .AuthorityScope -> {
             caps: foundation.ast_view_owned(foundation.ast_over_stmt_authority_scope(tables, check.tables_own, statement).caps)
@@ -620,7 +620,7 @@ stmt_check_scoped_statement: fn(type_delta: ^[foundation.InternerDelta], tables:
             // An anonymous `#Task(.Group) { … }` binds a handle no source text can name.
             group_name: if name == names.name_empty() { "_task_group_{name_span.start}" } else { shared3.name_text2(program, check.context, name) }
             checked: shared3.taskgroup_check_statement(^type_delta, tables, group_name, name_span, args, body, span, return_type, program, environment, ^check, loop_depth)
-            if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+            if !stmt_append_checked(^output, ^^checked) { complete = false }
         }
         .Expr | .Val | .Assign | .Return | .Switch | .Jump | .Loop | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .DeferClose -> {}
     }
@@ -931,7 +931,7 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                 close: defer_close_view.close
                 span: defer_close_view.span
                 checked: stmt_check_defer_close(^type_delta, tables, close, span, program, environment, ^check)
-                if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+                if !stmt_append_checked(^output, ^^checked) { complete = false }
             }
             .Switch -> {
                 subject: foundation.ast_over_stmt_switch(tables, check.tables_own, statements[index]).subject
@@ -944,10 +944,10 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                     // `if !(x == .Val(v)) { exit }` binds `v` for the rest of
                     // the block, as `x == .Val(v) ?? { exit }` does.
                     refuted: stmt_check_refutable_binding(^type_delta, tables, guard.binding, guard.pattern, foundation.OrFallback.Block{body: arms[0].body.copy(), value: None, span: span}, guard.names, span, program, environment, ^check)
-                    if !sema_stmt_append_checked(^output, ^^refuted) { complete = false }
+                    if !stmt_append_checked(^output, ^^refuted) { complete = false }
                 } else if exit_guard == .Val(guarded_name) {
                     refined: stmt_check_optional_refinement(^type_delta, tables, guarded_name, foundation.OrFallback.Block{body: arms[0].body.copy(), value: None, span: span}, span, program, environment, ^check)
-                    if !sema_stmt_append_checked(^output, ^^refined) { complete = false }
+                    if !stmt_append_checked(^output, ^^refined) { complete = false }
                 } else {
                     // A guard table that ends a value block with no `else`
                     // can skip every arm (E0114).
@@ -964,7 +964,7 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                             if index + 1 < statements.len() {
                                 loop refinement in stmt_exit_guard_bound_refinements(^type_delta, tables, subject, arms, else_body, span, program, environment, check) {
                                     refined: stmt_check_bounds_refinement(^type_delta, tables, refinement, span, program, environment, ^check)
-                                    if !sema_stmt_append_checked(^output, ^^refined) { complete = false }
+                                    if !stmt_append_checked(^output, ^^refined) { complete = false }
                                 }
                             }
                         }
@@ -1065,7 +1065,7 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                     complete = false
                 } else {
                     checked: stmt_check_assignment(^type_delta, tables, assign_view.place, target, op, op_span, expr, program, environment, ^check)
-                    if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+                    if !stmt_append_checked(^output, ^^checked) { complete = false }
                 }
             }
             .Return -> {
@@ -1665,7 +1665,7 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                             label_text: if jump_view.label == .Val(label) { Val(name_text2(program, check.context, label.name)) } else { None }
                             label_span: if jump_view.label == .Val(label) { label.span } else { span }
                             checked: stmt_check_loop_value_break(^type_delta, tables, value, label_text, label_span, span, program, environment, ^check)
-                            if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+                            if !stmt_append_checked(^output, ^^checked) { complete = false }
                         }
                         .None -> if jump_view.label == {
                             .Val(label) -> {
@@ -1749,7 +1749,7 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                 value: yield_view.value
                 span: yield_view.span
                 checked: stmt_check_yield(^type_delta, tables, value, span, return_type, program, environment, ^check)
-                if !sema_stmt_append_checked(^output, ^^checked) { complete = false }
+                if !stmt_append_checked(^output, ^^checked) { complete = false }
             }
             .Marked | .Defer | .ScopeMember | .AuthorityScope | .TaskGroup -> {
                 if !stmt_check_scoped_statement(^type_delta, tables, statements[index], return_type, program, environment, ^check, loop_depth, ^output) {

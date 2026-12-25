@@ -23,7 +23,7 @@ use {
 
 // Store the owner spelling once, in the name reference. The checked
 // expression only needs the owner ID, not a second owning Symbol.
-priv sema_expr_record_field: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, owner: types.Symbol, member: String, span: foundation.Span, declaration: foundation.Span) {
+priv expr_record_field: fn(environment: shared3.ScopeEnvironment, program: shared3.ProgramTables, context: ^shared3.CheckContext, owner: types.Symbol, member: String, span: foundation.Span, declaration: foundation.Span) {
     owner_key: shared3.program_symbol_key(program, owner.id)
     key: shared3.expr_member_key(environment, program, owner.module_identity, types.SymbolKind.Field, owner_key, member)
     id: shared3.symbol_id_of(program, ^context, key)
@@ -202,14 +202,14 @@ ExpressionAsField: struct {
     field: foundation.TFieldRef,
 }
 
-priv sema_expression_as_field_item: fn(type_delta: ^[foundation.InternerDelta], item: foundation.Item, owner_symbol: types.Symbol, owner_args: [foundation.TypeID], required: foundation.TypeID, use_span: foundation.Span, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> ExpressionAsField? {
+priv expression_as_field_item: fn(type_delta: ^[foundation.InternerDelta], item: foundation.Item, owner_symbol: types.Symbol, owner_args: [foundation.TypeID], required: foundation.TypeID, use_span: foundation.Span, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> ExpressionAsField? {
     if item == .Struct(definition) {
-        return sema_expression_as_field_struct(^type_delta, definition, owner_symbol, owner_args, required, use_span, environment, program)
+        return expression_as_field_struct(^type_delta, definition, owner_symbol, owner_args, required, use_span, environment, program)
     }
     None
 }
 
-priv sema_expression_as_field_struct: fn(type_delta: ^[foundation.InternerDelta], struct_def: foundation.StructDef, owner_symbol: types.Symbol, owner_args: [foundation.TypeID], required: foundation.TypeID, use_span: foundation.Span, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> ExpressionAsField? {
+priv expression_as_field_struct: fn(type_delta: ^[foundation.InternerDelta], struct_def: foundation.StructDef, owner_symbol: types.Symbol, owner_args: [foundation.TypeID], required: foundation.TypeID, use_span: foundation.Span, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> ExpressionAsField? {
     if struct_def.type_params.len() != owner_args.len() { return None }
     loop field in struct_def.fields {
         if field.computed != None || shared3.registration_as_marker(program.registration_graph.interner.names, field.serde_markers) == None {
@@ -1601,7 +1601,7 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
                     }
                     owner_type: expression_field_owner_type(^type_delta, environment, program, owner_symbol.module_identity, field.ty, field.parameters)
                     field_ty: projection_substitute_type(^type_delta, program.registration_graph, type_module_row(program.registration_graph, environment.module_identity), owner_type, field.parameters, owner_args, environment.generic_params)
-                    sema_expr_record_field(environment, program, ^context, owner_symbol, member, span, field.name_span)
+                    expr_record_field(environment, program, ^context, owner_symbol, member, span, field.name_span)
                     boxed: scope_environment_boxed_edge(^type_delta, environment, program, owner_symbol.id, member)
                     reference: foundation.TFieldRef{owner: Val(owner_symbol.id), name: member.copy(), ty: field_ty, boxed: boxed}
                     value: tree_node(program.registration_graph.interner, type_delta, field_ty, TExprKind.Field{receiver: base.copy(), field: reference}, span)
@@ -1716,11 +1716,11 @@ expression_as_field: fn(type_delta: ^[foundation.InternerDelta], offered: founda
     owner_symbol: expression_graph_type_symbol(^type_delta, environment, program, owner_name) ?? return None
     site: scope_declaration_site(environment, program, owner_symbol.id) ?? return None
     if site == .Local(index) {
-        return sema_expression_as_field_item(^type_delta, environment.declarations[index].item, owner_symbol, owner_args, required, use_span, environment, program)
+        return expression_as_field_item(^type_delta, environment.declarations[index].item, owner_symbol, owner_args, required, use_span, environment, program)
     }
     if site == .Nominal(module_index, row) {
         if program.registration_graph.modules[module_index].nominals[row].source == .SourceAST(item) {
-            return sema_expression_as_field_item(^type_delta, item, owner_symbol, owner_args, required, use_span, environment, program)
+            return expression_as_field_item(^type_delta, item, owner_symbol, owner_args, required, use_span, environment, program)
         }
     }
     None
