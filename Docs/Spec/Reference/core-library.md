@@ -1885,7 +1885,6 @@ encode: fn<T: Encode>(value: T, layout: TermLayout{.Map}, strings: StringEncodin
 
 ```text
 rows: fn(text: String, delimiter: String{","}, header: Bool{false}, skip_blank: Bool{true}) -> [CSVRow] EncodingError!
-HeaderMatch: enum { Exact, Words }
 decode: fn<T: Decode>(text: String, match: HeaderMatch{.Exact}) -> [T] [FieldError]!
 typed_records: fn(text: String) -> [[String]] TypedCSVError!
 parse: fn(text: String, delimiter: String{","}, header: Bool{false}, skip_blank: Bool{true}) -> Dyn EncodingError!
