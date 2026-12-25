@@ -9,6 +9,8 @@ package: {
     }
 }
 
+use core.compiler.lang.[NamingCase]
+
 // core.text.naming: how a name is spelled in each place it is written.
 //
 // The one owner of word splitting, the acronym list and every outside
@@ -50,25 +52,27 @@ words: fn(name: String) -[]> [String] {
 }
 
 /// The words of a name another language wrote, in lowercase. Every character
-/// that is no ASCII letter or digit separates words, and a run of capitals stays
-/// one word: `XOpenDisplay` is `xopen` & `display`, as C's own bindings have it.
-foreign_words: fn(name: String) -[]> [String] {
+/// that is no letter or digit separates words, and a run of capitals stays one
+/// word: `XOpenDisplay` is `xopen` & `display`, as C's own bindings have it. A
+/// capital after a digit starts a word only with `after_digit`, so `create2D`
+/// stays whole.
+foreign_words: fn(name: String, after_digit: Bool{false}) -[]> [String] {
     ^out: [String]{}
-    ^word: [U8]{}
-    ^after_small: false
-    loop byte in name.bytes() {
-        code: Int{byte}
-        is_capital: code >= 65 && code <= 90
-        is_small: code >= 97 && code <= 122
-        is_digit: code >= 48 && code <= 57
-        if word.len() > 0 && ((is_capital && after_small) || !(is_capital || is_small || is_digit)) {
-            out.push(String.from_bytes_lossy(word))
-            word = [U8]{}
+    ^word: ""
+    ^parts: false
+    loop letter in name.chars() {
+        text: "{letter}"
+        digit: text.is_numeric()
+        inside: digit || text.is_alphabetic()
+        is_capital: capital(text)
+        if word != "" && (!inside || (is_capital && parts)) {
+            out.push(word)
+            word = ""
         }
-        if is_capital || is_small || is_digit { word.push(if is_capital { U8{code + 32} } else { byte }) }
-        after_small = is_small || is_digit
+        if inside { word = "{word}{text.to_lower()}" }
+        parts = if digit { after_digit } else { small(text) }
     }
-    if word.len() > 0 { out.push(String.from_bytes_lossy(word)) }
+    if word != "" { out.push(word) }
     out
 }
 
@@ -109,38 +113,59 @@ pascal: fn(name: String) -[]> String {
     parts.join("")
 }
 
-/// `name` in the style a `#Rename(.Camel)` or a package's `naming:` names, by
-/// its word (`camel`); as written for a style that is none of the five.
-in_style: fn(name: String, style: String) -[]> String {
-    if style == {
-        "camel" -> camel(name)
-        "pascal" -> pascal(name)
-        "snake" -> snake(name)
-        "kebab" -> kebab(name)
-        "screaming" -> screaming(name)
-        else -> name.copy()
-    }
+/// The words of `name` joined, each with a capital first letter and the rest as
+/// written: `http_client` is `HttpClient`, `HTTP_client` is `HTTPClient`.
+title: fn(name: String) -[]> String {
+    parts: [loop word in words(name) { capitalized(word) }]
+    parts.join("")
 }
 
 // ---- The spelling each outside place gives a name -------------------------
 
-/// The key of a field or enum case in JSON, CBOR, TOML, YAML, XML and CSV: the
-/// Jet name as written, or its words in the `style` a type or package asks for.
-data_key: fn(name: String, style: String) -[]> String {
-    if style == "" { name.copy() } else { in_style(name, style) }
+/// The style a `#Rename(.Camel)` or a package's `naming:` names by its word
+/// (`camel`); None for a word that is no style.
+style_named: fn(word: String) -[]> NamingCase? {
+    if word == {
+        "camel" -> Val(.Camel)
+        "pascal" -> Val(.Pascal)
+        "snake" -> Val(.Snake)
+        "kebab" -> Val(.Kebab)
+        "screaming" -> Val(.Screaming)
+        else -> None
+    }
 }
 
-/// The environment variable of a field, without its prefix: `AVATAR_URL`.
-env_name: fn(name: String) -[]> String { screaming(name) }
+/// The key of a field or enum case in JSON, CBOR, TOML, YAML, XML and CSV: its
+/// words in the `style` a type or package asks for, else the Jet name as written.
+data_key: fn(name: String, style: NamingCase?) -[]> String {
+    if style == {
+        .Val(.Camel) -> camel(name)
+        .Val(.Pascal) -> pascal(name)
+        .Val(.Snake) -> snake(name)
+        .Val(.Kebab) -> kebab(name)
+        .Val(.Screaming) -> screaming(name)
+        .None -> name.copy()
+    }
+}
 
-/// The command-line flag of a field, without its dashes: `avatar-url`.
-flag_name: fn(name: String) -[]> String { kebab(name) }
+/// An outside place that spells every name one way.
+NamePlace: enum {
+    Environment,
+    Flag,
+    SQL,
+    Header,
+}
 
-/// The table or column of a type or field, never made plural: `avatar_url`.
-sql_name: fn(name: String) -[]> String { snake(name) }
-
-/// The header a name is sent as: `content-type`.
-header_name: fn(name: String) -[]> String { kebab(name) }
+/// `avatarURL` as `place` spells it: `AVATAR_URL` in the environment (without a
+/// prefix), `avatar-url` as a flag (without its dashes) or header, `avatar_url`
+/// as a table or column, never made plural.
+outside_name: fn(name: String, place: NamePlace) -[]> String {
+    if place == {
+        .Environment -> screaming(name)
+        .Flag | .Header -> kebab(name)
+        .SQL -> snake(name)
+    }
+}
 
 // ---- Jet's own type names --------------------------------------------------
 
@@ -302,45 +327,49 @@ type_name: fn(name: String) -[]> String {
     loop row in rows { assert_eq(words(row.name).join(" "), row.parts) }
     assert_eq(foreign_words("XOpenDisplay").join("_"), "xopen_display")
     assert_eq(foreign_words("sqlite3_open::v2()").join("_"), "sqlite3_open_v2")
+    assert_eq(foreign_words("create2D").join("_"), "create2d")
+    assert_eq(foreign_words("create2D", after_digit: true).join("_"), "create2_d")
+    assert_eq(foreign_words("café.au-lait").join("_"), "café_au_lait")
     assert_eq(foreign_words("--").len(), 0)
 }
 
 #Test("naming/projection_json: a data key is the Jet name, or its words in the style asked for") {
-    assert_eq(data_key("avatar_url", ""), "avatar_url")
-    assert_eq(data_key("FreeTier", ""), "FreeTier")
+    assert_eq(data_key("avatar_url", None), "avatar_url")
+    assert_eq(data_key("FreeTier", None), "FreeTier")
     loop name in [String]{"user_id", "userID", "UserID", "user-id"} {
-        assert_eq(data_key(name, "camel"), "userId")
-        assert_eq(data_key(name, "pascal"), "UserId")
-        assert_eq(data_key(name, "snake"), "user_id")
-        assert_eq(data_key(name, "kebab"), "user-id")
-        assert_eq(data_key(name, "screaming"), "USER_ID")
+        assert_eq(data_key(name, style_named("camel")), "userId")
+        assert_eq(data_key(name, style_named("pascal")), "UserId")
+        assert_eq(data_key(name, style_named("snake")), "user_id")
+        assert_eq(data_key(name, style_named("kebab")), "user-id")
+        assert_eq(data_key(name, style_named("screaming")), "USER_ID")
+        assert_eq(data_key(name, style_named("shouting")), name)
     }
-    assert_eq(data_key("HTTPError", "camel"), "httpError")
-    assert_eq(data_key("HTTPError", "pascal"), "HttpError")
-    assert_eq(data_key("FreeTier", "snake"), "free_tier")
+    assert_eq(data_key("HTTPError", Val(.Camel)), "httpError")
+    assert_eq(data_key("HTTPError", Val(.Pascal)), "HttpError")
+    assert_eq(data_key("FreeTier", Val(.Snake)), "free_tier")
 }
 
 #Test("naming/projection_environment: a variable is the words in capitals") {
-    assert_eq(env_name("avatar_url"), "AVATAR_URL")
-    assert_eq(env_name("avatarURL"), "AVATAR_URL")
-    assert_eq(env_name("dry-run"), "DRY_RUN")
+    assert_eq(outside_name("avatar_url", .Environment), "AVATAR_URL")
+    assert_eq(outside_name("avatarURL", .Environment), "AVATAR_URL")
+    assert_eq(outside_name("dry-run", .Environment), "DRY_RUN")
 }
 
 #Test("naming/projection_flag: a flag is the words in lowercase, joined by hyphens") {
-    assert_eq(flag_name("avatar_url"), "avatar-url")
-    assert_eq(flag_name("avatarURL"), "avatar-url")
-    assert_eq(flag_name("FreeTier"), "free-tier")
+    assert_eq(outside_name("avatar_url", .Flag), "avatar-url")
+    assert_eq(outside_name("avatarURL", .Flag), "avatar-url")
+    assert_eq(outside_name("FreeTier", .Flag), "free-tier")
 }
 
 #Test("naming/projection_sql: a table or column is the words in lowercase, never plural") {
-    assert_eq(sql_name("UserProfile"), "user_profile")
-    assert_eq(sql_name("avatarURL"), "avatar_url")
-    assert_eq(sql_name("created_at"), "created_at")
+    assert_eq(outside_name("UserProfile", .SQL), "user_profile")
+    assert_eq(outside_name("avatarURL", .SQL), "avatar_url")
+    assert_eq(outside_name("created_at", .SQL), "created_at")
 }
 
 #Test("naming/projection_header: a header is sent in lowercase") {
-    assert_eq(header_name("content_type"), "content-type")
-    assert_eq(header_name("Content-Type"), "content-type")
+    assert_eq(outside_name("content_type", .Header), "content-type")
+    assert_eq(outside_name("Content-Type", .Header), "content-type")
 }
 
 #Test("naming/type_name: a Jet type name writes its acronyms in capitals") {
@@ -349,4 +378,6 @@ type_name: fn(name: String) -[]> String {
     assert_eq(type_name("wasm_module"), "WasmModule")
     assert_eq(type_name("macos_window"), "MacOSWindow")
     assert_eq(type_name("free_tier"), "FreeTier")
+    assert_eq(title("http_client"), "HttpClient")
+    assert_eq(title("HTTP_client"), "HTTPClient")
 }

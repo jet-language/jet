@@ -715,6 +715,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.text.fmt`
 - `core.text.html`
 - `core.text.wrap`
+- `core.text.naming`
 - `core.text.parse`
 - `core.text.template` — bounded data templates: `parse_html` (escaped `{{name}}`, raw `{{{name}}}`) and `parse_text`, then `Template.render` over any `Encode` value; sections, comments, missing-field spans, and depth, output and step limits as `TemplateError`
 - `core.time`
@@ -3891,6 +3892,27 @@ Lines compare byte for byte, each with its own ending, so a CRLF that becomes
 LF is a change and so is a last newline that goes. In each changed place the
 deleted lines come before the inserted ones. `apply(old, unified(lines(old,
 new)))` is `new` for every pair of texts.
+
+### `core.text.naming`
+
+The toolchain's own: a program changes an outside name with `#Rename`.
+
+```text
+words: fn(name: String) -[]> [String]
+foreign_words: fn(name: String, after_digit: Bool{false}) -[]> [String]
+capitalized: fn(word: String) -[]> String
+snake: fn(name: String) -[]> String
+screaming: fn(name: String) -[]> String
+kebab: fn(name: String) -[]> String
+camel: fn(name: String) -[]> String
+pascal: fn(name: String) -[]> String
+title: fn(name: String) -[]> String
+style_named: fn(word: String) -[]> NamingCase?
+data_key: fn(name: String, style: NamingCase?) -[]> String
+outside_name: fn(name: String, place: NamePlace) -[]> String
+acronym_word: fn(word: String) -[]> String
+type_name: fn(name: String) -[]> String
+```
 
 ### `core.text.template`
 
