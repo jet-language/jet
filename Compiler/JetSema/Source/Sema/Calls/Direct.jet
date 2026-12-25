@@ -1395,7 +1395,7 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
     }
     result_type_raw: shared3.call_signature_return(program.registration_graph.interner, type_delta, candidate.signature)
     if foundation.type_is_none(result_type_raw) { return None }
-    result_type: shared3.call_resolved_type(^type_delta, result_type_raw, environment, program)
+    result_type: call_result_type(^type_delta, result_type_raw, candidate.symbol.module_identity, environment, program)
     // E2104: a C import whose convention or values the native backend has no
     // C ABI marshaling for yet is refused by a compile that lowers the call,
     // instead of stopping inside the IR.
@@ -1432,6 +1432,17 @@ call_direct_checked_resolved: fn(type_delta: ^[foundation.InternerDelta], tables
     Val(shared3.CallChecked{value: checked.move(), binding: binding.move(), facts: facts, return_view_facts: return_view_facts})
 }
 
+// The result type a callee of `callee_module` declares, as the caller reads it.
+// Core's built-in `Path` is spelled bare and no module declares it, so a caller
+// with a `Path` of its own would read that type into it: such a result is read
+// where the Core callee is declared.
+call_result_type: fn(type_delta: ^[foundation.InternerDelta], declared: foundation.TypeID, callee_module: names_mod.ModuleID, environment: shared3.ScopeEnvironment, program: shared3.ProgramTables) -> foundation.TypeID {
+    resolved: shared3.call_resolved_type(^type_delta, declared, environment, program)
+    graph: program.registration_graph
+    if resolved == declared || !names_mod.module_is_core(callee_module) || !shared3.inference_type_mentions_param(graph.interner, type_delta, declared, core_heads.CORE_PATH) { return resolved }
+    shared3.type_resolve_declared_recursive(^type_delta, graph, declared, shared3.type_module_row(graph, callee_module), environment.generic_params)
+}
+
 // A direct call rejected at its arguments after its callee resolved: the
 // callee's declared result still auto-propagates, linked to the call's own
 // error (sema_expression_rejected_call_propagation). Only a rejection that
@@ -1450,7 +1461,7 @@ call_direct_rejected_propagation: fn(type_delta: ^[foundation.InternerDelta], ta
     }
     result_type_raw: shared3.call_signature_return(program.registration_graph.interner, type_delta, candidate.signature)
     if foundation.type_is_none(result_type_raw) { return }
-    result_type: shared3.call_resolved_type(^type_delta, result_type_raw, environment, program)
+    result_type: call_result_type(^type_delta, result_type_raw, candidate.symbol.module_identity, environment, program)
     // A Core or static-method call's name was interned in the check's name
     // delta; the generated call reads it through the own tables.
     shared3.sync_own_names(^check)
