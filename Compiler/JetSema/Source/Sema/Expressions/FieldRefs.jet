@@ -11,6 +11,7 @@
 // literals naming its private fields fail with `E0605`.
 use foundation: jet_foundation.common
 use {
+    core_modules: jet_foundation.core_modules
     diagnostic_mod: jet_foundation.diagnostic
     expressions: jet_foundation.expressions
     names_mod: jet_foundation.names
@@ -66,7 +67,7 @@ field_ref_check_as: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     value_type: field_ref_value_type(program.registration_graph.interner, ^type_delta, ref_type, chain.leaf_type)
     if foundation.type_is_none(value_type) { return shared3.SpecialCheck{handled: true, value: None} }
     loop index in 0..<chain.steps.len() {
-        check.context.name_references.push(shared3.name_reference(chain.spans[index], chain.steps[index].symbol, Val(types.SymbolKind.Field)))
+        field_ref_note(^check.context, chain.spans[index], chain.steps[index].symbol)
     }
     value: key_path_value2(^type_delta, tables, value_type, chain.segments, member_span, program, environment, ^check)
     checked: value ?? return shared3.SpecialCheck{handled: true, value: None}
@@ -134,10 +135,7 @@ field_ref_resolve_step: fn(
         diagnostics.push(field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, full_span))
         return None
     }
-    owner_symbol: shared3.expression_type_symbol(^type_delta, ^scopes, environment, program, owner_name) ?? {
-        diagnostics.push(field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, full_span))
-        return None
-    }
+    owner_symbol: shared3.expression_type_symbol(^type_delta, ^scopes, environment, program, owner_name) ?? return field_ref_core_record_field(^type_delta, owner_name, model, member, member_span, chain, full_span, environment, program, ^diagnostics)
     shown: owner_symbol.name
     sees_private: shared3.expr_sees_private_fields(context)
     if shared3.scope_declaration_struct(environment, program, owner_symbol.id) == .Val(struct_def) {
@@ -152,6 +150,51 @@ field_ref_resolve_step: fn(
     }
     diagnostics.push(field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, full_span))
     None
+}
+
+// The field `member` of the builtin Core record `owner` (`FieldError`,
+// `ProcessReceipt`), which has no Jet declaration: its stored fields are the
+// Core record rows an ordinary field read takes (expr_field_value). No
+// declaration also means no symbol, so nothing is recorded as a reference.
+field_ref_core_record_field: fn(
+    type_delta: ^[foundation.InternerDelta],
+    owner: String,
+    model: foundation.TypeID,
+    member: String,
+    member_span: foundation.Span,
+    chain: String,
+    full_span: foundation.Span,
+    environment: shared3.ScopeEnvironment,
+    program: shared3.ProgramTables,
+    diagnostics: ^[foundation.Diagnostic],
+) -> shared3.StructFieldFact? {
+    in_core: names_mod.module_is_core(environment.module_identity)
+    leaf: core_modules.core_record_leaf(owner)
+    ^shown: [String]{}
+    loop row in foundation.CORE_RECORD_FIELD_ROWS {
+        if row.owner != leaf || row.core_only && !in_core { skip }
+        if row.field != member {
+            shown.push("`{row.field}`")
+            skip
+        }
+        row_type: foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, row.ty)
+        field_ty: shared3.expr_core_row_type(^type_delta, row_type, environment, program)
+        symbol: types.Symbol{id: foundation.symbol_none(), kind: types.SymbolKind.Field, name: member.copy(), module_identity: names_mod.module_none(), owner: None, span: member_span, ty: field_ty, visibility: 2}
+        return Val(shared3.StructFieldFact{field_ty: field_ty, symbol: symbol, boxed: false, holds_view: false})
+    }
+    if shown.is_empty() {
+        diagnostics.push(field_ref_no_struct(program.registration_graph.interner, type_delta, chain, model, full_span))
+    } else {
+        diagnostics.push(shared3.error2("E0302", full_span, "`{leaf}` has no field `{member}`", "a key path names a field `{leaf}` declares; its fields are {shown.join(", ")}", "name one of `{leaf}`'s fields: {shown.join(", ")}"))
+    }
+    None
+}
+
+// Notes that `span` names `symbol`; a builtin record's field has no symbol to
+// go to.
+field_ref_note: fn(context: ^shared3.CheckContext, span: foundation.Span, symbol: types.Symbol) {
+    if types.symbol_is_none(symbol.id) { return }
+    context.name_references.push(shared3.name_reference(span, symbol, Val(types.SymbolKind.Field)))
 }
 
 // Shared stored-field lookup across struct fields and enum shared fields.
@@ -973,7 +1016,7 @@ key_path_index_selector_read: fn(type_delta: ^[foundation.InternerDelta], tables
     kp_ref: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: "core.prelude.KeyPath", args: [foundation.TypeID]{base_ty, foundation.TYPE_ID_INT}})
     chain: field_ref_chain(^type_delta, tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return SpecialCheck{handled: true, value: None}
     loop i in 0..<chain.steps.len() {
-        check.context.name_references.push(name_reference(chain.spans[i], chain.steps[i].symbol, Val(types.SymbolKind.Field)))
+        field_ref_note(^check.context, chain.spans[i], chain.steps[i].symbol)
     }
     field_expr: key_path_chain_expr(program.registration_graph.interner.names, base, chain.segments, span, ^check)
     SpecialCheck{handled: true, value: check_expression(^type_delta, tables, field_expr, expected, program, environment, ^check)}
@@ -1012,7 +1055,7 @@ key_path_try_assign: fn(type_delta: ^[foundation.InternerDelta], tables: foundat
             kp_ref: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Apply{name: "core.prelude.KeyPath", args: [foundation.TypeID]{base_ty, foundation.TYPE_ID_INT}})
             chain: field_ref_chain(^type_delta, tables, check.tables_own, index, kp_ref, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return KeyPathAssignResult{handled: true, stmt: None}
             loop i in 0..<chain.steps.len() {
-                check.context.name_references.push(name_reference(chain.spans[i], chain.steps[i].symbol, Val(types.SymbolKind.Field)))
+                field_ref_note(^check.context, chain.spans[i], chain.steps[i].symbol)
             }
             field_place: key_path_chain_expr(program.registration_graph.interner.names, base, chain.segments, index_span, ^check)
             field_target: foundation.ast_over_lvalue(tables, check.tables_own, field_place)
@@ -1178,7 +1221,7 @@ field_path_resolve_string: fn(type_delta: ^[foundation.InternerDelta], tables: f
                     field_owner = opt_inner
                 }
                 fact: field_ref_resolve_step(^type_delta, field_owner, name, step_span, chain_text, span, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
-                check.context.name_references.push(name_reference(step_span, fact.symbol, Val(types.SymbolKind.Field)))
+                field_ref_note(^check.context, step_span, fact.symbol)
                 if pending_lit != "" || parts.len() > 0 {
                     pending_lit = "{pending_lit}.{fact.symbol.name}"
                 } else {
@@ -1360,7 +1403,7 @@ patch_try_set: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.AS
             ^_: check_expression(^type_delta, tables, args[1].expr, foundation.type_none(), program, environment, ^check)
             return MethodSpecialCheck{handled: true, value: None}
         }
-        check.context.name_references.push(name_reference(field_span, fact.symbol, Val(types.SymbolKind.Field)))
+        field_ref_note(^check.context, field_span, fact.symbol)
         field_place: views.ast_add_expr_field(^check.tables_own, receiver, check_intern_name(ast_names, ^check.context, fact.symbol.name), span, foundation.AST_NODE_GENERATED)
         field_target: foundation.ast_over_lvalue(tables, check.tables_own, field_place)
         val_span: overlay.ast_over_expr_span(tables, check.tables_own, args[1].expr)
