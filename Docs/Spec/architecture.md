@@ -207,6 +207,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.tasks` | Mixed | `Core/Tasks/Tasks.jet` owns task state transitions; timers and the scheduler's identity are host cells. |
 | `core.tasks.protocol` | Jet | `Core/Tasks/Protocol.jet` expands a `Protocol{…}` exchange into its two typestate handles, message structs and link. |
 | `core.text.diff` | Jet | `Core/Text/Diff.jet` owns the one line diff, the unified patch format and the edit distance of names. |
+| `core.text.naming` | Jet | `Core/Text/Naming.jet`, `priv(toolchain)`: the one owner of word splitting, the acronym list and how a name is spelled in data keys, environment variables, flags, SQL and headers. |
 | `core.text.html` | Jet | `Core/Text/HTML.jet` owns XML-safe escaping and bounded entity decoding. |
 | `core.text.parse` | Jet | `Core/Text/Parse.jet` owns scanning, splitting and number parsing. |
 | `core.text.template` | Jet | `Core/Text/Template.jet` owns template parsing, escaping and bounded rendering over the encoded data tree. |

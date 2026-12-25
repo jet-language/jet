@@ -1,0 +1,352 @@
+package: {
+    name: "core.text.naming"
+    version: "0.0.1"
+    edition: "2026"
+    description: "core.text.naming core library."
+    license: "MIT"
+    outputs: {
+        naming: .Library{ entry: naming }
+    }
+}
+
+// core.text.naming: how a name is spelled in each place it is written.
+//
+// The one owner of word splitting, the acronym list and every outside
+// spelling of a Jet name: data keys, environment variables, command-line
+// flags, SQL columns and header names. The compiler, Core and Jetpack all ask
+// here, so no two of them can disagree about the words of a name. The module
+// is `priv(toolchain)`: a program changes an outside name with `#Rename`.
+
+/// The words of `name`, spelled as written. `_` and `-` separate words, and so
+/// does a capital: after a lowercase letter or a digit it starts a word, and in
+/// a run of capitals the last one starts the word its lowercase letters finish.
+///
+/// ```jet
+/// words("user_id") == ["user", "id"]
+/// words("HTTPHeader") == ["HTTP", "Header"]
+/// words("utf8Text") == ["utf8", "Text"]
+/// ```
+words: fn(name: String) -[]> [String] {
+    letters: [loop letter in name.chars() { "{letter}" }]
+    ^out: [String]{}
+    ^word: ""
+    loop (index, letter) in letters {
+        if letter == "_" || letter == "-" {
+            if word != "" { out.push(word) }
+            word = ""
+            skip
+        }
+        if word != "" && capital(letter) {
+            ends_run: index + 1 < letters.len() && small(letters[index + 1])
+            if !capital(letters[index - 1]) || ends_run {
+                out.push(word)
+                word = ""
+            }
+        }
+        word = "{word}{letter}"
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+/// The words of a name another language wrote, in lowercase. Every character
+/// that is no ASCII letter or digit separates words, and a run of capitals stays
+/// one word: `XOpenDisplay` is `xopen` & `display`, as C's own bindings have it.
+foreign_words: fn(name: String) -[]> [String] {
+    ^out: [String]{}
+    ^word: [U8]{}
+    ^after_small: false
+    loop byte in name.bytes() {
+        code: Int{byte}
+        is_capital: code >= 65 && code <= 90
+        is_small: code >= 97 && code <= 122
+        is_digit: code >= 48 && code <= 57
+        if word.len() > 0 && ((is_capital && after_small) || !(is_capital || is_small || is_digit)) {
+            out.push(String.from_bytes_lossy(word))
+            word = [U8]{}
+        }
+        if is_capital || is_small || is_digit { word.push(if is_capital { U8{code + 32} } else { byte }) }
+        after_small = is_small || is_digit
+    }
+    if word.len() > 0 { out.push(String.from_bytes_lossy(word)) }
+    out
+}
+
+// Whether one character is a letter with a lowercase form it does not have.
+priv capital: fn(letter: String) -[]> Bool { (letter >= "A" && letter <= "Z") || (letter.len() > 1 && letter.to_lower() != letter && letter.to_upper() == letter) }
+
+priv small: fn(letter: String) -[]> Bool { (letter >= "a" && letter <= "z") || (letter.len() > 1 && letter.to_upper() != letter && letter.to_lower() == letter) }
+
+/// `word` with a capital first letter and the rest as written.
+capitalized: fn(word: String) -[]> String {
+    ^out: [String]{}
+    loop letter in word.chars() { out.push(if out.len() == 0 { "{letter}".to_upper() } else { "{letter}" }) }
+    out.join("")
+}
+
+/// `HTTPHeader` as `http_header`. A name in snake_case keeps its underscores.
+snake: fn(name: String) -[]> String {
+    if !name.contains("-") && name.to_lower() == name { return name.copy() }
+    words(name).join("_").to_lower()
+}
+
+/// `HTTPHeader` as `HTTP_HEADER`.
+screaming: fn(name: String) -[]> String { words(name).join("_").to_upper() }
+
+/// `HTTPHeader` as `http-header`.
+kebab: fn(name: String) -[]> String { words(name).join("-").to_lower() }
+
+/// `HTTPHeader` as `httpHeader`: an acronym is written like any other word.
+camel: fn(name: String) -[]> String {
+    ^out: ""
+    loop word in words(name) { out = if out == "" { word.to_lower() } else { "{out}{capitalized(word.to_lower())}" } }
+    out
+}
+
+/// `HTTPHeader` as `HttpHeader`: an acronym is written like any other word.
+pascal: fn(name: String) -[]> String {
+    parts: [loop word in words(name) { capitalized(word.to_lower()) }]
+    parts.join("")
+}
+
+/// `name` in the style a `#Rename(.Camel)` or a package's `naming:` names, by
+/// its word (`camel`); as written for a style that is none of the five.
+in_style: fn(name: String, style: String) -[]> String {
+    if style == {
+        "camel" -> camel(name)
+        "pascal" -> pascal(name)
+        "snake" -> snake(name)
+        "kebab" -> kebab(name)
+        "screaming" -> screaming(name)
+        else -> name.copy()
+    }
+}
+
+// ---- The spelling each outside place gives a name -------------------------
+
+/// The key of a field or enum case in JSON, CBOR, TOML, YAML, XML and CSV: the
+/// Jet name as written, or its words in the `style` a type or package asks for.
+data_key: fn(name: String, style: String) -[]> String {
+    if style == "" { name.copy() } else { in_style(name, style) }
+}
+
+/// The environment variable of a field, without its prefix: `AVATAR_URL`.
+env_name: fn(name: String) -[]> String { screaming(name) }
+
+/// The command-line flag of a field, without its dashes: `avatar-url`.
+flag_name: fn(name: String) -[]> String { kebab(name) }
+
+/// The table or column of a type or field, never made plural: `avatar_url`.
+sql_name: fn(name: String) -[]> String { snake(name) }
+
+/// The header a name is sent as: `content-type`.
+header_name: fn(name: String) -[]> String { kebab(name) }
+
+// ---- Jet's own type names --------------------------------------------------
+
+/// Every initials-formed word in Jet's names, in the capitals it is written
+/// with (`Http` is `HTTP`, `Utf8` is `UTF8`): the list's one home.
+ACRONYMS: [String]{
+    "AABB",
+    "ABI",
+    "AES",
+    "ALPN",
+    "ANSI",
+    "AOT",
+    "API",
+    "ASCII",
+    "AST",
+    "BPE",
+    "CAS",
+    "CBOR",
+    "CDP",
+    "CFG",
+    "CI",
+    "CLI",
+    "CMS",
+    "CPU",
+    "CSR",
+    "CSS",
+    "CSV",
+    "DB",
+    "DMA",
+    "DNS",
+    "DSL",
+    "DTD",
+    "DTLS",
+    "EOF",
+    "FFI",
+    "FS",
+    "GC",
+    "GPIO",
+    "GPU",
+    "HLL",
+    "HMAC",
+    "HSM",
+    "HTML",
+    "HTTP",
+    "ID",
+    "IME",
+    "IO",
+    "IP",
+    "IR",
+    "JIT",
+    "JS",
+    "JSON",
+    "JSONL",
+    "JVM",
+    "KDF",
+    "KMS",
+    "LRU",
+    "LSP",
+    "LTO",
+    "LWW",
+    "MCP",
+    "MIME",
+    "MMIO",
+    "OCI",
+    "OS",
+    "PEM",
+    "PID",
+    "PM",
+    "PNG",
+    "RGA",
+    "RGB",
+    "RNG",
+    "RPC",
+    "RSA",
+    "SDK",
+    "SHA",
+    "SPSC",
+    "SQL",
+    "SRI",
+    "SRV",
+    "SSG",
+    "SSH",
+    "SSR",
+    "SVD",
+    "SVG",
+    "TCP",
+    "TLS",
+    "TOML",
+    "TTY",
+    "TUF",
+    "TUI",
+    "UART",
+    "UDP",
+    "UI",
+    "URI",
+    "URL",
+    "UTF",
+    "UUID",
+    "VJP",
+    "VM",
+    "XML",
+    "YAML",
+}
+
+/// Mixed-case words with one fixed canonical spelling.
+ACRONYM_COMPOUNDS: [{field_0: String, field_1: String}]{{field_0: "macos", field_1: "MacOS"}, {field_0: "ipv4", field_1: "IPv4"}, {field_0: "ipv6", field_1: "IPv6"}}
+
+/// Acronyms that stay ordinary words (not initials-formed).
+ACRONYM_WORD_EXCEPTIONS: [String]{"Wasm"}
+
+// The longest acronym has five letters. Raise this with the list.
+priv ACRONYM_LETTERS: 5
+
+/// One word of a type name: an acronym, with any digits after it, in capitals;
+/// a compound in its fixed spelling; every other word as written.
+///
+/// ```jet
+/// acronym_word("Utf8") == "UTF8"
+/// acronym_word("Macos") == "MacOS"
+/// acronym_word("Wasm") == "Wasm"
+/// ```
+acronym_word: fn(word: String) -[]> String {
+    if ACRONYM_WORD_EXCEPTIONS.contains(word) { return word.copy() }
+    lower: word.to_lower()
+    loop compound in ACRONYM_COMPOUNDS {
+        if compound.field_0 == lower { return compound.field_1.copy() }
+    }
+    letters: word.bytes()
+    ^count: letters.len()
+    loop count > 0 && (Int{letters[count - 1]}) >= 48 && (Int{letters[count - 1]}) <= 57 { count -= 1 }
+    if count == 0 || count > ACRONYM_LETTERS { return word.copy() }
+    head: String.from_bytes_lossy(letters[0..<count].copy()).to_upper()
+    if ACRONYMS.contains(head) { word.to_upper() } else { word.copy() }
+}
+
+/// `name` as a Jet type name: `http_client` is `HTTPClient`.
+type_name: fn(name: String) -[]> String {
+    parts: [loop word in words(name) { acronym_word(capitalized(word)) }]
+    parts.join("")
+}
+
+#Test("naming/words: capitals, digits, runs and marks part the words of a name") {
+    rows: [{name: String, parts: String}]{
+        {name: "user_id", parts: "user id"},
+        {name: "userID", parts: "user ID"},
+        {name: "userId", parts: "user Id"},
+        {name: "HTTPHeader", parts: "HTTP Header"},
+        {name: "HTTP2Server", parts: "HTTP2 Server"},
+        {name: "FreeTier", parts: "Free Tier"},
+        {name: "x86_64", parts: "x86 64"},
+        {name: "content-type", parts: "content type"},
+        {name: "_hidden__name_", parts: "hidden name"},
+        {name: "ÉcoleNormale", parts: "École Normale"},
+        {name: "नमस्ते", parts: "नमस्ते"},
+        {name: "A", parts: "A"},
+        {name: "", parts: ""},
+        {name: "__", parts: ""},
+    }
+    loop row in rows { assert_eq(words(row.name).join(" "), row.parts) }
+    assert_eq(foreign_words("XOpenDisplay").join("_"), "xopen_display")
+    assert_eq(foreign_words("sqlite3_open::v2()").join("_"), "sqlite3_open_v2")
+    assert_eq(foreign_words("--").len(), 0)
+}
+
+#Test("naming/projection_json: a data key is the Jet name, or its words in the style asked for") {
+    assert_eq(data_key("avatar_url", ""), "avatar_url")
+    assert_eq(data_key("FreeTier", ""), "FreeTier")
+    loop name in [String]{"user_id", "userID", "UserID", "user-id"} {
+        assert_eq(data_key(name, "camel"), "userId")
+        assert_eq(data_key(name, "pascal"), "UserId")
+        assert_eq(data_key(name, "snake"), "user_id")
+        assert_eq(data_key(name, "kebab"), "user-id")
+        assert_eq(data_key(name, "screaming"), "USER_ID")
+    }
+    assert_eq(data_key("HTTPError", "camel"), "httpError")
+    assert_eq(data_key("HTTPError", "pascal"), "HttpError")
+    assert_eq(data_key("FreeTier", "snake"), "free_tier")
+}
+
+#Test("naming/projection_environment: a variable is the words in capitals") {
+    assert_eq(env_name("avatar_url"), "AVATAR_URL")
+    assert_eq(env_name("avatarURL"), "AVATAR_URL")
+    assert_eq(env_name("dry-run"), "DRY_RUN")
+}
+
+#Test("naming/projection_flag: a flag is the words in lowercase, joined by hyphens") {
+    assert_eq(flag_name("avatar_url"), "avatar-url")
+    assert_eq(flag_name("avatarURL"), "avatar-url")
+    assert_eq(flag_name("FreeTier"), "free-tier")
+}
+
+#Test("naming/projection_sql: a table or column is the words in lowercase, never plural") {
+    assert_eq(sql_name("UserProfile"), "user_profile")
+    assert_eq(sql_name("avatarURL"), "avatar_url")
+    assert_eq(sql_name("created_at"), "created_at")
+}
+
+#Test("naming/projection_header: a header is sent in lowercase") {
+    assert_eq(header_name("content_type"), "content-type")
+    assert_eq(header_name("Content-Type"), "content-type")
+}
+
+#Test("naming/type_name: a Jet type name writes its acronyms in capitals") {
+    assert_eq(type_name("http_client"), "HTTPClient")
+    assert_eq(type_name("utf8_text"), "UTF8Text")
+    assert_eq(type_name("wasm_module"), "WasmModule")
+    assert_eq(type_name("macos_window"), "MacOSWindow")
+    assert_eq(type_name("free_tier"), "FreeTier")
+}
