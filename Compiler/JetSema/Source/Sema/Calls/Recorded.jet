@@ -189,12 +189,13 @@ innermost_task: fn(tasks: [foundation.Span], at: Int) -> foundation.Span? {
 // The calls the body of `checked` makes and the functions it names as
 // values, its lambdas and tasks included, each a CompilerCall of `caller`
 // (compiler_call_heard) whose callee is named by its identity
-// (callee_identity2). `index` is the CallIndex of `call_facts`, and `tasks`
+// (callee_identity2). A call a marker's `lower` template wrote stands where
+// the call it replaced does. `index` is the CallIndex of `call_facts`, and `tasks`
 // the body's own (tasks_in). A FunctionInfo's `calls`.
 calls_in: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.InternerDelta], call_facts: [shared3.CallSiteFact], index: CallIndex, checked: foundation.FnBody, tasks: [foundation.Span], caller: String, module_name: String, file: String) -> [foundation.TComptimeValue] {
     ^rows: index.by_caller.get(checked.key) ?? [Int]{}
     loop row in index.nested {
-        span: call_facts[row].span
+        span: foundation.template_origin(checked.tree.templates, call_facts[row].span)
         if span.start >= checked.source_span.start && span.end <= checked.source_span.end { rows.push(row) }
     }
     rows.sort()
@@ -203,14 +204,14 @@ calls_in: fn(graph: shared3.RegistrationGraph, type_delta: ^[foundation.Interner
         callee: call_facts[row].callee ?? skip
         if types_mod.symbol_is_none(callee) || types_mod.symbol_is_local(callee) { skip }
         span: call_facts[row].span
-        calls.push(semantic_index.compiler_call_heard(graph.interner, ^type_delta, caller, callee_identity2(graph, callee), module_name, span, file, task: innermost_task(tasks, span.start)))
+        calls.push(semantic_index.compiler_call_heard(graph.interner, ^type_delta, caller, callee_identity2(graph, callee), module_name, foundation.template_origin(checked.tree.templates, span), file, task: innermost_task(tasks, span.start)))
     }
     loop node in checked.tree.nodes {
         slot: if node.kind == .Wide(wide) { wide } else { skip }
         if checked.tree.wide_nodes[slot] == .FnValue(value) {
             if value == .NamedFn(named, _) {
                 if named == .Val(declared) {
-                    calls.push(semantic_index.compiler_call_heard(graph.interner, ^type_delta, caller, callee_identity2(graph, graph.decls.rows[declared.row].symbol), module_name, node.span, file, task: innermost_task(tasks, node.span.start)))
+                    calls.push(semantic_index.compiler_call_heard(graph.interner, ^type_delta, caller, callee_identity2(graph, graph.decls.rows[declared.row].symbol), module_name, foundation.template_origin(checked.tree.templates, node.span), file, task: innermost_task(tasks, node.span.start)))
                 }
             }
         }
@@ -346,7 +347,13 @@ note2: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables,
     }
     receiver_type_id: if receiver_type == .Val(each_type) { foundation.types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { foundation.type_none() }
     heard: rule_call_value(^type_delta, tables, graph, Val(callee), name, effective_name_span, foundation.Span{start: effective_name_span.start, end: end}, args, [foundation.TypeID]{}, type_args, receiver_type_id, receiver_known, receiver_span, None, [String]{}, owner, program, environment, ^check)
-    check.context.recorded_calls.push(RecordedCall{function_key: owner, call: call_value2(program.registration_graph.interner, ^type_delta, heard), at: effective_name_span.start, returned: false})
+    noted: RecordedCall{function_key: owner, call: call_value2(program.registration_graph.interner, ^type_delta, heard), at: effective_name_span.start, returned: false}
+    // The receiver of a chained call is checked again once the call after it
+    // is lowered: the same call at the same place is one call.
+    loop held in check.context.recorded_calls {
+        if held.at == noted.at && held == noted { return }
+    }
+    check.context.recorded_calls.push(noted)
 }
 
 // `info`, a FunctionInfo of the function `source` names, with the calls its
