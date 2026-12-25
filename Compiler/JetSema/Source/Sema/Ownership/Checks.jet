@@ -271,6 +271,7 @@ ownership_view_snapshot: fn(source: shared3.OwnershipViewFact) -> shared3.Owners
         lexical: source.lexical,
         contested: source.contested,
         pattern: source.pattern,
+        holder_id: source.holder_id,
         active: source.active,
         invalidated: source.invalidated,
         invalidated_span: source.invalidated_span,
@@ -6695,6 +6696,10 @@ OwnershipViewFact: struct {
     // (sema_ownership_record_pattern_view): a refused write through it blames
     // the binding, not the owner it reads.
     pattern: Bool{false},
+    // The binding that reads `source` when the fact is a loan alone: the owner
+    // cannot be changed or moved while the binding is read, and the binding is
+    // an ordinary name to every other rule, so `carrier_id` names none.
+    holder_id: foundation.SymbolID,
     active: Bool,
     invalidated: Bool,
     invalidated_span: foundation.Span,
@@ -7440,7 +7445,8 @@ ownership_release_dead_views: fn(type_table: foundation.Interner, type_delta: ^[
     loop index in 0..<check.state.views.len() {
         fact: check.state.views[index]
         if !fact.active || fact.lexical { skip }
-        if ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, check.tables_own, statement, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(fact.carrier_id), ^check) || sema_ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, fact.carrier_id, Val(statement), None) {
+        reader: if types.symbol_is_none(fact.holder_id) { fact.carrier_id } else { fact.holder_id }
+        if ownership_holder_is_viewed(check.state, fact.holder_id) || ownership_last_use_statement(type_table, ^type_delta, ast_names, tables, check.tables_own, statement, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(reader), ^check) || sema_ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, reader, Val(statement), None) {
             skip
         }
         ^descendant_live: false
@@ -7484,7 +7490,8 @@ ownership_release_value_only_views: fn(type_table: foundation.Interner, type_del
     loop index in 0..<check.state.views.len() {
         fact: check.state.views[index]
         if !fact.active || fact.lexical { skip }
-        if ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, check.tables_own, target_expr, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(fact.carrier_id), ^check) || sema_ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, fact.carrier_id, None, Val(target_expr)) {
+        reader: if types.symbol_is_none(fact.holder_id) { fact.carrier_id } else { fact.holder_id }
+        if ownership_holder_is_viewed(check.state, fact.holder_id) || ownership_last_use_expr(type_table, ^type_delta, ast_names, tables, check.tables_own, target_expr, fact.carrier) || ownership_name_live_after_symbol(type_table, ^type_delta, ast_names, tables, fact.carrier, Val(reader), ^check) || sema_ownership_view_captured_by_live_closure(type_table, ^type_delta, ast_names, tables, ^check, reader, None, Val(target_expr)) {
             skip
         }
         ^descendant_live: false
@@ -7929,6 +7936,7 @@ ownership_record_view_fact_inner: fn(state: ^OwnershipState, carrier: String, ca
             loan_seq: loan_seq,
             loan_span: associated_loan_span,
             reborrow_parent: source.lent_by,
+            holder_id: foundation.symbol_none(),
             active: true,
             invalidated: false,
             invalidated_span: carrier_span,
@@ -8013,7 +8021,75 @@ ownership_record_pattern_views: fn(type_table: foundation.Interner, type_delta: 
             }
         }
     }
+    if !recorded && access == foundation.AccessConvention.Read {
+        ^places: [OwnershipPlace]{}
+        loop source in sources { ownership_payload_owner_places(ast_names, tables, ^check, source, ^places) }
+        ownership_record_owner_loans(^check, carrier, span, places, true)
+    }
     recorded
+}
+
+// The places a payload read out of `source` keeps reading. A compiler-held
+// match local (sema_copy_site_note_subject) stands for the subject it was
+// bound from; a call's payload reads what the call's result was lent from,
+// and a taken, copied or fresh subject gives the payload to the match.
+ownership_payload_owner_places: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, source: foundation.ExprNode, places: ^[OwnershipPlace]) {
+    ^root: foundation.ExprNode{id: source.id}
+    loop {
+        kind: foundation.ast_over_expr_kind(tables, check.tables_own, root)
+        if {
+            kind == .Field -> root = foundation.ExprNode{id: foundation.ast_over_expr_field(tables, check.tables_own, root).base.id}
+            kind == .Paren -> root = foundation.ExprNode{id: foundation.ast_over_expr_paren(tables, check.tables_own, root).value.id}
+            else -> break
+        }
+    }
+    if foundation.ast_over_expr_kind(tables, check.tables_own, root) == .Ident {
+        name: foundation.ast_over_name_text(ast_names, check.tables_own, foundation.ast_over_expr_ident(tables, check.tables_own, root).name)
+        subjects: check.state.pattern_sources.get(copy_site_subject_key(name, overlay.ast_over_expr_span(tables, check.tables_own, root))) ?? [foundation.ExprNode]{}
+        if subjects.len() == 1 && !(foundation.ast_over_expr_kind(tables, check.tables_own, subjects[0]) == .Ident && foundation.ast_over_name_text(ast_names, check.tables_own, foundation.ast_over_expr_ident(tables, check.tables_own, subjects[0]).name) == name) {
+            rebased: ownership_rebase_root(tables, ^check.tables_own, source, subjects[0])
+            ownership_payload_owner_places(ast_names, tables, ^check, rebased, ^places)
+            return
+        }
+    }
+    ^found: ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, source, check.scopes, check.state)
+    if found.len() == 0 { stmt_lent_places(ast_names, tables, check.tables_own, root, check.scopes, check.state, check.context, ^found) }
+    loop place in found {
+        ownership_append_place_unique(^places, place)
+        ownership_append_held_owners(check.state, place.root_id, true, ^places)
+    }
+}
+
+// The owners the loans of `holder` read: a payload of a payload reads the
+// outermost subject as well. `payloads` counts a match payload's loans too.
+ownership_append_held_owners: fn(state: OwnershipState, holder: foundation.SymbolID, payloads: Bool, places: ^[OwnershipPlace]) {
+    if types.symbol_is_none(holder) { return }
+    loop fact in state.views {
+        if fact.active && fact.holder_id == holder && (payloads || !fact.pattern) { ownership_append_place_unique(^places, fact.source) }
+    }
+}
+
+// Lends each of `places` to the binding `carrier` for as long as it is read.
+ownership_record_owner_loans: fn(check: ^BodyCheck, carrier: String, span: foundation.Span, places: [OwnershipPlace], pattern: Bool) {
+    holder: ownership_carrier_id(check.scopes, carrier, span) ?? return
+    loop place in places {
+        if place.root_id == holder { skip }
+        if !ownership_record_view_fact_inner(^check.state, carrier, span, place, [String]{}, foundation.AccessConvention.Read, check.scopes, -1) { skip }
+        index: check.state.views.len() - 1
+        check.state.views[index].carrier_id = foundation.symbol_none()
+        check.state.views[index].holder_id = holder
+        check.state.views[index].pattern = pattern
+    }
+}
+
+// Whether a live view reads the binding `holder`, whose own loans it needs. A
+// payload read out of `holder` lends from the same owners itself.
+ownership_holder_is_viewed: fn(state: OwnershipState, holder: foundation.SymbolID) -> Bool {
+    if types.symbol_is_none(holder) { return false }
+    loop fact in state.views {
+        if fact.active && types.symbol_is_none(fact.holder_id) && fact.source.root_id == holder { return true }
+    }
+    false
 }
 
 // The places of one element of `collection`: each place of the collection
@@ -8052,6 +8128,26 @@ ownership_move_pattern_payload: fn(type_delta: ^[foundation.InternerDelta], tabl
     // Taken out while the subject places are marked (marking writes the
     // state), then recorded again for another `.move()` of the same binding.
     sources: check.state.pattern_sources.remove(key) ?? return 0
+    // Taking a payload out of its subject is no change behind its own back:
+    // its loans pause while the subject is marked, as do those of each payload
+    // it was read through. A payload taken whole is read no more, so its loans
+    // end; one that lost a part still reads the rest in place.
+    ^paused: [Int]{}
+    loop index in 0..<check.state.views.len() {
+        if check.state.views[index].active && check.state.views[index].holder_id == root.symbol.id {
+            check.state.views[index].active = false
+            paused.push(index)
+        }
+    }
+    taken: ownership_take_pattern_sources(^type_delta, tables, program, environment, ^check, expr, mark_span, root, sources)
+    if foundation.ast_over_expr_kind(tables, check.tables_own, expr) != .Ident {
+        loop index in paused { check.state.views[index].active = true }
+    }
+    if taken >= 0 { check.state.pattern_sources[key] = sources }
+    taken
+}
+
+ownership_take_pattern_sources: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, expr: foundation.ExprNode, mark_span: foundation.Span, root: ScopeBinding, sources: [foundation.ExprNode]) -> Int {
     ^taken: 0
     loop source in sources {
         if foundation.ast_over_expr_kind(tables, check.tables_own, source) == {
@@ -8086,7 +8182,6 @@ ownership_move_pattern_payload: fn(type_delta: ^[foundation.InternerDelta], tabl
         }
         taken = 1
     }
-    check.state.pattern_sources[key] = sources.move()
     taken
 }
 

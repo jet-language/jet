@@ -1889,6 +1889,63 @@ stmt_view_value_places: fn(ast_names: names.NameTable, tables: foundation.ASTTab
     ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state)
 }
 
+// The owner places a binding's value was lent from: a name that reads its
+// owner in place (a `from` result, a pattern payload), a call that hands such
+// a value back, and whichever of them an `if`, a `??` or a wrapper picks. A
+// written copy or take is the binding's own.
+stmt_lent_places: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode, scopes: ScopeTable, state: OwnershipState, context: CheckContext, places: ^[OwnershipPlace]) {
+    kind: foundation.ast_over_expr_kind(tables, own, expr)
+    if kind == {
+        .Ident -> {
+            if ownership_view_exists_for_expr(ast_names, tables, own, state, expr, scopes) {
+                loop place in ownership_places_from_expr_in_state(ast_names, tables, own, expr, scopes, state) { ownership_append_place_unique(^places, place) }
+            }
+            // A payload's own loan is not handed on: a binding of the payload
+            // takes or copies it.
+            if scope_resolve_index_at(scopes, foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name), overlay.ast_over_expr_span(tables, own, expr)) == .Val(index) {
+                ownership_append_held_owners(state, scopes.bindings[index].symbol.id, false, ^places)
+            }
+        }
+        // A binding of a part copies the part, whoever owns the whole.
+        .Field | .OptField | .Index -> {}
+        .Paren -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value, scopes, state, context, ^places)
+        .Tainted -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_tainted(tables, own, expr).value, scopes, state, context, ^places)
+        .Try -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_try(tables, own, expr).value, scopes, state, context, ^places)
+        .Present -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_present(tables, own, expr).value, scopes, state, context, ^places)
+        .Ok -> stmt_lent_places(ast_names, tables, own, foundation.ast_over_expr_ok(tables, own, expr).value, scopes, state, context, ^places)
+        .If -> {
+            if_view: foundation.ast_over_expr_if(tables, own, expr)
+            stmt_lent_places(ast_names, tables, own, if_view.then_value, scopes, state, context, ^places)
+            stmt_lent_places(ast_names, tables, own, if_view.else_value, scopes, state, context, ^places)
+        }
+        .OrFallback -> {
+            or_view: foundation.ast_over_expr_or_fallback(tables, own, expr)
+            stmt_lent_places(ast_names, tables, own, or_view.value, scopes, state, context, ^places)
+            if or_view.fallback == {
+                .Value(inner) -> stmt_lent_places(ast_names, tables, own, inner, scopes, state, context, ^places)
+                .Block(_, tail, _) -> {
+                    if tail == .Val(inner) { stmt_lent_places(ast_names, tables, own, inner, scopes, state, context, ^places) }
+                }
+                .Return(_, _) | .Panic(_, _) | .Break(_) | .Continue(_) | .BreakLabel(_, _) | .ContinueLabel(_, _) -> {}
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Err | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {
+            loop fact in stmt_call_return_views_for_expr(ast_names, tables, own, expr, scopes, context) {
+                loop place in fact.places { ownership_append_place_unique(^places, place) }
+            }
+        }
+    }
+}
+
+// A binding whose type holds no `View` still keeps the owner of a value lent
+// to it: moving or changing that owner while the name is read is E0212.
+stmt_keep_lent_owner: fn(tables: foundation.ASTTables, binding: foundation.Binding, program: ProgramTables, check: ^BodyCheck) {
+    ast_names: program.registration_graph.interner.names
+    ^places: [OwnershipPlace]{}
+    stmt_lent_places(ast_names, tables, check.tables_own, binding.init, check.scopes, check.state, check.context, ^places)
+    ownership_record_owner_loans(^check, check_name_text(ast_names, check.context, binding.name), binding.name_span, places, false)
+}
+
 // `name = value` stores the views `value` holds in `name` as a binding's
 // initializer does: `name` becomes a carrier of their owners, so moving or
 // changing an owner while `name` is still read is E0212, and returning `name`
