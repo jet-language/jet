@@ -55,23 +55,35 @@ connect_with_the_last: fn(addr: String) -> TCPStream {
     }
 }
 
+// The sockets this process has open, each once.
+open_sockets: fn() -> [String] {
+    ^sockets: [String]{}
+    loop entry in files.listdir("/proc/self/fd") !! panic("listing descriptors") {
+        target: files.read_link("/proc/self/fd/{entry}") !! ""
+        if target.starts_with("socket:") && !sockets.contains(target) { sockets.push(target) }
+    }
+    sockets
+}
+
 // Waits until the server has taken the first connection, however late its task
-// starts: the process then has three sockets, the listener & both ends of the
-// connection. Taken later, with no descriptor free, it could never be answered.
-wait_until_served: fn() {
+// starts: the process then has three sockets of its own, the listener & both
+// ends of the connection. Taken later, with no descriptor free, it could never
+// be answered. `inherited` were open at the start: a caller's input or output
+// may be a socket.
+wait_until_served: fn(inherited: [String]) {
     loop _ in 0..<1000 {
-        ^sockets: [String]{}
-        loop entry in files.listdir("/proc/self/fd") !! panic("listing descriptors") {
-            target: files.read_link("/proc/self/fd/{entry}") !! ""
-            if target.starts_with("socket:") && !sockets.contains(target) { sockets.push(target) }
+        ^own: 0
+        loop socket in open_sockets() {
+            if !inherited.contains(socket) { own += 1 }
         }
-        if sockets.len() == 3 { return }
+        if own == 3 { return }
         time.sleep(10ms)
     }
     panic("the server took no connection within 10 seconds")
 }
 
 run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
+    inherited: open_sockets()
     app: web.app().get("/hi", fn() { Ok(server.response(200, "hi")) })
     listening: app.bind("127.0.0.1:0")!
     addr: listening.local_addr()!
@@ -80,7 +92,7 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     }
     ^active: net.tcp_connect(addr)!
     active.write_bytes("GET /hi HTTP/1.1{crlf()}".bytes())!
-    wait_until_served()
+    wait_until_served(inherited)
 
     limit: sys.open_file_limit()!
     held: (files.listdir("/proc/self/fd") !! panic("listing descriptors")).len()
