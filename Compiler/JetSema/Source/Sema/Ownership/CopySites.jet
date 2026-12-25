@@ -106,9 +106,6 @@ CopySiteWalk: struct {
     forwarded: Bool,
     // The position is a `:` view binding (sema_copy_site_check_view_binding).
     binds_view: Bool,
-    // The position copies a plain value unasked (a closure's last line), so
-    // only a second owner of a resource is refused.
-    resources_only: Bool,
 }
 
 copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
@@ -172,7 +169,6 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         }
         .Field(_, _) | .Index(_, _, _, _, _, _) | .OptField(_, _, _) -> {
             if walk.taken { return true }
-            if walk.resources_only { return copy_site_check_resource_place(^type_delta, value, program, environment, ^check, walk) }
             if !shared3.copy_site_refuse_resource_copy(^type_delta, value, program, environment, ^check) { return false }
             if !walk.binds_view && !copy_site_refuse_in_place_copy(^type_delta, value, program, environment, ^check) {
                 return false
@@ -181,7 +177,6 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         }
         .Local(local) -> {
             if walk.taken { return true }
-            if walk.resources_only { return copy_site_check_resource_place(^type_delta, value, program, environment, ^check, walk) }
             if walk.forwarded && !copy_site_refuse_forwarded_param(^type_delta, value, local.name, walk.binds_view, program, environment, ^check) {
                 return false
             }
@@ -895,16 +890,7 @@ copy_site_is_type_parameter: fn(type_delta: [foundation.InternerDelta], type_tab
 // `.move()` at the position itself.
 copy_site_check_guard_owned: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, exact_move: Bool) -> Bool {
     ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
-    walk: CopySiteWalk{exact_move: exact_move, taken: exact_move, forwarded: false, binds_view: false, resources_only: false}
-    copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
-}
-
-// A closure's last line hands its value to the caller, so a resource read
-// there from a place that keeps it would be closed twice
-// (`boxes.map(fn(b) { b.handle })`). A plain value is copied, as the common
-// `users.map(fn(u) { u.name })` expects.
-copy_site_check_closure_tail: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
-    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: true, binds_view: false, resources_only: true}
+    walk: CopySiteWalk{exact_move: exact_move, taken: exact_move, forwarded: false, binds_view: false}
     copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
 
@@ -914,7 +900,7 @@ copy_site_check_closure_tail: fn(type_delta: ^[foundation.InternerDelta], tables
 // it; every other check is the owning position's.
 copy_site_check_view_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     ownership_note_view_carrier_type(^type_delta, program, environment, ^check.state, value.ty)
-    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: false, binds_view: true, resources_only: false}
+    walk: CopySiteWalk{exact_move: false, taken: false, forwarded: false, binds_view: true}
     copy_site_check_owned_walk(^type_delta, tables, value, program, environment, ^check, walk)
 }
 
