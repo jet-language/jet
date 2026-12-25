@@ -1,0 +1,78 @@
+// The board screen of the Crew's app graph & the service it reads, for the
+// server that streams its page & the web client that takes the page over.
+use {
+    app
+    reactive: core.reactive
+    core.reactive.loadable.[Loadable]
+    time: core.time
+    ui: core.ui
+}
+
+// The reads that may end.
+priv ENDS: Shared{[String]{}}
+
+let_end: fn(read: String) { ENDS.guard_edit().value.push(read.copy()) }
+
+held: fn(read: String) -[Time, State.Read]> () {
+    loop !ENDS.guard_read().value.contains(read) { time.sleep(2ms) }
+}
+
+#Error
+CrewError: enum {
+    Unreachable(String),
+    Gone(String),
+
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> CrewError { CrewError.Unreachable("{error}") }
+    }
+}
+
+Crew: struct {
+    name: String,
+
+    // Any caller asks for a board's report, which is always gone.
+    #App.Public(limit: 1000, per: 1min) report: fn(self, project: String) -> Int CrewError! {
+        held("report")
+        Err(CrewError.Gone(project.copy()))
+    }
+
+    // Any caller counts the crew.
+    #App.Public(limit: 1000, per: 1min) members: fn(self) -> Int CrewError! {
+        held("members")
+        Ok(3)
+    }
+}
+
+BoardView: struct {
+    project: String,
+}
+
+report_of: fn(crew: app.Remote<Crew>, project: String) -> reactive.Live<Int, CrewError> {
+    reactive.live(fn() { crew.report(project) })
+}
+
+members_of: fn(crew: app.Remote<Crew>) -> reactive.Live<Int, CrewError> {
+    reactive.live(fn() { crew.members() })
+}
+
+region: fn(what: String, state: Loadable<Int, CrewError>) -> ui.UINode {
+    if state == {
+        .Idle | .Loading -> ui.text("{what} loading")
+        .Failed(.Gone(project)) -> ui.text("{what} of {project} is gone")
+        .Failed(.Unreachable(why)) -> ui.text("{what} unreachable: {why}")
+        .Loaded(number) -> ui.text("{number} {what}")
+    }
+}
+
+board: fn(crew: app.Remote<Crew>, view: BoardView) -> ui.UINode {
+    ui.box(
+        [
+            region("report", reactive.state(report_of(crew, view.project))),
+            region("members", reactive.state(members_of(crew))),
+        ],
+    )
+}
+
+graph: fn() -> app.App {
+    app.new("Crew").api<Crew>("/api/crew").stream(after: 50ms).screen("/boards/:project", board)
+}

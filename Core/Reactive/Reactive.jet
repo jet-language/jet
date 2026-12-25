@@ -1671,6 +1671,9 @@ LiveIdentityKey: struct {
 Live: struct<T, E> {
     id: Int,
     run: fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!,
+    // Its source's wire name and its encoded argument list, which name the
+    // binding for as long as it lives, also once the registry let its id go.
+    priv name: String,
     priv caller: String,
     priv key_error: LiveKeyError?{None},
 
@@ -1842,6 +1845,9 @@ state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Load
         return Loadable.Idle
     }
     live_hook_on_read(binding.id)
+    if live_page_drawn_now() == .Val(page) {
+        if live_page_state(page, binding) == .Val(shown) { return shown }
+    }
     now: time_rt.clock_mono_ns()
     seen: live_current(binding.id, now)
     if seen.value == .Val(text) {
@@ -1863,12 +1869,257 @@ priv live_run: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>)
     me: tasks.current_task()
     live_run_begin(me, binding.id)
     live_hook_on_run_begin(binding.caller)
-    value: binding.run() !! {
-        live_hook_on_run_end(binding.id, binding.caller, live_run_end(me))
-        return Err(err)
+    // However the source ends, a panic too: a later task may get this one's
+    // number, and must neither count as this run nor act for its caller.
+    #Defer { live_hook_on_run_end(binding.id, binding.caller, live_run_end(me)) }
+    binding.run()!
+}
+
+// One read of a page a server streams (`live_page`): what runs its source,
+// its result's text (`ok:` or `err:`, then its JSON) once it has one, and
+// how far it is. `failed` is a source that ended with no result, a panic.
+priv LivePageRead: struct {
+    name: String,
+    id: Int,
+    source: Shared<LivePageSource>,
+    value: String?,
+    started: Bool,
+    failed: Bool,
+    shown: Bool,
+    carried: Bool,
+}
+
+priv LivePageSource: struct {
+    run: fn() -> String,
+}
+
+// The reads of one page a server streams, and the names of those its view
+// asked for the last time it was drawn, in the order it asked. While a task
+// draws the page (`live_page.draw`), `state` runs no source: a read whose
+// result the page may not show yet is Loading.
+priv LivePage: struct {
+    reads: [LivePageRead],
+    asked: [String],
+}
+
+priv LivePageDrawn: struct {
+    task: TaskID,
+    page: Shared<LivePage>,
+}
+
+priv LIVE_PAGES: Shared{[LivePageDrawn]{}}
+
+// The page this task draws now, unless it runs a binding's source.
+priv live_page_drawn_now: fn() -> Shared<LivePage>? {
+    held: LIVE_PAGES.guard_read()
+    if held.value.len() == 0 { return None }
+    me: tasks.current_task()
+    if live_running(me) != None { return None }
+    loop drawn in held.value {
+        if drawn.task == me { return Val(drawn.page.copy()) }
     }
-    live_hook_on_run_end(binding.id, binding.caller, live_run_end(me))
-    Ok(value)
+    None
+}
+
+// The state of `binding` in `page`: its result once the page shows it, else
+// Loading. A read the page meets first joins it here; one the registry holds
+// a current result of shows at once. None when the result can't be read back
+// as text, so `state` runs the source itself.
+priv live_page_state: fn<T: [Encode, Decode], E: [Encode, Decode]>(page: Shared<LivePage>, binding: Live<T, E>) -> Loadable<T, E>? {
+    name: "{binding.caller}|{binding.name}"
+    ^held: page.guard_edit()
+    if !held.value.asked.contains(name) { held.value.asked.push(name.copy()) }
+    loop read in held.value.reads {
+        if read.name != name { skip }
+        if !read.shown { return Val(Loadable.Loading) }
+        return live_value_state<T, E>(read.value ?? "")
+    }
+    seen: live_current(binding.id, time_rt.clock_mono_ns())
+    known: seen.value != None
+    held.value.reads.push(LivePageRead{
+        name: name,
+        id: binding.id,
+        source: Shared{LivePageSource{run: fn() { live_run_text(binding) }}},
+        value: seen.value.copy(),
+        started: known,
+        failed: false,
+        shown: known,
+        carried: false,
+    })
+    if seen.value == .Val(text) { return live_value_state<T, E>(text) }
+    Val(Loadable.Loading)
+}
+
+// Runs `binding`'s source, stores its result and gives it as the registry
+// holds it; "" for one with no JSON.
+priv live_run_text: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> String {
+    now: time_rt.clock_mono_ns()
+    seen: live_current(binding.id, now)
+    if seen.value == .Val(text) { return text.copy() }
+    value: live_run(binding) !! {
+        reason: live_json.to_string<E>(err) !! return ""
+        live_store(binding.id, "err:{reason}", now, Val(seen.generation))
+        return "err:{reason}"
+    }
+    encoded: live_json.to_string<T>(value) !! return ""
+    live_store(binding.id, "ok:{encoded}", now, Val(seen.generation))
+    "ok:{encoded}"
+}
+
+priv live_page_run: fn(source: fn() -> String) -> String { source() }
+
+// The most reads of one page that run at once.
+priv LIVE_PAGE_READS: 8
+
+// A page a server streams, for `app`: it draws the page, runs the sources
+// the page waits for on tasks of their own, and draws it again as their
+// results may show.
+priv(package) live_page: module {
+    open: fn() -> Shared<LivePage> { Shared{LivePage{reads: [LivePageRead]{}, asked: [String]{}}} }
+
+    // This task draws `page` until `drawn`.
+    draw: fn(page: Shared<LivePage>) {
+        page.guard_edit().value.asked.clear()
+        ^held: LIVE_PAGES.guard_edit()
+        held.value.push(LivePageDrawn{task: tasks.current_task(), page: page.copy()})
+    }
+
+    drawn: fn() {
+        me: tasks.current_task()
+        ^held: LIVE_PAGES.guard_edit()
+        ^at: held.value.len()
+        loop at > 0 {
+            at -= 1
+            if held.value[at].task == me {
+                _: held.value.remove(at, .Slot)
+                return
+            }
+        }
+    }
+
+    // The reads to start now, in the order the view asked, so that at most
+    // LIVE_PAGE_READS run at once; each counts as started.
+    due: fn(page: Shared<LivePage>) -> [Int] {
+        ^held: page.guard_edit()
+        ^running: 0
+        loop read in held.value.reads {
+            if read.started && read.value == None && !read.failed { running += 1 }
+        }
+        ^starts: [Int]{}
+        loop index in 0..<held.value.reads.len() {
+            if running >= LIVE_PAGE_READS { break }
+            if held.value.reads[index].started { skip }
+            held.value.reads[index].started = true
+            starts.push(index)
+            running += 1
+        }
+        starts
+    }
+
+    // Runs the source of read `index` and gives its result's text.
+    run: fn(page: Shared<LivePage>, index: Int) -> String {
+        source: page.guard_read().value.reads[index].source.copy()
+        held: source.guard_read()
+        live_page_run(held.value.run)
+    }
+
+    // Read `index` ended: with its result's text, or None for a panic.
+    finish: fn(page: Shared<LivePage>, index: Int, value: String?) {
+        ^held: page.guard_edit()
+        held.value.reads[index].value = value.copy()
+        held.value.reads[index].failed = value == None
+    }
+
+    // Whether a read the view asked for last still has no result.
+    waits: fn(page: Shared<LivePage>) -> Bool {
+        held: page.guard_read()
+        loop read in held.value.reads {
+            if read.value == None && !read.failed && held.value.asked.contains(read.name) { return true }
+        }
+        false
+    }
+
+    // Whether a source ended with no result.
+    failed: fn(page: Shared<LivePage>) -> Bool {
+        held: page.guard_read()
+        loop read in held.value.reads {
+            if read.failed { return true }
+        }
+        false
+    }
+
+    // Lets the page show the results it has: each one, or `in_order` only
+    // those no earlier read of the view still holds up. Gives whether there
+    // is a new one to show.
+    reveal: fn(page: Shared<LivePage>, in_order: Bool) -> Bool {
+        ^held: page.guard_edit()
+        names: held.value.asked.copy()
+        ^new: false
+        loop name in names {
+            loop index in 0..<held.value.reads.len() {
+                if held.value.reads[index].name != name || held.value.reads[index].failed || held.value.reads[index].shown { skip }
+                if held.value.reads[index].value == None {
+                    if in_order { return new }
+                    skip
+                }
+                held.value.reads[index].shown = true
+                new = true
+            }
+        }
+        new
+    }
+
+    // The bindings whose results the page shows & its resume state doesn't
+    // carry yet; they count as carried now.
+    carry: fn(page: Shared<LivePage>) -> [Int] {
+        ^held: page.guard_edit()
+        ^ids: [Int]{}
+        loop index in 0..<held.value.reads.len() {
+            if !held.value.reads[index].shown || held.value.reads[index].carried { skip }
+            held.value.reads[index].carried = true
+            ids.push(held.value.reads[index].id)
+        }
+        ids
+    }
+}
+
+#Test("a source that panics leaves no run behind, so a later task with its number is not taken for it") {
+    before: LIVE_RUNNING.guard_read().value.runs.len()
+    ran: #Task {
+        broken: live_registry.bind<Int, LiveKeyError>("live_test_broken", [String LiveKeyError!]{}, fn() { panic("the store broke") })
+        _: state(broken)
+    }
+    assert(ran.join() == .Err(_))
+    assert_eq(LIVE_RUNNING.guard_read().value.runs.len(), before)
+}
+
+#Test("a page shows its reads in the order the view asked, and runs at most eight at once") {
+    page: live_page.open()
+    loop number in 0..<10 {
+        page.guard_edit().value.asked.push("read {number}")
+        page.guard_edit().value.reads.push(LivePageRead{
+            name: "read {number}",
+            id: number + 1,
+            source: Shared{LivePageSource{run: fn() { "ok:1" }}},
+            value: None,
+            started: false,
+            failed: false,
+            shown: false,
+            carried: false,
+        })
+    }
+    assert_eq(live_page.due(page), [0, 1, 2, 3, 4, 5, 6, 7])
+    live_page.finish(page, 1, Val("ok:1"))
+    assert_eq(live_page.due(page), [8])
+    assert(!live_page.reveal(page, true))
+    // A read that panicked holds up none of those below it.
+    live_page.finish(page, 0, None)
+    assert(live_page.reveal(page, true))
+    assert_eq(live_page.carry(page), [2])
+    assert_eq(live_page.carry(page), [Int]{})
+    live_page.finish(page, 3, Val("ok:1"))
+    assert(live_page.reveal(page, false))
+    assert(live_page.waits(page))
 }
 
 /// Subscribes a server-side WebSocket `socket` to invalidation notifications for `binding`.
@@ -2023,22 +2274,22 @@ invalidate: fn<S>(_source: S) {}
 // failed to encode.
 priv __live_bind: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String LiveKeyError!], run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
     encoded: live_unwrap_encoded_args(args) !! {
-        return Live<T, E>{id: 0, run: run, caller: "", key_error: Val(err)}
+        return Live<T, E>{id: 0, run: run, name: source.copy(), caller: "", key_error: Val(err)}
     }
     caller_tag: live_hook_caller_tag()
     id: live_register(source, live_key(encoded), caller_tag, 0)
-    Live<T, E>{id: id, run: run, caller: caller_tag, key_error: None}
+    Live<T, E>{id: id, run: run, name: "{source}{live_key(encoded)}", caller: caller_tag, key_error: None}
 }
 
 // Lowered target of `subscribe(source, args..., every:)`.
 priv __live_poll: fn<T: [Encode, Decode], E: [Encode, Decode]>(source: String, args: [String LiveKeyError!], every: Duration?, run: ^^fn() -[DB.Read, Net, Time, Rand, Env.Read, FS.Read, State]> T E!) -> Live<T, E> {
     encoded: live_unwrap_encoded_args(args) !! {
-        return Live<T, E>{id: 0, run: run, caller: "", key_error: Val(err)}
+        return Live<T, E>{id: 0, run: run, name: source.copy(), caller: "", key_error: Val(err)}
     }
     every_ns: if every == .Val(interval) && interval.ns > 0 { interval.ns } else { 0 }
     caller_tag: live_hook_caller_tag()
     id: live_register(source, live_key(encoded), caller_tag, every_ns)
-    Live<T, E>{id: id, run: run, caller: caller_tag, key_error: None}
+    Live<T, E>{id: id, run: run, name: "{source}{live_key(encoded)}", caller: caller_tag, key_error: None}
 }
 
 // Lowered target of `push(source, args..., value:)`.
@@ -2793,6 +3044,16 @@ priv live_missing_codec: fn(ty: Type, _expr: ExprInfo?, _require_decode: Bool) -
     ""
 }
 
+// The declaration of endpoint `method` of the service in `remote`'s type.
+priv live_endpoint: fn(remote: Type, method: String) -> MethodInfo? {
+    if remote.generic_bindings.len() != 1 { return None }
+    info: remote.generic_bindings[0].type.type_info() ?? return None
+    loop decl in info.methods {
+        if decl.name == method { return Val(decl.copy()) }
+    }
+    None
+}
+
 priv live_unwrap_try: fn(expr: ExprInfo) -> ExprInfo {
     ^cur: expr.copy()
     loop cur.kind == .Try && cur.args.len() == 1 {
@@ -3160,6 +3421,12 @@ priv LiveCallRule: struct {
                     target: inner.target ?? return None
                     wire: target.wire()
                     method_name: inner.text.copy()
+                    // The endpoint's own types, written: the Remote's rule lowers
+                    // the call later, so the closure can't tell them yet.
+                    endpoint: live_endpoint(receiver.type, method_name) ?? return None
+                    failure: endpoint.error_type ?? return None
+                    err_ty: failure.name.copy()
+                    ok_ty: if endpoint.signature.return_type == .Val(ty) { ty.name.copy() } else { "Unit" }
                     ^method_args: [ExprInfo]{}
                     loop idx in 1..<inner.args.len() {
                         child: inner.args[idx]
@@ -3192,7 +3459,7 @@ priv LiveCallRule: struct {
                     }
                     return Val(#code {
                         #{binds}
-                        __live_bind(#{wire}, __keys, fn() { __receiver.#{method_name}(#{arg_refs})! })
+                        __live_bind<#{ok_ty}, #{err_ty}>(#{wire}, __keys, fn() { __receiver.#{method_name}(#{arg_refs}) })
                     })
                 }
                 if inner.kind == .Call {

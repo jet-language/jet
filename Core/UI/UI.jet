@@ -243,6 +243,9 @@ UINode: struct {
     // gives a tree shows it.
     __html: fn(self) -> String { html.node(self) }
 
+    // What makes a page that shows the tree show `now` (`html.changes`).
+    __html_changes: fn(self, now: UINode) -> [{at: String, html: String}] { html.changes(self, now) }
+
     // Draws the tree into `frame`, a native window's, as every backend lays
     // it out (`placed_leaves`), one unit a logical pixel: the window's
     // background, then each leaf in its place, every leaf but text a box
@@ -3839,6 +3842,46 @@ priv(package) html: module {
             .Custom -> "<div{named}{painted}>{label}</div>"
         }
     }
+
+    // What turns the elements `node` gave for the tree `old` into those of
+    // `now`: each element to replace, by the child indexes that lead to it
+    // from the root (`0.2`, "" for the root), & its new HTML. A box whose
+    // own element is unchanged keeps it, and its children are compared. A
+    // button's click slot is made anew each time a view runs, so another
+    // slot alone is no change.
+    changes: fn(old: UINode, now: UINode) -> [{at: String, html: String}] {
+        ^found: [{at: String, html: String}]{}
+        html_changes(old, now, "", ^found)
+        found
+    }
+}
+
+#Test("a tree's changes name each element to replace, and a new click slot alone is none") {
+    old: box([text("Board"), box([text("loading"), __button_click("Add", None, None, 1)]), text("3 members")])
+    now: box([text("Board"), box([text("a <task>"), __button_click("Add", None, None, 2)]), text("3 members")])
+    found: old.__html_changes(now)
+    assert_eq(found.len(), 1)
+    assert_eq(found[0].at, "1.0")
+    assert_eq(found[0].html, "<p>a &lt;task&gt;</p>")
+    assert_eq(old.__html_changes(old).len(), 0)
+    // A box with another number of children is replaced whole, the root too.
+    grown: old.__html_changes(box([text("Board")]))
+    assert_eq(grown.len(), 1)
+    assert_eq(grown[0].at, "")
+    assert_eq(grown[0].html, "<div><p>Board</p></div>")
+}
+
+priv html_changes: fn(old: UINode, now: UINode, at: String, found: ^[{at: String, html: String}]) {
+    same: old.kind == now.kind && html_name(old) == html_name(now) && old.color == now.color && (old.click == 0) == (now.click == 0)
+    inside: old.kind == .Box
+    if !same || old.children.len() != now.children.len() || (!inside && old.label != now.label) {
+        found.push({at: at.copy(), html: html.node(now)})
+        return
+    }
+    if !inside { return }
+    loop index in 0..<now.children.len() {
+        html_changes(old.children[index], now.children[index], if at == "" { "{index}" } else { "{at}.{index}" }, ^found)
+    }
 }
 
 // ` aria-label="…"` for a node with an accessible name, else "".
@@ -3909,7 +3952,7 @@ priv html_name: fn(tree: UINode) -> String {
     loop frame in window.frames()! {
         ^changed: false
         loop event in frame.events()! {
-            if tree.__input(frame, event, focused) { changed = true }
+            if tree.__input(frame, event, ^focused) { changed = true }
         }
         seen.push("{changed} {focused} {tree.children[1].label} {tree.children[1].width} {tree.width}")
     }
@@ -3919,7 +3962,7 @@ priv html_name: fn(tree: UINode) -> String {
 #Test("a native window finds the innermost body that takes dropped files, has a context menu, is dragged or takes dropped values, under a point") {
     // A 10x4 panel over a body of its own, then a one-unit button.
     panel: node_color("", 10.0, 4.0, Color{r: 0, g: 0, b: 255, a: 255}).__taking_files(2)
-    tree: box([panel, button("Go")]).__taking_files(1)
+    tree: box([panel.copy(), button("Go")]).__taking_files(1)
     whole: Rect{x: 0.0, y: 0.0, width: tree.width, height: tree.height}
     assert_eq(internal.held_at(tree, whole, 3.0, 2.0, .Files), 2)
     assert_eq(internal.held_at(tree, whole, 3.0, 4.5, .Files), 1)
@@ -3948,7 +3991,7 @@ priv html_name: fn(tree: UINode) -> String {
     // The keyboard reaches the card through its first leaf that is not a
     // button, then its button.
     ^leaves: [UIPlaced]{}
-    internal.placed_leaves(board, over, leaves)
+    internal.placed_leaves(board, over, ^leaves)
     assert_eq(internal.focus_ring_of(leaves), [Int]{1, 2})
     assert_eq(internal.focused_drag(board, 0), 4)
     assert_eq(internal.focused_drag(board, 1), 0)
@@ -4071,9 +4114,9 @@ priv html_name: fn(tree: UINode) -> String {
 
 #Test("images, collisions and text measure without a window") {
     ^image: gen_image_checked(2, 1, 1, 1, Color{r: 1, g: 2, b: 3, a: 255}, Color{r: 4, g: 5, b: 6, a: 255})
-    image_flip_horizontal(image)
+    image_flip_horizontal(^image)
     assert(get_image_color(image, 0, 0) == Color{r: 4, g: 5, b: 6, a: 255})
-    image_crop(image, rect(1.0, 0.0, 1.0, 1.0))
+    image_crop(^image, rect(1.0, 0.0, 1.0, 1.0))
     assert(image.width()! == 1 && image.height()! == 1 && image.pixels()! == [U8]{1, 2, 3, 255})
     assert(gen_image_color(0, 1, Color{r: 0, g: 0, b: 0, a: 0}).width()! == 0)
     assert(check_collision_recs(rect(0.0, 0.0, 2.0, 2.0), rect(1.0, 1.0, 2.0, 2.0)))
@@ -4086,18 +4129,18 @@ priv html_name: fn(tree: UINode) -> String {
 
 #Test("a frame's damage joins near rectangles and keeps far ones apart") {
     ^rects: [UIRect]{}
-    wayland.grow_damage(rects, UIRect{x: 0, y: 0, width: 10, height: 10})
+    wayland.grow_damage(^rects, UIRect{x: 0, y: 0, width: 10, height: 10})
     // 15 is within 8 of the first's right edge, 10: one rectangle.
-    wayland.grow_damage(rects, UIRect{x: 15, y: 0, width: 5, height: 5})
+    wayland.grow_damage(^rects, UIRect{x: 15, y: 0, width: 5, height: 5})
     assert(rects == [UIRect]{UIRect{x: 0, y: 0, width: 20, height: 10}})
     // Far away, and 30 is 10 past 20: three rectangles.
-    wayland.grow_damage(rects, UIRect{x: 100, y: 100, width: 4, height: 4})
-    wayland.grow_damage(rects, UIRect{x: 30, y: 0, width: 2, height: 2})
+    wayland.grow_damage(^rects, UIRect{x: 100, y: 100, width: 4, height: 4})
+    wayland.grow_damage(^rects, UIRect{x: 30, y: 0, width: 2, height: 2})
     assert_eq(rects.len(), 3)
     // (24, 0) joins the first, which then reaches 28, within 8 of 30.
-    wayland.grow_damage(rects, UIRect{x: 24, y: 0, width: 4, height: 4})
+    wayland.grow_damage(^rects, UIRect{x: 24, y: 0, width: 4, height: 4})
     assert(rects == [UIRect]{UIRect{x: 100, y: 100, width: 4, height: 4}, UIRect{x: 0, y: 0, width: 32, height: 10}})
-    wayland.grow_damage(rects, UIRect{x: 50, y: 50, width: 0, height: 9})
+    wayland.grow_damage(^rects, UIRect{x: 50, y: 50, width: 0, height: 9})
     assert_eq(rects.len(), 2)
     // A far rectangle meeting 64 joins the one whose bounds add the least:
     // the 65th, at 6400, adds (6401 - 100k) - 1 pixels to the one at 100k,
@@ -4105,7 +4148,7 @@ priv html_name: fn(tree: UINode) -> String {
     // (6300, 500, 101, 1), 99 past the next at 6200. Sixty-four rectangles
     // stay, covering 63 + 101 pixels.
     ^apart: [UIRect]{}
-    loop k in 0..<65 { wayland.grow_damage(apart, UIRect{x: k * 100, y: 500, width: 1, height: 1}) }
+    loop k in 0..<65 { wayland.grow_damage(^apart, UIRect{x: k * 100, y: 500, width: 1, height: 1}) }
     assert_eq(apart.len(), 64)
     ^covered: 0
     ^joined: 0

@@ -1967,12 +1967,17 @@ priv(package) resume: module {
     // carries as the bindings of this task's caller, and gives how many it
     // stored.
     seed: fn(page: String) -> Int {
-        app_install_live_hooks()
         open: page.partition(RESUME_OPEN)
         if open.sep == "" { return 0 }
         script: open.tail.partition("</script>")
         if script.sep == "" { return 0 }
-        reads: resume_decode_reads(script.head) ?? return 0
+        seed_reads(script.head)
+    }
+
+    // `seed`, from what the resume script holds.
+    seed_reads: fn(text: String) -> Int {
+        app_install_live_hooks()
+        reads: resume_decode_reads(text) ?? return 0
         caller_tag: acting_tag(acting_now(tasks.current_task()))
         ^stored: 0
         loop read in reads {
@@ -2074,13 +2079,233 @@ priv resume_rendering: fn() -> Bool {
 
 // The resume script of the bindings `ids`: each one's stored result, when
 // it has one and no write made it stale.
-priv resume_script: fn(ids: [Int]) -> String {
+priv resume_script: fn(ids: [Int]) -> String { "{RESUME_OPEN}{resume_reads(ids)}</script>" }
+
+// The JSON list of the reads `ids` a resume script holds.
+priv resume_reads: fn(ids: [Int]) -> String {
     ^parts: [String]{}
     loop rec in reactive.live_registry.resumed(ids) {
         parts.push("{{\"source\":{live_json.stringify(rec.source)},\"key\":{live_json.stringify(rec.key)},\"value\":{live_json.stringify(rec.value)}}}")
     }
     text: "[{parts.join(",")}]"
-    "{RESUME_OPEN}{text.replace("<", "\\u003c")}</script>"
+    text.replace("<", "\\u003c")
+}
+
+// Where a served page goes when it is streamed (`App.stream`): the document's
+// text before and after the page's body, what sends the next of its text
+// (false once nobody takes more), and whether nobody reads it any more.
+priv AppPageTo: struct {
+    open: String,
+    close: String,
+    send: fn(String) -[Time.Wait]> Bool,
+    gone: Shared<Bool>,
+}
+
+// What `page_stream.start` did: the address makes no state of the screen;
+// every read ended in time, so here is the page's body; or the page goes to
+// its AppPageTo.
+priv AppPageStart: enum {
+    Missing,
+    Whole(String),
+    Sent,
+}
+
+priv AppPageView: struct {
+    run: fn() -[Net, FS.Read, State]> UINode?,
+}
+
+// How read `index` of a page ended: its result's text, or None for a panic.
+priv AppPageRead: struct {
+    index: Int,
+    value: String?,
+}
+
+// The most ends of reads that wait for their page to be drawn.
+priv C_PAGE_ENDS: 16
+
+// The end of no read: the time a page waits for its reads is over.
+priv C_PAGE_NO_READ: AppPageRead{index: -1, value: None}
+
+// How often a page that waits for a read looks whether anyone still reads it.
+priv C_PAGE_LOOK_NS: 250000000
+
+// The least time between two moments at which a page's parts show, in
+// milliseconds, so the page moves a few times at most.
+priv C_PAGE_SHOW_MS: 300
+
+// The script in a streamed page's shell. A part of the page arrives as
+// `<template data-jet-at="0.2">` elements, each the new element at that
+// place of the page's tree, and the resume state of the reads it shows,
+// then calls `__jetPart`. The resume state joins the page's own at once;
+// the elements take their places at once too, or C_PAGE_SHOW_MS after the
+// last ones did.
+priv PAGE_PARTS: "<script>(function(){{var root=document.currentScript.previousElementSibling.previousElementSibling,waiting=[],timer=0,last=-1e9;function show(){{timer=0;last=performance.now();waiting.splice(0).forEach(function(part){{var at=part[0];if(at===\"\"){{root.replaceWith(part[1]);root=part[1];return}}var old=root;at.split(\".\").forEach(function(i){{old=old.children[i]}});old.replaceWith(part[1])}})}}window.__jetPart=function(reads){{var self=document.currentScript,held=document.getElementById(\"jet-resume\");held.textContent=JSON.stringify(JSON.parse(held.textContent).concat(reads)).replace(/</g,\"\\\\u003c\");document.querySelectorAll(\"template[data-jet-at]\").forEach(function(part){{waiting.push([part.dataset.jetAt,part.content.firstElementChild]);part.remove()}});self.remove();var wait=last+{C_PAGE_SHOW_MS}-performance.now();if(wait<=0)show();else if(!timer)timer=setTimeout(show,wait)}}}})()</script>"
+
+// Serves a page as `App.stream` says.
+priv(package) page_stream: module {
+    // Draws the page of `view` until its reads ended or `after_ns` went by.
+    // With reads still under way then, its shell goes `to` where it says, and
+    // the rest follows from a task of its own.
+    start: fn(view: ^^fn() -[Net, FS.Read, State]> UINode?, after_ns: Int, to: ^^AppPageTo) -> AppPageStart {
+        app_install_live_hooks()
+        reads: reactive.live_page.open()
+        held_view: Shared{AppPageView{run: view.move()}}
+        ^shown: app_page_draw(reads, held_view) ?? return AppPageStart.Missing
+        { sender: ends, receiver: ended }: channel<AppPageRead>(capacity: C_PAGE_ENDS)
+        // A task of its own keeps the time: a server runs a handler shielded,
+        // where a `#Deadline` ends no wait.
+        over: ends.copy()
+        ^under_way: app_page_reads_start(reads, ends, [#Task {
+            time.sleep(Duration{ns: after_ns})
+            _: over.send(C_PAGE_NO_READ) !! return
+        }])
+        ^missing: false
+        loop reactive.live_page.waits(reads) {
+            if !app_page_take(reads, ended, ended.receive() !! C_PAGE_NO_READ) || reactive.live_page.failed(reads) { break }
+            if !reactive.live_page.reveal(reads, false) { skip }
+            if app_page_draw(reads, held_view) == .Val(now) { shown = now } else {
+                missing = true
+                break
+            }
+            under_way = app_page_reads_start(reads, ends, ^^under_way)
+        }
+        waits: reactive.live_page.waits(reads)
+        if missing || !waits || reactive.live_page.failed(reads) {
+            app_page_reads_stop(under_way)
+            if missing { return AppPageStart.Missing }
+            // As without `.stream`, the page's request ends as a 500.
+            if reactive.live_page.failed(reads) { panic("a read of the page panicked") }
+            return AppPageStart.Whole("{shown.__html()}{resume_script(reactive.live_page.carry(reads))}")
+        }
+        #Task ^^under_way { app_page_rest(reads, held_view, shown, to, ends, ended, under_way) }.detach()
+        AppPageStart.Sent
+    }
+}
+
+priv StreamTestView: struct { run: fn() -> UINode }
+
+priv stream_test_draw: fn(run: fn() -> UINode) -> UINode { run() }
+
+// The stream test's view: who the page's one read runs for.
+priv stream_test_view: fn() -> UINode {
+    binding: reactive.live_registry.bind<String, AppError>("app.stream_test_who", [String LiveKeyError!]{}, fn() {
+        time.sleep(100ms)
+        Ok(if maybe_caller() == .Val(account) { account.raw() } else { "no one" })
+    })
+    ui.text(if reactive.state(binding) == {
+        .Loaded(name) -> "for {name}"
+        .Failed(_) -> "failed"
+        .Idle | .Loading -> "loading"
+    })
+}
+
+#Test("a streamed page's reads and later parts run for the page's caller, and its shell goes out first") {
+    sent: Shared{[String]{}}
+    view: Shared{StreamTestView{run: fn() { stream_test_view() }}}
+    ann: auth.AccountID.from_string("ann")
+    to: AppPageTo{open: "(", close: ")", send: fn(text: String) {
+        sent.guard_edit().value.push(text.copy())
+        true
+    }, gone: Shared{false}}
+    started: page_stream.start(fn() {
+        callers.begin_account(ann)
+        #Defer { callers.end() }
+        Val(stream_test_draw(view.guard_read().value.run))
+    }, 1000000, to)
+    assert(started == .Sent)
+    #Deadline(10s) {
+        loop sent.guard_read().value.len() < 3 { time.sleep(1ms) }
+    }
+    pieces: sent.guard_read().value.copy()
+    assert(pieces[0].starts_with("(<p>loading</p>"))
+    assert(pieces[1].starts_with("<template data-jet-at=\"\"><p>for ann</p></template><script>__jetPart("))
+    assert_eq(pieces[2], ")")
+    // Its read ended meanwhile, so the next page for ann is whole.
+    whole: page_stream.start(fn() {
+        callers.begin_account(ann)
+        #Defer { callers.end() }
+        Val(stream_test_draw(view.guard_read().value.run))
+    }, 1000000, AppPageTo{open: "", close: "", send: fn(_text: String) { false }, gone: Shared{false}})
+    assert(if whole == { .Whole(body) -> body.starts_with("<p>for ann</p>")
+        .Sent | .Missing -> false })
+}
+
+// Sends a streamed page, drawn by `view`: its shell, then its next part each
+// time a read ends, as `ended` says, whose place no earlier read holds up, until the page shows them all or
+// nobody reads it any more; then the document's end. The place of a read
+// that panicked stays Loading. The reads still under way end with it.
+priv app_page_rest: fn(reads: Shared<reactive.LivePage>, view: Shared<AppPageView>, shell: UINode, to: AppPageTo, ends: Sender<AppPageRead>, ended: Receiver<AppPageRead>, started: ^^[Task<Unit>]) {
+    ^under_way: started
+    ^shown: shell.copy()
+    ^open: (to.send)("{to.open}{shown.__html()}{resume_script(reactive.live_page.carry(reads))}{PAGE_PARTS}")
+    loop open && reactive.live_page.waits(reads) && !to.gone.guard_read().value {
+        end: (#Deadline(Duration{ns: C_PAGE_LOOK_NS}) { ended.receive() !! C_PAGE_NO_READ }) !! C_PAGE_NO_READ
+        if !app_page_take(reads, ended, end) { skip }
+        ^parts: [String]{}
+        loop reactive.live_page.reveal(reads, true) {
+            now: app_page_draw(reads, view) ?? break
+            loop change in shown.__html_changes(now) {
+                parts.push("<template data-jet-at=\"{change.at}\">{change.html}</template>")
+            }
+            shown = now.copy()
+        }
+        under_way = app_page_reads_start(reads, ends, ^^under_way)
+        carried: reactive.live_page.carry(reads)
+        if parts.len() == 0 && carried.len() == 0 { skip }
+        open = (to.send)("{parts.join("")}<script>__jetPart({resume_reads(carried)})</script>")
+    }
+    if open { _: (to.send)(to.close) }
+    app_page_reads_stop(under_way)
+}
+
+priv app_page_draw: fn(reads: Shared<reactive.LivePage>, view: Shared<AppPageView>) -[Net, FS.Read, State]> UINode? {
+    run: view.guard_read().value.run.copy()
+    reactive.live_page.draw(reads)
+    #Defer { reactive.live_page.drawn() }
+    run()
+}
+
+// `under_way` with the reads that are due, each started on a task of its own.
+priv app_page_reads_start: fn(reads: Shared<reactive.LivePage>, ends: Sender<AppPageRead>, under_way: ^^[Task<Unit>]) -> [Task<Unit>] {
+    ^all: under_way
+    loop index in reactive.live_page.due(reads) {
+        page: reads.copy()
+        said: ends.copy()
+        all.push(#Task { app_page_source(page, index, said) })
+    }
+    all
+}
+
+priv app_page_reads_stop: fn(under_way: ^^[Task<Unit>]) {
+    loop read in under_way {
+        read.cancel()
+        if read.join() == {
+            .Ok(_) -> {}
+            .Err(_) -> {}
+        }
+    }
+}
+
+// Runs read `index`'s source on a task of its own, so a panic in it is its
+// own, and says how it ended.
+priv app_page_source: fn(reads: Shared<reactive.LivePage>, index: Int, ends: Sender<AppPageRead>) {
+    source: #Task { reactive.live_page.run(reads, index) }
+    value: if source.join() == {
+        .Ok(text) -> Val(text)
+        .Err(_) -> String?{None}
+    }
+    _: ends.send(AppPageRead{index: index, value: value}) !! return
+}
+
+// Takes the end of a read, `first`, and every other that has come: false
+// when `first` is none.
+priv app_page_take: fn(reads: Shared<reactive.LivePage>, ended: Receiver<AppPageRead>, first: AppPageRead) -> Bool {
+    ^read: first.copy()
+    loop read.index >= 0 {
+        reactive.live_page.finish(reads, read.index, read.value)
+        read = ended.try_receive() ?? return true
+    }
+    first.index >= 0
 }
 
 // Whom a task acts for. `as_caller` runs a function for an account and
@@ -2951,6 +3176,33 @@ App: struct {
         self.copy()
     }
 
+    /// Streams a served page whose reads take longer than `after`: then the
+    /// page's shell goes out, each `state` still under way drawn in its
+    /// Loading branch, and the part of the page that shows a read follows on
+    /// the same answer once the read ends, from top to bottom. A read that
+    /// fails by then draws its Failed branch; the page's status stays 200. A
+    /// page whose reads end in time is sent whole, and so is every page to a
+    /// search crawler. At most 8 reads of a page run at once, and a page
+    /// takes parts for as long as one connection of the server may last (its
+    /// `deadline:`). Without `.stream` a page waits for all its reads.
+    ///
+    /// ```jet
+    /// graph: new("Crew").stream(after: 50ms)
+    /// graph.title // => Crew
+    /// ```
+    stream: fn(self, after: Duration) -> App {
+        ^held: APP_GRAPH.guard_edit()
+        held.value.stream_ns = Val(if after.ns > 0 { after.ns } else { 0 })
+        self.copy()
+    }
+
+    // How long a served page waits for its reads (`stream`); None for one
+    // that waits for all of them.
+    __stream_after: fn(self) -> Int? {
+        held: APP_GRAPH.guard_read()
+        held.value.stream_ns.copy()
+    }
+
     /// Makes the app installable from a browser: a server of the graph
     /// answers a web app manifest that names the app `name` in `color`
     /// (0xRRGGBB), with icons of 192 and 512 pixels and a maskable one of 512
@@ -3642,7 +3894,7 @@ Query: struct {
 #Recorded
 new: fn(title: String) -> App {
     ^held: APP_GRAPH.guard_edit()
-    held.value = AppGraph{title: title.copy(), apis: [String:AppAPI]{}, endpoints: [String:AppEndpoint]{}, screens: [AppScreen]{}, offline: .Off, install: None, current: None, route_data: [Int]{}, schemes: [String]{}, link_domains: [String]{}, activations: [String]{}, backgrounds: [AppBackground]{}, tray: None, window: None, menu_bar: None, push: None, sessions: None}
+    held.value = AppGraph{title: title.copy(), apis: [String:AppAPI]{}, endpoints: [String:AppEndpoint]{}, screens: [AppScreen]{}, offline: .Off, install: None, current: None, route_data: [Int]{}, schemes: [String]{}, link_domains: [String]{}, activations: [String]{}, backgrounds: [AppBackground]{}, tray: None, window: None, menu_bar: None, push: None, sessions: None, stream_ns: None}
     ^head_table: APP_HEADS.guard_edit()
     head_table.value = [String:Shared<AppHead>]{}
     app_lifecycle_graph()
@@ -4339,9 +4591,12 @@ priv AppGraph: struct {
     menu_bar: Shared<AppMenuBar>?,
     push: AppPush?,
     sessions: AppSessions?,
+    // How long a served page waits for its reads before its shell goes out
+    // (`App.stream`), in nanoseconds; None sends every page whole.
+    stream_ns: Int?,
 }
 
-priv APP_GRAPH: Shared{AppGraph{title: "", apis: [String:AppAPI]{}, endpoints: [String:AppEndpoint]{}, screens: [AppScreen]{}, offline: .Off, install: None, current: None, route_data: [Int]{}, schemes: [String]{}, link_domains: [String]{}, activations: [String]{}, backgrounds: [AppBackground]{}, tray: None, window: None, menu_bar: None, push: None, sessions: None}}
+priv APP_GRAPH: Shared{AppGraph{title: "", apis: [String:AppAPI]{}, endpoints: [String:AppEndpoint]{}, screens: [AppScreen]{}, offline: .Off, install: None, current: None, route_data: [Int]{}, schemes: [String]{}, link_domains: [String]{}, activations: [String]{}, backgrounds: [AppBackground]{}, tray: None, window: None, menu_bar: None, push: None, sessions: None, stream_ns: None}}
 
 // One piece of a graph's background work (`App.background`): it runs every
 // `every_ns` nanoseconds while the app runs, and at login when `at_login`.
@@ -4754,6 +5009,9 @@ priv app_launch_page: fn(graph: App) -[Browser, FS.Read, Net, Time, Rand, Env.Re
     _: ui_rt.device(WEB_DEVICE_LIFECYCLE, "{hook.__click_slot()}")
     app_page_moments()
     if graph.__screens().len() == 0 { return true }
+    // The results the server's page came with, so the screen opened next
+    // runs none of its reads again.
+    _: resume.seed_reads(ui_rt.device(WEB_DEVICE_VALUE, "#jet-resume") ?? "")
     draw: ui.button("", fn() { app_page_redraw() })
     address: ui_rt.device(WEB_DEVICE_DRAW, "{draw.__click_slot()}") ?? "/"
     if app_graph_current() == None { _: graph.open_link(address) }
@@ -5636,6 +5894,9 @@ priv WEB_DEVICE_MOMENT: 17
 priv WEB_DEVICE_POST: 18
 
 priv WEB_DEVICE_DRAW: 19
+
+// An element's value or text, by its CSS selector.
+priv WEB_DEVICE_VALUE: 22
 
 // The `size` bytes of the file a page holds under `number` for the app.
 priv app_page_whole: fn(number: Int, name: String, size: Int) -> [U8] IOError! {

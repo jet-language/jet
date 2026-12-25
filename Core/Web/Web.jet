@@ -1760,11 +1760,13 @@ priv app_dev_page: fn(next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read, S
     kind: answered.header("content-type") ?? return Ok(answered)
     media: core.net.mime.parse(kind) !! return Ok(answered)
     if media.essence() != "text/html" { return Ok(answered) }
+    // A streamed page's shell brings the script itself (app_screen_response).
+    if answered.__sending != None { return Ok(answered) }
     // A response built in the program holds its body, so reading it takes
     // nothing from the page it is spliced back into.
     document: answered.body.text(1073741824) !! return Ok(answered)
     if document == "" { return Ok(answered) }
-    closing: "</body></html>"
+    closing: C_DOCUMENT_END
     injected: if document.ends_with(closing) { "{document.removesuffix(closing)}{C_APP_DEV_RELOAD_SCRIPT}{closing}" } else { "{document}{C_APP_DEV_RELOAD_SCRIPT}" }
     answered.body = web_http.body_text(injected)
     Ok(answered)
@@ -2132,11 +2134,71 @@ priv app_screen_response: fn(web_app: App, screen: calls.AppScreen, request: HTT
         refused: app_document(401, app_head_tags("Sign in", None, "", None, false), "<p>This page needs a signed-in caller.</p>")
         return refused.__with_header("cache-control", "private, no-store")
     }
-    rendered: if account == .Val(signed) { app_screen_page_as(signed, screen, fields) } else { app_screen_page(screen, fields) }
-    body: rendered ?? return app_not_found_response(web_app, request)
-    answered: app_document(200, app_screen_head(web_app, screen, fields, request), body)
+    head: app_screen_head(web_app, screen, fields, request)
+    answered: if app_screen_streams(screen, request) == .Val(after_ns) {
+        app_screen_stream(web_app, account, screen, fields, after_ns, head) ?? return app_not_found_response(web_app, request)
+    } else {
+        rendered: if account == .Val(signed) { app_screen_page_as(signed, screen, fields) } else { app_screen_page(screen, fields) }
+        body: rendered ?? return app_not_found_response(web_app, request)
+        app_document(200, head, body)
+    }
     if account == None { return answered }
     answered.__with_header("cache-control", "private, no-store")
+}
+
+// How long `screen`'s page waits for its reads before its shell goes out,
+// when it is streamed (`calls.App.stream`). A page is sent whole to a search
+// crawler, which may not run its script, where any cache may keep it
+// (`.cache(.Public)`), and when no connection waits for it.
+priv app_screen_streams: fn(screen: calls.AppScreen, request: HTTPRequest) -> Int? {
+    after_ns: calls.App.__graph().__stream_after() ?? return None
+    if request.method != "GET" || request.__upgrade == None || app_crawler(request.header("user-agent") ?? "") { return None }
+    if calls.reply_cache.policy(screen.state) == .Val(.Public(_)) { return None }
+    Val(after_ns)
+}
+
+// Whether `agent` names a crawler: a search engine's, or one that shows a
+// shared link's page.
+priv app_crawler: fn(agent: String) -> Bool {
+    name: agent.to_ascii_lower()
+    loop part in ["bot", "crawl", "spider", "slurp", "facebookexternalhit", "whatsapp", "embedly", "lighthouse"] {
+        if name.contains(part) { return true }
+    }
+    false
+}
+
+// The page `screen` shows, sent whole when its reads end within `after_ns`,
+// else its shell then and the rest as its reads end; None when the texts
+// make no state of the screen.
+priv app_screen_stream: fn(web_app: App, account: auth.AccountID?, screen: calls.AppScreen, fields: [String:String], after_ns: Int, head: String) -[Net, FS.Read, State]> HTTPResponse? {
+    sent: web_http.body_sent(-1)
+    sender: sent.sender.copy()
+    gone: Shared{false}
+    reload: if app_served_dev(web_app) { C_APP_DEV_RELOAD_SCRIPT } else { "" }
+    to: calls.AppPageTo{
+        open: app_document_open(head, ""),
+        close: "{reload}{C_DOCUMENT_END}",
+        send: fn(text: String) { web_http.body_send(sender, text.bytes()) },
+        gone: gone.copy(),
+    }
+    started: calls.page_stream.start(fn() {
+        if account == .Val(signed) { calls.callers.begin_account(signed) }
+        #Defer { if account != None { calls.callers.end() } }
+        calls.App.__graph().__open(screen, fields)
+    }, after_ns, to)
+    if started == {
+        .Missing -> None
+        .Whole(body) -> Val(app_document(200, head, body))
+        .Sent -> {
+            typed: web_http.headers_set(web_http.headers(), "content-type", "text/html; charset=utf-8")
+            // A proxy that gathers an answer before it passes it on would
+            // hold the shell back; nginx asks this field.
+            unheld: web_http.headers_set(typed, "x-accel-buffering", "no")
+            ^answered: http_server.response_body(200, sent.body.copy(), unheld)
+            answered.__sending = Val(gone)
+            Val(answered)
+        }
+    }
 }
 
 // The `<head>` of `screen`'s page at the address whose field texts are
@@ -3187,11 +3249,16 @@ priv app_html: fn(status: Int, rendered: WebPage, route_data: String) -> HTTPRes
 // of an installable app graph (app_install_tags), and `body` in its
 // `<body>`.
 priv app_document: fn(status: Int, head: String, body: String) -> HTTPResponse {
-    document: "<!doctype html><html><head>{head}{app_install_tags()}</head><body>{body}</body></html>"
+    document: "{app_document_open(head, body)}{C_DOCUMENT_END}"
     fields: core.http.headers_set(core.http.headers(), "content-type", "text/html; charset=utf-8")
     payload: core.http.body_text(document)
     http_server.response_body(status, payload, fields)
 }
+
+// `app_document`'s text up to the end of `body`, which C_DOCUMENT_END ends.
+priv app_document_open: fn(head: String, body: String) -> String { "<!doctype html><html><head>{head}{app_install_tags()}</head><body>{body}" }
+
+priv C_DOCUMENT_END: "</body></html>"
 
 // The `<head>` markup of a screen's page: its title, `title` or the title
 // of `head`, the head `.head(fn)` gave its state (`calls.heads.of`); a

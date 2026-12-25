@@ -1,0 +1,41 @@
+// Serves the Crew's board page, whose report read fails after the page's
+// shell was sent, reads the page as raw bytes & keeps them in `page.txt`.
+use {
+    board
+    core.files
+    net: core.net
+    web: core.web
+}
+
+// What the connection brings until `mark`.
+until: fn(stream: ^TCPStream, mark: String) -> String {
+    ^got: ""
+    loop !got.contains(mark) {
+        part: stream.read(65536) !! return "{got} (broken off)"
+        if part == "" { return "{got} (ended early)" }
+        got = "{got}{part}"
+    }
+    got
+}
+
+run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
+    _: board.graph().mount(board.Crew{name: "main"})
+    listening: web.app().bind("127.0.0.1:0")!
+    addr: listening.local_addr()!
+    serving: #Task { listening.serve() !! panic("serve") }
+    ^page: net.tcp_connect(addr)!
+    page.write_bytes("GET /boards/p1 HTTP/1.1\r\nHost: test\r\n\r\n".bytes())!
+    shell: until(^page, "</script>\r\n")
+    print("status: {(shell.split_once("\r\n") ?? panic("no status line")).before}")
+    print("the shell shows both loading: {shell.contains("<p>report loading</p><p>members loading</p>")}")
+    board.let_end("report")
+    failed: until(^page, "</script>\r\n")
+    board.let_end("members")
+    rest: "{failed}{until(^page, "0\r\n\r\n")}"
+    loop line in rest.split("\r\n") {
+        if line.contains("<") { print(line) }
+    }
+    files.write("page.txt", "{shell}{rest}")!
+    _: listening.shutdown(100ms)!
+    serving.join()!
+}

@@ -2,6 +2,7 @@ use {
     builtin: jet_builtins
     core: core
     http: core.http
+    client: core.http.client
     log: core.log
     core.http.[Body, Header, Headers, HTTPError, HTTPRequest, HTTPResponse]
     json_codec: core.encoding.json
@@ -2665,6 +2666,8 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                     answered = true
                     if failed { http.upgrade_end(cell, 1011, false) }
                     mux_upgraded(mux)
+                } else if !drain_ended(server) && reply.__sending == .Val(gone) && http.body_feed(reply.body) == .Val(feed) {
+                    answered = send_as_it_comes(stream, request, reply, gone, feed, budget, server)
                 } else if !drain_ended(server) {
                     bytes: response_wire(request.method, reply) !! {
                         mux_record_error(mux, HTTPErrorRecord{
@@ -2710,6 +2713,88 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
         } else { lingers = true }
     }
     HTTPServed{answered: answered, lingers: lingers}
+}
+
+// Sends a response whose maker still sends its body: the head, then each
+// piece as it comes, a chunk of its own (to an HTTP/1.0 client the bare
+// bytes, which the connection's end ends). The maker is told to stop once
+// the client ends its side or a write to it fails, `budget_ns` after the
+// head, or when the server's drain runs out. A body its maker ends with a
+// failure ends the connection without the last chunk, so the client knows it
+// is cut short.
+priv send_as_it_comes: fn(stream: HTTPConn, request: HTTPRequest, reply: HTTPResponse, gone: Shared<Bool>, feed: Shared<client.BodyFeed>, budget_ns: Int, server: Shared<HTTPServerState>?) -[Net, Time, State]> Bool {
+    http11: !request.__http10
+    ^framed: reply.copy()
+    framed.body = http.body_empty()
+    head: response_head(request.method, framed, if http11 { HTTPFraming.Chunked } else { HTTPFraming.UntilClose }) !! {
+        send_stop(gone)
+        client.feed_close(feed)
+        return __send(stream, error_wire(500), rt.clock_mono_ns() + budget_ns)
+    }
+    ^open: __send(stream, head, rt.clock_mono_ns() + budget_ns)
+    if !open || request.method == "HEAD" {
+        send_stop(gone)
+        client.feed_close(feed)
+        return open
+    }
+    watched: stream.copy()
+    told: gone.copy()
+    state: server.copy()
+    watch: #Task { send_watch(watched, told, rt.clock_mono_ns() + budget_ns, state) }
+    ^whole: false
+    loop open {
+        ^piece: [U8]{}
+        count: client.feed_take(feed, C_READ_BYTES, ^piece) !! { break }
+        if count == 0 {
+            whole = true
+            break
+        }
+        ^out: [U8]{}
+        if http11 { push_text(^out, "{__hex(count)}\r\n") }
+        out.extend(piece)
+        if http11 { push_text(^out, "\r\n") }
+        open = !drain_ended(server) && __send(stream, out, rt.clock_mono_ns() + budget_ns)
+    }
+    if open && whole && http11 { open = __send(stream, "0\r\n\r\n".bytes(), rt.clock_mono_ns() + budget_ns) }
+    send_stop(gone)
+    client.feed_close(feed)
+    watch.cancel()
+    if watch.join() == {
+        .Ok(_) -> {}
+        .Err(_) -> {}
+    }
+    open && whole
+}
+
+priv send_stop: fn(gone: Shared<Bool>) {
+    ^held: gone.guard_edit()
+    held.value = true
+}
+
+// Reads and drops what the client still sends while its response goes out,
+// and says so once it ends its side, `end_ns` is past or the server's drain
+// ran out.
+priv send_watch: fn(stream: HTTPConn, gone: Shared<Bool>, end_ns: Int, server: Shared<HTTPServerState>?) -[Net, Time, State]> {
+    ^wire: HTTPWire{buffer: [U8]{}, end_ns: 0}
+    loop {
+        now: rt.clock_mono_ns()
+        if now >= end_ns || drain_ended(server) { break }
+        look: if end_ns - now < C_ACCEPT_POLL_NS { end_ns - now } else { C_ACCEPT_POLL_NS }
+        if stream.tls == .Val(secure) {
+            secure.await_read(Duration{ns: look}) !! {
+                if err == .TimedOut(_) { skip }
+                break
+            }
+        }
+        wire.buffer.clear()
+        wire.end_ns = rt.clock_mono_ns() + look
+        more: wire_fill(stream, ^wire) !! {
+            if err == .Reply(408) { skip }
+            break
+        }
+        if !more { break }
+    }
+    send_stop(gone)
 }
 
 // Close a plain connection the server is done with as RFC 9112 section 9.6
@@ -2996,7 +3081,9 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, pump: ^HTTPPumpTo?, mux
     if !chunked && length > C_HELD_BODY_BYTES && http.headers_get(fields, "upgrade") == None {
         sent: http.body_sent(length)
         pump = Val(HTTPPumpTo{sender: sent.sender.copy(), start: split, length: length})
-        return Ok(http.server_request(method, target, sent.body, fields))
+        ^request: http.server_request(method, target, sent.body, fields)
+        request.__http10 = !http11
+        return Ok(request)
     }
     ^content: [U8]{}
     ^trailers: Headers?{None}
@@ -3014,6 +3101,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, pump: ^HTTPPumpTo?, mux
         .Err(_) -> {}
     }
     ^request: http.server_request(method, target, body, fields)
+    request.__http10 = !http11
     request.__trailers = trailers
     Ok(request)
 }
@@ -3226,7 +3314,19 @@ priv push_text: fn(out: ^[U8], text: String) {
 // The response on the wire. Framing fields are the server's: user
 // Content-Length, Transfer-Encoding, Trailer and Connection fields, and any
 // field Connection names, are not sent.
-priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]> [U8] HTTPError! {
+priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]> [U8] HTTPError! { response_head(method, reply, .Whole)! }
+
+// How a response's body is framed: held whole, in chunks that follow the
+// head, or bytes that follow it until the connection ends.
+priv HTTPFraming: enum {
+    Whole,
+    Chunked,
+    UntilClose,
+}
+
+// `response_wire`; with a `framing` other than Whole, the head alone of a
+// response whose body follows piece by piece.
+priv response_head: fn(method: String, reply: HTTPResponse, framing: HTTPFraming) -[Net, Time, State]> [U8] HTTPError! {
     status: reply.status
     head_only: method == "HEAD"
     no_body: (status >= 100 && status < 200) || status == 204 || status == 304
@@ -3257,7 +3357,9 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]>
         if list_contains(skipped, field.name.to_ascii_lower()) { skip }
         push_text(^out, "{field.name}: {field.value}\r\n")
     }
-    if chunked {
+    if framing != .Whole {
+        if framing == .Chunked { push_text(^out, "Transfer-Encoding: chunked\r\n") }
+    } else if chunked {
         ^names: ""
         loop name in trailer_names { names = if names == "" { name } else { "{names}, {name}" } }
         push_text(^out, "Transfer-Encoding: chunked\r\nTrailer: {names}\r\n")
@@ -3265,7 +3367,7 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]>
         push_text(^out, "Content-Length: {content.len()}\r\n")
     }
     push_text(^out, "Connection: close\r\n\r\n")
-    if head_only || no_body || status == 205 { return Ok(out) }
+    if head_only || no_body || status == 205 || framing != .Whole { return Ok(out) }
     if chunked {
         if content.len() > 0 {
             push_text(^out, "{__hex(content.len())}\r\n")
