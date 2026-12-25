@@ -20,6 +20,8 @@ target machine, `--os web`, or `os: web` in the selected profile) writes
 five files beside the entry in `.jet/build/`, whatever the entry is named:
 `app.wasm` (the program partition), `rt.wasm` (the runtime partition),
 `web.manifest.json`, the entry `app.js` and its host `jet_dom_runtime.js`.
+A program with a `#Dir` folder also gets `jet-assets/`, the folder's files, each
+under a name with its content's hash; the manifest's `assets` maps every file to it.
 `node .jet/build/app.js` runs the program with the process's arguments and
 environment and exits with its status. A page or a harness imports
 `jet_main` from `app.js`: it resolves when the program exits 0 and rejects

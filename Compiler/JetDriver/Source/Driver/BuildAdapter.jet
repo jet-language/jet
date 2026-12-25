@@ -1040,14 +1040,6 @@ build_input_fail: fn(code: String, what: String, why: String, fix: String, span:
     shared3.BuildSessionReply{kind: shared3.BuildSessionReplyKind.Failure, error: Val(shared3.BuildSessionDiagnostic{code: code.copy(), what: what.copy(), why: why.copy(), fix: fix.copy(), start: span.start, end: span.end})}
 }
 
-build_join: fn(directory: String, name: String) -> String {
-    // copy: the joined path is a new owned String. With an empty directory it equals `name`, a read
-    // parameter that the caller keeps (a glob match or a relative path), so the result needs its
-    // own text.
-    if directory == "" { return name.copy() }
-    if directory.ends_with("/") { return "{directory}{name}" }
-    "{directory}/{name}"
-}
 
 // Path.starts_with over components: `path` is `root` or lies beneath it.
 build_within: fn(path: String, root: String) -> Bool {
@@ -1195,6 +1187,15 @@ build_http_error: fn(url: String, detail: String, span: foundation.Span) -> shar
 shared3: module {}
 
 shared4: module {
+build_join: fn(directory: String, name: String) -> String {
+    // copy: the joined path is a new owned String. With an empty directory it equals `name`, a read
+    // parameter that the caller keeps (a glob match or a relative path), so the result needs its
+    // own text.
+    if directory == "" { return name.copy() }
+    if directory.ends_with("/") { return "{directory}{name}" }
+    "{directory}/{name}"
+}
+
 BuildHostEnv: struct {
     // The host's raw build-input transport and the build file's canonical
     // directory, against which a step's `.arg` text is tested for naming a
@@ -1302,6 +1303,88 @@ build_walk: fn(host: SharedBuildInputs, directory: String, logical: String, patt
         }
     }
     None
+}
+
+// One file or folder of an asset folder that makes no handle and does not
+// ship: its path from that folder and why.
+AssetSkip: struct {
+    path: String,
+    why: String,
+}
+
+// An asset folder as `#Dir` reads it (jet_driver asset_walk): `files` are the
+// files that become handles and ship, from the folder and sorted, and
+// `skipped` the entries that do neither. `link` is the first symbolic link or
+// special file, which refuses the folder, and `problem` a failed walk.
+AssetWalk: struct {
+    files: [String]{[String]{}},
+    skipped: [AssetSkip]{[AssetSkip]{}},
+    link: String?{None},
+    problem: String?{None},
+}
+
+// Why an entry of an asset folder is not one a program ships; None for a
+// clean name: it starts with a letter, and a file's extension, if it has
+// one, holds only letters and digits. So an editor's temporary files
+// (`foo.png~`, `#foo.png#`, `4913`), drafts (`_foo.png`) and hidden files
+// are never handles, and `LICENSE` is one.
+asset_name_problem: fn(name: String, directory: Bool) -> String? {
+    first: loop scalar in name.chars() { break "{scalar}" } ?? ""
+    if first == "." { return Val(if directory { "a folder whose name starts with `.` is hidden, and ships only when a `#Dir` names it" } else { "its name starts with `.`, so it is hidden" }) }
+    if first.to_lower() == first.to_upper() { return Val("a handle starts with a letter") }
+    if name.ends_with("~") { return Val("a name that ends with `~` is an editor's backup") }
+    if directory { return None }
+    parts: name.cut_last(".") ?? return None
+    if parts.after == "" { return Val("its extension is empty") }
+    loop byte in parts.after.bytes() {
+        code: Int{byte}
+        if !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+            return Val("its extension `{parts.after}` holds more than letters and digits")
+        }
+    }
+    None
+}
+
+// The asset folder at `directory`: the one walk behind a `#Dir` value, its
+// membership digest (comptime_glob_digest_of) and the files a build ships.
+asset_walk: fn(host: SharedBuildInputs, directory: String) -[FS.Read]> AssetWalk {
+    ^walk: AssetWalk{}
+    ^visited: 0
+    asset_walk_into(host, directory, "", 0, ^visited, ^walk)
+    walk.files.sort()
+    walk
+}
+
+asset_walk_into: fn(host: SharedBuildInputs, directory: String, under: String, depth: Int, visited: ^Int, walk: ^AssetWalk) -[FS.Read]> () {
+    ^entries: host.entries(directory) !! {
+        walk.problem = Val(err.message.move())
+        return
+    }
+    entries.sort_by(fn(left: BuildEntry, right: BuildEntry) { left.name <=> right.name })
+    loop entry in entries {
+        if walk.link != None || walk.problem != None { return }
+        visited += 1
+        if visited > BUILD_MAX_WALK_ENTRIES {
+            walk.problem = Val("directory walk exceeded the {BUILD_MAX_WALK_ENTRIES}-entry limit")
+            return
+        }
+        path: build_join(under, entry.name)
+        if asset_name_problem(entry.name, entry.directory) == .Val(why) {
+            walk.skipped.push(AssetSkip{path: path, why: why})
+            skip
+        }
+        if entry.directory {
+            if depth + 1 >= BUILD_MAX_WALK_DEPTH {
+                walk.problem = Val("directory walk exceeded the {BUILD_MAX_WALK_DEPTH}-level depth limit")
+                return
+            }
+            asset_walk_into(host, build_join(directory, entry.name), path, depth + 1, ^visited, ^walk)
+        } else if entry.file {
+            walk.files.push(path)
+        } else {
+            walk.link = Val(path)
+        }
+    }
 }
 
 // `find` -> `eval_locked_find`/`find_glob`: the sorted relative files the

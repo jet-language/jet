@@ -13350,7 +13350,7 @@ InvalidEmbedPath: struct {
         safety_reason: "A path that is not a String names no file, and one outside the project would embed a file the project does not hold.",
         expert_path: "none: the path is a relative String inside the project",
         stage: [.Sema, .Load],
-        meaning: "An `embed_file`, `embed_bytes`, `find` or `#Dir` path that isn't a string, is absolute or leaves the project, or a `#Dir` path that names a `toolchain:` folder or holds a glob character",
+        meaning: "An `embed_file`, `embed_bytes`, `find` or `#Dir` path that isn't a string, is absolute or leaves the project, or a `#Dir` path that names a `toolchain:` folder or the file's own directory",
 
         what: fn(self) -> String {
             "`embed_file`/`embed_bytes`/`#Dir` path or `find` glob not a String, absolute, or escaping via `..`"
@@ -13362,6 +13362,29 @@ InvalidEmbedPath: struct {
 
         fix: fn(self) -> String {
             "Use a relative path or glob, written or computed, that stays inside the project; `#Dir` takes one written string."
+        }
+    }
+}
+
+AssetFolderLink: struct {
+    impl Diagnostic {
+        code: "E0958",
+        safety_class: .Soundness,
+        safety_reason: "Git checks a link out as a small text file where links are off, so following one would give the same source other assets on another machine.",
+        expert_path: "none: the files are copied into the folder, or kept in a package of their own that this one depends on by path",
+        stage: [.Load],
+        meaning: "A `#Dir` folder that is a symbolic link, or that holds one",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "A `#Dir` folder is a link, or holds one." }
+
+        why: fn(self) -> String {
+            "A link in an asset folder is checked out as a small text file on many Windows systems, so the program would have other assets there."
+        }
+
+        fix: fn(self) -> String {
+            "Copy the files into the folder, or put them in a package of their own and depend on it by path."
         }
     }
 }
@@ -14075,18 +14098,18 @@ DirFieldUnnamed: struct {
         safety_reason: "A `#Dir` field is how the program names one file, so an entry with no field of its own, or one sharing a field, would leave a reference naming the wrong file or none.",
         expert_path: "none: each entry of the folder is named so it reads as a field of its own",
         stage: [.Load],
-        meaning: "A `#Dir` folder entry that makes no field of its own: a name that starts with no letter, a keyword, a field two entries share, or a folder with no files",
+        meaning: "A `#Dir` folder entry that makes no field of its own: a keyword, a field two entries share, or a folder with no files",
         detail: true,
         no_fix: .Behavior,
 
         what: fn(self) -> String { "A `#Dir` folder entry makes no field of its own." }
 
         why: fn(self) -> String {
-            "`#Dir` names each file by its name without the extension and each subfolder by its name, its words in lower case joined by `_`; a field must start with a letter, be no keyword and name one entry."
+            "`#Dir` names each file by its name without the extension and each subfolder by its name, its words in lower case joined by `_`; a field is no keyword and names one entry."
         }
 
         fix: fn(self) -> String {
-            "Rename the file or folder so its name starts with a letter and no other entry of its folder shares it."
+            "Rename the file or folder so that its field is no keyword and no other entry of its folder shares it."
         }
     }
 }
@@ -22208,33 +22231,6 @@ StateWithoutScreen: struct {
 
         fix: fn(self) -> String {
             "Register a screen whose view takes `{self.state}` in the graph, as `.screen(\"/path/:field\", view)`, or open the state of a screen the graph registers."
-        }
-    }
-}
-
-MissingAsset: struct {
-    path: String,
-    resolved: String,
-
-    impl Diagnostic {
-        code: "E2822",
-        safety_class: .Soundness,
-        safety_reason: "An asset path that names no file would ship an image, a font or an icon that points at nothing on every target the program builds.",
-        expert_path: "none: putting the file at the path the call resolves to, or naming a file that is there, gives every target the asset",
-        stage: [.Compile],
-        meaning: "A `ui.asset` path that names no file, resolved from the calling file's own directory as `embed_bytes` resolves its path",
-        detail: true,
-
-        what: fn(self) -> String {
-            "`ui.asset(\"{self.path}\")` names `{self.resolved}`, and there is no file there."
-        }
-
-        why: fn(self) -> String {
-            "An asset path names a file from the calling file's own directory, as `embed_bytes` names one, and every target ships that file with the program; the path is checked while the program builds, so a path with no file would leave the image, font or icon missing on every target."
-        }
-
-        fix: fn(self) -> String {
-            "Put the file at `{self.resolved}`, or name a file that is there, relative to this file's directory."
         }
     }
 }

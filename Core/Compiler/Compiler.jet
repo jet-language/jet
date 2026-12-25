@@ -11,6 +11,7 @@ package: {
 
 use {
     core.build.[BuildAction, BuildOptions, BuildBacktrace, BuildDeadCode, BuildDiagnosticFormat, BuildInline, BuildLinkage, BuildOS, BuildOptimize, BuildOutputKind, BuildTypeInfo, BuildZones]
+    core.files
     query_rows.[fact_kind_refusal, program_fact, run_fact]
 }
 
@@ -987,11 +988,64 @@ Plan: struct {
     steps: [String],
 }
 
-/// An asset of the build graph (`build.asset`): its path and its kind as the
-/// plan declares it.
+/// A file this build ships. The build plan lists it (`build.asset`: its path
+/// and its kind as the plan declares it), and a `#Dir` folder's field is one:
+/// `path` is the file's name from its package's root, the same on every
+/// target, and `kind` its extension in lower case.
+///
+/// ```jet
+/// icon: Asset{path: "Assets/Hero.PNG", kind: "png"}
+/// icon.path // => Assets/Hero.PNG
+/// ```
 Asset: struct {
     path: String,
     kind: String,
+
+    // Where a `#Dir` field's file is, for the program that runs: its name in
+    // the folder shipped with the program, its name from the entry package's
+    // root, and how many folders below that root the entry file is. An asset
+    // no `#Dir` made has none.
+    __shipped: String{""},
+    __source: String{""},
+    __depth: Int{0},
+
+    // One field of a `#Dir` value (JetDriver AssetDirs.jet writes the call).
+    __named: fn(path: String, kind: String, shipped: String, source: String, depth: Int{0}) -[]> Asset {
+        Asset{path: path.copy(), kind: kind.copy(), __shipped: shipped.copy(), __source: source.copy(), __depth: depth}
+    }
+
+    // The file's place on this machine. A built program has its assets in
+    // the folder `<program>.assets` beside it; `jet run` and `jet dev` run
+    // the source, whose own folders hold them, and so does a program still in
+    // its package's `.jet/build` with no such folder (a test). A web program
+    // names it to its host, which fetches the file by its hashed name.
+    __place: fn(self) -[Env, FS.Read]> String {
+        if self.__shipped == "" { return self.path.copy() }
+        #if #build.target.os == {
+            .Web -> { return "/jet-assets/{self.__shipped}" }
+            .Linux | .MacOS | .Windows | .Wasm | .Freestanding -> {
+                program: "{#program.path}"
+                if program.ends_with(".jet") {
+                    ^root: program.copy()
+                    loop _ in 0..self.__depth { root = files.dirname(root) }
+                    return "{root}/{self.__source}"
+                }
+                beside: "{program}.assets"
+                if !files.is_dir(beside) && program.split_once("/.jet/build/") == .Val(parts) {
+                    return "{parts.before}/{self.__source}"
+                }
+                return "{beside}/{self.__shipped}"
+            }
+        }
+    }
+
+    /// The file's bytes, read from where the program ships it, whatever
+    /// folder the program was started in.
+    ///
+    /// ```jet
+    /// Asset{path: "no/such.png", kind: "png"}.read() == .Err(.NotFound(_)) // => true
+    /// ```
+    read: fn(self) -[Env, FS.Read]> [U8] IOError! { files.read_bytes(self.__place())! }
 }
 
 /// What one output's link reads (`build.link`): the object files and

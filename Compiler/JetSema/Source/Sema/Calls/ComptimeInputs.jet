@@ -61,8 +61,7 @@ comptime_input_noun: fn(builtin: String) -> String {
     if builtin == "find" { "glob" } else { "path" }
 }
 
-// `embed_path_err` (E0957) for a literal at `span`, word for word; `ui.asset`
-// names its file by the same law.
+// `embed_path_err` (E0957) for a literal at `span`, word for word.
 comptime_input_path_error: fn(builtin: String, problem: String, span: foundation.Span) -> foundation.Diagnostic {
     noun: comptime_input_noun(builtin)
     if problem == "absolute" {
@@ -83,11 +82,21 @@ comptime_input_value_problem: fn(builtin: String, named: String, span: foundatio
     Val(shared3.error2("E0957", span, "`{builtin}` {noun} `{named}` can't use `..`", "comptime inputs are named from this file's own directory down, so a build can audit them; `..` is refused in a computed {noun} too", "compute a {noun} under this file's directory, without `..`"))
 }
 
+// What a comptime input call names: its checked path or glob, and whether
+// that is a `#Dir` file's name in the folder the program ships (the driver's
+// builtin then ends in JET_COMPTIME_ASSET_SUFFIX) instead of a path from the
+// file doing the embedding.
+ComptimeInputPath: struct {
+    path: shared3.TExpr,
+    asset: Bool,
+}
+
 // The checked path or glob of a comptime input call: its literal,
 // normalized and held to the path law here, or the computed String
 // expression, whose value the driver holds to it when the evaluation reaches
-// the call. None after a reported problem.
-comptime_input_path_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+// the call. `embed_file` and `embed_bytes` also take an `Asset`, a `#Dir`
+// folder's file, by its shipped name. None after a reported problem.
+comptime_input_path_value: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, call: foundation.Call, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> ComptimeInputPath? {
     builtin: call.name
     if shared3.comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, call.args[0].expr) == .Val(literal) {
         named: comptime_input_named(literal)
@@ -95,38 +104,44 @@ comptime_input_path_value: fn(type_delta: ^[foundation.InternerDelta], tables: f
             check.diagnostics.push(comptime_input_path_error(shared3.name_text2(program, check.context, builtin), problem, call.name_span))
             return None
         }
-        return Val(shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, shared3.TExprKind.StrLit{parts: [shared3.TStrPart]{shared3.TStrPart.Literal{text: named}}}, call.args[0].span))
+        return Val(ComptimeInputPath{path: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, shared3.TExprKind.StrLit{parts: [shared3.TStrPart]{shared3.TStrPart.Literal{text: named}}}, call.args[0].span), asset: false})
     }
-    checked: shared3.check_expression(^type_delta, tables, call.args[0].expr, foundation.TYPE_ID_STRING, program, environment, ^check) ?? return None
+    checked: shared3.check_expression(^type_delta, tables, call.args[0].expr, foundation.type_none(), program, environment, ^check) ?? return None
+    if !shared3.name_is(program, check.context, builtin, "find") && shared3.asset_type(program.registration_graph.interner, type_delta, checked.ty) {
+        named: shared3.expression_field_checked(^type_delta, tables, check.tables_own, checked, "__shipped", call.args[0].span, foundation.TYPE_ID_STRING, environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
+        return Val(ComptimeInputPath{path: named, asset: true})
+    }
     if shared3.expr_unwrap_tag(program.registration_graph.interner, type_delta, checked.ty) != foundation.TYPE_ID_STRING {
         noun: comptime_input_noun(shared3.name_text2(program, check.context, builtin))
         example: if shared3.name_is(program, check.context, builtin, "find") { "content/**/*.jet" } else { "data/file" }
         check.diagnostics.push(shared3.error2("E0957", call.args[0].span, "`{shared3.name_text2(program, check.context, builtin)}` {noun} must be a String, not {shared3.type_show(program.registration_graph.interner, type_delta, checked.ty)}", "the compiler reads the file the String names while it builds", "pass a String {noun}, e.g. `{shared3.name_text2(program, check.context, builtin)}(\"{example}\")`"))
         return None
     }
-    Val(checked)
+    Val(ComptimeInputPath{path: checked, asset: false})
 }
 
+shared3: module {
 // The call site of a comptime input or fetch as an intrinsic call fact whose
-// row is its one effect (`FS.Read.Include` for an input, `Net.Read` for a
-// fetch), so the calling function's row carries it and its denials refuse it.
+// row is its one effect (`FS.Read.Include` for an input or a `#Dir` folder,
+// `Net.Read` for a fetch), so the calling function's row carries it and its
+// denials refuse it.
 // False after a reported refusal.
-comptime_input_record_effect: fn(api: String, row_effect: String, result_type: foundation.TypeID, span: foundation.Span, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
-    facts: shared3.CallFacts{
+comptime_input_record_effect: fn(api: String, row_effect: String, result_type: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    facts: CallFacts{
         return_type: result_type,
         failure_carrier: foundation.TFailureCarrier.Infallible,
         effect_bound: Val([foundation.EffectRowEntry]{foundation.EffectRowEntry{name: row_effect.copy(), span: span}}),
         type_args: [foundation.TypeID]{},
         default_refs: [foundation.FunctionDefaultRef]{},
     }
-    shared3.effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
+    effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, api, span, facts, ^check.diagnostics)
 }
 
-ui_asset_text: fn(text: String, path: String, resolved: String) -> String {
-    text.replace("{{path}}", path).replace("{{resolved}}", resolved)
+// Whether `ty` is `core.compiler.Asset`, the type of a `#Dir` folder's file.
+asset_type: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    foundation.types_view(type_table, type_delta, ty) == .Named("<corelib>/core.compiler.Asset")
 }
 
-shared3: module {
 // The argument's source string literal, or None when it is computed.
 comptime_input_literal: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expression: foundation.ExprNode) -> String? {
     if foundation.ast_over_expr_kind(tables, own, expression) == .Str {
@@ -149,12 +164,13 @@ call_check_comptime_input: fn(type_delta: ^[foundation.InternerDelta], tables: f
         check.diagnostics.push(error2("E0104", call.name_span, "`{name_text2(program, check.context, builtin)}` expects 1 argument, got {call.args.len()}", "a comptime input names exactly one {noun}", "pass one String {noun}"))
         return failed
     }
-    path: comptime_input_path_value(^type_delta, tables, call, program, environment, ^check) ?? return failed
+    named: comptime_input_path_value(^type_delta, tables, call, program, environment, ^check) ?? return failed
+    route: if named.asset { "{name_text2(program, check.context, builtin)}{body.JET_COMPTIME_ASSET_SUFFIX}" } else { name_text2(program, check.context, builtin) }
     result_type: comptime_input_type(program.registration_graph.interner, ^type_delta, name_text2(program, check.context, builtin))
     if !comptime_input_record_effect(name_text2(program, check.context, builtin), "FS.Read.Include", result_type, call.name_span, program, environment, ^check) {
         return failed
     }
-    node: tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.ComptimeInput{builtin: name_text2(program, check.context, builtin), path: path, pin: None}}, call.name_span)
+    node: tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.ComptimeInput{builtin: route, path: named.path.move(), pin: None}}, call.name_span)
     SpecialCheck{handled: true, value: expr_expected(^type_delta, node, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -190,27 +206,5 @@ call_try_comptime_fetch: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     }
     node: tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_STRING, TExprKind.HostCall{call: THostCall.ComptimeInput{builtin: "fetch", path: url, pin: Val(sha256)}}, span)
     SpecialCheck{handled: true, value: expr_expected(^type_delta, node, expected, environment, program, ^check.diagnostics)}
-}
-
-// `ui.asset(path)` names a file as `embed_bytes` does, from the calling file's
-// own directory: a literal path that breaks that path law is E0957, and one
-// the driver found no file for (Program.app_missing_assets) is E2822 naming
-// the path it resolved to, both at the path.
-ui_asset_refused: fn(tables: foundation.ASTTables, args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
-    if args.len() != 1 { return false }
-    path: comptime_input_literal(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) ?? return false
-    named: comptime_input_named(path)
-    if comptime_input_path_law(named) == .Val(problem) {
-        check.diagnostics.push(comptime_input_path_error("ui.asset", problem, overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr)))
-        return true
-    }
-    graph: program.registration_graph
-    row: core_module_row(environment, graph)
-    if row < 0 || !graph.modules[row].program.app_missing_assets.contains(path) { return false }
-    file: graph.modules[row].source_file
-    resolved: if file.cut_last("/") == .Val(parts) { "{parts.before}/{named}" } else { named }
-    entry: diagnostic_row("E2822")
-    check.diagnostics.push(error2("E2822", overlay.ast_over_expr_span(tables, check.tables_own, args[0].expr), ui_asset_text(entry.what, path, resolved), ui_asset_text(entry.why, path, resolved), ui_asset_text(entry.fix, path, resolved)))
-    true
 }
 }

@@ -118,7 +118,38 @@ expression_exact_move: fn(type_delta: ^[foundation.InternerDelta], tables: found
     Val(given)
 }
 
-expression_tuple_field: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], base: shared3.TExpr, member: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
+// How many of a tuple's members its unknown member report lists.
+TUPLE_MEMBERS_SHOWN: 12
+
+// Whether a tuple is a `#Dir` folder's value: a member is a file's handle, or
+// a folder's value in turn.
+expression_asset_folder: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> Bool {
+    if foundation.types_view(type_table, type_delta, ty) == .Tuple(fields) {
+        loop field in fields {
+            if shared3.asset_type(type_table, type_delta, field.ty) || expression_asset_folder(type_table, type_delta, field.ty) { return true }
+        }
+    }
+    false
+}
+
+// The entry of a program's `#Dir` folders whose name would make the field
+// `member` but which makes no handle, as `path: why`; None when there is none.
+expression_asset_skipped: fn(modules: [shared3.RegistrationModule], member: String) -> {path: String, why: String}? {
+    wanted: member.removeprefix("_")
+    loop graph_module in modules {
+        loop row in graph_module.program.asset_skips {
+            ^parts: row.split("\n").to_list()
+            if parts.len() != 3 || parts[0] != wanted { skip }
+            why: parts.pop() ?? ""
+            path: parts.pop() ?? ""
+            return Val({path: path, why: why})
+        }
+    }
+    None
+}
+
+expression_tuple_field: fn(program: shared3.ProgramTables, type_delta: [foundation.InternerDelta], base: shared3.TExpr, member: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> shared3.TExpr? {
+    type_table: program.registration_graph.interner
     if foundation.types_view(type_table, type_delta, base.ty) == {
         .Tuple(fields) -> {
             loop field in fields {
@@ -127,9 +158,21 @@ expression_tuple_field: fn(type_table: foundation.Interner, type_delta: [foundat
                     return Val(shared3.tree_node(type_table, type_delta, field.ty, shared3.TExprKind.Field{receiver: base.copy(), field: reference}, span))
                 }
             }
-            ^declared: [String]{}
-            loop field in fields { declared.push("`{field.name}`") }
-            diagnostics.push(shared3.error2("E0302", span, "this tuple has no member `{member}`", "field access only works on names declared in the tuple, and its members are {declared.join(", ")}", "use one of the tuple's declared member names"))
+            names: [loop field in fields { "`{field.name}`" }]
+            nearest: if member.count_bytes() > 3 { shared3.closest2("`{member}`", names) } else { None }
+            ^listed: names.slice(0, if names.len() < TUPLE_MEMBERS_SHOWN { names.len() } else { TUPLE_MEMBERS_SHOWN }).join(", ")
+            if names.len() > TUPLE_MEMBERS_SHOWN { listed = "{listed} and {names.len() - TUPLE_MEMBERS_SHOWN} more" }
+            ^fix: if nearest == .Val(name) { "did you mean {name}?" } else { "use one of the tuple's declared member names" }
+            ^why: "field access only works on names declared in the tuple, and its members are {listed}"
+            if expression_asset_folder(type_table, type_delta, base.ty) {
+                why = "a `#Dir` folder's value has a field for each file and folder in it, and this one's are {listed}"
+                if nearest == None { fix = "add the file to the folder, or name one that is there" }
+                if expression_asset_skipped(program.registration_graph.modules, member) == .Val(skipped) {
+                    why = "`{skipped.path}` is in the folder but has no field and does not ship: {skipped.why}"
+                    fix = "rename it so it starts with a letter and a file's extension holds only letters and digits"
+                }
+            }
+            diagnostics.push(shared3.error2("E0302", span, "this tuple has no member `{member}`", why, fix))
             None
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> None
@@ -1487,7 +1530,7 @@ expression_field_checked: fn(type_delta: ^[foundation.InternerDelta], tables: fo
         }
     }
     if foundation.types_view(program.registration_graph.interner, type_delta, base.ty) == .Tuple(_) {
-        tuple_field: expression_tuple_field(program.registration_graph.interner, type_delta, base, member, span, ^diagnostics) ?? return None
+        tuple_field: expression_tuple_field(program, type_delta, base, member, span, ^diagnostics) ?? return None
         tuple_owner: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, base.ty))
         tuple_field_id: symbol_id2(program, ^context, types.SymbolKind.Field, "", tuple_owner, member)
         tuple_field_symbol: types.Symbol{id: tuple_field_id, kind: types.SymbolKind.Field, name: member.copy(), module_identity: names_mod.module_none(), owner: None, span: span, ty: tuple_field.ty, visibility: 0}

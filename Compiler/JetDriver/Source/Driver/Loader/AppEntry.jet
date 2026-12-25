@@ -65,58 +65,6 @@ note_app_route_name: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTa
     }
 }
 
-// The literal paths of every `asset("…")` call in the file, once each: a
-// method call named `asset`, or a call of `asset` through an import.
-app_asset_paths: fn(ast_names: names_mod.NameTable, program: foundation.Program) -> [String] {
-    ^paths: [String]{}
-    if !app_calls_named(ast_names, program.tables, "asset") { return paths }
-    ^exprs: [foundation.ExprNode]{}
-    loop item in program.items {
-        if item == .Func(function) {
-            walk.ast_visit_body(program.tables, program.tables, function.body, fn(^exprs, expression: foundation.ExprNode) { exprs.push(expression) }, false)
-        }
-    }
-    walk.ast_visit_body(program.tables, program.tables, program.script_body, fn(^exprs, expression: foundation.ExprNode) { exprs.push(expression) }, false)
-    loop expression in exprs {
-        note_app_asset_path(ast_names, program.tables, ^paths, expression)
-    }
-    paths
-}
-
-note_app_asset_path: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, paths: ^[String], expression: foundation.ExprNode) {
-    if foundation.ast_expr_kind(tables, expression) == .MethodCall {
-        method_call_view: foundation.ast_expr_method_call(tables, expression)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        if names_mod.ast_name_text(ast_names, method_call_view.method) == "asset" { note_app_asset_literal(ast_names, tables, ^paths, foundation.ast_view_owned(method_call_view.args)) }
-        return
-    }
-    if foundation.ast_expr_kind(tables, expression) == .Call {
-        call: foundation.ast_expr_call(tables, expression).call
-        call_name: names_mod.ast_name_text(ast_names, call.name)
-        if call_name == "asset" || call_name.ends_with(".asset") {
-            note_app_asset_literal(ast_names, tables, ^paths, call.args)
-        }
-    }
-}
-
-// A path written as one string literal; a built path isn't checked.
-note_app_asset_literal: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, paths: ^[String], args: [foundation.CallArg]) {
-    if args.len() != 1 {
-        return
-    }
-    if foundation.ast_expr_kind(tables, args[0].expr) == .Str {
-        str_view: foundation.ast_expr_str(tables, args[0].expr)
-        parts: str_view.parts
-        ^text: ""
-        loop part in parts {
-            if part == .Lit(value) { text = "{text}{names_mod.ast_name_text(ast_names, value)}" } else {
-                return
-            }
-        }
-        if !paths.contains(text) { paths.push(text) }
-    }
-}
-
 shared4: module {
 // The member files of the entry package (a `package.jet` namespace) that
 // declare a top-level `run: fn`, in load order: the host's library test
@@ -188,36 +136,5 @@ unit_is_route_page: fn(unit: SourceUnit, snapshot: AuthorizedSourceSnapshot, dir
         if path.starts_with("{directory}/") { return true }
     }
     false
-}
-
-// `asset("…")` facts. An asset path is resolved as `embed_bytes` resolves its
-// path: from the calling file's own directory, read through that file's
-// comptime input host (jet_driver_comptime_inputs_for), so the compile records
-// the asset as an input and an edit to it rebuilds. Each literal path a module
-// passes to an `asset` call that the host can't read goes on the module's
-// Program, so sema reports the `ui.asset` call (E2822). A path that breaks the
-// comptime input path law is sema's E0957, not a missing file. A file whose
-// source never spells `asset` isn't searched, and a compile with no comptime
-// input host checks nothing.
-attach_app_missing_assets: fn(ast_names: names_mod.NameTable, modules: ^[LoadedModule], source_units: [SourceUnit], request: CompileRequest) {
-    snapshot: request.authorized_sources
-    loop index in 0..<modules.len() {
-        unit_index: modules[index].source_unit_index
-        if unit_index < 0 || unit_index >= source_units.len() { skip }
-        unit: source_units[unit_index]
-        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
-        root: snapshot.roots[unit.root_index]
-        if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
-        if !root.files[unit.file_index].source.contains("asset") { skip }
-        paths: app_asset_paths(ast_names, modules[index].program)
-        if paths.len() == 0 { skip }
-        ^host: for2(request, unit.path) ?? skip
-        loop path in paths {
-            if comptime_inputs.comptime_input_path_law(comptime_inputs.comptime_input_named(path)) != None { skip }
-            if host.comptime_input("embed_bytes", path, foundation.Span{start: 0, end: 0}) == .Err(_) {
-                modules[index].program.app_missing_assets.push(path)
-            }
-        }
-    }
 }
 }

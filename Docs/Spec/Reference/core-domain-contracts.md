@@ -126,7 +126,8 @@ blits a named region of it onto the canvas. The collision checks
 need no effect, as are the CPU image functions (`gen_image_*`,
 `get_image_color` and `image_*`), which change an `Image` in place through `^`;
 `window.load_image_from_screen()` copies the canvas. `core.game` is
-scene-first: `game.Scene.new`, `scene.assets.image` and `sound`,
+scene-first: `game.Scene.new`, `scene.assets.image` and `sound` (each takes an
+`Asset`, a file of a `#Dir` folder),
 `scene.input.bind`, `scene.component<T>()`, `scene.query<T...>()`,
 `game.Replay.record`, `game.Backend.headless`, and `game.run` provide
 deterministic headless replay with a frame hook.

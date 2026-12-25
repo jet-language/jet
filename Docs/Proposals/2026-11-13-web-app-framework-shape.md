@@ -4085,7 +4085,7 @@ check_session: fn(crew: app.Remote<logic.Crew>) logic.TaskError! {
 |---|---|---|---|---|---|
 | SEO and metadata | `.head(fn)` returning `app.Head{title, description, image, canonical, index}`; `.sitemap(fn)` | signed-in screens are `noindex` and never in the sitemap | 5.2.1 | #6811 | Next.js metadata [NEXT-META] |
 | Streaming server rendering | `.stream(after:)` | the Loading branch of `app.state` is the fallback | 5.2.2 | #6812 | React streaming [REACT-STREAM]; Next.js `loading.js` [NEXT-LOADING]; Leptos SSR modes [LEP-SSR] |
-| Images and assets | `ui.asset(path)` checked at compile time; `ui.image(source, alt:)` | hashed names, `immutable`; WebP per D-WEB-IMAGE1 | 5.2.2 | #6816, #4695 | Vite asset handling [VITE] |
+| Images and assets | `brand: #Dir("brand")` names a folder's files, checked at compile time; `ui.image(source, alt:)` | hashed names, `immutable`; WebP per D-WEB-IMAGE1 | 5.2.2 | #6816, #4695 | Vite asset handling [VITE] |
 | Uploads and downloads | an `app.Upload` argument with `#App.UploadCheck(method:)`; `app.Blobs.keep(file, allow:)`; `kit.file_button(..., max_bytes:)`; `.api(..., max_upload:)`; `app.blob_url` | 413 over the limit before the body is read; the policy before the body, and again in the transaction; blob names made by the server; types checked from the bytes; downloads as attachments with `nosniff` | 5.2.3 | #6813 | Active Storage [RAILS-AS]; LiveView uploads [PHX-UP]; tus resumable uploads [TUS] |
 | Caching headers | `.cache<V>(policy)` | signed-in: `private, no-store`; assets: `public, max-age=31536000, immutable` | 5.2.1 | #6814 | MDN HTTP caching [MDN-CACHE] [MDN-CC] |
 | Install as an app | `.installable(name:, icon:, color:)` | manifest, icons and a service worker | 5.2.2 | #6815, #6048 | MDN installable PWAs [MDN-PWA]; web.dev [WEBDEV-PWA]; SvelteKit service workers [SK-SW] |
@@ -4108,10 +4108,11 @@ use {
 LandingView: struct {}
 
 landing: fn(view: LandingView) -> ui.Node {
+    brand: #Dir("brand")
     ui.column([
         kit.heading("Crewboard"),
         ui.text("A task board for small teams, on the web, the desktop and phones."),
-        ui.image(ui.asset("brand/board.png"), alt: "A Crewboard board with three columns"),
+        ui.image(brand.board, alt: "A Crewboard board with three columns"),
     ])
 }
 
@@ -4167,7 +4168,8 @@ with_web_delivery: fn(graph: app.App) -> app.App {
 // Built files get a content hash in their name and are served with
 // `Cache-Control: public, max-age=31536000, immutable`.
 logo: fn() -> ui.Node {
-    ui.image(ui.asset("brand/logo.svg"), alt: "Crewboard")
+    brand: #Dir("brand")
+    ui.image(brand.logo, alt: "Crewboard")
 }
 ```
 
@@ -4849,7 +4851,8 @@ header: fn(title: String, actions: [ui.Node]) -> ui.Node {
 // Typography and fonts: the theme names one family; text styles scale with
 // the person's text-size setting on every target.
 branded_theme: fn() -> ui.Theme<screens.CrewTheme> {
-    ui.theme(screens.crew_tokens(), font: ui.font("Inter", files: [ui.asset("fonts/Inter.woff2")]))
+    fonts: #Dir("fonts")
+    ui.theme(screens.crew_tokens(), font: ui.font("Inter", files: [fonts.inter]))
 }
 
 // Inheritance: text color, font, text size and direction pass from a
@@ -5035,7 +5038,8 @@ use {
 
 // An image with no text alternative.
 b4: fn() -> ui.Node {
-    ui.image(ui.asset("brand/logo.svg"))
+    brand: #Dir("brand")
+    ui.image(brand.logo)
 }
 ```
 

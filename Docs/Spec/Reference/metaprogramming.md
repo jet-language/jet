@@ -291,22 +291,27 @@ typed empty `[String]`; the comptime tier-parity case
 
 [`AssetDirs.jet`](../../../Examples/Metaprogramming/Comptime/AssetDirs.jet)
 reads a folder as a value: `assets: #Dir("Assets")` is a named tuple with a
-field for each file (its path from the file's directory, `assets.hero`) and
-each subfolder (`assets.levels.boss_fight`). The compiler reads the folder
+field for each file, an `Asset` (`assets.hero.path`, `assets.hero.read()`), and
+each subfolder (`assets.levels.boss_fight`). The build ships the files with the
+program, which finds them whatever folder it is started in
+([`a_program_finds_its_files_from_any_folder.case`](../../../Tests/Cases/AssetDirs/a_program_finds_its_files_from_any_folder.case)).
+The compiler reads the folder
 while it loads the file, so the folder is a written string, and checks the
 value as any tuple literal: a field the folder doesn't hold is E0302, so a
 missing asset fails to compile
 ([`dir_missing_file_is_unknown_field.jet`](../../../Tests/UI/AssetDirs/dir_missing_file_is_unknown_field.jet)).
 A field is the entry's name without its extension, its words in lower case
-joined by `_`; an entry that makes no field of its own (a
-name that starts with a digit, a keyword, or a field two entries share) is
-E0458
+joined by `_`. An entry whose name starts with no letter, or whose extension
+holds more than letters and digits, makes no field and does not ship; a keyword
+or a field two entries share is E0458
 ([`dir_field_collision.jet`](../../../Tests/UI/AssetDirs/dir_field_collision.jet)),
+a link is E0958
+([`a_link_in_a_folder_is_refused.case`](../../../Tests/Cases/AssetDirs/a_link_in_a_folder_is_refused.case))
 and a missing folder is E0955. The folder's sorted membership is recorded as
 the glob `path/**`, so adding, removing or renaming a file rebuilds the
 value and makes `jet dev` rebuild
 ([`dev_rebuilds_when_a_dir_folder_changes.case`](../../../Tests/Cases/AssetDirs/dev_rebuilds_when_a_dir_folder_changes.case)).
-The value holds names only; read a file's bytes with `embed_bytes`.
+`embed_bytes(assets.hero)` bakes a file's bytes into the program instead.
 
 These Tier 1 inputs are ordinary effect-governed calls: `embed_file`,
 `embed_bytes` and `find` read `FS.Read.Include` (a child of `FS.Read`, so

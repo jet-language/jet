@@ -921,22 +921,34 @@ members, and the packages their path dependencies reach inside the tree. A file 
 other package, a file outside the tree, a Core file and a compile against the built-in
 Core are E0945. Its `.jet/lock` row keeps the `toolchain:` name.
 
-`#Dir("path")` is a folder as a value. The compiler reads the folder named by
-the written string while it loads the file. The folder resolves by the same
-path law, relative to the file and never absolute or through `..` (E0957). The
-value is a named tuple with one field per file and one per subfolder. A
-file's field holds the file's path from the file's own directory (`assets.hero`
-is `"Assets/Hero.png"`), and a subfolder's field is a tuple of the same kind.
-A field is the entry's name without the file's last extension, its words in
-lower case joined by `_`: a run of characters that are no ASCII letter or digit
-separates words, and so does a capital after a lower-case letter or digit
-(`Boss Fight.json` and `BossFight.json` are `boss_fight`). Entries whose names start with `.` are no
-fields, and neither is a subfolder that makes none. A field that would start
-with a digit, be a keyword, be empty, or name two entries (`hero.png` beside
-`hero.json`) is E0458, and so is a folder with no files. A missing or
-unreadable folder, or a path that names a file, is E0955. Naming a file the
-folder doesn't hold is the tuple's ordinary unknown member (E0302), so a
-missing asset fails to compile. The value holds only names, never file bytes.
+`#Dir("path")` is a folder as a value, and the one way to name a file the program
+ships. The compiler reads the folder named by the written string while it loads the
+file. The folder resolves by the same path law, relative to the file and never absolute,
+through `..`, the file's own directory or a `toolchain:` folder (E0957). The value is a
+named tuple with one field per file and one per subfolder, whose field is a tuple of the
+same kind. A file's field is a `core.compiler.Asset`: `.path` is the file's name from its
+package's root, the same on every target (`assets.hero.path` is `"Assets/Hero.png"`),
+`.kind` its extension in lower case, and `.read()` its bytes. `embed_file` and
+`embed_bytes` take an `Asset` in place of a path. A build ships the files: a native
+program in the folder `<program>.assets` beside it, a web program in `jet-assets` beside
+its modules, each under a name with its content's hash that no program sees. So `.read()`
+finds the file whatever folder the program is started in; a program moved without its
+folder gets the file error `NotFound`. `jet run` and `jet dev` read the source folder.
+
+A field is the entry's name without the file's last extension, its words in lower case
+joined by `_` as every Jet name's are: characters no name can hold separate words, and
+`Boss Fight.json` and `BossFight.json` are `boss_fight`. An entry is a field when its
+name starts with a letter and a file's extension, if it has one, holds only ASCII letters
+and digits, so `LICENSE` is `assets.license`. Any other entry (`01-intro.png`,
+`_draft.png`, `.cache`, an editor's `hero.png~`) makes no field, does not ship and never
+triggers a rebuild; `jet build --verbose` lists each with its reason. A hidden folder ships when
+a `#Dir` names it: `#Dir("Public/.well-known")` holds that folder's files, and
+`#Dir("Public")` leaves it out. A field that would
+be a keyword or name two entries (`hero.png` beside `hero.json`) is E0458, and so is a
+folder with no files. A symbolic link or special file in the folder, or as the folder, is
+E0958. A missing or unreadable folder, or a path that names a file, is E0955. Naming a
+file the folder doesn't hold is the tuple's ordinary unknown member (E0302), which names
+the nearest field, or why the file it means has none, so a missing asset fails to compile.
 The folder is recorded like a `find` of `path/**`: the SHA-256 of its sorted
 membership is a build input, so adding, removing or renaming a file rebuilds
 the value and makes `jet dev` rebuild, on the native and web loops alike.

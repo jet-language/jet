@@ -1,29 +1,37 @@
-// `#Dir("Assets")`: the folder beside the file as a value. The loader reads
-// each folder a program file names while it loads the file, through the
-// file's comptime input transport (jet_driver_build_find's walk, rooted at
-// the file's own directory with the comptime path law), and rewrites the
-// `#Dir` expression in place into a named tuple: one field per file, the
-// file's path from that directory, and one per subfolder, a named tuple of
-// its own. The checker then reads it as any tuple literal, so a field the
-// folder doesn't hold is the tuple's unknown member (E0302), on every tier
-// alike. The walk is recorded as a glob input with the digest of the
-// folder's membership (jet_driver_comptime_glob_record), so adding,
-// removing or renaming a file rebuilds the value, and `jet dev` watches it.
-// Only names are read: a file's bytes are not part of the value.
+// `#Dir("Assets")`: the folder beside the file as a value. The loader walks
+// each folder a program file names while it loads the file (asset_walk,
+// under the comptime path law), and rewrites the `#Dir` expression in place
+// into a named tuple: one field per file, a `core.compiler.Asset` handle, and
+// one per subfolder, a named tuple of its own. The checker then reads it as
+// any tuple literal, so a field the folder doesn't hold is the tuple's
+// unknown member (E0302), on every tier alike. The folder is recorded as a
+// comptime input under JET_COMPTIME_DIR_PREFIX with the digest of its
+// membership, so adding, removing or renaming a file rebuilds the value,
+// `jet dev` watches it, and a build ships exactly the files it names (JetCLI
+// AssetFiles.jet). Only names are read here: a file's bytes are not part of
+// the value.
+//
+// A file or folder with no clean name (asset_name_problem) makes no field
+// and does not ship; the module's Program keeps it with its reason
+// (`asset_skips`), so naming one in code says why it is missing.
 //
 // A site the loader refuses (a path that is no written string or breaks
-// the path law, E0957; a folder it can't read, E0955; an entry that makes
-// no field of its own, E0458) is reported here and retagged
-// AST_TAG_DIR_REFUSED, which the checker passes over silently. A `#Dir` the
-// loader never reads (a file with no source on disk, or a compile with no
-// comptime input transport) reaches the checker as written, and the checker
-// reports it (JetSema Expressions.jet).
+// the path law, E0957; a folder it can't read, E0955; a symbolic link,
+// E0958; two entries of one field or a keyword, E0458) is reported here and
+// retagged AST_TAG_DIR_REFUSED, which the checker passes over silently. A
+// `#Dir` the loader never reads (a file with no source on disk, or a compile
+// with no comptime input transport) reaches the checker as written, and the
+// checker reports it (JetSema Expressions.jet). A site the loader read is
+// tagged AST_TAG_DIR_READ: the checker charges it with `FS.Read.Include`, as
+// an `embed_file` call, so what refuses that read refuses the folder.
 use {
     foundation: jet_foundation.common
     comptime_inputs: jet_sema.comptime_inputs
 }
 use {
+    naming: core.text.naming
     body: jet_foundation.body
+    casing: jet_foundation.casing
     diagnostic: jet_foundation.diagnostic
     diagnostics_mod: jet_foundation.diagnostics
     expressions: jet_foundation.expressions
@@ -34,10 +42,22 @@ use {
     views: jet_foundation.views
 }
 
+// Where a program file's asset folders are for the program that runs: the
+// reading file's directory from its package's root, the name that package's
+// files ship under ("" for the entry package, `@art/` for package `art`),
+// the package's root from the entry package's, and how many folders below
+// its root the entry file is.
+AssetHome: struct {
+    directory: String,
+    shipped: String,
+    source: String,
+    depth: Int,
+}
+
 // Reads the folder the `#Dir` at `site` names and rewrites the site into
 // its value; each refusal goes on `problems`, and a refused site is left as
-// written.
-expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, site: foundation.ExprNode, inputs: shared4.SharedBuildInputs, base_dir: String, request: shared4.CompileRequest, problems: ^[foundation.Diagnostic]) -[FS.Read]> () {
+// written. Each entry that makes no field goes on `skips` (asset_skip_row).
+expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, site: foundation.ExprNode, inputs: shared4.SharedBuildInputs, base_dir: String, home: AssetHome, request: shared4.CompileRequest, skips: ^[String], problems: ^[foundation.Diagnostic]) -[FS.Read]> () {
     tainted: foundation.ast_expr_tainted(tables, site)
     span: tainted.span
     written: asset_dir_literal(names, tables, tainted.value) ?? {
@@ -49,66 +69,93 @@ expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables,
         problems.push(comptime_inputs.comptime_input_path_error("#Dir", law, span))
         return
     }
-    // The folder is walked as a glob's fixed prefix, so a glob
-    // metacharacter in its name would walk other folders; a `toolchain:`
-    // folder is the toolchain's, not an asset folder beside this file.
+    // A `toolchain:` folder is the toolchain's, not an asset folder beside
+    // this file.
     if named.starts_with(body.JET_COMPTIME_TOOLCHAIN_PREFIX) {
         problems.push(diagnostics_mod.diagnostic_from_registry("E0957", Val(span), "`#Dir` can't read a `toolchain:` folder", "`#Dir` reads an asset folder beside this file, and the toolchain's folders are none", "name a folder under this file's directory"))
         return
     }
-    loop meta in ([String]{"*", "?", "[", "]", "{{", "}}"}) {
-        if named.contains(meta) {
-            problems.push(diagnostics_mod.diagnostic_from_registry("E0957", Val(span), "`#Dir` path `{named}` holds the glob character `{meta}`", "the folder is walked as a fixed glob prefix, so `{meta}` would match other folders", "rename the folder without `*`, `?`, `[`, `]`, `{{` or `}}`"))
-            return
-        }
-    }
     folder: shared4.build_split_rel(named).join("/")
-    glob: if folder == "" { "**" } else { "{folder}/**" }
-    shown: if folder == "" { "." } else { "{folder}" }
-    // Check the folder once, then walk it directly (excluding `.`-prefixed
-    // entries before digesting so hidden files and `.git`/`.jet` cannot pollute
-    // membership). Record the glob even for missing/file targets so a folder
-    // created or fixed after a refused build rebuilds it too.
-    found: if shared4.build_checked_path(inputs, base_dir, shown) == {
+    if folder == "" {
+        problems.push(diagnostics_mod.diagnostic_from_registry("E0957", Val(span), "`#Dir` can't read this file's own directory", "that folder holds the program's source, and every file of an asset folder ships", "put the files in a folder beside this file and name it: `#Dir(\"Assets\")`"))
+        return
+    }
+    // The folder is recorded even when it is missing or refused, so that
+    // making or mending it rebuilds.
+    record: "{body.JET_COMPTIME_DIR_PREFIX}{home.shipped}{shared4.build_join(home.directory, folder)}"
+    shipped: "{home.shipped}{shared4.build_join(home.directory, folder)}/"
+    found: if shared4.build_checked_path(inputs, base_dir, folder) == {
         .Val(path) -> path
         .None -> {
-            shared4.comptime_glob_record(request.comptime_input_log, base_dir, "", glob, shared4.comptime_members_digest([String]{}))
-            problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't find the folder `{shown}`", "there is no folder `{shown}` in this file's directory", "create the folder beside this file, or fix the path — it is relative to the file's own directory"))
+            asset_dir_record(request, base_dir, record, folder, shared4.comptime_members_digest([String]{}))
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't find the folder `{folder}`", "there is no folder `{folder}` in this file's directory", "create the folder beside this file, or fix the path — it is relative to the file's own directory"))
             return
         }
         .Err(error) -> {
-            problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't read `{shown}`", error.message, "check that the folder can be read"))
+            asset_dir_record(request, base_dir, record, folder, "")
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't read `{folder}`", error.message, "check that the folder can be read"))
             return
         }
     }
     if found.file {
-        file_members: if folder == "" { [String]{} } else { [String]{"{folder}"} }
-        shared4.comptime_glob_record(request.comptime_input_log, base_dir, "", glob, shared4.comptime_members_digest(file_members))
-        problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{shown}`, a file", "`#Dir` reads a folder, and its value is the folder's files", "name the folder that holds the file, or embed the file with `embed_bytes(\"{shown}\")`"))
+        asset_dir_record(request, base_dir, record, folder, "")
+        problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{folder}`, a file", "`#Dir` reads a folder, and its value is the folder's files", "name the folder that holds the file, or embed the file with `embed_bytes(\"{folder}\")`"))
         return
     }
-    segments: shared4.build_split_rel(glob)
-    prefix_depth: if folder == "" { 0 } else { shared4.build_split_rel(folder).len() }
-    depth_limit: prefix_depth + shared4.BUILD_MAX_WALK_DEPTH
-    ^members: [String]{}
-    ^visited: 0
-    if shared4.build_walk(inputs, found.path, folder, segments, prefix_depth, depth_limit, depth_limit, shared4.BUILD_MAX_WALK_ENTRIES, true, ^visited, ^members) == .Val(problem) {
-        problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't walk `{shown}`", problem, "check that the folder and every folder inside it can be read"))
+    // The path on disk ends with the written one. A disk that ignores case
+    // would accept `assets` for `Assets`, which another machine refuses.
+    if !found.path.ends_with("/{folder}") {
+        asset_dir_record(request, base_dir, record, folder, "")
+        if found.path.to_lower().ends_with("/{folder.to_lower()}") {
+            count: shared4.build_split_rel(folder).len()
+            parts: shared4.build_split_rel(found.path)
+            spelled: parts.slice(parts.len() - count, parts.len()).join("/")
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{folder}`, but the folder is `{spelled}`", "a system that tells capitals apart would find no folder `{folder}`", "write `#Dir(\"{spelled}\")`"))
+        } else {
+            problems.push(asset_dir_link_error(folder, span))
+        }
         return
     }
-    members.sort()
-    shared4.comptime_glob_record(request.comptime_input_log, base_dir, "", glob, shared4.comptime_members_digest(members))
-    prefix: if folder == "" { "" } else { "{folder}/" }
-    ^relative: [String]{}
-    loop member in members { relative.push(member.removeprefix(prefix)) }
-    value: asset_dir_value(^names, ^tables, relative, prefix, shown, span, ^problems) ?? {
+    walk: shared4.asset_walk(inputs, found.path)
+    if walk.problem == .Val(problem) {
+        asset_dir_record(request, base_dir, record, folder, "")
+        problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't walk `{folder}`", problem, "check that the folder and every folder inside it can be read"))
+        return
+    }
+    asset_dir_record(request, base_dir, record, folder, shared4.asset_members_digest(walk))
+    if walk.link == .Val(link) {
+        problems.push(asset_dir_link_error("{folder}/{link}", span))
+        return
+    }
+    loop entry in walk.skipped { skips.push(asset_skip_row(entry, folder)) }
+    value: asset_dir_value(^names, ^tables, walk.files, "", shipped, folder, home, span, ^problems) ?? {
         if problems.len() == 0 {
-            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "the folder `{shown}` holds no files", "a `#Dir` value has a field for each file, so a folder with none has nothing to name", "add the folder's files, or remove the `#Dir`"))
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "the folder `{folder}` holds no files", "a `#Dir` value has a field for each file, so a folder with none has nothing to name", "add the folder's files, or remove the `#Dir`"))
         }
         return
     }
     if problems.len() > 0 { return }
-    nodes.ast_replace_expr(^tables, site, value)
+    read: views.ast_add_expr_tainted(^tables, value, names_mod.name_intern(^names, expressions.AST_TAG_DIR_READ), span, foundation.AST_NODE_GENERATED)
+    nodes.ast_replace_expr(^tables, site, read)
+}
+
+// The comptime input record of an asset folder: `record` names it in the
+// folder a program ships, and its glob walks it.
+asset_dir_record: fn(request: shared4.CompileRequest, base_dir: String, record: String, folder: String, digest: ^^String) {
+    if request.comptime_input_log == .Val(log) {
+        log.send(shared4.ComptimeInputRecord{path: "{record}/**", file: "{base_dir}/{folder}/**", sha256: digest, glob: "{folder}/**"}) !! ()
+    }
+}
+
+asset_dir_link_error: fn(shown: String, span: foundation.Span) -> foundation.Diagnostic {
+    diagnostics_mod.diagnostic_from_registry("E0958", Val(span), "`{shown}` is a link, and `#Dir` reads none", "a link in an asset folder is checked out as a small text file on many Windows systems, so the program would have other assets there", "copy the files into the folder, or put them in a package of their own and depend on it by path")
+}
+
+// A skipped entry as the module's Program keeps it: the field its name would
+// make, its path and why it makes none, one line each.
+asset_skip_row: fn(entry: shared4.AssetSkip, folder: String) -> String {
+    leaf: shared4.path_leaf(entry.path)
+    "{asset_dir_field(asset_dir_stem(leaf))}\n{folder}/{entry.path}\n{entry.why}"
 }
 
 // The written path of `#Dir("…")`: one string literal with no
@@ -125,15 +172,15 @@ asset_dir_literal: fn(names: names_mod.NameTable, tables: foundation.ASTTables, 
 }
 
 // The named tuple of one folder: `members` are its files, relative to it
-// and sorted, `prefix` is its path from the reading file's directory (with
-// a trailing `/`, "" for that directory itself) and `shown` its name in a
-// report. A file or folder whose name starts with `.` is no field; a
-// subfolder with no fields is none either. None when the folder makes no
-// field.
-asset_dir_value: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, members: [String], prefix: String, shown: String, span: foundation.Span, problems: ^[foundation.Diagnostic]) -> foundation.ExprNode? {
+// and sorted, `under` its own path from the asset folder (with a trailing
+// `/`, "" for the asset folder itself), `shipped` the asset folder's name in
+// the folder a program ships and `shown` this folder's name in a report.
+// None when the folder makes no field.
+asset_dir_value: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, members: [String], under: String, shipped: String, shown: String, home: AssetHome, span: foundation.Span, problems: ^[foundation.Diagnostic]) -> foundation.ExprNode? {
     ^fields: [foundation.TupleField]{}
-    ^taken: [String]{}
+    // The entry of each field, and each field name's place in `fields`.
     ^owners: [String]{}
+    ^places: [Int:Int]{}
     ^index: 0
     loop index < members.len() {
         member: members[index]
@@ -148,84 +195,122 @@ asset_dir_value: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, 
                 inner.push(members[index].removeprefix("{entry}/"))
                 index += 1
             }
-            if entry.starts_with(".") { skip }
             field = asset_dir_field(entry)
-            value = asset_dir_value(^names, ^tables, inner, "{prefix}{entry}/", "{shown}/{entry}", span, ^problems)
+            value = asset_dir_value(^names, ^tables, inner, "{under}{entry}/", shipped, "{shown}/{entry}", home, span, ^problems)
             if value == None { skip }
         } else {
             index += 1
-            if member.starts_with(".") { skip }
-            stem: if member.cut_last(".") == .Val(parts) && parts.before != "" { parts.before } else { "{member}" }
-            field = asset_dir_field(stem)
-            path: names_mod.name_intern(^names, "{prefix}{member}")
-            value = Val(views.ast_add_expr_str(^tables, [foundation.StrPart]{foundation.StrPart.Lit{text: path}}, span, foundation.AST_NODE_GENERATED))
+            field = asset_dir_field(asset_dir_stem(member))
+            value = Val(asset_dir_handle(^names, ^tables, "{under}{member}", shipped, home, span))
         }
-        if asset_dir_field_problem(field) == .Val(why) {
-            fix: if spellings.KEYWORD_NAMES.contains(field) {
-                "rename `{entry}` so its field isn't the keyword `{field}`"
-            } else {
-                "rename `{entry}` so its name starts with a letter"
-            }
-            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "`{shown}/{entry}` makes no `#Dir` field", why, fix))
+        if spellings.KEYWORD_NAMES.contains(field) {
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "`{shown}/{entry}` makes no `#Dir` field", "its field would be `{field}`, a keyword, which no field reads as", "rename `{entry}` so its field isn't the keyword `{field}`"))
             skip
         }
-        clash: loop (at, earlier) in taken {
-            if earlier == field { break at }
-        } ?? -1
-        if clash >= 0 {
-            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "`{shown}/{owners[clash]}` and `{shown}/{entry}` both make the `#Dir` field `{field}`", "a field names one file or folder, and both names read as `{field}`", "rename one of them so the two names differ"))
+        name: names_mod.name_intern(^names, field)
+        if places.get(Int{name.id}) == .Val(earlier) {
+            problems.push(diagnostics_mod.diagnostic_from_registry("E0458", Val(span), "`{shown}/{owners[earlier]}` and `{shown}/{entry}` both make the `#Dir` field `{field}`", "a field names one file or folder, and both names read as `{field}`", "rename one of them so the two names differ"))
             skip
         }
-        taken.push(field.copy())
-        owners.push(entry.copy())
-        fields.push(foundation.TupleField{name: names_mod.name_intern(^names, field), value: value ?? skip})
+        made: value ?? skip
+        places[Int{name.id}] = owners.len()
+        owners.push(entry)
+        fields.push(foundation.TupleField{name: name, value: made})
     }
     if fields.len() == 0 { return None }
     Val(views.ast_add_expr_tuple_lit(^tables, ^^fields, span, None, foundation.AST_NODE_GENERATED))
 }
 
-// The field a file stem or folder name makes: its words in lower case,
-// joined by `_`. A run of characters that are no ASCII letter or digit
-// separates words, and so does a capital letter after a lower-case letter
-// or a digit (`BossFight`, `Boss Fight` and `boss-fight` all make
-// `boss_fight`; `UIFont` makes `uifont`).
-asset_dir_field: fn(name: String) -> String {
-    ^field: ""
-    ^gap: false
-    ^after_lower: false
-    loop character in name.chars() {
-        text: "{character}"
-        upper: text >= "A" && text <= "Z"
-        lower: (text >= "a" && text <= "z") || (text >= "0" && text <= "9")
-        if !upper && !lower {
-            gap = true
-            after_lower = false
-            skip
-        }
-        if (gap || (upper && after_lower)) && field != "" { field = "{field}_" }
-        gap = false
-        after_lower = lower
-        field = "{field}{text.lower()}"
+// One file's handle, `__Asset.__named(…)`: `__Asset` is the bare
+// name of `core.compiler.Asset` (Prelude/Intrinsics.rows), which no source can write, so a
+// program's own `Asset` type is never meant.
+asset_dir_handle: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables, member: String, shipped: String, home: AssetHome, span: foundation.Span) -> foundation.ExprNode {
+    placed: "{shipped}{member}"
+    path: placed.removeprefix(home.shipped)
+    leaf: shared4.path_leaf(member)
+    kind: if leaf.cut_last(".") == .Val(parts) { parts.after.to_lower() } else { "" }
+    ^args: [foundation.CallArg]{}
+    source: "{home.source}{path}"
+    loop text in [String]{path, kind, placed, source} {
+        literal: views.ast_add_expr_str(^tables, [foundation.StrPart]{foundation.StrPart.Lit{text: names_mod.name_intern(^names, text)}}, span, foundation.AST_NODE_GENERATED)
+        args.push(asset_dir_arg(literal, span))
     }
-    field
+    depth: views.ast_add_expr_int(^tables, home.depth, span, None, names_mod.name_intern(^names, "{home.depth}"), foundation.AST_NODE_GENERATED)
+    args.push(asset_dir_arg(depth, span))
+    owner: foundation.ast_add_expr_ident(^tables, names_mod.name_intern(^names, ASSET_HANDLE_NAME), span, foundation.AST_NODE_GENERATED)
+    foundation.ast_add_expr_method_call(^tables, owner, names_mod.name_intern(^names, "__named"), span, [foundation.Type]{}, [foundation.Type]{}, ^^args, foundation.AST_NODE_GENERATED)
 }
 
-// Why `field` can't name an entry; None when it can.
-asset_dir_field_problem: fn(field: String) -> String? {
-    if field == "" {
-        return Val("its name has no ASCII letter or digit, and a field is made of those")
+asset_dir_arg: fn(value: foundation.ExprNode, span: foundation.Span) -> foundation.CallArg {
+    foundation.CallArg{convention: foundation.AccessConvention.Read, expr: value, span: span, flags: expressions.AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}
+}
+
+// A file's name without its extension.
+asset_dir_stem: fn(name: String) -> String {
+    if name.cut_last(".") == .Val(parts) && parts.before != "" { return name.removesuffix(".{parts.after}") }
+    name.copy()
+}
+
+// The field a file stem or folder name makes: its words as every Jet name's
+// are read (core.text.naming), so `BossFight`, `Boss Fight` and
+// `boss-fight` all make `boss_fight`, and `UIFont` makes `ui_font`. Every
+// character no name can hold separates words.
+asset_dir_field: fn(stem: String) -> String {
+    ^spaced: ""
+    ^gap: false
+    loop scalar in stem.chars() {
+        text: "{scalar}"
+        if !casing.sema_casing_is_alphanumeric(text) {
+            gap = spaced != ""
+            skip
+        }
+        if gap { spaced = "{spaced}_" }
+        gap = false
+        spaced = "{spaced}{text}"
     }
-    first: loop character in field.chars() { break "{character}" } ?? ""
-    if first >= "0" && first <= "9" {
-        return Val("its field would be `{field}`, and a field starts with a letter")
-    }
-    if spellings.KEYWORD_NAMES.contains(field) {
-        return Val("its field would be `{field}`, a keyword, which no field reads as")
-    }
-    None
+    naming.snake(spaced)
+}
+
+// The bare name the prelude rows give `core.compiler.Asset`.
+ASSET_HANDLE_NAME: "__Asset"
+
+// The path of package root `root` from the entry package's root `entry`: ""
+// for that package itself, else ending in `/`.
+asset_root_source: fn(entry: String, root: String) -> String {
+    if entry == root { return "" }
+    from: shared4.path_segments(entry)
+    to: shared4.path_segments(root)
+    ^shared_count: 0
+    loop shared_count < from.len() && shared_count < to.len() && from[shared_count] == to[shared_count] { shared_count += 1 }
+    ^path: ""
+    loop _ in shared_count..<from.len() { path = "{path}../" }
+    loop index in shared_count..<to.len() { path = "{path}{to[index]}/" }
+    path
 }
 
 shared4: module {
+// The name package root `index` of a program ships its assets under: "" for
+// the entry package, else `@`, the root folder's name and `/`, with the root's
+// index when an earlier root has the same name.
+asset_root_name: fn(snapshot: AuthorizedSourceSnapshot, index: Int) -> String {
+    if snapshot.roots[index].identity == snapshot.entry_root_identity { return "" }
+    leaf: path_leaf(snapshot.roots[index].canonical_path)
+    loop earlier in 0..<index {
+        if path_leaf(snapshot.roots[earlier].canonical_path) == leaf { return "@{leaf}-{index}/" }
+    }
+    "@{leaf}/"
+}
+
+// One package root of a program: the name its assets ship under and its path.
+AssetRoot: struct {
+    name: String,
+    path: String,
+}
+
+asset_roots: fn(snapshot: AuthorizedSourceSnapshot) -> [AssetRoot] {
+    [loop index in 0..<snapshot.roots.len() { AssetRoot{name: asset_root_name(snapshot, index), path: snapshot.roots[index].canonical_path.copy()} }]
+}
+
 // Expands every `#Dir` of the loaded program files; false when one was
 // refused and reported.
 expand_asset_dirs: fn(names: ^names_mod.NameTable, modules: ^[LoadedModule], source_units: [SourceUnit], request: CompileRequest, diagnostics: ^[foundation.Diagnostic]) -[FS.Read]> Bool {
@@ -242,11 +327,19 @@ expand_asset_dirs: fn(names: ^names_mod.NameTable, modules: ^[LoadedModule], sou
         if sites.len() == 0 { skip }
         inputs: shared_build_inputs_opt_clone(request.build_inputs) ?? skip
         base_dir: parent_path(comptime_physical_file(request, unit.path))
+        home: AssetHome{
+            directory: parent_path(root.files[unit.file_index].relative_path),
+            shipped: asset_root_name(snapshot, unit.root_index),
+            source: asset_root_source(entry_root_path(snapshot), root.canonical_path),
+            depth: path_segments(snapshot.entry_path.removeprefix("{entry_root_path(snapshot)}/")).len() - 1,
+        }
         loop site in sites {
             tag: foundation.ast_expr_tainted(modules[index].program.tables, site).tag
             if names_mod.ast_name_text(names, tag) != marker_names.MARKER_DIR { skip }
             ^problems: [foundation.Diagnostic]{}
-            expand_asset_dir(^names, ^modules[index].program.tables, site, inputs, base_dir, request, ^problems)
+            ^skips: [String]{}
+            expand_asset_dir(^names, ^modules[index].program.tables, site, inputs, base_dir, home, request, ^skips, ^problems)
+            modules[index].program.asset_skips.extend(skips)
             if problems.len() == 0 { skip }
             clean = false
             nodes.ast_retag_expr(^modules[index].program.tables, site, names_mod.name_intern(^names, expressions.AST_TAG_DIR_REFUSED))

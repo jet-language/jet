@@ -30,6 +30,7 @@ use {
     trust_store: jetpack_trust.trust_store
 }
 use {
+    body: jet_foundation.body
     build_core: jet_ir.build_core
     build_mod: jet_ir.build_mod
     build_options: jet_foundation.build_options
@@ -1810,7 +1811,8 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, _, snap) -> {
-            save_eligible: build_cache_key != "" && result.complete && result.repeatable && result.internal_problem == None && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == ""
+            // The store keeps a program without its asset folder.
+            save_eligible: build_cache_key != "" && !shared5.reads_asset_folder(result.comptime_inputs) && result.complete && result.repeatable && result.internal_problem == None && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == ""
             saved_inputs: if save_eligible {
                 [loop rec in result.comptime_inputs { shared4.ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"} }]
             } else {
@@ -6483,6 +6485,8 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
         if checked.exit_code != verbs.EXIT_OK2 { return checked }
         core_checked: lock_core(file, true, color)
         if core_checked.exit_code != verbs.EXIT_OK2 { return core_checked }
+        folders_checked: shared5.lock_asset_folders(file, result.comptime_inputs, color)
+        if folders_checked.exit_code != verbs.EXIT_OK2 { return folders_checked }
     }
     // The package's moment hooks run on the moments the compile reached
     // before anything is written, and on the executable once it is; a hook
@@ -6546,6 +6550,12 @@ build_result: fn(file: String, name: String, source: String, color: Bool, asked:
                             return report
                         }
                     }
+                    assets: ship_assets(result.comptime_inputs, "{path}.assets", false, color)
+                    if assets.failure == .Val(failure) {
+                        output_removed(path)
+                        return failure
+                    }
+                    if verbose { log = "{log}{assets_note(assets)}" }
                     if result.trace_sink == .Val(sink) { sink.begin("cli.receipt", "", -1, -1) }
                     // Only the direct, unpatched write publishes tail verbatim.
                     // A linker or a hook may have replaced the file.
@@ -7390,7 +7400,8 @@ dev_stamp: fn(root: String, watch: [String]) -[FS, Env]> String {
 // the package's .jet sources and `d.watch` paths, such as an `embed_file`
 // asset): their latest modification time and how many of them exist, as
 // jet_cli_dev_stamp, then each `find`'s membership digest now, so that a file
-// added to or removed from a glob moves it.
+// added to or removed from a glob moves it. A `#Dir` folder's files count by
+// their modification times too: the build ships their bytes.
 dev_inputs_stamp: fn(read: [shared4.ComptimeInputRecord]) -[FS]> String {
     inputs: identity_mod.shared_build_inputs(BuildInputs{})
     ^latest: 0
@@ -7399,6 +7410,14 @@ dev_inputs_stamp: fn(read: [shared4.ComptimeInputRecord]) -[FS]> String {
     loop record in read {
         if record.glob != "" {
             globs = "{globs}:{shared4.comptime_glob_membership(inputs, record) ?? "unwalkable"}"
+            if record.path.starts_with(body.JET_COMPTIME_DIR_PREFIX) {
+                folder: record.file.removesuffix("/**")
+                loop file in shared4.asset_walk(inputs, folder).files {
+                    info: cli_files.stat("{folder}/{file}") !! skip
+                    modified: info.modified.to_unix_ns() !! skip
+                    if modified > latest { latest = modified }
+                }
+            }
             skip
         }
         info: cli_files.stat(record.file) !! skip

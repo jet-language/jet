@@ -1,0 +1,132 @@
+// The files a build's `#Dir` folders ship. The compile records each folder it
+// read under JET_COMPTIME_DIR_PREFIX (JetDriver AssetDirs.jet); a build that
+// wrote its output puts those files where the program looks for them
+// (core.compiler Asset `__place`): beside a native or WASI program in
+// `<program>.assets`, under the names the program reads, and beside a web
+// program in `jet-assets`, each under a name with its content's hash that
+// web.manifest.json gives the host (JetWeb Host.jet openAsset).
+//
+// The folder belongs to the build: it is written whole beside the old one,
+// which it then replaces, so a file taken out of an asset folder doesn't stay.
+// ASSET_MARK inside says so; a folder without it is somebody else's and
+// refuses the build.
+use {
+    cli_files: core.files
+    shared4: jet_driver.shared4
+}
+use {
+    body: jet_foundation.body
+    host: jet_web.host
+    identity_mod: jet_driver.identity
+    sha256: jet_foundation.sha256
+    verbs: jet_driver.verbs
+}
+
+ASSET_MARK: ".jet-assets"
+
+// One asset folder a compile read: its place on disk and the name its files
+// ship under.
+ReadFolder: struct {
+    directory: String,
+    shipped: String,
+}
+
+read_folders: fn(read: [shared4.ComptimeInputRecord]) -> [ReadFolder] {
+    ^folders: [ReadFolder]{}
+    loop record in read {
+        if record.glob == "" || !record.path.starts_with(body.JET_COMPTIME_DIR_PREFIX) { skip }
+        shipped: record.path.removeprefix(body.JET_COMPTIME_DIR_PREFIX).removesuffix("/**")
+        if folders.any(fn(known: ReadFolder) { known.shipped == shipped }) { skip }
+        folders.push(ReadFolder{directory: record.file.removesuffix("/**"), shipped: shipped})
+    }
+    folders.sort_by(fn(left: ReadFolder, right: ReadFolder) { left.shipped <=> right.shipped })
+    folders
+}
+
+// `Icons/Hero.png` with its content's hash: `Icons/Hero-1a2b3c4d5e6f7a8b.png`.
+// A hidden folder loses its dot: file servers refuse a path that holds one.
+hashed_name: fn(name: String, bytes: [U8]) -> String {
+    hash: sha256.hex_of_bytes(bytes).slice(0, 16)
+    folder: if name.cut_last("/") == .Val(parts) { "{parts.before}/".removeprefix(".").replace("/.", "/") } else { "" }
+    leaf: shared4.path_leaf(name)
+    if leaf.cut_last(".") == .Val(parts) { "{folder}{parts.before}-{hash}.{parts.after}" } else { "{folder}{leaf}-{hash}" }
+}
+
+// Why the files can't be put at `folder`, as a build failure.
+asset_failure: fn(folder: String, why: String, color: Bool) -> verbs.VerbOutput {
+    shared5.report_output("", "E2105", "couldn't ship the program's assets to `{folder}`", why, "make the folder writable, or build to another directory with `--output-dir`", color, verbs.EXIT_USER_ERROR2)
+}
+
+shared5: module {
+// What shipping the assets gave: each file's name for the web host, the
+// entries skipped with their reasons, and the failure that stops the build.
+ShippedAssets: struct {
+    names: [host.AssetName]{[host.AssetName]{}},
+    skipped: [String]{[String]{}},
+    failure: verbs.VerbOutput?{None},
+}
+
+// Whether the compile that read `read` has a `#Dir` folder.
+reads_asset_folder: fn(read: [shared4.ComptimeInputRecord]) -> Bool { read_folders(read).len() > 0 }
+
+// Puts the files of every `#Dir` folder in `read` at `folder`, `hashed` under
+// names with their content's hash; a program with none has no such folder.
+ship_assets: fn(read: [shared4.ComptimeInputRecord], folder: String, hashed: Bool, color: Bool) -[FS, Env]> ShippedAssets {
+    ^shipped: ShippedAssets{}
+    marked: cli_files.exists("{folder}/{ASSET_MARK}")
+    folders: read_folders(read)
+    if folders.len() > 0 && cli_files.exists(folder) && !marked {
+        shipped.failure = Val(report_output("", "E2105", "couldn't ship the program's assets to `{folder}`", "something is there already that no build made", "move it away, or build to another directory with `--output-dir`", color, verbs.EXIT_USER_ERROR2))
+        return shipped
+    }
+    if folders.len() > 0 {
+        staged: "{folder}.new"
+        if cli_files.exists("{staged}/{ASSET_MARK}") { cli_files.remove_all(staged) !! { shipped.failure = Val(asset_failure(folder, "{err:Debug}", color)) } }
+        if shipped.failure == None && stage_assets(folders, staged, hashed, ^shipped) == .Err(error) {
+            shipped.failure = Val(asset_failure(folder, error.message, color))
+        }
+        if shipped.failure != None { return shipped }
+    }
+    if marked { cli_files.remove_all(folder) !! { shipped.failure = Val(asset_failure(folder, "{err:Debug}", color)) } }
+    if folders.len() > 0 && shipped.failure == None {
+        cli_files.rename("{folder}.new", folder) !! { shipped.failure = Val(asset_failure(folder, "{err:Debug}", color)) }
+    }
+    shipped
+}
+
+// What `jet build --verbose` says of the asset folders: how many files ship
+// and each entry that doesn't, with its reason.
+assets_note: fn(assets: ShippedAssets) -> String {
+    if assets.names.len() == 0 && assets.skipped.len() == 0 { return "" }
+    ^note: "[build] assets    -> {assets.names.len()} shipped\n"
+    loop entry in assets.skipped { note = "{note}[build] assets    -> skipped {entry}\n" }
+    note
+}
+
+stage_assets: fn(folders: [ReadFolder], staged: String, hashed: Bool, shipped: ^ShippedAssets) -[FS, Env]> Err! {
+    cli_files.create_dir_all(staged)!
+    cli_files.write("{staged}/{ASSET_MARK}", "")!
+    inputs: identity_mod.shared_build_inputs(BuildInputs{})
+    loop folder in folders {
+        walk: shared4.asset_walk(inputs, folder.directory)
+        if walk.problem == .Val(problem) { return Err("{folder.directory}: {problem}") }
+        if walk.link == .Val(link) { return Err("{folder.directory}/{link} is a link") }
+        loop entry in walk.skipped { shipped.skipped.push("{folder.shipped}/{entry.path}: {entry.why}") }
+        loop file in walk.files {
+            name: "{folder.shipped}/{file}"
+            bytes: cli_files.read_bytes("{folder.directory}/{file}")!
+            placed: if hashed { hashed_name(name, bytes) } else { "{folder.shipped}/{file}" }
+            target: "{staged}/{placed}"
+            cli_files.create_dir_all(cli_files.dirname(target))!
+            cli_files.write_bytes(target, bytes)!
+            shipped.names.push(host.AssetName{shipped: name, file: "{cli_files.basename(staged.removesuffix(".new"))}/{placed}"})
+        }
+    }
+}
+}
+
+#Test("asset files: a hashed name keeps its folder and extension") {
+    assert_eq(hashed_name("Assets/Hero.png", "x".bytes()), "Assets/Hero-2d711642b726b044.png")
+    assert_eq(hashed_name("Assets/LICENSE", "x".bytes()), "Assets/LICENSE-2d711642b726b044")
+    assert_eq(hashed_name("Public/.well-known/a.txt", "x".bytes()), "Public/well-known/a-2d711642b726b044.txt")
+}

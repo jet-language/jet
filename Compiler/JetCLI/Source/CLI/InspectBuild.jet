@@ -1377,13 +1377,24 @@ lock_core: fn(file: String, locked: Bool, color: Bool) -[FS, Env, Exec, Time]> v
     recorded
 }
 
+// Refuses a `--locked` build whose `#Dir` folder holds other files than the
+// lock of `file`'s project records (E3512); clean for a loose file.
+lock_asset_folders: fn(file: String, read: [shared4.ComptimeInputRecord], color: Bool) -[FS, Env, Exec, Time]> verbs.VerbOutput {
+    clean: verbs.VerbOutput{stdout: "", stderr: "", exit_code: verbs.EXIT_OK2}
+    root: manifest_root(parent2(file) ?? ".") ?? return clean
+    changed: locked_action_drift(root, comptime_lock_rows(build_files.realpath(root) !! root, read, folders_only: true)) ?? return clean
+    lock_refusal(shared5_mod.LockError.Reported(verify.pkg_lock_e3512("the asset folder `{changed.removesuffix("/**")}` holds other files than the lock records", "a `--locked` build ships the files the lock was recorded with, and the lock records the names in each `#Dir` folder", "rerun without `--locked` to record the folder as it is now")), color)
+}
+
 // The lock rows of the comptime inputs `read` beneath the physical project
 // root `physical`: a file's path relative to it (a toolchain read keeps its
 // `toolchain:` name) with the SHA-256 of its bytes, and a glob's with the
 // digest of its sorted membership. A read outside the project has no row.
-comptime_lock_rows: fn(physical: String, read: [shared4.ComptimeInputRecord]) -[FS]> [shared5_mod.ComptimeInput] {
+// `folders_only` leaves all but the `#Dir` folders out.
+comptime_lock_rows: fn(physical: String, read: [shared4.ComptimeInputRecord], folders_only: Bool{false}) -[FS]> [shared5_mod.ComptimeInput] {
     ^inputs: [shared5_mod.ComptimeInput]{}
     loop input in read {
+        if folders_only && !input.path.starts_with(body.JET_COMPTIME_DIR_PREFIX) { skip }
         if input.path.starts_with(body.JET_COMPTIME_TOOLCHAIN_PREFIX) {
             inputs.push(shared5_mod.ComptimeInput{path: input.path.copy(), hash: "sha256:{input.sha256}"})
             skip

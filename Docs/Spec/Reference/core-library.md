@@ -4071,7 +4071,6 @@ node_color: fn(label: String, width: Float, height: Float, color: Color) -> UINo
 node_role: fn(label: String, width: Float, height: Float, role: UIAriaRole) -> UINode
 mount: fn<B: UIBackend>(backend: B, tree: UINode, bounds: SizeConstraint?{None})
 node_shortcut: fn(n: UINode, shortcut: UIShortcut) -> UINode
-asset: fn(path: String) -> UIAsset
 load_texture_atlas: fn(path: String) -[FS]> TextureAtlas
 measure_text: fn(content: String, font_size: Int) -> Int
 check_collision_recs: fn(rec1: Rect, rec2: Rect) -> Bool

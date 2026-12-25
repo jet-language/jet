@@ -53,9 +53,15 @@ ComptimeInputs: struct {
     // tree its `toolchain:` inputs read (None: the compile has none).
     file: String,
     toolchain: shared4.ToolchainTree?,
+    // Each package root a `#Dir` file may be under, by the name its files
+    // ship under (asset_root_name).
+    asset_roots: [shared4.AssetRoot]{[shared4.AssetRoot]{}},
 
     impl eval.ComptimeInputAdapter {
         comptime_input: fn(^self, builtin: String, path: String, span: foundation.Span) -[FS.Read, State.Replace]> foundation.TComptimeValue eval.ComptimeInputError! {
+            if builtin.ends_with(body.JET_COMPTIME_ASSET_SUFFIX) {
+                return comptime_asset_input(self, builtin.removesuffix(body.JET_COMPTIME_ASSET_SUFFIX), path, span)!
+            }
             named: comptime_inputs.comptime_input_named(path)
             if comptime_inputs.comptime_input_value_problem(builtin, named, span) == .Val(problem) {
                 return Err(eval.ComptimeInputError{diagnostic: problem})
@@ -110,6 +116,32 @@ CoreComptimeInputs: struct {
             Err(comptime_input_fail("`fetch` can't download `{url}` in Core", "a Core file is part of the toolchain tree, and the toolchain builds without the network", "embed the asset beside the Core file with `embed_file(\"path\")`", span))
         }
     }
+}
+
+// A `#Dir` file's bytes or text: `shipped` is its name in the folder a
+// program ships, which the loader made from a file it listed, so the package
+// root it names holds the file. The read is recorded under that name.
+comptime_asset_input: fn(adapter: ComptimeInputs, builtin: String, shipped: String, span: foundation.Span) -[FS.Read, State.Replace]> foundation.TComptimeValue eval.ComptimeInputError! {
+    if shipped == "" {
+        return Err(comptime_input_fail("`{builtin}` can't read this asset", "only a file of a `#Dir` folder is there while the program builds, and this `Asset` was made by hand", "pass a field of a `#Dir` value, or the file's path as a string", span))
+    }
+    if comptime_inputs.comptime_input_value_problem(builtin, shipped, span) == .Val(problem) {
+        return Err(eval.ComptimeInputError{diagnostic: problem})
+    }
+    ^at: 0
+    loop (index, candidate) in adapter.asset_roots {
+        if candidate.name == "" || shipped.starts_with(candidate.name) {
+            at = index
+            if candidate.name != "" { break }
+        }
+    }
+    if at >= adapter.asset_roots.len() {
+        return Err(comptime_input_fail("`{builtin}` can't open `{shipped}`", "this build has no package folder to look in", "build the program from its own folder", span))
+    }
+    root: adapter.asset_roots[at]
+    relative: shipped.removeprefix(root.name)
+    bytes: jet_driver_comptime_read(adapter, root.path, "{body.JET_COMPTIME_DIR_PREFIX}{root.name}", relative, true) !! return Err(comptime_input_fail("`{builtin}` can't open `{relative}`", err.message, "check that the file is still in its `#Dir` folder", span))
+    comptime_input_value(builtin, relative, bytes, span)!
 }
 
 comptime_input_fail: fn(what: String, why: String, fix: String, span: foundation.Span) -> eval.ComptimeInputError {
@@ -384,11 +416,24 @@ comptime_members_digest: fn(members: [String]) -> String {
     comptime_inputs_crypto.sha256(members.join("\n").bytes()).hex()
 }
 
-// The membership digest the `find` `record` names has now: the record's
-// `sha256` while the glob matches the files it matched. A rebuild's test and
-// stamp of a glob it watches (JetCLI `jet dev`).
+// The membership digest the `find` or `#Dir` folder `record` names has now:
+// the record's `sha256` while it holds the files it held. A rebuild's test
+// and stamp of a folder it watches (JetCLI `jet dev`).
 comptime_glob_membership: fn(inputs: SharedBuildInputs, record: ComptimeInputRecord) -[FS.Read]> String? {
-    comptime_glob_digest(inputs, record.file.removesuffix("/{record.glob}"), record.glob)
+    base_dir: record.file.removesuffix("/{record.glob}")
+    if record.path.starts_with(body.JET_COMPTIME_DIR_PREFIX) {
+        walk: asset_walk(inputs, build_join(base_dir, record.glob.removesuffix("/**")))
+        return if walk.problem == None { Val(asset_members_digest(walk)) } else { None }
+    }
+    comptime_glob_digest(inputs, base_dir, record.glob)
+}
+
+// What an asset folder's membership digest covers: the files that ship, and
+// a link that refuses the folder, so mending either rebuilds. A file that is
+// skipped is no part of it, so an editor's temporary file rebuilds nothing.
+asset_members_digest: fn(walk: AssetWalk) -> String {
+    if walk.link == .Val(link) { return comptime_members_digest([String]{"{walk.files.join("\n")}\n{link}@"}) }
+    comptime_members_digest(walk.files)
 }
 
 // Marks each package of `packages` that is one of the Jet toolchain's own
@@ -455,7 +500,7 @@ for_inc: fn(request: CompileRequest, source_file: String, inc_log: Sender<Compti
     inputs: shared_build_inputs_opt_clone(request.build_inputs) ?? return None
     physical: comptime_physical_file(request, source_file)
     snapshot: if request.eval_config.native == .Val(session) { Val(session.inputs.copy()) } else { None }
-    Val(ComptimeInputs{inputs: inputs, snapshot: snapshot, http_inputs: shared_build_http_inputs_opt_clone(request.build_http_inputs), base_dir: parent_path(physical), log: request.comptime_input_log.copy(), inc_log: inc_log.copy(), inc_fetched: inc_fetched.copy(), file: physical, toolchain: toolchain_tree_opt_clone(request.toolchain_tree)})
+    Val(ComptimeInputs{inputs: inputs, snapshot: snapshot, http_inputs: shared_build_http_inputs_opt_clone(request.build_http_inputs), base_dir: parent_path(physical), log: request.comptime_input_log.copy(), inc_log: inc_log.copy(), inc_fetched: inc_fetched.copy(), file: physical, toolchain: toolchain_tree_opt_clone(request.toolchain_tree), asset_roots: asset_roots(request.authorized_sources)})
 }
 
 // The physical path of the program file `source_file` (its display path):
