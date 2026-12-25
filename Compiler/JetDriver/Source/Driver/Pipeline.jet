@@ -5400,7 +5400,7 @@ comptime_flush_items: fn(
         } else {
             native_mod.run_batched(^loan, ^native, item, [foundation.TComptimeValue]{}, ^config, comptime_request.span)
         }
-        if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 {
+        if inc_ct_plan.cache_dir != "" {
             item_tainted: source.impure || eval_result.stdout != "" || eval_result.stderr != "" || eval_result.debug_trace != "" || !eval_result.complete || eval_result.exit_code != None || eval_result.error != None || eval_result.internal_problem != None
             shared4.jet_inc_comptime_drain_item(^inc_ct_plan, graph, source, item_tainted)
         }
@@ -5977,6 +5977,10 @@ comptime_run2: fn(
         inc_ct_plan = ct_prep.plan.move()
         pending = ct_prep.pending.move()
     }
+    // A run whose own values aren't kept still tells which of them read a file.
+    if request.incremental_dir != "" && inc_ct_plan.cache_dir == "" {
+        inc_ct_plan = shared4.jet_inc_comptime_plan_watching(request.incremental_dir, programs[0].registration_graph.modules.len())
+    }
     // A settled-hook run walks the carried functions again. Their local
     // values are already in this generation, including run-time refusals.
     ^carried_ahead: shared3.ComptimeKeySet{}
@@ -6365,7 +6369,7 @@ comptime_run2: fn(
                 // A whole input whose path is literal or already landed
                 // needs a host read but no native image.
                 if shared4.comptime_direct_input(programs[0], comptime_request, values, ^fold_rows, batch_deps.len() > 0) == .Val(literal_input) {
-                    value: if inc_ct_plan.cache_dir != "" && inc_ct_plan.misses > 0 {
+                    value: if inc_ct_plan.cache_dir != "" {
                         read_val: shared4.comptime_read_input_inc(request, source.source_file, literal_input, inc_ct_plan.input_tx, inc_ct_plan.fetch_tx) !! {
                             shared4.jet_inc_comptime_drain_item(^inc_ct_plan, programs[0].registration_graph, source, true)
                             diagnostics.push(attach_program_source_location(err.diagnostic.copy(), programs[0], source.module_identity))
@@ -6889,6 +6893,11 @@ comptime_run2: fn(
         sink.progress("counters.comptime.scope_refreshed", guard.value.refreshed, -1)
         guard.value.prepared = 0
         guard.value.refreshed = 0
+    }
+    if inc_ct_plan.cache_dir != "" {
+        loop row in caller_initial_values..<values.len() {
+            if shared4.jet_inc_comptime_module_read(inc_ct_plan, programs[0].registration_graph, values[row].module_identity) { values[row].reads = true }
+        }
     }
     // A declaration run can roll back ahead-of-value types or rebind
     // symbols. A body-only append keeps the same declaration snapshots
@@ -8141,6 +8150,7 @@ lowering_inputs_with: fn(request: shared4.CompileRequest, preloaded: ^[shared4.P
     ^kg: shared4.keep_going_log(keep_going)
     ^capture: shared4.CheckedProjectionCapture{stop_before_lowering: true}
     ^compile: compile_stages(request, ^preloaded, ^kg, false, ^capture)!
+    compile.repeatable = !capture.inc_check_tainted
     if collecting {
         trace_keep_going_begin(request.trace_sink)
         if compile.internal_problem == .Val(problem) {
@@ -9010,7 +9020,7 @@ priv jet_driver_finalize_waves: fn(
     ^bodies: finalize.bodies_empty()
     ^td: [foundation.InternerDelta]{}
     ^demand_graph: finalize.user_bodies(^td, graph, ^trail, stage, values, host_hooks, ^core_cache, request.compiler_threads, request.trace_sink, ^bodies)!
-    if request.incremental_dir != "" && request.mode == shared4.CompileMode.Check && !inc_check_tainted {
+    if !inc_check_tainted {
         loop mod_res in bodies.modules {
             if names_mod.module_is_core(mod_res.module_identity) { skip }
             loop bs in mod_res.comptime_body_sources {
@@ -11676,7 +11686,7 @@ CheckedProjectionCapture: struct {
     stop_before_lowering: Bool{false},
     lowering_inputs: LoweringInputs?{None},
     // Set when an impure comptime item or network fetch ran during checking,
-    // preventing Layer 0 clean-check receipt persistence.
+    // so no whole answer (a clean check, a finished build) is stored.
     inc_check_tainted: Bool{false},
 }
 
@@ -12711,7 +12721,7 @@ compile_loaded_stages: fn(request: CompileRequest, core_cache: ^shared3.CoreBodi
         comptime_diagnostics_add(^load.diagnostics, landed_diagnostics)
     }
     if inc_sema_plan.cache_dir != "" && checked_graph.modules.len() == registration_module_count {
-        jet_inc_save_sema_modules(inc_sema_plan, finalized.graph, ^checked_graph.modules)
+        jet_inc_save_sema_modules(inc_sema_plan, finalized.graph, ^checked_graph.modules, comptime_run.values)
     }
     if inc_core_save_plan.capture && checked_graph.modules.len() == registration_module_count {
         jet_inc_save_core_bodies(inc_core_save_plan, finalized.graph, ^checked_graph.modules)

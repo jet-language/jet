@@ -673,6 +673,12 @@ checked_alloc2: fn(options: build_options.BuildOptions) -> Bool {
     build_options.options_value(options, "checked_alloc") == "true"
 }
 
+// Tells the build's log that the program links C, whose compiler, headers
+// and libraries no later build compares (JetDriverCompileResult.build_log).
+foreign_code_linked: fn(result: shared4.CompileResult) {
+    if result.build_log == .Val(log) { log.send(shared4.ComptimeInputRecord{path: "C", file: "", sha256: ""}) !! () }
+}
+
 // The native route's result: the linked executable, else why not.
 NativeLinked: enum {
     Image(executable: backend.X64Executable),
@@ -915,6 +921,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
                 .Refused(_, what, _) -> return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
                 .Planned(kept_parts, is_dynamic) -> {
                     if is_dynamic {
+                        foreign_code_linked(result)
                         if sections.len() > 0 { object = backend.x64_object_sections_file(sections, false).bytes }
                         return native_dynamic_finish(^^object, runtime_dir, runtime_exports.core != None, kept, sources, kept_parts, result.command_record, has_plugin_load, plugin_needs, built.plugin_sources)
                     }
@@ -929,6 +936,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         }
     }
     if initial_dynamic {
+        foreign_code_linked(result)
         if shared5.link_plan(first_facts, sources, options) == {
             .Refused(_, what, _) -> return NativeLinked.Failed{failure: shared5.NativeFailure.Foreign{message: what}}
             .Planned(parts, _) -> {
@@ -949,6 +957,7 @@ native_executable: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringI
         bytes.push(core_bytes)
     }
     has_closure: closure.names.len() > 0
+    if has_closure { foreign_code_linked(result) }
     loop name in closure.names.move() { names.push(name) }
     loop input in closure.bytes.move() { bytes.push(input) }
     // A link step links these inputs itself (LinkStep.jet).
@@ -1389,7 +1398,7 @@ native_object: fn(result: shared4.CompileResult, inputs: ^^shared4.LoweringInput
     built.program = shared3.module_new()
     // copy: the image's record gains its companions; the caller keeps its own.
     ^sources: recorded.copy()
-    unwritten: shared5.write2(root, built.companions, ^sources)
+    unwritten: shared5.write2(root, built.companions, ^sources, result.build_log)
     if unwritten != "" { return native_object_failure(shared5.NativeFailure.Write{what: unwritten}) }
     program.debug_sources = sources.move()
     function_count: program.functions.len()
@@ -1779,7 +1788,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         }
     }
     if build_cache_key != "" {
-        if shared5.inc_build_try_load(inc_dir, build_cache_key, build_compiler_id, build_dir, target_binary) == .Val(cached_output) {
+        if shared5.inc_build_try_load(inc_dir, build_cache_key, build_compiler_id) == .Val(cached_output) {
             shared5.build_receipt_record(file, target_binary, options, snapshot)
             shared5.record_build_options(inc_root, options)
             // Nothing was compiled, so what the program reads isn't known.
@@ -1793,14 +1802,15 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
         if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
     }
     prepared: shared5.prepare_request(snapshot, color, threads, shared4.CompileMode.Program)
-    ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color)!
+    { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
+    ^compiled: shared5.compile_executable(prepared, None, options, trace_sink, color, build_log: if build_cache_key != "" { Val(build_log) } else { None })!
     if trace_sink == .Val(sink) { sink.begin("cli.build.inputs", "", -1, -1) }
     checked: shared5.take_lowering_inputs(^compiled)
     if trace_sink == .Val(sink) { sink.end("cli.build.inputs", -1) }
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, _, snap) -> {
-            save_eligible: build_cache_key != "" && result.complete && result.internal_problem == None && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == ""
+            save_eligible: build_cache_key != "" && result.complete && result.repeatable && result.internal_problem == None && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == ""
             saved_inputs: if save_eligible {
                 [loop rec in result.comptime_inputs { shared4.ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"} }]
             } else {
@@ -1808,7 +1818,7 @@ compile_build: fn(file: String, source: String, color: Bool, options: build_opti
             }
             built: shared5.build_result(file, shared5.stem2(file), source, color, options, invocation, json, sbom, quiet, verbose, false, result, ^^checked, snap)
             if save_eligible && built.exit_code == verbs.EXIT_OK2 {
-                shared5.inc_build_try_save(inc_dir, build_cache_key, build_compiler_id, target_binary, build_options.options_value(options, "debug_info") == "split", built, saved_inputs)
+                shared5.inc_build_try_save(inc_dir, build_cache_key, build_compiler_id, built, saved_inputs, shared5.inc_build_outputs(shared5.root3(snap), shared5.comptime_inputs_read(built_files)), target_binary)
             }
             if {
                 finish -> { shared5.finish3(built, trace_sink) }
@@ -2347,22 +2357,22 @@ run_settled: fn(step: ^^RunStep, finish: Bool) -> RunStep {
 // the outcomes of the claims of `doctests` (Doctests.jet) settle before the
 // report. Under `--measure`, `measure` selects the measured claims, whose
 // records (Measure.jet) settle there too.
-test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, verbose: Bool, options: shared5.TestOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot) -> verbs.VerbOutput {
+test_build: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, verbose: Bool, options: shared5.TestOptions, result: shared4.CompileResult, inputs: ^^shared4.LoweringInputs?, snapshot: shared4.AuthorizedSourceSnapshot, binary: String) -> TestBuilt {
     if shared5.errors2(result.diagnostics).len() > 0 {
         shown: present_shown(result, snapshot, verbose)
         // As `jet build --json`: the compile reports' status line on stdout.
         if options.json {
-            return verbs.VerbOutput{stdout: shared5.reports_status_json("diagnostics", false, shared5.base2(file), file, source, shown), stderr: "", exit_code: verbs.problems_exit(shown)}
+            return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: shared5.reports_status_json("diagnostics", false, shared5.base2(file), file, source, shown), stderr: "", exit_code: verbs.problems_exit(shown)}}
         }
-        return verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, shown, color, verbose), exit_code: verbs.problems_exit(shown)}
+        return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: "", stderr: verbs.report_problems(file, source, shown, color, verbose), exit_code: verbs.problems_exit(shown)}}
     }
     if options.build.deny_warnings {
         warnings: verbs.present_diagnostics(verbs.check_warnings(result.diagnostics), snapshot, result.generated_source_files)
         if warnings.len() > 0 {
             if options.json {
-                return verbs.VerbOutput{stdout: shared5.reports_status_json("diagnostics", false, shared5.base2(file), file, source, warnings), stderr: "", exit_code: verbs.EXIT_USER_ERROR2}
+                return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: shared5.reports_status_json("diagnostics", false, shared5.base2(file), file, source, warnings), stderr: "", exit_code: verbs.EXIT_USER_ERROR2}}
             }
-            return verbs.denied_warnings(file, source, warnings, "--deny-warnings", color)
+            return TestBuilt.Stopped{output: verbs.denied_warnings(file, source, warnings, "--deny-warnings", color)}
         }
     }
     if verbose {
@@ -2370,35 +2380,25 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
     } else if !options.json {
         write_tidy_warnings(file, source, color, false, verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files))
     }
-    if result.internal_problem == .Val(problem) { return shared5.ice2(problem) }
+    if result.internal_problem == .Val(problem) { return TestBuilt.Stopped{output: shared5.ice2(problem)} }
     if !result.complete {
-        return shared5.ice2("the Jet compiler stopped before finishing the tests of `{file}`")
+        return TestBuilt.Stopped{output: shared5.ice2("the Jet compiler stopped before finishing the tests of `{file}`")}
     }
     root: snapshot.roots[0].canonical_path
     if shared5.build_option_gate_refusal(file, root, result, options.build, color) == .Val(refused) {
-        return refused
+        return TestBuilt.Stopped{output: refused}
     }
     // A member that lowers its Package root's claims floor stops before the
     // harness builds. A `jet prove` child leaves the floor to its parent.
-    ^floor: shared4_mod.ClaimsGrade?{None}
-    if measure == None && !shared5.test_handoff() {
-        if shared5.test_claims_floor(snapshot.roots[0]) == {
-            .Ok(found) -> floor = found
-            .Err(error) -> return shared5.diagnostics_output(file, source, error.diagnostic, color, options.json, "")
-        }
-    }
+    if test_floor(file, source, measure != None, options, snapshot, color) == .Refused(refused) { return TestBuilt.Stopped{output: refused} }
     build_dir: "{shared5.state_root(root)}/.jet/build"
-    cli_files.create_dir_all(build_dir) !! return shared5.build_failed("couldn't create the build directory {build_dir}: {err:Debug}", shared5.why3("E2105"), "check that the project directory is writable", color)
+    cli_files.create_dir_all(build_dir) !! return TestBuilt.Stopped{output: shared5.build_failed("couldn't create the build directory {build_dir}: {err:Debug}", shared5.why3("E2105"), "check that the project directory is writable", color)}
     // A run killed before its own cleanup leaves its harness and records
     // behind; every one whose process is gone goes before this run adds its
     // own.
     shared5.native_test_sweep(build_dir)
     shared5.native_test_sweep(shared5.native_test_records_dir(build_dir))
-    // Process-private: concurrent `jet test` runs of one file never replace
-    // an executable another is launching.
-    stem: ".test_{shared5.stem2(file)}.{cli_process.current_pid()}"
-    binary: "{build_dir}/{stem}"
-    plan: inputs.move() ?? return shared5.ice2("the Jet compiler finished tests without their checked functions")
+    plan: inputs.move() ?? return TestBuilt.Stopped{output: shared5.ice2("the Jet compiler finished tests without their checked functions")}
     // A law test the compiler could not make (JetSema TraitLaws.jet) stops
     // when it runs; every other test still runs, then the run ends as an
     // internal compiler error (jet_cli_test_faulted).
@@ -2408,7 +2408,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
             shared4.record2(^law_faults, "{test.name} [{test.key}]", "sema.laws", "reparse", "{fault}")
         }
     }
-    ^selected: shared5.native_test_selection(plan.tests, plan.functions, options.filter, options.shuffle_seed) !! return shared5.ice2("The test harness of `{file}` can't build:\n{err.message}")
+    ^selected: shared5.native_test_selection(plan.tests, plan.functions, options.filter, options.shuffle_seed) !! return TestBuilt.Stopped{output: shared5.ice2("The test harness of `{file}` can't build:\n{err.message}")}
     if options.only_file { selected = test_entry_tests(selected, plan.functions, snapshot) }
     // `--docs` runs the doctest claims alone and `--measure` the measured
     // claims alone, without the output checks. A code suite's child
@@ -2428,7 +2428,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
     // `list` names the tests the run selects, and runs none.
     if test_settings.settings_on(options.settings, "list") {
         listed: ([loop test in native_tests { "{test.name}\n" }]).join("")
-        return verbs.VerbOutput{stdout: listed, stderr: "", exit_code: verbs.EXIT_OK2}
+        return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: listed, stderr: "", exit_code: verbs.EXIT_OK2}}
     }
     // A filter that selects no test or output check fails the run, since a
     // pass would prove nothing; `--allow-empty` passes it. A child of a
@@ -2439,7 +2439,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
             if check.name.contains(needle) { checked = true }
         }
         if !checked {
-            return verbs.VerbOutput{stdout: "", stderr: "jet test: {exec.kit_exec_nothing_selected(needle)}; pass `--allow-empty` to accept an empty run\n", exit_code: verbs.EXIT_USER_ERROR2}
+            return TestBuilt.Stopped{output: verbs.VerbOutput{stdout: "", stderr: "jet test: {exec.kit_exec_nothing_selected(needle)}; pass `--allow-empty` to accept an empty run\n", exit_code: verbs.EXIT_USER_ERROR2}}
         }
     }
     // `record` binds its replay before the harness builds, so a refused
@@ -2450,7 +2450,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
         loop authorized in snapshot.roots {
             loop authorized_file in authorized.files { files.push(authorized_file.path.copy()) }
         }
-        begun: shared5.replay_record_begin(file, files, name, options.profile, options.build.settings) !! return shared5.refused3(err, color, options.json)
+        begun: shared5.replay_record_begin(file, files, name, options.profile, options.build.settings) !! return TestBuilt.Stopped{output: shared5.refused3(err, color, options.json)}
         replay_record = Val(begun)
     }
     ^check_names: [String]{}
@@ -2469,19 +2469,11 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
             }
         }
     }
-    ^claims: shared5.test_claims(native_tests, plan.tests, doctests, file)
+    claims: shared5.test_claims(native_tests, plan.tests, doctests, file)
     // `coverage` probes the tested file's own functions (TestCoverage.jet).
     coverage: test_settings.settings_on(options.settings, "coverage")
     covered: if coverage { test_coverage.coverage_functions(plan.interner, file, plan.functions, plan.tests, [loop check in plan.output_checks { check.function.key.copy() }]) } else { [test_coverage.CoverageFunction]{} }
-    // The fuzz corpus (TestFuzzCorpus.jet): every run replays the selected
-    // tests' stored inputs, and the generated grade guides its cases by the
-    // branch arms of the package's own functions and keeps what it finds.
     generated: test_settings.settings_get(options.settings, "grade") != None
-    fuzz_root: shared5.fuzz_root2(options.settings, root)
-    stored: shared5.fuzz_stored(native_tests, fuzz_root)
-    if stored.problem == .Val(problem) {
-        return shared5.build_failed(problem, shared5.why3("E2105"), "fix or remove the named corpus input: it holds the line `jet test fuzz v1`, then one choice sequence such as `3,0,17`", color)
-    }
     harness: build_tests.TestHarness{
         tests: [loop test in native_tests { build_tests.TestCase{id: (Int{test.id}), key: test.key.copy(), name: test.name.copy(), expected_failure: test.expected_failure, faults: test.faults.copy(), isolated: test.isolated, reruns: test.reruns, replay: if test.reruns > 0 { shared5.test_replay_command(file, test.name) } else { "" }} }],
         checks: checks,
@@ -2494,22 +2486,95 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
     // `--show-default` chose the stock harness; a code suite's child always
     // runs it.
     announce_override: !options.stock && !options.quiet && !code_suite && build_tests.test_override_key(plan.interner, plan.functions) != ""
-    sources: shared5.native_c_sources(snapshot, options.build) !! return shared5.build_failed("couldn't realize C dependencies for `{file}`: {err.message}", shared5.why3("E2105"), "check the declared C source/library paths and the installed C toolchain", color)
+    sources: shared5.native_c_sources(snapshot, options.build) !! return TestBuilt.Stopped{output: shared5.build_failed("couldn't realize C dependencies for `{file}`: {err.message}", shared5.why3("E2105"), "check the declared C source/library paths and the installed C toolchain", color)}
     // The harness's build, object and link are one traced span.
     if result.trace_sink == .Val(sink) { sink.begin("native.build", "", -1, -1) }
     ^census: [shared4.Row]{}
+    ^digest: ""
     native: native_executable(result, plan, Val(harness), sources, options.build, shared5.runtime_dir2(), binary, backend.LINK_BASE, ^census, file, shared4.entry_root_path(snapshot), [String]{}, None, source_digests.build_digests(snapshot, options.build), package_sentries(snapshot))
-    if census.len() > 0 { return shared5.ice_census(file, census) }
+    if census.len() > 0 { return TestBuilt.Stopped{output: shared5.ice_census(file, census)} }
     if native == {
-        .Failed(failure) -> return test_native_failure(file, failure, color)
-        .Inputs(_, _) -> return shared5.ice2("`jet test` refuses a link hook, so its harness links in process")
+        .Failed(failure) -> return TestBuilt.Stopped{output: test_native_failure(file, failure, color)}
+        .Inputs(_, _) -> return TestBuilt.Stopped{output: shared5.ice2("`jet test` refuses a link hook, so its harness links in process")}
         .Image(executable) -> {
-            if shared5.native_write(binary, executable) == .Val(failure) {
-                return test_native_failure(file, failure, color)
-            }
+            written: shared5.native_write_hashed(binary, executable, result.compiler_threads)
+            if written.failure == .Val(failure) { return TestBuilt.Stopped{output: test_native_failure(file, failure, color)} }
+            if executable.debug_file.len() == 0 { digest = written.sha256.move() }
         }
     }
     if result.trace_sink == .Val(sink) { sink.end("native.build", -1) }
+    TestBuilt.Ready{plan: shared5.TestPlan{tests: native_tests, check_names: check_names, claims: claims, announce_override: announce_override, covered: covered, law_faults: law_faults, replay_record: replay_record.move(), program_sha256: digest}}
+}
+
+// `jet test`'s compiled run: what jet_cli_test_run runs, or why it stopped.
+TestBuilt: enum {
+    Stopped(output: verbs.VerbOutput),
+    Ready(plan: shared5.TestPlan),
+}
+
+// The claims floor of the tested package, or the report of a member that
+// lowers its Package root's. A `jet prove` child leaves it to its parent.
+TestFloor: enum {
+    Holds(floor: shared4_mod.ClaimsGrade?),
+    Refused(output: verbs.VerbOutput),
+}
+
+test_floor: fn(file: String, source: String, measured: Bool, options: shared5.TestOptions, snapshot: shared4.AuthorizedSourceSnapshot, color: Bool) -> TestFloor {
+    if measured || shared5.test_handoff() { return TestFloor.Holds{floor: None} }
+    if shared5.test_claims_floor(snapshot.roots[0]) == {
+        .Ok(found) -> TestFloor.Holds{floor: found}
+        .Err(error) -> TestFloor.Refused{output: shared5.diagnostics_output(file, source, error.diagnostic, color, options.json, "")}
+    }
+}
+
+// The message when a test program can't start because someone removed it, with
+// the build folder it lies in, while its tests ran: no fault of the compiler.
+test_program_gone: fn(binary: String, color: Bool) -[FS.Read]> verbs.VerbOutput? {
+    if cli_files.exists(binary) { return None }
+    Val(shared5.build_failed("the test program `{binary}` was removed while its tests ran", shared5.why3("E2105"), "run `jet test` again, and leave `.jet/build` in place until it ends", color))
+}
+
+#Test("a test program removed while its tests run is no fault of the compiler") {
+    if cli_files.temp_dir("jet-test-gone") == .Ok(tmp) {
+        binary: "{tmp.path}/.test_main.1"
+        gone: test_program_gone(binary, false) ?? panic("a missing program has a message")
+        assert_eq(gone.exit_code, verbs.EXIT_USER_ERROR2)
+        assert(gone.stderr.contains(binary), "the message names the program")
+        cli_files.write(binary, "") !! panic("{err:Debug}")
+        assert(test_program_gone(binary, false) == None, "a program that is there has none")
+    }
+}
+
+// Runs the harness `binary` as `plan` names its tests, and reports it.
+test_run: fn(file: String, source: String, doctests: [shared5.DoctestFile], measure: shared5.Plan3?, color: Bool, options: shared5.TestOptions, snapshot: shared4.AuthorizedSourceSnapshot, build_dir: String, stem: String, planned_run: ^^shared5.TestPlan) -> verbs.VerbOutput {
+    plan: planned_run.move()
+    root: snapshot.roots[0].canonical_path
+    binary: "{build_dir}/{stem}"
+    native_tests: plan.tests.move()
+    check_names: plan.check_names.move()
+    ^claims: plan.claims.move()
+    law_faults: plan.law_faults.move()
+    covered: plan.covered.move()
+    replay_record: plan.replay_record.move()
+    floor: if test_floor(file, source, measure != None, options, snapshot, color) == {
+        .Holds(found) -> found
+        .Refused(refused) -> {
+            cli_files.remove(binary).drop("the run was refused")
+            return refused
+        }
+    }
+    code_suite: cli_sys.get(shared5.TEST_SUITE_ENV) != None
+    coverage: test_settings.settings_on(options.settings, "coverage")
+    // The fuzz corpus (TestFuzzCorpus.jet): every run replays the selected
+    // tests' stored inputs, and the generated grade guides its cases by the
+    // branch arms of the package's own functions and keeps what it finds.
+    generated: test_settings.settings_get(options.settings, "grade") != None
+    fuzz_root: shared5.fuzz_root2(options.settings, root)
+    stored: shared5.fuzz_stored(native_tests, fuzz_root)
+    if stored.problem == .Val(problem) {
+        cli_files.remove(binary).drop("the run was refused")
+        return shared5.build_failed(problem, shared5.why3("E2105"), "fix or remove the named corpus input: it holds the line `jet test fuzz v1`, then one choice sequence such as `3,0,17`", color)
+    }
     // `jet test`'s plan step (TestSettingLayers.jet jet_cli_test_code_layer):
     // the harness calls `test: fn`, whose setting calls write the plan file,
     // and exits before any test runs.
@@ -2521,7 +2586,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
         cli_files.remove(binary).drop("the plan step is one-shot; a leftover binary is harmless")
         return verbs.VerbOutput{stdout: planned.output.copy(), stderr: planned.errors.copy(), exit_code: planned.code}
     }
-    if announce_override { shared5.status_line("jet test: using fn test override") }
+    if plan.announce_override { shared5.status_line("jet test: using fn test override") }
     ^spec: cli_process.cmd([String]{binary.copy()})
     // Every test process gets this jet's identity, even when the caller set
     // none (jet_cli_compiler_identity reads the identity part or IDENTITY): a
@@ -2628,6 +2693,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
     // The children's outcome records stay in memory: no test writes the disk.
     records_path: "{shared5.native_test_records_dir(build_dir)}/{stem}.records"
     run: shared5.native_test_run(spec.copy(), native_tests, check_names, shared5.native_test_unrun_check_report, options.serial, records_path, time_limit, checked_alloc2(options.build)) !! {
+        if test_program_gone(binary, color) == .Val(gone) { return gone }
         cli_files.remove(binary).drop("the native run already failed")
         if coverage { cli_files.remove(coverage_path).drop("the native run already failed") }
         if stored.lines != "" { cli_files.remove(fuzz_in).drop("the native run already failed") }
@@ -2680,6 +2746,7 @@ test_result: fn(file: String, source: String, doctests: [shared5.DoctestFile], m
         }
     }
     ran: shared5.native_test_report(spec, shared5.JetNativeTestOutcomes{wires: wires.copy(), outputs: run.outputs.copy(), errors: run.errors.copy(), contracts: run.contracts.copy()}, records_path) !! {
+        if test_program_gone(binary, color) == .Val(gone) { return gone }
         cli_files.remove(binary).drop("the native run already failed")
         if err.fault == .Val(fault) { return test_records_failed(fault, color) }
         return shared5.ice2(err.message)
@@ -2820,6 +2887,14 @@ compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threa
     ^doctests: [shared5.DoctestFile]{}
     ^measure: shared5.Plan3?{None}
     ^tested: source
+    ^held_run: [shared4.AuthorizedSourceSnapshot]{}
+    ^inc_dir: ""
+    ^cache_key: ""
+    compiler_id: shared5.compiler_id2()
+    // Process-private: concurrent `jet test` runs of one file never replace
+    // an executable another is launching.
+    stem: ".test_{shared5.stem2(file)}.{cli_process.current_pid()}"
+    ^build_dir: ""
     prepared: if snapshotted.move() == {
         .Refused(refusal) -> shared5.Prepared.Refused{output: refusal}
         .Held(snapshot) -> {
@@ -2834,15 +2909,48 @@ compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threa
                     tested = shared5.doctest_source(doctest_file)
                 }
             }
+            build_dir = "{shared5.state_root(held.roots[0].canonical_path)}/.jet/build"
+            inc_dir = shared5.dir2(shared5.root3(held))
+            if inc_dir != "" { cache_key = shared5.inc_test_key(compiler_id, file, build_dir, color, verbose, options, held) }
+            if cache_key != "" { held_run.push(held.copy()) }
             shared5.prepare_request(held, color, threads, shared4.CompileMode.Test)
         }
     }
     if trace_sink == .Val(sink) { sink.end("sources", shared5.prepared_file_count(prepared)) }
-    compiled: shared5.compile_executable(prepared, None, options.build, trace_sink, color)!
+    binary: "{build_dir}/{stem}"
+    if held_run.pop() == .Val(held) {
+        cli_files.create_dir_all(build_dir) !! return shared5.build_failed("couldn't create the build directory {build_dir}: {err:Debug}", shared5.why3("E2105"), "check that the project directory is writable", color)
+        shared5.native_test_sweep(build_dir)
+        shared5.native_test_sweep(shared5.native_test_records_dir(build_dir))
+        if shared5.inc_test_try_load(inc_dir, cache_key, compiler_id, binary) == .Val(plan) {
+            if trace_sink == .Val(sink) { sink.progress("counters.inc.build_hit", 1, -1) }
+            ^again: test_run(file, tested, doctests, measure, color, options, held, build_dir, stem, ^^plan)
+            if {
+                finish -> { shared5.finish3(again, trace_sink) }
+                else -> {
+                    if options.status != "" { again.stderr = "{options.status}{again.stderr}" }
+                    return again
+                }
+            }
+        }
+        if trace_sink == .Val(sink) { sink.progress("counters.inc.build_miss", 1, -1) }
+    }
+    { sender: build_log, receiver: built_files }: channel<shared4.ComptimeInputRecord>()
+    compiled: shared5.compile_executable(prepared, None, options.build, trace_sink, color, build_log: if cache_key != "" { Val(build_log) } else { None })!
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
-            tested_out: test_result(file, tested, doctests, measure, color, verbose, options, result, inputs, snapshot)
+            tested_out: if test_build(file, tested, doctests, measure, color, verbose, options, result, inputs, snapshot, binary) == {
+                .Stopped(stopped) -> stopped
+                .Ready(plan) -> {
+                    // A warning or a lint already printed is no part of the plan.
+                    said: verbose || (!options.json && verbs.tidy_warnings(verbs.present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)).len() > 0)
+                    if cache_key != "" && result.repeatable && !said && result.comptime_stdout == "" && result.comptime_stderr == "" && result.comptime_debug_trace == "" && shared5.comptime_inputs_read(built_files).len() == 0 {
+                        shared5.inc_test_try_save(inc_dir, cache_key, compiler_id, binary, plan, result.comptime_inputs.move())
+                    }
+                    test_run(file, tested, doctests, measure, color, options, snapshot, build_dir, stem, ^^plan)
+                }
+            }
             if {
                 finish -> { shared5.finish3(tested_out, trace_sink) }
                 else -> {
@@ -3028,7 +3136,15 @@ compile_core_test: fn(file: String, source: String, path: String, color: Bool, v
     compiled: shared5.compile_executable(prepared, None, options.build, trace_sink, color)!
     if compiled.move() == {
         .Refused(refusal) -> refusal
-        .Checked(result, inputs, snapshot) -> test_result(file, tested ?? source, doctests, measure, color, verbose, unit_options, result, inputs, snapshot)
+        .Checked(result, inputs, snapshot) -> {
+            build_dir: "{shared5.state_root(snapshot.roots[0].canonical_path)}/.jet/build"
+            stem: ".test_{shared5.stem2(file)}.{cli_process.current_pid()}"
+            core_source: tested ?? source.copy()
+            if test_build(file, core_source, doctests, measure, color, verbose, unit_options, result, inputs, snapshot, "{build_dir}/{stem}") == {
+                .Stopped(stopped) -> stopped
+                .Ready(plan) -> test_run(file, core_source, doctests, measure, color, unit_options, snapshot, build_dir, stem, ^^plan)
+            }
+        }
     }
 }
 
@@ -6223,6 +6339,12 @@ build_binary: fn(file: String, name: String, command: String, color: Bool, optio
         if result.trace_sink == .Val(sink) { sink.begin("native.write", "", -1, -1) }
         written: native_write_hashed(path, executable, result.compiler_threads)
         written_sha256 = written.sha256.copy()
+        if result.build_log == .Val(log) {
+            log.send(shared4.ComptimeInputRecord{path: "{path}", file: if written.sha256 == "" { "" } else { "{path}" }, sha256: "{written.sha256}"}) !! ()
+            if executable.debug_file.len() > 0 {
+                log.send(shared4.ComptimeInputRecord{path: "{path}.debug", file: "{path}.debug", sha256: sha256.hex_of_bytes(executable.debug_file)}) !! ()
+            }
+        }
         if result.trace_sink == .Val(sink) { sink.end("native.write", executable.tail.len()) }
         if written.failure == .Val(failure) {
             return Built.Failed{output: native_report(file, command, failure, color)}

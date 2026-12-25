@@ -50,11 +50,11 @@ JET_INC_PARSE_MAGIC: "JTPARSE1"
 
 JET_INC_PARSE_VERSION: 2
 
-JET_INC_SEMA_VERSION: 3
+JET_INC_SEMA_VERSION: 4
 
 JET_INC_COMPTIME_MAGIC: "JTCTVAL1"
 
-JET_INC_COMPTIME_VERSION: 4
+JET_INC_COMPTIME_VERSION: 5
 
 JET_INC_CHECK_MAGIC: "JTCHK1"
 
@@ -896,6 +896,33 @@ priv jet_inc_build_dep_graph: fn(graph: shared3_mod.RegistrationGraph, is_core: 
     adj
 }
 
+// The modules `marked` holds and those that import one, directly or not.
+priv jet_inc_importers: fn(marked: ^^[Bool], targets: [[Int]]) -> [Bool] {
+    ^reached: marked.move()
+    ^changed: reached.contains(true)
+    loop changed {
+        changed = false
+        loop idx in 0..<targets.len() {
+            if reached[idx] { skip }
+            loop target in targets[idx] {
+                if reached[target] {
+                    reached[idx] = true
+                    changed = true
+                    break
+                }
+            }
+        }
+    }
+    reached
+}
+
+priv jet_inc_tables_reflect: fn(tables: foundation.ASTTables) -> Bool {
+    loop (row, kind) in tables.expr_tag {
+        if kind == .MethodCall && tables.extra[Int{tables.expr_a[row]} + 1] == names_mod.NAME_REFLECT.id { return true }
+    }
+    false
+}
+
 // One digest per module over its own row and the rows of everything it imports,
 // directly or not. Modules that import each other share one digest. A digest
 // holds the digests of the components it imports, so each row and each edge is
@@ -1057,6 +1084,7 @@ jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.Comp
     ^outer: body_codec_rows.body_codec_out()
     codec.body_codec_put_string(^outer, JET_INC_COMPTIME_MAGIC)
     codec.body_codec_put_int(^outer, JET_INC_COMPTIME_VERSION)
+    codec.body_codec_put_string(^outer, "")
     codec.body_codec_put_count(^outer, inputs.len())
     loop rec in inputs {
         codec.body_codec_put_string(^outer, rec.path)
@@ -1076,6 +1104,8 @@ jet_inc_comptime_encode: fn(interner: foundation.Interner, inputs: [shared4.Comp
 }
 
 priv JetIncComptimeBlob: struct {
+    // The root of the tree whose files `inputs` names; "" where it names none.
+    root: String,
     inputs: [shared4.ComptimeInputRecord],
     pool_pins: [shared3.PoolMark],
     // The functions the module's items ran, by key.
@@ -1090,6 +1120,7 @@ priv jet_inc_comptime_read_envelope: fn(bytes: [U8]) -> JetIncComptimeBlob? {
     ^input: codec.BodyCodecIn{at: 0, end: bytes.len(), failed: false, symbols: [foundation.SymbolID]{}, decls: [foundation.DeclID]{}, modules: [names_mod.ModuleID]{}}
     if codec.body_codec_get_string(bytes, ^input) != JET_INC_COMPTIME_MAGIC { return None }
     if codec.body_codec_get_int(bytes, ^input) != JET_INC_COMPTIME_VERSION { return None }
+    root: codec.body_codec_get_string(bytes, ^input)
     in_count: codec.body_codec_get_count(bytes, ^input, 1)
     ^inputs: [shared4.ComptimeInputRecord]{}
     loop _ in 0..<in_count {
@@ -1110,7 +1141,7 @@ priv jet_inc_comptime_read_envelope: fn(bytes: [U8]) -> JetIncComptimeBlob? {
     types: codec.get_list_type(bytes, ^input)
     inner_bytes: codec.get_list_u8(bytes, ^input)
     if input.failed || input.at != input.end { return None }
-    Val(JetIncComptimeBlob{inputs: inputs.move(), pool_pins: pool_pins.move(), ran: ran, types: types, inner_bytes: inner_bytes})
+    Val(JetIncComptimeBlob{root: root, inputs: inputs.move(), pool_pins: pool_pins.move(), ran: ran, types: types, inner_bytes: inner_bytes})
 }
 
 // Verifies every recorded comptime input (file SHA-256 or glob membership
@@ -2059,7 +2090,7 @@ priv JetIncTestCoreReader: struct {
     }
 }
 
-priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_src: String, helper_src: String, core_src: String?, asset_bytes: [U8]) -> shared4.CompileRequest {
+priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_src: String, helper_src: String, core_src: ^^String?, asset_bytes: [U8], toolchain: String{"/toolchain"}) -> shared4.CompileRequest {
     f_main: shared4.AuthorizedSourceFile{path: "/work/app/Hello.jet", relative_path: "Hello.jet", identity: "main", source: "{main_src}"}
     f_help: shared4.AuthorizedSourceFile{path: "/work/app/Helper.jet", relative_path: "Helper.jet", identity: "helper", source: "{helper_src}"}
     root: shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{f_main, f_help}}
@@ -2071,10 +2102,10 @@ priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_s
         owner: "",
         owned_members: [String]{},
         runtime: false,
-        text: shared4.core_text_file("/toolchain/Core/Fixture/Mod.jet", JetIncTestCoreReader{
-            src_file: "/toolchain/Core/Fixture/Mod.jet",
-            src_text: core_src.copy(),
-            asset_file: "/toolchain/Core/Fixture/table.bin",
+        text: shared4.core_text_file("{toolchain}/Core/Fixture/Mod.jet", JetIncTestCoreReader{
+            src_file: "{toolchain}/Core/Fixture/Mod.jet",
+            src_text: core_src.move(),
+            asset_file: "{toolchain}/Core/Fixture/table.bin",
             asset_bytes: [loop b in asset_bytes { b }],
         }),
     }
@@ -2195,6 +2226,8 @@ priv jet_inc_test_check_request: fn(inc_dir: String, compiler_id: String, main_s
         d_asset: shared4.jet_inc_core_sources_digest(req_asset_edit)
         assert(d1 != "", "unbound Core digest must be non-empty")
         assert_eq(d1, d2)
+        req_moved: jet_inc_test_check_request(inc_dir, "jet@a0.0.50#aaa", "run: fn() {{}}\n", "f: fn() -> Int {{ 1 }}\n", Val("{core_v1}"), [U8]{U8{9}}, "/other")
+        assert(shared4.jet_inc_core_sources_digest(req_moved) == d1, "the same Core in another folder must have the same digest")
         assert(d1 != d_core, "Core source edit must change Core digest")
         assert(d1 != d_asset, "Core embedded asset edit must change Core digest")
 
@@ -2254,6 +2287,10 @@ IncSemaPlan: struct {
     cache_dir: String,
     module_keys: [String],
     capture: [Bool],
+    // The key of each module's entry that holds its build-time values too.
+    value_keys: [String]{[String]{}},
+    // The modules each module imports (jet_inc_build_dep_graph).
+    targets: [[Int]]{[[Int]]{}},
     hits: Int{0},
     misses: Int{0},
 }
@@ -2267,9 +2304,19 @@ IncCoreBodiesPlan: struct {
     loaded: shared3_mod.CoreBodies?{None},
 }
 
+// What follows the context in a module's entry that lacks its bodies holding
+// build-time values: they have an entry of their own, keyed by the sources
+// their code comes from (JET_INC_SEMA_VALUES), or none, because a run read a
+// file or had an effect (JET_INC_SEMA_READS).
+JET_INC_SEMA_VALUES: "|values"
+
+JET_INC_SEMA_READS: "|reads"
+
 // Per-compile plan for Layer 1C (pure module comptime item value cache).
 IncComptimePlan: struct {
     cache_dir: String,
+    // The root of the tree that is compiled (entry_root_path).
+    root: String,
     module_keys: [String],
     capture: [Bool],
     module_inputs: [[ComptimeInputRecord]],
@@ -2277,6 +2324,8 @@ IncComptimePlan: struct {
     // The keys of the functions each module's items ran, each once.
     module_ran: [names_mod.NameTable],
     module_tainted: [Bool],
+    // The modules a run of which read a file, printed or had an effect.
+    module_read: [Bool],
     eligible_keys: names_mod.NameTable,
     eligible_counts: [Int],
     input_tx: Sender<ComptimeInputRecord>?{None},
@@ -2291,15 +2340,41 @@ IncComptimePlan: struct {
 jet_inc_comptime_plan_empty: fn() -> IncComptimePlan {
     IncComptimePlan{
         cache_dir: "",
+        root: "",
         module_keys: [String]{},
         capture: [Bool]{},
         module_inputs: [[ComptimeInputRecord]]{},
         module_pool_pins: [[shared3.PoolMark]]{},
         module_ran: [names_mod.NameTable]{},
         module_tainted: [Bool]{},
+        module_read: [Bool]{},
         eligible_keys: names_mod.name_table_sized(4),
         eligible_counts: [Int]{},
     }
+}
+
+// The plan of a run that keeps no values: it only learns which of its
+// `count` modules' runs read a file, printed or had an effect.
+jet_inc_comptime_plan_watching: fn(cache_dir: String, count: Int) -> IncComptimePlan {
+    { sender: input_tx, receiver: input_rx }: channel<ComptimeInputRecord>()
+    { sender: fetch_tx, receiver: fetch_rx }: channel<Bool>()
+    ^plan: jet_inc_comptime_plan_empty()
+    plan.cache_dir = "{cache_dir}"
+    plan.module_read = [loop _ in 0..<count { false }]
+    plan.input_tx = Val(input_tx)
+    plan.input_rx = Val(input_rx)
+    plan.fetch_tx = Val(fetch_tx)
+    plan.fetch_rx = Val(fetch_rx)
+    plan
+}
+
+// Whether a run of module `module_identity` read a file, printed or had an
+// effect; a module the plan doesn't know may have.
+jet_inc_comptime_module_read: fn(plan: IncComptimePlan, graph: shared3_mod.RegistrationGraph, module_identity: names_mod.ModuleID) -> Bool {
+    mid: Int{module_identity.id}
+    if mid < 0 || mid >= graph.module_rows.len() { return true }
+    row: graph.module_rows[mid]
+    row < 0 || row >= plan.module_read.len() || plan.module_read[row]
 }
 
 // Returns the opt-in x86-64 function cache config for comptime native builds;
@@ -2388,8 +2463,22 @@ jet_inc_parse_try_save: fn(cache_dir: String, compiler_identity: String, text: S
 // module's hash, so a module importing it misses too.
 jet_inc_module_facts: fn(graph: shared3_mod.RegistrationGraph, row: shared3_mod.RegistrationModule) -> String {
     native: if row.native_admission == .Val(admission) { "{admission.admitted}:{admission.content_hash}:{admission.revoked}" } else { "-" }
+    // The loader wrote each `#Dir` folder's members into the program as text,
+    // with the entry file's depth as a number (AssetDirs.jet); the source
+    // names only the folder.
+    ^members: ""
+    if row.source.contains("#Dir") {
+        ^texts: [String]{}
+        loop part in row.program.tables.list_str_part {
+            if part == .Lit(text) { texts.push("{names_mod.ast_name_text(graph.interner.names, text)}") }
+        }
+        ^out: body_codec_rows.body_codec_out()
+        codec.put_list_string(^out, texts)
+        codec.put_list_int(^out, row.program.tables.ints)
+        members = sha256.hex_of_bytes(out.bytes)
+    }
     styles: [loop place in row.program.tables.package_naming { "{place.place}={place.style}" }]
-    "{row.memory_kernel}|{styles.join(",")}|{native}|{shared3_mod.root_package2(graph, row.package_identity)}|{row.package.name}|{row.package.version}"
+    "{row.memory_kernel}|{styles.join(",")}|{native}|{shared3_mod.root_package2(graph, row.package_identity)}|{row.package.name}|{row.package.version}|{members}"
 }
 
 // The build facts a checked body or a compile-time value reads that no module's
@@ -2483,26 +2572,42 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     loop idx in 0..<count {
         if !is_core[idx] { sig_hashes[idx] = "{sig_hashes[idx]}|{jet_inc_module_facts(graph, graph.modules[idx])}" }
     }
-    closures: jet_inc_closure_digests(jet_inc_build_dep_graph(graph, is_core), mod_texts, sig_hashes)
+    targets: jet_inc_build_dep_graph(graph, is_core)
+    ^closures: jet_inc_closure_digests(targets, mod_texts, sig_hashes)
+    // A reflected record holds its declaration's documentation and positions,
+    // which no SigHash does: a body that may read one rests on whole sources.
+    reflects: jet_inc_importers([loop (idx, row) in graph.modules { !is_core[idx] && jet_inc_tables_reflect(row.program.tables) }], targets)
+    sources: [loop (idx, row) in graph.modules { if is_core[idx] { "" } else { sha256.hex2(row.source) } }]
+    whole: jet_inc_closure_digests(targets, mod_texts, sources)
+    loop idx in 0..<count {
+        if reflects[idx] { closures[idx] = "{closures[idx]}|{whole[idx]}" }
+    }
+    limits: request.eval_config
     context: shared3_mod.context2(graph)
+    values_context: "{context}{JET_INC_SEMA_VALUES}"
+    reads_context: "{context}{JET_INC_SEMA_READS}"
     bf: graph.build_facts
     // A plugin's interface types the calls through its handle; it is read
     // from the artifact on every compile (PluginFacts.jet).
     build_key: "{context}|{graph.keep_going}|{graph.check_tests}|{graph.check_root_tests}|{graph.core_own_check}|{jet_inc_build_facts_key(bf)}|{graph.plugin_facts.digest}"
     ^module_keys: [String]{}
+    ^value_keys: [String]{}
     ^held: [Bool]{}
     ^capture: [Bool]{}
     ^inc_bodies: [shared3_mod.CoreBodies?]{}
     ^hits: 0
     ^misses: 0
+    ^value_hits: 0
     ^paths: [String]{}
+    ^value_paths: [String]{}
     loop (idx, row) in graph.modules {
         if is_core[idx] || !jet_inc_module_cacheable(row) {
             module_keys.push("")
+            value_keys.push("")
             paths.push("")
+            value_paths.push("")
             skip
         }
-        src_hash: sha256.hex2(row.source)
         edition: if row.package.edition == .Val(s) { "{s}" } else { "" }
         pkg_log: if row.package.log == .Val(s) { "{s}" } else { "" }
         ^kbuf: body_codec_rows.body_codec_out()
@@ -2518,17 +2623,23 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
         codec.body_codec_put_bool(^kbuf, row.toolchain)
         codec.body_codec_put_bool(^kbuf, graph.test_mode && (graph.test_module_ids.len() == 0 || graph.test_module_ids.has_key(row.module_identity.id)))
         codec.body_codec_put_string(^kbuf, row.package_identity)
-        codec.body_codec_put_string(^kbuf, src_hash)
+        codec.body_codec_put_string(^kbuf, sources[idx])
         codec.body_codec_put_string(^kbuf, sig_hashes[idx])
         codec.body_codec_put_string(^kbuf, closures[idx])
         key: sha256.hex_of_bytes(kbuf.bytes)
+        value_key: sha256.hex2("{key}|{whole[idx]}|{limits.fuel}|{limits.max_call_depth}|{limits.max_collection_len}")
         paths.push(jet_inc_entry_path(request.incremental_dir, "sema", key))
+        value_paths.push(jet_inc_entry_path(request.incremental_dir, "sema", value_key))
         module_keys.push(key)
+        value_keys.push(value_key)
     }
     ^files: jet_inc_read_files(paths, request.compiler_threads)
     files.reverse()
+    ^value_files: jet_inc_read_files(value_paths, request.compiler_threads)
+    value_files.reverse()
     loop idx in 0..<count {
         file: files.pop() ?? break
+        value_file: value_files.pop() ?? break
         if paths[idx] == "" {
             held.push(false)
             capture.push(false)
@@ -2536,17 +2647,29 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
             skip
         }
         ^loaded_opt: shared3_mod.CoreBodies?{None}
-        if file == .Val(raw) {
+        ^lacks_values: false
+        if value_file == .Val(raw) {
             if core_bodies.read3(raw) == .Val(bodies) {
                 if bodies.head.context == context {
                     loaded_opt = Val(bodies)
+                    value_hits += 1
+                }
+            }
+        }
+        if loaded_opt == None && file == .Val(raw) {
+            if core_bodies.read3(raw) == .Val(bodies) {
+                if bodies.head.context == context || bodies.head.context == reads_context {
+                    loaded_opt = Val(bodies)
+                } else if bodies.head.context == values_context {
+                    loaded_opt = Val(bodies)
+                    lacks_values = true
                 }
             }
         }
         if loaded_opt != None {
             hits += 1
             held.push(true)
-            capture.push(false)
+            capture.push(lacks_values)
             inc_bodies.push(^^loaded_opt)
         } else {
             misses += 1
@@ -2563,22 +2686,36 @@ jet_inc_prepare_sema_modules: fn(request: CompileRequest, graph: ^shared3_mod.Re
     if request.trace_sink == .Val(sink) {
         sink.progress("counters.sema.inc_hits", hits, -1)
         sink.progress("counters.sema.inc_misses", misses, -1)
+        sink.progress("counters.sema.inc_value_hits", value_hits, -1)
     }
     IncSemaPlan{
         cache_dir: "{request.incremental_dir}",
         module_keys: module_keys.move(),
         capture: plan_capture.move(),
+        value_keys: value_keys.move(),
+        targets: targets,
         hits: hits,
         misses: misses,
     }
 }
 
-// Persists captured user-module body packets after a clean finalization.
-// Per-function comptime filtering happens in `ModuleChecks.jet`; fail-closed
-// here on incomplete modules or modules with errors.
-jet_inc_save_sema_modules: fn(plan: IncSemaPlan, graph: shared3_mod.RegistrationGraph, modules: ^[shared3_mod.GraphModuleResult]) -[FS]> () {
+// Persists captured user-module body packets after a clean finalization;
+// fail-closed here on incomplete modules or modules with errors. A body that
+// holds build-time values rests on the code that ran, wherever it is written:
+// it goes only into the module's entry keyed by whole sources, and into none
+// when one of `values` read a file in a module its code may come from.
+jet_inc_save_sema_modules: fn(plan: IncSemaPlan, graph: shared3_mod.RegistrationGraph, modules: ^[shared3_mod.GraphModuleResult], values: [shared3_mod.ComptimeItemValue]) -[FS]> () {
     if plan.cache_dir == "" { return }
     context: shared3_mod.context2(graph)
+    ^read: [loop _ in plan.targets { false }]
+    loop value in values {
+        if !value.reads || (value.kind != shared3_mod.ComptimeItemKind.BodyExpression && value.kind != shared3_mod.ComptimeItemKind.DSL) { skip }
+        mid: Int{value.module_identity.id}
+        if mid < 0 || mid >= graph.module_rows.len() { return }
+        row: graph.module_rows[mid]
+        if row >= 0 && row < read.len() { read[row] = true }
+    }
+    reads: jet_inc_importers(^^read, plan.targets)
     limit: if plan.module_keys.len() < modules.len() { plan.module_keys.len() } else { modules.len() }
     loop idx in 0..<limit {
         if !plan.capture[idx] { skip }
@@ -2588,13 +2725,22 @@ jet_inc_save_sema_modules: fn(plan: IncSemaPlan, graph: shared3_mod.Registration
             skip
         }
         bodies: foundation.compiler_take_rows<shared3_mod.CoreBody>(^modules[idx].core_bodies)
-        encoded: core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^bodies, context)
-        if encoded.len() > 0 {
-            dir: jet_inc_shard_dir(plan.cache_dir, "sema", key)
-            path: jet_inc_entry_path(plan.cache_dir, "sema", key)
-            jet_inc_write_atomic(dir, path, "{key}.{idx}", encoded)
+        if (loop body in bodies { if body.valued { break true } } ?? false) {
+            plain: [loop body in bodies {
+                if body.valued { skip }
+                body.copy()
+            }]
+            jet_inc_save_sema_entry(plan.cache_dir, key, idx, core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^plain, if reads[idx] { "{context}{JET_INC_SEMA_READS}" } else { "{context}{JET_INC_SEMA_VALUES}" }))
+            if !reads[idx] { jet_inc_save_sema_entry(plan.cache_dir, plan.value_keys[idx], idx, core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^bodies, context)) }
+        } else {
+            jet_inc_save_sema_entry(plan.cache_dir, key, idx, core_bodies.bytes2(graph.interner, [foundation.InternerDelta]{}, ^^bodies, context))
         }
     }
+}
+
+priv jet_inc_save_sema_entry: fn(cache_dir: String, key: String, idx: Int, encoded: [U8]) -[FS]> () {
+    if encoded.len() == 0 { return }
+    jet_inc_write_atomic(jet_inc_shard_dir(cache_dir, "sema", key), jet_inc_entry_path(cache_dir, "sema", key), "{key}.{idx}", encoded)
 }
 
 // Releases loaded incremental user-module body files from `core_cache` once
@@ -2729,6 +2875,7 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     if !any_eligible {
         return {plan: jet_inc_comptime_plan_empty(), pending: sources.move()}
     }
+    root: entry_root_path(request.authorized_sources)
     // Hash full module source for every non-Core module (comptime executes
     // function bodies in imported and sibling modules, so body edits in deps
     // must invalidate downstream comptime caches), and for eligible unbound
@@ -2812,7 +2959,8 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
         ^loaded_hit: false
         if file == .Val(raw) {
             if jet_inc_comptime_read_envelope(raw) == .Val(env) {
-                if jet_inc_comptime_inputs_match(request, env.inputs) {
+                // A store another tree filled names that tree's files, which say nothing of this one's.
+                if (env.root == "" || env.root == root) && jet_inc_comptime_inputs_match(request, env.inputs) {
                     if jet_inc_comptime_decode(raw, mod_id, ^graph.interner) == .Val(decoded) {
                         ^all_match: decoded.values.len() == eligible_counts[idx]
                         if all_match {
@@ -2873,33 +3021,25 @@ jet_inc_prepare_comptime_modules: fn(request: CompileRequest, graph: ^shared3_mo
     } else {
         pending = sources.move()
     }
-    ^in_tx: Sender<ComptimeInputRecord>?{None}
-    ^in_rx: Receiver<ComptimeInputRecord>?{None}
-    ^f_tx: Sender<Bool>?{None}
-    ^f_rx: Receiver<Bool>?{None}
-    if misses > 0 {
-        { sender: s_in, receiver: r_in }: channel<ComptimeInputRecord>()
-        { sender: s_f, receiver: r_f }: channel<Bool>()
-        in_tx = Val(s_in)
-        in_rx = Val(r_in)
-        f_tx = Val(s_f)
-        f_rx = Val(r_f)
-    }
+    { sender: input_tx, receiver: input_rx }: channel<ComptimeInputRecord>()
+    { sender: fetch_tx, receiver: fetch_rx }: channel<Bool>()
     {
         plan: IncComptimePlan{
             cache_dir: "{request.incremental_dir}",
+            root: "{root}",
             module_keys: module_keys.move(),
             capture: capture.move(),
             module_inputs: module_inputs.move(),
             module_pool_pins: module_pool_pins.move(),
             module_ran: module_ran.move(),
             module_tainted: module_tainted.move(),
+            module_read: [loop _ in 0..<count { false }],
             eligible_keys: eligible_keys.move(),
             eligible_counts: eligible_counts.move(),
-            input_tx: in_tx.move(),
-            input_rx: in_rx.move(),
-            fetch_tx: f_tx.move(),
-            fetch_rx: f_rx.move(),
+            input_tx: Val(input_tx),
+            input_rx: Val(input_rx),
+            fetch_tx: Val(fetch_tx),
+            fetch_rx: Val(fetch_rx),
             hits: hits,
             misses: misses,
         },
@@ -2944,9 +3084,7 @@ jet_inc_comptime_record_ran: fn(plan: ^IncComptimePlan, graph: shared3_mod.Regis
 // Returns the comptime input adapter for one item evaluation, attaching the
 // Layer 1C tap channels when incremental comptime caching is active.
 jet_inc_comptime_inputs_for: fn(plan: IncComptimePlan, request: CompileRequest, source_file: String) -> eval.ComptimeInputAdapter? {
-    if plan.cache_dir == "" || plan.misses == 0 {
-        return for2(request, source_file)
-    }
+    if plan.cache_dir == "" { return for2(request, source_file) }
     for_inc(request, source_file, plan.input_tx, plan.fetch_tx)
 }
 
@@ -2955,7 +3093,7 @@ jet_inc_comptime_inputs_for: fn(plan: IncComptimePlan, request: CompileRequest, 
 // drains the channels so ineligible items never leak inputs into subsequent
 // eligible items, and records `plan.any_fetch` if a network fetch was observed.
 jet_inc_comptime_drain_item: fn(plan: ^IncComptimePlan, graph: shared3_mod.RegistrationGraph, source: shared3_mod.ComptimeItemSource, tainted: Bool) {
-    if plan.cache_dir == "" || plan.misses == 0 { return }
+    if plan.cache_dir == "" { return }
     eligible: jet_inc_comptime_source_eligible(source)
     mid: Int{source.module_identity.id}
     mr: if mid >= 0 && mid < graph.module_rows.len() { graph.module_rows[mid] } else { -1 }
@@ -2963,11 +3101,13 @@ jet_inc_comptime_drain_item: fn(plan: ^IncComptimePlan, graph: shared3_mod.Regis
     if track && tainted {
         plan.module_tainted[mr] = true
     }
+    ^read: tainted
     ^drained_inputs: [ComptimeInputRecord]{}
     if plan.input_rx == .Val(rx) {
         loop {
             if rx.try_receive() == {
                 .Val(rec) -> {
+                    read = true
                     if track { drained_inputs.push(rec) }
                 }
                 .None -> break
@@ -2989,11 +3129,13 @@ jet_inc_comptime_drain_item: fn(plan: ^IncComptimePlan, graph: shared3_mod.Regis
         }
     }
     if saw_fetch {
+        read = true
         plan.any_fetch = true
         if track {
             plan.module_tainted[mr] = true
         }
     }
+    if read && mr >= 0 && mr < plan.module_read.len() { plan.module_read[mr] = true }
 }
 
 // Persists pure comptime item values, recorded file/glob inputs, and
@@ -3067,6 +3209,7 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
         ^outer: body_codec_rows.body_codec_out()
         codec.body_codec_put_string(^outer, JET_INC_COMPTIME_MAGIC)
         codec.body_codec_put_int(^outer, JET_INC_COMPTIME_VERSION)
+        codec.body_codec_put_string(^outer, if dedup_inputs.len() > 0 { "{plan.root}" } else { "" })
         codec.body_codec_put_count(^outer, dedup_inputs.len())
         loop rec in dedup_inputs {
             codec.body_codec_put_string(^outer, rec.path)
@@ -3097,6 +3240,8 @@ jet_inc_save_comptime_modules: fn(plan: ^IncComptimePlan, graph: shared3_mod.Reg
 // `request.host_hooks.core_bodies` is bound, lazy built-in Core rows are
 // already pinned to `compiler_id` + `core_bodies.head.context` and need no
 // disk reads. Returns "" fail-closed if any Core source or asset is unreadable.
+// The folder a source was read from is left out: a store copied for another
+// tree answers there too.
 jet_inc_core_sources_digest: fn(request: CompileRequest) -[FS.Read]> String {
     ^kbuf: body_codec_rows.body_codec_out()
     core_builtin_bound: if request.host_hooks.core_bodies == .Val(cb) {
@@ -3115,7 +3260,6 @@ jet_inc_core_sources_digest: fn(request: CompileRequest) -[FS.Read]> String {
         codec.body_codec_put_string(^kbuf, cs.owner)
         codec.put_list_string(^kbuf, cs.owned_members)
         codec.body_codec_put_bool(^kbuf, cs.runtime)
-        codec.body_codec_put_string(^kbuf, cs.text.file)
         if cs.text.text == .Val(t) {
             codec.body_codec_put_int(^kbuf, 1)
             codec.body_codec_put_string(^kbuf, sha256.hex2(t))

@@ -1,0 +1,44 @@
+// A function whose body holds a value worked out while compiling rests on
+// the code that ran, which no key of its stored check names.
+use {
+    ahead: "LocalValuesAhead.jet"
+    method_idioms
+    files: core.files
+    pipeline: jet_driver.pipeline
+    shared4: jet_driver.shared4
+}
+
+APP: `package: {
+    name: "stored_body_values"
+    authority: { allow: [IO] }
+}
+
+use other
+
+run: fn() {
+    text: #run other.word()
+    print(text)
+}
+`
+
+priv stored_errors: fn(dir: String, other: String) -> [String] Err! {
+    trace: files.join(dir, "trace")
+    files.write(trace, "")!
+    ^request: ahead.ahead_request(trace, APP, 1)
+    request.authorized_sources.roots[0].files.push(shared4.AuthorizedSourceFile{path: "/local-values-ahead/other.jet", relative_path: "other.jet", identity: "other", source: "{other}"})
+    request.mode = shared4.CompileMode.Check
+    request.core_sources = method_idioms.idiom_core_rows()
+    request.incremental_dir = files.join(dir, "store")
+    request.incremental_compiler_identity = "jet@test"
+    result: pipeline.compile2(request)!
+    [loop diagnostic in result.diagnostics if diagnostic.severity == 1 { "{diagnostic.code} {diagnostic.what}" }]
+}
+
+#Test("a stored check never keeps the value of a call whose code changed") {
+    dir: files.temp_dir("jet_stored_body_values") !! panic("temp_dir: {err:Debug}")
+    good: "word: fn() -> String {{ \"one\" }}\n"
+    first: stored_errors(dir.path, good) !! panic("{err:Debug}")
+    assert(first.len() == 0, "{first:Debug}")
+    broken: stored_errors(dir.path, "word: fn() -> String {{ panic(\"two\") }}\n") !! panic("{err:Debug}")
+    assert(broken.len() > 0, "the changed call panics while compiling, and the check kept its old value")
+}

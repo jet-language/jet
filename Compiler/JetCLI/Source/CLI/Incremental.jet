@@ -20,12 +20,17 @@ use {
     foreign_deps: jet_driver.foreign_deps
     foundation: jet_foundation.common
     gate_policy: jet_pkg_model.gate_policy
+    evidence_io: jet_foundation.evidence_io
     identity: jet_driver.identity
-    inline_package: jet_pkg_model.inline_package
     policy: jet_foundation.policy
     sha256: jet_foundation.sha256
+    shared4_foundation: jet_foundation.shared4
     shared4: jet_driver.shared4
     sources_mod: jet_foundation.sources
+    test_artifacts: jet_foundation.test_artifacts
+    test_coverage
+    test_outcome
+    test_settings: jet_foundation.test_settings
     tool_stages: jet_driver.tool_stages
 }
 
@@ -70,21 +75,28 @@ Session2: struct {
 
 INC_BUILD_MAGIC: "JTBLD1"
 
-INC_BUILD_VERSION: 1
+INC_BUILD_VERSION: 4
 
-INC_BUILD_KEY_VERSION: "jet-inc-build-v1"
+INC_BUILD_KEY_VERSION: "jet-inc-build-v3"
+
+// The variables a build may read whose names don't begin with JET: where
+// tools, settings and temporary files are, and how the terminal shows text.
+INC_BUILD_VARIABLES: [String]{"AR", "CC", "HOME", "HOSTNAME", "LIBRARY_PATH", "NIX_HARDENING_ENABLE", "NO_COLOR", "PATH", "TERM", "TMPDIR", "USER", "USERPROFILE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"}
 
 IncBuildMeta: struct {
     key: String,
     compiler_id: String,
-    bin_size: Int,
-    bin_sha256: String,
-    has_debug: Bool,
-    debug_size: Int,
-    debug_sha256: String,
     stdout: String,
     stderr: String,
-    comptime_inputs: [shared4.ComptimeInputRecord],
+    // Every file the build read while compiling and every file it left
+    // behind, each by its digest after the build.
+    files: [shared4.ComptimeInputRecord],
+    // The program a build left behind and its file mode; "" for a test
+    // program, whose mode is set where it is put back.
+    program: String{""},
+    mode: Int{0},
+    // A finished test program's plan (inc_test_plan_bytes); empty for a build.
+    plan: [U8]{[U8]{}},
 }
 
 priv jet_cli_inc_put_u64: fn(out: ^[U8], value: Int) {
@@ -108,12 +120,9 @@ priv jet_cli_inc_put_bool: fn(out: ^[U8], value: Bool) {
 }
 
 priv jet_cli_inc_get_bool: fn(bytes: [U8], at: ^Int) -> Bool? {
-    if at < 0 || at >= bytes.len() { return None }
-    b: bytes[at]
+    if at < 0 || at >= bytes.len() || bytes[at] > (U8{1}) { return None }
     at += 1
-    if b == (U8{0}) { return Val(false) }
-    if b == (U8{1}) { return Val(true) }
-    None
+    Val(bytes[at - 1] == (U8{1}))
 }
 
 priv jet_cli_inc_put_str: fn(out: ^[U8], value: String) {
@@ -172,26 +181,16 @@ priv jet_cli_inc_put_policy_decl: fn(out: ^[U8], pd: foundation.PolicyDeclaratio
     jet_cli_inc_put_str(^out, pd.source)
 }
 
-priv jet_cli_inc_build_is_elf: fn(bytes: [U8]) -> Bool {
-    bytes.len() >= 64 && bytes[0] == (U8{127}) && bytes[1] == (U8{69}) && bytes[2] == (U8{76}) && bytes[3] == (U8{70})
-}
-
 priv jet_cli_inc_build_shard_dir: fn(inc_dir: String, key: String) -> String {
     prefix: if key.len() >= 2 { key.slice(0..<2) } else { "00" }
     "{inc_dir}/build/{prefix}"
 }
 
-priv jet_cli_inc_write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8], executable: Bool) -[FS, Env]> Bool {
+priv jet_cli_inc_write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS, Env]> Bool {
     tmp: "{dir}/.{tag}.{inc_cli_sys.pid()}.tmp"
     if inc_cli_files.write_bytes(tmp, bytes) == .Err(_) {
         inc_cli_files.create_dir_all(dir) !! return false
         inc_cli_files.write_bytes(tmp, bytes) !! return false
-    }
-    if executable {
-        if inc_cli_files.set_mode(tmp, 0o755) == .Err(_) {
-            inc_cli_files.remove(tmp) !! ()
-            return false
-        }
     }
     if inc_cli_files.rename(tmp, path) == .Err(_) {
         inc_cli_files.remove(tmp) !! ()
@@ -200,13 +199,14 @@ priv jet_cli_inc_write_atomic: fn(dir: String, path: String, tag: String, bytes:
     true
 }
 
-// Pure eligibility gate for Layer-0 whole-build caching (`jet build -O0 --incremental`).
+// Pure eligibility gate for Layer-0 whole-build caching (`jet build --incremental`),
+// at every optimization level and profile: the key holds every option. Whether the
+// program itself may be kept (no impure compile-time value, no `build: fn`) is what the
+// compile reports (JetDriverCompileResult.repeatable), read when an entry is saved.
 inc_build_options_eligible: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, sbom: Bool) -> Bool {
-    if shared5.native_level(options) > 0 { return false }
-    if options.command != "build" || options.library || options.locked || options.compiler_events || options.explain_partition || options.record != "" {
+    if (options.command != "build" && options.command != "test") || options.library || options.locked || options.compiler_events || options.explain_partition || options.record != "" {
         return false
     }
-    if options.profile == "release" || options.profile == "hardened" { return false }
     if options.target_machine != "" || options.output_triple != "" { return false }
     if sbom { return false }
     os_opt: build_options.options_value(options, "os")
@@ -226,17 +226,10 @@ inc_build_options_eligible: fn(snapshot: shared4.AuthorizedSourceSnapshot, optio
     }
     if shared5.link_hooked(options) || build_options.options_value(options, "post_link") != "" { return false }
     if tool_stages.moment_hooks(snapshot).len() > 0 || tool_stages.output_hooked(snapshot) { return false }
-    loop root in snapshot.roots {
-        loop f in root.files {
-            if f.relative_path == "package.jet" && inline_package.pkg_build_entry_source(f.source) != None { return false }
-            if f.source.contains("build:") && f.source.contains("Build") { return false }
-            if f.source.contains("#Impure") || f.source.contains("net.fetch") { return false }
-        }
-    }
     true
 }
 
-// Pure live-control gate for Layer-0 whole-build caching (`jet build -O0 --incremental`).
+// Pure live-control gate for Layer-0 whole-build caching (`jet build --incremental`).
 // `keep_going` defaults ON (`CLIControls.jet`) and produces identical output/artifacts on
 // clean builds; only an active `keep_going_report` (which must write its TSV header even on
 // zero failures) or non-empty `keep_going_skip` bypasses Layer-0 caching.
@@ -246,45 +239,6 @@ inc_build_controls_eligible: fn(keep_going: Bool, keep_going_report: String?, ke
     }
     if recheck_verify || emit_log_active { return false }
     true
-}
-
-priv jet_cli_inc_hash_c_path: fn(out: ^[U8], path: String, depth: Int) -[FS.Read]> Bool {
-    if depth > 16 || path == "" { return false }
-    if inc_cli_files.is_symlink(path) { return false }
-    if inc_cli_files.is_file(path) {
-        raw: inc_cli_files.read_bytes(path) !! return false
-        jet_cli_inc_put_u64(^out, 1)
-        jet_cli_inc_put_str(^out, sha256.hex_of_bytes(raw))
-        return true
-    }
-    if inc_cli_files.is_dir(path) {
-        ^names: inc_cli_files.listdir(path) !! return false
-        names.sort()
-        jet_cli_inc_put_u64(^out, 2)
-        jet_cli_inc_put_u64(^out, names.len())
-        loop name in names {
-            jet_cli_inc_put_str(^out, name)
-            if !jet_cli_inc_hash_c_path(^out, "{path}/{name}", depth + 1) { return false }
-        }
-        return true
-    }
-    false
-}
-
-// Fail-closed digest of all C dependency declarations and local C source trees.
-priv jet_cli_inc_c_deps_digest: fn(snapshot: shared4.AuthorizedSourceSnapshot) -[FS.Read]> String {
-    deps: foreign_deps.c_dependencies(snapshot)
-    ^buf: [U8]{}
-    jet_cli_inc_put_u64(^buf, deps.len())
-    loop dep in deps {
-        jet_cli_inc_put_str(^buf, dep.library)
-        jet_cli_inc_put_str(^buf, dep.root)
-        jet_cli_inc_put_str(^buf, dep.target)
-        if dep.target == "system" { return "" }
-        resolved: if dep.target.starts_with("/") { "{dep.target}" } else { "{dep.root}/{dep.target}" }
-        if !jet_cli_inc_hash_c_path(^buf, resolved, 0) { return "" }
-    }
-    sha256.hex_of_bytes(buf)
 }
 
 // Fail-closed digest of Core binding or full unbound Core sources + assets.
@@ -335,7 +289,7 @@ priv jet_cli_inc_core_digest: fn(entry_path: String) -> String {
 
 // Pure deterministic Layer-0 whole-build cache key computation covering all
 // inputs, flags, authority, Core digest, runtime key, lock stamp/contributions,
-// C deps, hot_text, and authorized source snapshot.
+// hot_text, and authorized source snapshot.
 inc_build_key_from: fn(
     compiler_id: String,
     runtime_key: String,
@@ -349,7 +303,6 @@ inc_build_key_from: fn(
     lock_stamp: shared5_mod.BuildStamp?,
     lock_contributions: [shared5_mod.LockedBuildContribution],
     hot_text: [String],
-    c_deps_digest: String,
     file: String,
     effective_name: String,
     build_dir: String,
@@ -361,7 +314,7 @@ inc_build_key_from: fn(
     verbose: Bool,
     snapshot: shared4.AuthorizedSourceSnapshot,
 ) -> String {
-    if compiler_id == "" || runtime_key == "" || core_digest == "" || c_deps_digest == "" { return "" }
+    if compiler_id == "" || runtime_key == "" || core_digest == "" { return "" }
     ^buf: [U8]{}
     jet_cli_inc_put_str(^buf, INC_BUILD_KEY_VERSION)
     jet_cli_inc_put_str(^buf, compiler_id)
@@ -370,7 +323,6 @@ inc_build_key_from: fn(
     jet_cli_inc_put_str(^buf, host_arch)
     jet_cli_inc_put_str(^buf, cwd)
     jet_cli_inc_put_str(^buf, core_digest)
-    jet_cli_inc_put_str(^buf, c_deps_digest)
     jet_cli_inc_put_list_str(^buf, hot_text)
     jet_cli_inc_put_str(^buf, file)
     jet_cli_inc_put_str(^buf, effective_name)
@@ -523,20 +475,19 @@ inc_build_encode_meta: fn(meta: IncBuildMeta) -> [U8] {
     jet_cli_inc_put_u64(^out, INC_BUILD_VERSION)
     jet_cli_inc_put_str(^out, meta.key)
     jet_cli_inc_put_str(^out, meta.compiler_id)
-    jet_cli_inc_put_u64(^out, meta.bin_size)
-    jet_cli_inc_put_str(^out, meta.bin_sha256)
-    jet_cli_inc_put_bool(^out, meta.has_debug)
-    jet_cli_inc_put_u64(^out, meta.debug_size)
-    jet_cli_inc_put_str(^out, meta.debug_sha256)
     jet_cli_inc_put_str(^out, meta.stdout)
     jet_cli_inc_put_str(^out, meta.stderr)
-    jet_cli_inc_put_u64(^out, meta.comptime_inputs.len())
-    loop rec in meta.comptime_inputs {
+    jet_cli_inc_put_u64(^out, meta.files.len())
+    loop rec in meta.files {
         jet_cli_inc_put_str(^out, rec.path)
         jet_cli_inc_put_str(^out, rec.file)
         jet_cli_inc_put_str(^out, rec.sha256)
         jet_cli_inc_put_str(^out, rec.glob)
     }
+    jet_cli_inc_put_str(^out, meta.program)
+    jet_cli_inc_put_u64(^out, meta.mode)
+    jet_cli_inc_put_u64(^out, meta.plan.len())
+    out.extend(meta.plan[0..<meta.plan.len()])
     out.move()
 }
 
@@ -548,15 +499,10 @@ inc_build_decode_meta: fn(bytes: [U8]) -> IncBuildMeta? {
     if version != INC_BUILD_VERSION { return None }
     key: jet_cli_inc_get_str(bytes, ^at) ?? return None
     compiler_id: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    bin_size: jet_cli_inc_get_u64(bytes, ^at) ?? return None
-    bin_sha256: jet_cli_inc_get_str(bytes, ^at) ?? return None
-    has_debug: jet_cli_inc_get_bool(bytes, ^at) ?? return None
-    debug_size: jet_cli_inc_get_u64(bytes, ^at) ?? return None
-    debug_sha256: jet_cli_inc_get_str(bytes, ^at) ?? return None
     stdout: jet_cli_inc_get_str(bytes, ^at) ?? return None
     stderr: jet_cli_inc_get_str(bytes, ^at) ?? return None
     in_count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
-    if bin_size < 64 || debug_size < 0 || in_count < 0 || in_count > 100000 { return None }
+    if in_count < 0 || in_count > 100000 { return None }
     ^inputs: [shared4.ComptimeInputRecord]{}
     loop _ in 0..<in_count {
         path: jet_cli_inc_get_str(bytes, ^at) ?? return None
@@ -565,23 +511,14 @@ inc_build_decode_meta: fn(bytes: [U8]) -> IncBuildMeta? {
         glob: jet_cli_inc_get_str(bytes, ^at) ?? return None
         inputs.push(shared4.ComptimeInputRecord{path: path, file: file, sha256: sha, glob: glob})
     }
-    if at != bytes.len() { return None }
-    Val(IncBuildMeta{
-        key: key,
-        compiler_id: compiler_id,
-        bin_size: bin_size,
-        bin_sha256: bin_sha256,
-        has_debug: has_debug,
-        debug_size: debug_size,
-        debug_sha256: debug_sha256,
-        stdout: stdout,
-        stderr: stderr,
-        comptime_inputs: inputs.move(),
-    })
+    program: jet_cli_inc_get_str(bytes, ^at) ?? return None
+    mode: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    plan_len: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    if plan_len < 0 || at + plan_len != bytes.len() { return None }
+    Val(IncBuildMeta{key: key, compiler_id: compiler_id, stdout: stdout, stderr: stderr, files: inputs.move(), program: program, mode: mode, plan: bytes.slice(at, at + plan_len)})
 }
 
-priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -[FS.Read]> Bool {
-    if inputs.len() == 0 { return true }
+priv jet_cli_inc_build_files_match: fn(inputs: [shared4.ComptimeInputRecord]) -[FS.Read]> Bool {
     shared: identity.shared_build_inputs(shared5.BuildInputs{})
     loop rec in inputs {
         if rec.glob != "" {
@@ -597,6 +534,104 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
         }
     }
     true
+}
+
+priv jet_cli_inc_get_list_str: fn(bytes: [U8], at: ^Int) -> [String]? {
+    count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    if count < 0 || count > bytes.len() { return None }
+    ^out: [String]{}
+    loop _ in 0..<count { out.push(jet_cli_inc_get_str(bytes, ^at) ?? return None) }
+    Val(out.move())
+}
+
+inc_test_plan_bytes: fn(plan: shared5.TestPlan) -> [U8] {
+    ^out: [U8]{}
+    jet_cli_inc_put_str(^out, plan.program_sha256)
+    jet_cli_inc_put_bool(^out, plan.announce_override)
+    jet_cli_inc_put_list_str(^out, plan.check_names)
+    jet_cli_inc_put_u64(^out, plan.tests.len())
+    loop test in plan.tests {
+        jet_cli_inc_put_u64(^out, Int{test.id})
+        jet_cli_inc_put_str(^out, test.key)
+        jet_cli_inc_put_str(^out, test.name)
+        jet_cli_inc_put_bool(^out, test.expected_failure)
+        jet_cli_inc_put_list_str(^out, test.faults)
+        jet_cli_inc_put_bool(^out, test.isolated)
+        jet_cli_inc_put_u64(^out, test.reruns)
+    }
+    jet_cli_inc_put_u64(^out, plan.claims.len())
+    loop claim in plan.claims {
+        jet_cli_inc_put_u64(^out, claim.kind)
+        jet_cli_inc_put_str(^out, claim.file)
+        jet_cli_inc_put_u64(^out, Int{claim.line})
+        if claim.law == .Val(law) {
+            jet_cli_inc_put_bool(^out, true)
+            jet_cli_inc_put_list_str(^out, law.precondition)
+            jet_cli_inc_put_list_str(^out, law.partitions)
+            jet_cli_inc_put_list_str(^out, law.relation)
+            jet_cli_inc_put_list_str(^out, law.surfaces)
+        } else {
+            jet_cli_inc_put_bool(^out, false)
+        }
+    }
+    out.move()
+}
+
+inc_test_plan_read: fn(bytes: [U8]) -> shared5.TestPlan? {
+    ^at: 0
+    program: jet_cli_inc_get_str(bytes, ^at) ?? return None
+    announce: jet_cli_inc_get_bool(bytes, ^at) ?? return None
+    check_names: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
+    test_count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    ^tests: [shared5.JetNativeTestCase]{}
+    loop _ in 0..<test_count {
+        id: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+        key: jet_cli_inc_get_str(bytes, ^at) ?? return None
+        name: jet_cli_inc_get_str(bytes, ^at) ?? return None
+        expected_failure: jet_cli_inc_get_bool(bytes, ^at) ?? return None
+        faults: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
+        isolated: jet_cli_inc_get_bool(bytes, ^at) ?? return None
+        reruns: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+        tests.push(shared5.JetNativeTestCase{id: checked(U64{id}) ?? return None, key: key, name: name, expected_failure: expected_failure, faults: faults, isolated: isolated, reruns: reruns})
+    }
+    claim_count: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+    ^claims: [test_outcome.TestClaim]{}
+    loop _ in 0..<claim_count {
+        kind: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+        file: jet_cli_inc_get_str(bytes, ^at) ?? return None
+        line: jet_cli_inc_get_u64(bytes, ^at) ?? return None
+        ^law: test_artifacts.TTestLawFact?{None}
+        if jet_cli_inc_get_bool(bytes, ^at) ?? return None {
+            precondition: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
+            partitions: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
+            relation: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
+            surfaces: jet_cli_inc_get_list_str(bytes, ^at) ?? return None
+            law = Val(test_artifacts.TTestLawFact{precondition: precondition, partitions: partitions, relation: relation, surfaces: surfaces})
+        }
+        claims.push(test_outcome.TestClaim{kind: kind, file: file, line: checked(U32{line}) ?? return None, mismatch: None, law: law.move()})
+    }
+    if at != bytes.len() { return None }
+    Val(shared5.TestPlan{tests: tests.move(), check_names: check_names, claims: claims.move(), announce_override: announce, program_sha256: program})
+}
+
+#Test("a kept test plan reads back whole, and a cut one not at all") {
+    law: test_artifacts.TTestLawFact{precondition: ["a > 0"], partitions: ["a: Int"], relation: ["a == a"], surfaces: ["f"]}
+    plan: shared5.TestPlan{
+        tests: [shared5.JetNativeTestCase{id: U64{3}, key: "m.t", name: "a test", expected_failure: true, faults: ["disk"], isolated: true, reruns: 4}],
+        check_names: ["shown"],
+        claims: [test_outcome.TestClaim]{{kind: 3, file: "a.jet", line: U32{7}, mismatch: None, law: Val(law)}, {kind: 0, file: "a.jet", line: U32{0}, mismatch: None}},
+        announce_override: true,
+        program_sha256: "abc",
+    }
+    bytes: inc_test_plan_bytes(plan)
+    read: inc_test_plan_read(bytes) ?? panic("the plan reads back")
+    assert_eq(inc_test_plan_bytes(read), bytes)
+    assert_eq(read.tests[0].name, "a test")
+    assert_eq(read.claims[0].line, U32{7})
+    assert(inc_test_plan_read(bytes.slice(0, bytes.len() - 1)) == None, "a cut plan must not read")
+    assert_eq(shared5.inc_test_program("s", "p/.test_run.12"), shared5.inc_test_program("s", "p/.test_run.345"))
+    assert(shared5.inc_test_program("s", "p/.test_run.12") != shared5.inc_test_program("s", "p/.test_walk.12"), "two test files share one kept harness")
+    assert(shared5.inc_test_program("s", "p/.test_run.12") != shared5.inc_test_program("s", "q/.test_run.12"), "two packages share one kept harness")
 }
 
 #Test("incremental cache directory is OFF by default and honors explicit dir, JET_SCRATCH_ROOT, and workspace fallback") {
@@ -690,7 +725,7 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
     assert(on_req.host_facts.compiler_identity == Val("jet@a0.0.47#deadbeef"))
 }
 
-#Test("incremental Layer-0 whole-build cache gates -O0 static native builds and rejects release, O1/O2, impure, and build scripts") {
+#Test("incremental Layer-0 whole-build cache takes static native executables at every level and profile") {
     clean_file: shared4.AuthorizedSourceFile{path: "/work/app/Hello.jet", relative_path: "Hello.jet", identity: "entry", source: "run: fn() {{}}\n"}
     clean_root: shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{clean_file.copy()}}
     clean_snap: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{clean_root}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
@@ -701,9 +736,9 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
             o0_opts.values[i].value = "O0"
         }
     }
-    assert(inc_build_options_eligible(clean_snap, o0_opts, false), "dev -O0 static native build must be eligible")
+    assert(inc_build_options_eligible(clean_snap, o0_opts, false), "an -O0 static native build must be eligible")
     assert(!inc_build_options_eligible(clean_snap, o0_opts, true), "--sbom must be excluded")
-    assert(!inc_build_options_eligible(clean_snap, build_options.options_stock("build"), false), "stock O2 build must be excluded")
+    assert(inc_build_options_eligible(clean_snap, build_options.options_stock("build"), false), "the stock build must be eligible")
     assert(inc_build_controls_eligible(true, None, [String]{}, false, false), "default keep_going with no report/skip must remain eligible")
     assert(inc_build_controls_eligible(false, Val("/tmp/kg.tsv"), [String]{"mod.fn"}, false, false), "disabled keep_going ignores report/skip")
     assert(!inc_build_controls_eligible(true, Val("/tmp/kg.tsv"), [String]{}, false, false), "--keep-going-report must bypass Layer-0 build cache")
@@ -713,24 +748,17 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
 
     ^rel_opts: o0_opts.copy()
     rel_opts.profile = "release"
-    assert(!inc_build_options_eligible(clean_snap, rel_opts, false), "release profile must be excluded")
+    assert(inc_build_options_eligible(clean_snap, rel_opts, false), "the release profile must be eligible")
     rel_opts.profile = "hardened"
-    assert(!inc_build_options_eligible(clean_snap, rel_opts, false), "hardened profile must be excluded")
+    assert(inc_build_options_eligible(clean_snap, rel_opts, false), "the hardened profile must be eligible")
 
     ^locked_opts: o0_opts.copy()
     locked_opts.locked = true
     assert(!inc_build_options_eligible(clean_snap, locked_opts, false), "--locked must be excluded")
 
-    impure_file: shared4.AuthorizedSourceFile{path: "/work/app/Hello.jet", relative_path: "Hello.jet", identity: "entry", source: "X: #run #Impure(\"io\") {{ 1 }}\nrun: fn() {{}}\n"}
-    impure_snap: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{impure_file}}}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
-    assert(!inc_build_options_eligible(impure_snap, o0_opts, false), "impure user comptime must be excluded")
-
-    build_fn_file: shared4.AuthorizedSourceFile{path: "/work/app/build.jet", relative_path: "build.jet", identity: "b", source: "build: fn(b: ^Build) {{}}\n"}
-    build_fn_snap: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{clean_file, build_fn_file}}}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
-    assert(!inc_build_options_eligible(build_fn_snap, o0_opts, false), "build: fn packages must be excluded")
 }
 
-#Test("incremental Layer-0 whole-build cache hits, installs executable, and invalidates on edits, flags, compiler id, and comptime inputs") {
+#Test("incremental Layer-0 whole-build cache hits while its files stand, and invalidates on edits, flags, compiler id, comptime inputs, and a changed program") {
     entry_a: shared4.AuthorizedSourceFile{path: "/work/app/Hello.jet", relative_path: "Hello.jet", identity: "entry", source: "run: fn() {{}}\n"}
     entry_b: shared4.AuthorizedSourceFile{path: "/work/app/Hello.jet", relative_path: "Hello.jet", identity: "entry", source: "run: fn() {{ _ : 1 }}\n"}
     snap_a: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{entry_a}}}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
@@ -744,19 +772,19 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
             build_options.BuildOptionChoice{name: "output_kind", value: "executable", layer: build_options.BuildOptionLayer.Stock, written: "", site: "", pinned: false},
         },
     }
-    key_a: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_a)
+    key_a: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_a)
     assert(key_a != "", "valid inputs must produce non-empty build key")
-    key_edit: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_b)
+    key_edit: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_b)
     assert(key_a != key_edit, "1-byte source edit must invalidate build key")
-    key_cid: inc_build_key_from("jet@a0.0.50#bbb", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_a)
+    key_cid: inc_build_key_from("jet@a0.0.50#bbb", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_a)
     assert(key_a != key_cid, "compiler identity change must invalidate build key")
-    key_rt: inc_build_key_from("jet@a0.0.50#aaa", "rt-2", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_a)
+    key_rt: inc_build_key_from("jet@a0.0.50#aaa", "rt-2", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_a)
     assert(key_a != key_rt, "runtime key change must invalidate build key")
-    key_auth: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, Val(shared5.InvocationAuthority{all: true, allow: [String]{}, deny: [String]{}}), false, false, false, snap_a)
+    key_auth: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, Val(shared5.InvocationAuthority{all: true, allow: [String]{}, deny: [String]{}}), false, false, false, snap_a)
     assert(key_a != key_auth, "invocation authority change must invalidate build key")
     ^flag_opts: o0_opts.copy()
     flag_opts.deny_warnings = true
-    key_flag: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, flag_opts, None, false, false, false, snap_a)
+    key_flag: inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, flag_opts, None, false, false, false, snap_a)
     assert(key_a != key_flag, "build option flag change must invalidate build key")
     // Three listings of one root: before a build, after it, and with a new source directory.
     ^listed: [String]{}
@@ -765,7 +793,7 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
         loop name in names { entries.push(identity.AuthorizedDirectoryEntry{name: "{name}", path: "/work/app/{name}", is_directory: true, name_is_unicode: true}) }
         listing: identity.AuthorizedDirectory{path: "/work/app", entries: entries.move()}
         snap_listed: shared4.AuthorizedSourceSnapshot{roots: [shared4.AuthorizedSourceRoot]{shared4.AuthorizedSourceRoot{canonical_path: "/work/app", identity: "root", allow_hardlinks: false, files: [shared4.AuthorizedSourceFile]{}, directories: [identity.AuthorizedDirectory]{listing}}}, entry_root_identity: "root", entry_path: "/work/app/Hello.jet"}
-        listed.push(inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "c-0", "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_listed))
+        listed.push(inc_build_key_from("jet@a0.0.50#aaa", "rt-1", "linux", "x86_64", "/work/app", "core-1", "", [String]{}, [foundation.PolicyDeclaration]{}, None, [shared5_mod.LockedBuildContribution]{}, [String]{}, "Hello.jet", "Hello", "/work/app/.jet/build", false, o0_opts, None, false, false, false, snap_listed))
     }
     assert(listed[0] == listed[1], "a build's own output directories must not change build key")
     assert(listed[0] != listed[2], "a new source directory must invalidate build key")
@@ -777,42 +805,44 @@ priv jet_cli_inc_build_inputs_match: fn(inputs: [shared4.ComptimeInputRecord]) -
         asset_path: "{tmp.path}/asset.txt"
         inc_cli_files.create_dir_all(out_dir) !! assert(false, "create out_dir")
         inc_cli_files.write(asset_path, "v1") !! assert(false, "write asset")
-        ^elf: [U8]{U8{127}, U8{69}, U8{76}, U8{70}}
-        loop _ in 0..<64 { elf.push(U8{0}) }
-        inc_cli_files.write_bytes(target_bin, elf) !! assert(false, "write synthetic elf")
-        inc_cli_files.write_bytes("{target_bin}.debug", [U8]{U8{1}, U8{2}, U8{3}, U8{4}}) !! assert(false, "write debug")
+        inc_cli_files.write(target_bin, "program") !! assert(false, "write program")
+        inc_cli_files.set_mode(target_bin, 0o755) !! assert(false, "make the program runnable")
+        inc_cli_files.write("{target_bin}.debug", "debug") !! assert(false, "write debug")
         inputs: [shared4.ComptimeInputRecord]{
             shared4.ComptimeInputRecord{path: "asset.txt", file: "{asset_path}", sha256: sha256.hex2("v1"), glob: ""},
         }
         verb_out: verbs.VerbOutput{stdout: "", stderr: "Effects: none\n", exit_code: verbs.EXIT_OK2}
-        shared5.inc_build_try_save(inc_dir, key_a, "jet@a0.0.50#aaa", target_bin, true, verb_out, inputs)
+        written: [shared4.ComptimeInputRecord]{
+            shared4.ComptimeInputRecord{path: "{target_bin}", file: "{target_bin}", sha256: sha256.hex2("program")},
+            shared4.ComptimeInputRecord{path: "{target_bin}.debug", file: "{target_bin}.debug", sha256: sha256.hex2("debug")},
+        }
+        outputs: shared5.inc_build_outputs(tmp.path, ^^written)
+        shared5.inc_build_try_save(inc_dir, key_a, "jet@a0.0.50#aaa", verb_out, inputs, outputs, target_bin)
+        load: fn(compiler: String) -> verbs.VerbOutput? { shared5.inc_build_try_load(inc_dir, key_a, compiler) }
 
-        // Delete target artifacts, then restore via Layer-0 cache hit.
-        inc_cli_files.remove(target_bin) !! ()
-        inc_cli_files.remove("{target_bin}.debug") !! ()
-        if shared5.inc_build_try_load(inc_dir, key_a, "jet@a0.0.50#aaa", out_dir, target_bin) == .Val(hit) {
+        if load("jet@a0.0.50#aaa") == .Val(hit) {
             assert_eq(hit.exit_code, verbs.EXIT_OK2)
             assert_eq(hit.stderr, "Effects: none\n")
-            restored: inc_cli_files.read_bytes(target_bin) !! [U8]{}
-            assert_eq(restored.len(), elf.len())
-            restored_dbg: inc_cli_files.read_bytes("{target_bin}.debug") !! [U8]{}
-            assert_eq(restored_dbg.len(), 4)
         } else {
-            assert(false, "clean Layer-0 build entry must hit and restore executable + debug")
+            assert(false, "a finished build whose files stand must hit")
         }
+        assert(load("jet@a0.0.50#other") == None, "compiler id mismatch must miss")
 
-        // Wrong compiler identity must fail closed.
-        assert(shared5.inc_build_try_load(inc_dir, key_a, "jet@a0.0.50#other", out_dir, target_bin) == None, "compiler id mismatch must miss")
-
-        // Editing a recorded comptime input on disk must invalidate the hit fail-closed.
         inc_cli_files.write(asset_path, "v2") !! assert(false, "edit asset")
-        assert(shared5.inc_build_try_load(inc_dir, key_a, "jet@a0.0.50#aaa", out_dir, target_bin) == None, "edited comptime input must invalidate Layer-0 build hit")
-
-        // Restoring asset then corrupting cached .bin must fail SHA-256 verification.
+        assert(load("jet@a0.0.50#aaa") == None, "an edited comptime input must miss")
         inc_cli_files.write(asset_path, "v1") !! assert(false, "restore asset")
-        shard: jet_cli_inc_build_shard_dir(inc_dir, key_a)
-        inc_cli_files.write_bytes("{shard}/{key_a}.bin", [U8]{U8{127}, U8{69}, U8{76}, U8{70}, U8{99}}) !! assert(false, "corrupt bin")
-        assert(shared5.inc_build_try_load(inc_dir, key_a, "jet@a0.0.50#aaa", out_dir, target_bin) == None, "corrupt .bin must fail closed")
+        assert(load("jet@a0.0.50#aaa") != None, "the restored input must hit again")
+
+        inc_cli_files.set_mode(target_bin, 0o600) !! assert(false, "change the program's mode")
+        assert(load("jet@a0.0.50#aaa") == None, "a program whose mode changed must miss")
+        inc_cli_files.set_mode(target_bin, 0o755) !! assert(false, "restore the program's mode")
+        assert(load("jet@a0.0.50#aaa") != None, "the restored mode must hit again")
+
+        inc_cli_files.write(target_bin, "another program") !! assert(false, "replace program")
+        assert(load("jet@a0.0.50#aaa") == None, "a program another build replaced must miss")
+        inc_cli_files.write(target_bin, "program") !! assert(false, "restore program")
+        inc_cli_files.remove("{target_bin}.debug") !! assert(false, "remove debug")
+        assert(load("jet@a0.0.50#aaa") == None, "a missing debug file must miss")
     }
 }
 
@@ -835,6 +865,40 @@ dir2: fn(workspace_root: String) -[FS, Env, Exec.Args]> String {
     if !control_on("incremental") { return "" }
     scratch: inc_cli_sys.get(environment_names.ENV_JET_SCRATCH_ROOT) ?? ""
     resolve_dir(true, "", scratch, workspace_root)
+}
+
+// Whether a compile also keeps its parts (parses, checked bodies, compile-time
+// values, machine code). Off: `--incremental` keeps finished builds only, each
+// from a compile that reused nothing.
+parts_kept: fn() -[Env]> Bool { inc_cli_sys.get(environment_names.ENV_JET_INCREMENTAL_PARTS) == Val("1") }
+
+// What decides a build beside its sources and options: the compiler's own
+// file, every compiler control, and every environment variable a build
+// reads. The trace's and the store's own controls change no program.
+inc_build_surroundings: fn() -[FS, Env, Exec.Args, State.Read]> String {
+    ^buf: [U8]{}
+    exe: inc_cli_sys.executable()
+    st: inc_cli_files.stat(exe) !! return ""
+    jet_cli_inc_put_str(^buf, "{exe}|{st.size}|{st.modified.to_unix_ns() !! return ""}")
+    // What another jet handed this one: where a test run's report goes is
+    // the one entry no program depends on.
+    loop entry in evidence_io.handoff_entries() {
+        if !entry.key.starts_with("evidence.") { jet_cli_inc_put_str(^buf, "{entry.key}={entry.value}") }
+    }
+    ^own: [String]{}
+    loop control in shared4_foundation.JET_CLI_CONTROLS {
+        own.push("{control.variable}")
+        key: if control.of == "" { "{control.name}" } else { "{control.of}" }
+        if key == "trace" || key == "phase_counters" || key == "incremental" { skip }
+        jet_cli_inc_put_str(^buf, "{control.name}={control_on(control.name)} {control_text(control.name) ?? ""} {control_items(control.name).join(",")}")
+    }
+    ^names: inc_cli_sys.vars() !! return ""
+    names.sort()
+    loop name in names {
+        if own.contains(name) || !(name.starts_with("JET") || INC_BUILD_VARIABLES.contains(name)) { skip }
+        jet_cli_inc_put_str(^buf, "{name}={inc_cli_sys.get(name) ?? ""}")
+    }
+    sha256.hex_of_bytes(buf)
 }
 
 // Compiler identity string for namespacing incremental cache entries. Prefers
@@ -874,7 +938,7 @@ session_dir: fn(session: Session2, workspace_root: String) -> String {
 // Returns an empty (disabled) config when incremental mode is OFF.
 x64_incremental: fn(workspace_root: String, options: build_options.BuildOptions) -[FS, Env, Exec.Args]> incremental_x64.IRX64IncrementalConfig {
     dir: dir2(workspace_root)
-    if dir == "" { return incremental_x64.IRX64IncrementalConfig{} }
+    if dir == "" || !parts_kept() { return incremental_x64.IRX64IncrementalConfig{} }
     cid: compiler_id2()
     if cid == "" { return incremental_x64.IRX64IncrementalConfig{} }
     target: if options.target_machine != "" { "{options.target_machine}" } else { host_triple(inc_cli_sys.arch(), inc_cli_sys.name()) }
@@ -887,7 +951,7 @@ x64_incremental: fn(workspace_root: String, options: build_options.BuildOptions)
     }
 }
 
-// --- Layer 0: Fail-Closed Whole-Build Artifact Cache (`jet build -O0 --incremental`) ---
+// --- Layer 0: Fail-Closed Whole-Build Artifact Cache (`jet build --incremental`) ---
 
 // Live eligibility gate including process-level keep-going report/skip and diagnostic env flags.
 inc_build_eligible: fn(snapshot: shared4.AuthorizedSourceSnapshot, options: build_options.BuildOptions, sbom: Bool) -> Bool {
@@ -923,8 +987,8 @@ inc_build_key: fn(
     cwd: inc_cli_files.cwd() !! return ""
     core_digest: jet_cli_inc_core_digest(snapshot.entry_path)
     if core_digest == "" { return "" }
-    c_deps_digest: jet_cli_inc_c_deps_digest(snapshot)
-    if c_deps_digest == "" { return "" }
+    // A C dependency's compiler, headers and libraries are no recorded input.
+    if foreign_deps.c_dependencies(snapshot).len() > 0 { return "" }
     org: if gate_policy.pkg_load_organization_gate_policy() == {
         .Ok(p) -> p
         .Err(_) -> return ""
@@ -935,9 +999,11 @@ inc_build_key: fn(
         lock_stamp = found.build_stamp.copy()
         lock_contributions = found.build_contributions.copy()
     }
+    surroundings: inc_build_surroundings()
+    if surroundings == "" { return "" }
     root: root3(snapshot)
     hot_text: if root != "" { hot_text2(root) } else { [String]{} }
-    inc_build_key_from(
+    key: inc_build_key_from(
         compiler_id,
         runtime_key,
         inc_cli_sys.name(),
@@ -950,7 +1016,6 @@ inc_build_key: fn(
         lock_stamp,
         lock_contributions,
         hot_text,
-        c_deps_digest,
         file,
         effective_name,
         build_dir,
@@ -962,118 +1027,142 @@ inc_build_key: fn(
         verbose,
         snapshot,
     )
+    if key == "" { "" } else { sha256.hex2("{key} {surroundings}") }
 }
 
-// Fail-closed Layer-0 whole-build cache hit: validates receipt metadata,
-// re-verifies all recorded comptime inputs on disk, verifies `.bin` (and
-// optional `.debug`) ELF header + SHA-256, atomically installs the executable
-// (mode `0o755`) and optional `.debug` to `target_binary`, and returns the
-// exact cached `JetDriverVerbOutput`.
-inc_build_try_load: fn(
-    inc_dir: String,
-    expected_key: String,
-    expected_compiler_id: String,
-    build_dir: String,
-    target_binary: String,
-) -[FS, Env]> verbs.VerbOutput? {
-    if inc_dir == "" || expected_key == "" || expected_compiler_id == "" || build_dir == "" || target_binary == "" {
+// What `jet test` needs to run a built harness and report it.
+TestPlan: struct {
+    tests: [JetNativeTestCase],
+    check_names: [String],
+    claims: [test_outcome.TestClaim],
+    // The package's `test: fn(t: Test)` runs first, and the run says so.
+    announce_override: Bool,
+    // The SHA-256 of the harness written ("" where none was taken).
+    program_sha256: String,
+    covered: [test_coverage.CoverageFunction]{[test_coverage.CoverageFunction]{}},
+    law_faults: [shared4.Row]{[shared4.Row]{}},
+    replay_record: ReplayRecord?{None},
+}
+
+// The key of `jet test`'s finished harness, "" when the run keeps none: a
+// measured, recorded, covered or generated run, and one that only plans or
+// lists. The run's own results are never kept.
+inc_test_key: fn(compiler_id: String, file: String, build_dir: String, color: Bool, verbose: Bool, options: TestOptions, snapshot: shared4.AuthorizedSourceSnapshot) -> String {
+    if options.measure || verbose || !inc_build_eligible(snapshot, options.build, false) { return "" }
+    if evidence_io.handoff_get(test_settings.PLAN_KEY) != None { return "" }
+    ^buf: [U8]{}
+    loop setting in options.settings {
+        if ["record", "coverage", "grade", "list"].contains(setting.name) { return "" }
+        if setting.name == "results" { skip }
+        jet_cli_inc_put_str(^buf, setting.name)
+        jet_cli_inc_put_str(^buf, setting.value)
+        if setting.name == "cases" { jet_cli_inc_put_str(^buf, inc_cli_files.read(setting.value) !! return "") }
+    }
+    jet_cli_inc_put_opt_str(^buf, options.filter)
+    jet_cli_inc_put_opt_str(^buf, options.shuffle_seed)
+    jet_cli_inc_put_opt_str(^buf, options.project_root)
+    loop flag in [Bool]{options.serial, options.docs, options.stock, options.only_file, options.update_snapshots, options.trace_tiers} { jet_cli_inc_put_bool(^buf, flag) }
+    key: inc_build_key(compiler_id, file, "test:{stem2(file)}", build_dir, color, options.build, None, options.json, options.quiet, verbose, snapshot)
+    if key == "" { return "" }
+    jet_cli_inc_put_str(^buf, key)
+    sha256.hex_of_bytes(buf)
+}
+
+// The one place a test file's harness is kept, so an edit replaces it.
+inc_test_program: fn(inc_dir: String, binary: String) -> String {
+    // The harness's name ends in its process, `.test_NAME.PID`, which no
+    // later run has.
+    "{inc_dir}/test/{sha256.hex2(binary.partition(".test_").head).slice(0..<16)}-{stem2(binary).rpartition(".").head}"
+}
+
+// The plan of the harness `key` names, put at `binary`; None when what it
+// read changed or the kept program isn't the one the plan names.
+inc_test_try_load: fn(inc_dir: String, key: String, compiler_id: String, binary: String) -[FS]> TestPlan? {
+    dir: jet_cli_inc_build_shard_dir(inc_dir, key)
+    meta: inc_build_decode_meta(inc_cli_files.read_bytes("{dir}/{key}.meta") !! return None) ?? return None
+    if meta.key != key || meta.compiler_id != compiler_id || !jet_cli_inc_build_files_match(meta.files) { return None }
+    plan: inc_test_plan_read(meta.plan) ?? return None
+    kept: inc_test_program(inc_dir, binary)
+    if inc_cli_files.hard_link(kept, binary) == .Err(_) {
+        inc_cli_files.copy(kept, binary) !! return None
+    }
+    inc_cli_files.set_mode(binary, 0o755) !! return None
+    raw: inc_cli_files.read_bytes(binary) !! return None
+    if plan.program_sha256 == "" || sha256.hex_of_bytes(raw) != plan.program_sha256 {
+        inc_cli_files.remove(binary).drop("a harness that isn't the plan's is built anew")
         return None
     }
+    Val(plan)
+}
+
+// Keeps the harness `binary` a from-scratch compile built, and its plan.
+inc_test_try_save: fn(inc_dir: String, key: String, compiler_id: String, binary: String, plan: TestPlan, inputs: ^^[shared4.ComptimeInputRecord]) -[FS, Env]> () {
+    if plan.program_sha256 == "" || plan.law_faults.len() > 0 { return }
+    kept: inc_test_program(inc_dir, binary)
+    staged: "{kept}.{inc_cli_sys.pid()}"
+    inc_cli_files.create_dir_all("{inc_dir}/test") !! return
+    if inc_cli_files.hard_link(binary, staged) == .Err(_) {
+        inc_cli_files.copy(binary, staged) !! return
+        inc_cli_files.set_mode(staged, 0o755) !! return
+    }
+    inc_cli_files.rename(staged, kept) !! return
+    meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "", stderr: "", files: inputs.move(), plan: inc_test_plan_bytes(plan)}
+    dir: jet_cli_inc_build_shard_dir(inc_dir, key)
+    ^_: jet_cli_inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
+}
+
+// The files a finished build left behind: each one it wrote (`written`, by
+// the digest of the bytes written, so a build beside it that wrote the same
+// file is found out) and the package's lock as it is now. Empty when it
+// also read what no later build compares.
+inc_build_outputs: fn(root: String, written: ^^[shared4.ComptimeInputRecord]) -[FS.Read]> [shared4.ComptimeInputRecord] {
+    lock: "{root}/.jet/lock"
+    ^files: [shared4.ComptimeInputRecord]{shared4.ComptimeInputRecord{path: "{lock}", file: "{lock}", sha256: if inc_cli_files.read_bytes(lock) == .Ok(raw) { sha256.hex_of_bytes(raw) } else { "" }}}
+    if written.any(fn(rec) { rec.file == "" }) { return [shared4.ComptimeInputRecord]{} }
+    files.extend(^^written)
+    files.move()
+}
+
+// Whether the build `expected_key` names has already been done and what it
+// read and left behind is still in place, byte for byte; then its output,
+// else None. The program itself is never copied into the store: it stands
+// where the build wrote it.
+inc_build_try_load: fn(inc_dir: String, expected_key: String, expected_compiler_id: String) -[FS]> verbs.VerbOutput? {
+    if inc_dir == "" || expected_key == "" || expected_compiler_id == "" { return None }
     dir: jet_cli_inc_build_shard_dir(inc_dir, expected_key)
     meta_bytes: inc_cli_files.read_bytes("{dir}/{expected_key}.meta") !! return None
     meta: inc_build_decode_meta(meta_bytes) ?? return None
     if meta.key != expected_key || meta.compiler_id != expected_compiler_id { return None }
-    if !jet_cli_inc_build_inputs_match(meta.comptime_inputs) { return None }
-    bin_bytes: inc_cli_files.read_bytes("{dir}/{expected_key}.bin") !! return None
-    if bin_bytes.len() != meta.bin_size || !jet_cli_inc_build_is_elf(bin_bytes) { return None }
-    if sha256.hex_of_bytes(bin_bytes) != meta.bin_sha256 { return None }
-    ^dbg_bytes: [U8]{}
-    if meta.has_debug {
-        loaded_dbg: inc_cli_files.read_bytes("{dir}/{expected_key}.debug") !! return None
-        if loaded_dbg.len() != meta.debug_size || sha256.hex_of_bytes(loaded_dbg) != meta.debug_sha256 {
-            return None
-        }
-        dbg_bytes = loaded_dbg.move()
-    }
-    inc_cli_files.create_dir_all(build_dir) !! return None
-    if !jet_cli_inc_write_atomic(build_dir, target_binary, "{expected_key}.bin", bin_bytes, true) {
-        return None
-    }
-    if meta.has_debug {
-        side: "{target_binary}.debug"
-        inc_cli_files.remove(side) !! ()
-        if !jet_cli_inc_write_atomic(build_dir, side, "{expected_key}.dbg", dbg_bytes, false) {
-            return None
-        }
-    }
+    if !jet_cli_inc_build_files_match(meta.files) { return None }
+    left: inc_cli_files.stat(meta.program) !! return None
+    if left.mode != meta.mode { return None }
     Val(verbs.VerbOutput{stdout: "{meta.stdout}", stderr: "{meta.stderr}", exit_code: verbs.EXIT_OK2})
 }
 
-// Atomically persists a verified whole-build executable (plus optional `.debug`
-// side file) and commit-barrier `.meta` receipt under `<inc_dir>/build/`.
-inc_build_try_save: fn(
-    inc_dir: String,
-    key: String,
-    compiler_id: String,
-    target_binary: String,
-    expect_debug: Bool,
-    output: verbs.VerbOutput,
-    inputs: [shared4.ComptimeInputRecord],
-) -[FS, Env]> () {
-    if inc_dir == "" || key == "" || compiler_id == "" || output.exit_code != verbs.EXIT_OK2 {
-        return
-    }
-    bin_bytes: inc_cli_files.read_bytes(target_binary) !! return
-    if !jet_cli_inc_build_is_elf(bin_bytes) { return }
-    bin_sha: sha256.hex_of_bytes(bin_bytes)
-    ^has_debug: false
-    ^debug_size: 0
-    ^debug_sha: ""
-    ^dbg_bytes: [U8]{}
-    side: "{target_binary}.debug"
-    if expect_debug && inc_cli_files.is_file(side) {
-        loaded_dbg: inc_cli_files.read_bytes(side) !! return
-        has_debug = true
-        debug_size = loaded_dbg.len()
-        debug_sha = sha256.hex_of_bytes(loaded_dbg)
-        dbg_bytes = loaded_dbg.move()
-    }
-    ^raw_inputs: [loop rec in inputs { shared4.ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"} }]
-    raw_inputs.sort_by(fn(a: shared4.ComptimeInputRecord, b: shared4.ComptimeInputRecord) {
+// Keeps the receipt of a finished build under `<inc_dir>/build/`: its output
+// and the digests of the files it read (`inputs`) and left behind (`outputs`,
+// inc_build_outputs), `program` among them.
+inc_build_try_save: fn(inc_dir: String, key: String, compiler_id: String, output: verbs.VerbOutput, inputs: [shared4.ComptimeInputRecord], outputs: [shared4.ComptimeInputRecord], program: String) -[FS, Env]> () {
+    if inc_dir == "" || key == "" || compiler_id == "" || output.exit_code != verbs.EXIT_OK2 { return }
+    if !outputs.any(fn(rec: shared4.ComptimeInputRecord) { rec.file == program }) { return }
+    left: inc_cli_files.stat(program) !! return
+    ^files: [loop rec in inputs { shared4.ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: "{rec.glob}"} }]
+    loop rec in outputs { files.push(shared4.ComptimeInputRecord{path: "{rec.path}", file: "{rec.file}", sha256: "{rec.sha256}", glob: ""}) }
+    files.sort_by(fn(a: shared4.ComptimeInputRecord, b: shared4.ComptimeInputRecord) {
         (a.file <=> b.file).then(a.glob <=> b.glob).then(a.path <=> b.path).then(a.sha256 <=> b.sha256)
     })
-    ^dedup_inputs: [shared4.ComptimeInputRecord]{}
-    loop rec in raw_inputs.move() {
-        if dedup_inputs.len() > 0 {
-            last: dedup_inputs[dedup_inputs.len() - 1]
+    ^once: [shared4.ComptimeInputRecord]{}
+    loop rec in files.move() {
+        if once.len() > 0 {
+            last: once[once.len() - 1]
             if last.file == rec.file && last.glob == rec.glob && last.path == rec.path && last.sha256 == rec.sha256 {
                 skip
             }
         }
-        dedup_inputs.push(rec)
+        once.push(rec)
     }
+    meta: IncBuildMeta{key: "{key}", compiler_id: "{compiler_id}", stdout: "{output.stdout}", stderr: "{output.stderr}", files: once.move(), program: "{program}", mode: left.mode}
     dir: jet_cli_inc_build_shard_dir(inc_dir, key)
-    if has_debug {
-        if !jet_cli_inc_write_atomic(dir, "{dir}/{key}.debug", "{key}.dbg", dbg_bytes, false) {
-            return
-        }
-    }
-    if !jet_cli_inc_write_atomic(dir, "{dir}/{key}.bin", "{key}.bin", bin_bytes, false) {
-        return
-    }
-    meta: IncBuildMeta{
-        key: "{key}",
-        compiler_id: "{compiler_id}",
-        bin_size: bin_bytes.len(),
-        bin_sha256: bin_sha,
-        has_debug: has_debug,
-        debug_size: debug_size,
-        debug_sha256: debug_sha,
-        stdout: "{output.stdout}",
-        stderr: "{output.stderr}",
-        comptime_inputs: dedup_inputs.move(),
-    }
-    meta_bytes: inc_build_encode_meta(meta)
-    ^_: jet_cli_inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", meta_bytes, false)
+    ^_: jet_cli_inc_write_atomic(dir, "{dir}/{key}.meta", "{key}.meta", inc_build_encode_meta(meta))
 }
 }

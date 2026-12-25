@@ -231,7 +231,9 @@ build_package_as: fn(file: String, color: Bool, options: build_options.BuildOpti
             { sender: log, receiver: logged }: channel<shared4.ComptimeInputRecord>()
             query_request.comptime_input_log = Val(log)
             response: build_queries.query_build_plan(query_request, ^scope)!
-            build_reads = shared5.comptime_inputs_read(logged)
+            ^reads: shared5.comptime_inputs_read(logged)
+            reads.retain(fn(record) { record.file != "" })
+            build_reads = reads.move()
             ^query: response.query.move()
             if {
                 !query.complete || query.internal_problem != None -> {
@@ -809,10 +811,12 @@ settings_package: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> SettingsPack
 // compile that already carries generated modules, is evaluated again only
 // for its settings; a `jet build` of a `#Perf.Profiled` program has run no
 // build, so its handler runs here.
-// `refusal` is set when the build or the lock write failed.
+// `refusal` is set when the build or the lock write failed; `stock` when the
+// package has neither a `build: fn` nor a `#Perf.Profiled` handler to run.
 ContributedRequest: struct {
     request: shared4.CompileRequest,
     refusal: verbs.VerbOutput?,
+    stock: Bool{false},
 }
 
 // A probe can preload image-backed stubs for the final compile. The build
@@ -1240,7 +1244,7 @@ root_package_facts: fn(root: shared4.AuthorizedSourceRoot) -> shared4_2.PackageF
 contributed_request: fn(owned_request: ^^shared4.CompileRequest, load_generated: Bool, color: Bool) -> ContributedRequest Err! {
     ^request: owned_request.move()
     probe: build_queries.entry_build_probe(^request)!
-    if !probe.has_build && !probe.profiled { return {request: request.move(), refusal: None} }
+    if !probe.has_build && !probe.profiled { return {request: request.move(), refusal: None, stock: true} }
     declared: probe.has_build
     settings: settings_package(request.authorized_sources)
     if settings == None && ((!load_generated && declared) || request.generated_modules.len() > 0) {

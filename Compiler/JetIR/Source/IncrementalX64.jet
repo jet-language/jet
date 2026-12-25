@@ -753,8 +753,8 @@ x64_inc_encode: fn(m: shared3.Module, fast: shared3.IRX64FastModule, compiled: s
 // Decodes a cached x64 function blob and remaps every function, data, and
 // type reference into `m` at function `row`. Fail-closed: returns None on any
 // format, bounds, or missing-symbol mismatch.
-x64_inc_decode: fn(m: shared3.Module, row: Int, bytes: [U8], key: IRX64IncKey) -> shared3.IRX64FunctionResult? {
-    ^cur: IRX64Cursor{at: 0, end: bytes.len(), failed: false}
+x64_inc_decode: fn(m: shared3.Module, row: Int, bytes: [U8], key: IRX64IncKey, from: Int{0}, until: Int{bytes.len()}) -> shared3.IRX64FunctionResult? {
+    ^cur: IRX64Cursor{at: from, end: until, failed: false}
     if ir_x64_get_str(bytes, ^cur) != X64_INC_MAGIC { return None }
     if ir_x64_get_int(bytes, ^cur) != X64_INC_VERSION { return None }
     code: ir_x64_get_bytes(bytes, ^cur)
@@ -922,22 +922,109 @@ x64_inc_decode: fn(m: shared3.Module, row: Int, bytes: [U8], key: IRX64IncKey) -
     })
 }
 
-// --- Atomic Shard File I/O ---
+// --- Pack files: the functions one thread compiled in one build ---
 
-priv ir_x64_inc_shard_dir: fn(cache_dir: String, hash: String) -> String {
-    prefix: if hash.len() >= 2 { hash.slice(0..<2) } else { "00" }
-    "{cache_dir}/x64/{prefix}"
+X64_INC_PACK_MAGIC: "JTX64P1"
+
+// More packs or bytes than this, and a build writes what it used into packs of
+// its own and removes the ones it read.
+// ponytail: a second program that shares the folder then compiles once more.
+X64_INC_PACK_MOST: 160
+
+X64_INC_PACK_MOST_BYTES: 2000000000
+
+// What the packs in a folder hold, by function key. The maps keep their bytes
+// when another build removes a pack.
+IRX64IncStore: struct {
+    dir: String{""},
+    maps: [inc_x64_files.MappedFile]{[inc_x64_files.MappedFile]{}},
+    row_of: [String:Int]{[String:Int]{}},
+    map: [Int]{[Int]{}},
+    start: [Int]{[Int]{}},
+    end: [Int]{[Int]{}},
+    renew: Bool{false},
 }
 
-priv ir_x64_inc_write_atomic: fn(dir: String, path: String, tag: String, bytes: [U8]) -[FS]> () {
-    tmp: "{dir}/.{tag}.tmp"
-    if inc_x64_files.write_bytes(tmp, bytes) == .Err(_) {
-        inc_x64_files.create_dir_all(dir) !! return
-        inc_x64_files.write_bytes(tmp, bytes) !! return
+// The functions of one thread's next pack.
+priv IRX64IncPack: struct {
+    // The first function's key, which names the file.
+    name: String{""},
+    count: Int{0},
+    // Each function's key and length, then their bytes, as the file has them.
+    head: IRX64Buf{IRX64Buf{bytes: [U8]{}}},
+    body: IRX64Buf{IRX64Buf{bytes: [U8]{}}},
+}
+
+priv ir_x64_inc_open: fn(cache_dir: String) -[FS.Read]> IRX64IncStore {
+    ^store: IRX64IncStore{dir: "{cache_dir}/x64"}
+    ^total: 0
+    loop entry in inc_x64_files.list_dir_or(store.dir, [inc_x64_files.DirEntry]{}, "*.pack") {
+        mapped: inc_x64_files.map("{store.dir}/{entry.name}") !! skip
+        total += mapped.len()
+        ir_x64_inc_index(^store, mapped.bytes)
+        store.maps.push(^^mapped)
     }
-    if inc_x64_files.rename(tmp, path) == .Err(_) {
+    store.renew = store.maps.len() > X64_INC_PACK_MOST || total > X64_INC_PACK_MOST_BYTES
+    store
+}
+
+// Lists the functions of the pack that is mapped next. A pack that isn't
+// whole lists none.
+priv ir_x64_inc_index: fn(store: ^IRX64IncStore, bytes: [U8]) {
+    ^cur: IRX64Cursor{at: 0, end: bytes.len(), failed: false}
+    if ir_x64_get_str(bytes, ^cur) != X64_INC_PACK_MAGIC { return }
+    count: ir_x64_get_count(bytes, ^cur, 2)
+    ^keys: [String]{}
+    ^lens: [Int]{}
+    ^total: 0
+    loop _ in 0..<count {
+        keys.push(ir_x64_get_str(bytes, ^cur))
+        len: ir_x64_get_uvarint(bytes, ^cur)
+        lens.push(len)
+        total += len
+    }
+    if cur.failed || total != bytes.len() - cur.at { return }
+    ^at: cur.at
+    loop index in 0..<count {
+        store.row_of[keys[index]] = store.map.len()
+        store.map.push(store.maps.len())
+        store.start.push(at)
+        at += lens[index]
+        store.end.push(at)
+    }
+}
+
+priv ir_x64_inc_pack_add: fn(pack: ^IRX64IncPack, hash: String, bytes: [U8], start: Int, end: Int) {
+    if pack.count == 0 { pack.name = "{hash}" }
+    pack.count += 1
+    ir_x64_put_str(^pack.head, hash)
+    ir_x64_put_uvarint(^pack.head, end - start)
+    pack.body.bytes.extend(bytes[start..<end])
+}
+
+priv ir_x64_inc_pack_write: fn(pack: ^IRX64IncPack, dir: String, tag: String) -[FS]> () {
+    if pack.count == 0 { return }
+    ^file: ir_x64_buf_new()
+    ir_x64_put_str(^file, X64_INC_PACK_MAGIC)
+    ir_x64_put_uvarint(^file, pack.count)
+    file.bytes.extend(replace(^pack.head.bytes, [U8]{}))
+    file.bytes.extend(replace(^pack.body.bytes, [U8]{}))
+    name: "{pack.name}.{tag}"
+    tmp: "{dir}/.{name}.tmp"
+    if inc_x64_files.write_bytes(tmp, file.bytes) == .Err(_) {
+        inc_x64_files.create_dir_all(dir) !! return
+        inc_x64_files.write_bytes(tmp, file.bytes) !! return
+    }
+    if inc_x64_files.rename(tmp, "{dir}/{name}.pack") == .Err(_) {
         inc_x64_files.remove(tmp) !! ()
     }
+    pack = IRX64IncPack{}
+}
+
+// Removes the packs a renewing build read, once its own are written.
+priv ir_x64_inc_close: fn(store: IRX64IncStore) -[FS]> () {
+    if !store.renew { return }
+    loop mapped in store.maps { inc_x64_files.remove(mapped.path) !! () }
 }
 
 // Selects one function `row` via cache lookup first, compiling and atomically
@@ -954,30 +1041,32 @@ priv ir_x64_inc_select_or_load: fn(
     zone_frame: Int,
     patch: ^shared3.PatchEmitter,
     inc: IRX64IncWorkerState,
-) -[FS]> shared3.IRX64FunctionResult {
+    pack: ^IRX64IncPack,
+) -[]> shared3.IRX64FunctionResult {
     if names.len() > 0 && shared3.x64_log_names(m, m.functions[row], names) {
         ^_: inc.misses.add(1)
         return shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
     }
     key: x64_inc_function_key(m, row, inc.config, poll, trap, turn, zone_plot, zone_frame)
-    dir: ir_x64_inc_shard_dir(inc.config.cache_dir, key.hash)
-    path: "{dir}/{key.hash}.bin"
-    if inc_x64_files.read_bytes(path) == .Ok(raw) {
-        if x64_inc_decode(m, row, raw, key) == .Val(hit) {
+    if inc.store.row_of.get(key.hash) == .Val(at) {
+        bytes: inc.store.maps[inc.store.map[at]].bytes
+        if x64_inc_decode(m, row, bytes, key, from: inc.store.start[at], until: inc.store.end[at]) == .Val(hit) {
             ^_: inc.hits.add(1)
+            if inc.store.renew { ir_x64_inc_pack_add(^pack, key.hash, bytes, inc.store.start[at], inc.store.end[at]) }
             return hit
         }
     }
     ^_: inc.misses.add(1)
     compiled: shared3.function_in2(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch)
     if x64_inc_encode(m, fast, compiled, key) == .Val(blob) {
-        ir_x64_inc_write_atomic(dir, path, "{key.hash}.{inc.pid}.{row}", blob)
+        ir_x64_inc_pack_add(^pack, key.hash, blob, 0, blob.len())
     }
     compiled
 }
 
 priv IRX64IncWorkerState: struct {
     config: IRX64IncrementalConfig,
+    store: IRX64IncStore,
     pid: Int,
     hits: Atomic<Int>,
     misses: Atomic<Int>,
@@ -1047,6 +1136,7 @@ priv ir_x64_inc_claimed: fn(m: shared3.Module, names: [String], inputs: x64_modu
     selected.try_reserve(est) !! ()
     heavy_limit: inputs.seats.len() * 4
     ^patch: shared3.patch_emitter_new()
+    ^pack: IRX64IncPack{}
     loop {
         cur: inputs.next.load()
         if cur >= order_len { break }
@@ -1057,10 +1147,11 @@ priv ir_x64_inc_claimed: fn(m: shared3.Module, names: [String], inputs: x64_modu
         loop rank in first..<end {
             row: inputs.order[rank]
             inputs.seats[seat].row.store(row)
-            compiled: ir_x64_inc_select_or_load(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^patch, inc)
+            compiled: ir_x64_inc_select_or_load(m, inputs.fast, row, names, inputs.poll, inputs.trap, inputs.turn, inputs.zone_plot, inputs.zone_frame, ^patch, inc, ^pack)
             selected.push(x64_module.IRX64Selected{row: row, compiled: compiled.move()})
         }
     }
+    ir_x64_inc_pack_write(^pack, inc.store.dir, "{inc.pid}.{seat}")
     inputs.seats[seat].row.store(-1)
     selected
 }
@@ -1133,14 +1224,15 @@ x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_m
     ^errors: [String]{}
     pid: inc_x64_sys.pid()
     inc_config: IRX64IncrementalConfig{cache_dir: "{config.cache_dir}", compiler_identity: "{config.compiler_identity}", target: "{config.target}", opt_level: config.opt_level, debug_info: config.debug_info}
-    inc_state: IRX64IncWorkerState{config: inc_config, pid: pid, hits: 0, misses: 0}
+    inc_state: IRX64IncWorkerState{config: inc_config, store: ir_x64_inc_open(config.cache_dir), pid: pid, hits: 0, misses: 0}
     if workers <= 1 {
         fast: if m.fast_o0 { shared3.x64_fast_module_new(m, true) } else { shared3.x64_fast_module_empty() }
         ^tables: x64_module.x64_tables_start(m)
         ^patch: shared3.patch_emitter_new()
+        ^pack: IRX64IncPack{}
         ^rows: [Int]{}
         loop row in 0..<count {
-            ^compiled: ir_x64_inc_select_or_load(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch, inc_state)
+            ^compiled: ir_x64_inc_select_or_load(m, fast, row, names, poll, trap, turn, zone_plot, zone_frame, ^patch, inc_state, ^pack)
             if compiled.uses.kinds.len() > 0 {
                 x64_module.x64_tables_add_into(^tables, m, m.functions[row], compiled.uses, ^rows)
                 if compiled.local_relocs.len() > 0 {
@@ -1163,6 +1255,8 @@ x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_m
             debug_value.push(compiled.debug.move())
             variables.push(compiled.variables.move())
         }
+        ir_x64_inc_pack_write(^pack, inc_state.store.dir, "{pid}.0")
+        ir_x64_inc_close(inc_state.store)
         if fast.use_indexed_rt { tables.runtime_symbols = fast.runtime_symbols.move() }
         if trace_sink == .Val(sink) {
             sink.end("ir.x64.select", count)
@@ -1185,6 +1279,7 @@ x64_compile_module_incremental: fn(program: ^^shared3.Module, threads: threads_m
     loop _ in 0..<count { outputs.push(None) }
     ^tables_box: [shared3.IRX64Tables]{}
     ir_x64_inc_select_rows(m, names, ^inputs, inc_state, workers, ^outputs, ^stops, ^tables_box, trace_sink)
+    ir_x64_inc_close(inc_state.store)
     if trace_sink == .Val(sink) {
         sink.end("ir.x64.select", count)
         sink.progress("counters.ir.x64.inc_hits", inc_state.hits.load(), -1)
@@ -1380,6 +1475,33 @@ priv ir_x64_inc_test_build_pair: fn(insert_prefix: Bool, add_const: Int) -> shar
             assert_eq(res1.functions[idx].code, res2.functions[idx].code)
             assert_eq(res1.functions[idx].relocs.len(), res2.functions[idx].relocs.len())
         }
+        ^held: ir_x64_inc_open(cfg.cache_dir)
+        assert(held.maps.len() == 1, "the second build adds no pack")
+        assert_eq(held.map.len(), res1.functions.len())
+        held.renew = true
+        ir_x64_inc_close(held)
+        renewed: ir_x64_inc_open(cfg.cache_dir)
+        assert_eq(renewed.maps.len(), 0)
+    }
+}
+
+#Test("a pack that lost its end or its head lists nothing") {
+    ^pack: IRX64IncPack{}
+    ir_x64_inc_pack_add(^pack, "ab", [U8]{U8{1}, U8{2}, U8{3}}, 1, 3)
+    ir_x64_inc_pack_add(^pack, "cd", [U8]{U8{4}}, 0, 1)
+    if inc_x64_files.temp_dir("jet-inc-x64-pack") == .Ok(tmp) {
+        ir_x64_inc_pack_write(^pack, "{tmp.path}/x64", "1.0")
+        store: ir_x64_inc_open("{tmp.path}")
+        assert_eq(store.start.len(), 2)
+        at: store.row_of.get("ab") ?? 9
+        assert_eq(store.end[at] - store.start[at], 2)
+        assert_eq(store.maps[0].bytes[store.start[at]], U8{2})
+        size: store.maps[0].bytes.len()
+        ^cut: IRX64IncStore{}
+        ir_x64_inc_index(^cut, store.maps[0].bytes.slice(0, size - 1))
+        ir_x64_inc_index(^cut, store.maps[0].bytes.slice(1, size))
+        ir_x64_inc_index(^cut, [U8]{})
+        assert_eq(cut.start.len(), 0)
     }
 }
 

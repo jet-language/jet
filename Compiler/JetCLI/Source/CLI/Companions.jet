@@ -9,6 +9,7 @@ use {
     emission: jet_backend.emission
     expand_source: jet_driver.expand_source
     shared3: jet_ir.shared3
+    shared4: jet_driver.shared4
 }
 use placement: jet_ir.placement
 
@@ -38,13 +39,14 @@ place2: fn(program: ^shared3.Module, companions: [expand_source.Companion]) {
 // (jet_cli_expand_companion_path) and, when the image records its sources
 // (`sources` not empty), records each companion's sha256 by its path there.
 // Why a companion couldn't be written, else "".
-write2: fn(root: String, companions: [expand_source.Companion], sources: ^[emission.X64DebugSource]) -[FS]> String {
+write2: fn(root: String, companions: [expand_source.Companion], sources: ^[emission.X64DebugSource], build_log: Sender<shared4.ComptimeInputRecord>?) -[FS]> String {
     recorded: sources.len() > 0
     loop companion in companions {
         written: companion_path(root, companion.source_file) ?? skip
         folder: companion_files.dirname(written)
         companion_files.create_dir_all(folder) !! return "couldn't create `{folder}` for the expanded companion of `{companion.source_file}`: {err:Debug}"
         companion_files.write(written, companion.text) !! return "couldn't write the expanded companion `{written}`: {err:Debug}"
+        if build_log == .Val(log) { log.send(shared4.ComptimeInputRecord{path: "{written}", file: "{written}", sha256: companion_crypto.sha256(companion.text).hex()}) !! () }
         if recorded { sources.push(emission.X64DebugSource{path: companion.path.copy(), digest: companion_crypto.sha256(companion.text).as_bytes()}) }  // copy: the record owns its paths.
     }
     ""

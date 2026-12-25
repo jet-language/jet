@@ -3502,7 +3502,7 @@ batch_host_facts_prepare: fn(workspace_root: String, resolve_keep_going: Bool{fa
     settled_verify: control_on("opt_verify")
     tests_optional_env: cli_sys.get(TEST_SUITE_ENV) != None || cli_sys.get(ENV) != None || evidence_io.handoff_get(TEST_WORKSPACE_MEMBER_KEY) != None
     inc_session: session4(compiler_identity)
-    inc_dir: session_dir(inc_session, workspace_root)
+    inc_dir: if parts_kept() { session_dir(inc_session, workspace_root) } else { "" }
     inc_cid: if inc_dir != "" { "{inc_session.compiler_identity}" } else { "" }
     keep_going_enabled: if resolve_keep_going { keep_going_enabled2() } else { false }
     keep_going_skip: if keep_going_enabled { control_items("keep_going_skip") } else { [String]{} }
@@ -3941,7 +3941,7 @@ compile_executable_file: fn(file: String, entry: String?, color: Bool, threads: 
 // that compiles again at once (`jet repl`) passes false: nothing joins those
 // tasks, so its next compile would run beside the last one's state, and the
 // heap keeps the pages that overlap took.
-compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?{None}, release_aside: Bool{true}) -> ExecutableCompiled Err! {
+compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_options.BuildOptions, trace_sink: TraceSink?, color: Bool, core_bound: Bool?{None}, release_aside: Bool{true}, build_log: ^^Sender<shared4.ComptimeInputRecord>?{None}) -> ExecutableCompiled Err! {
     if prepared.move() == {
         .Refused(output) -> ExecutableCompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
@@ -4000,6 +4000,7 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
             if contributed.refusal.move() == .Val(refusal) {
                 return ExecutableCompiled.Refused{output: refusal}
             }
+            stock: contributed.stock
             ^compiled_request: contributed.request.move()
             entry_option: build_options.options_value(options, "entry")
             if {
@@ -4074,11 +4075,16 @@ compile_executable: fn(prepared: ^^Prepared, entry: String?, options: build_opti
                 return ExecutableCompiled.Refused{output: compile_fault(problem, front.compile, ^^snapshot)}
             }
             front.compile.core_built_in = built_in
+            // What a `build: fn` reads is its own; no store covers it.
+            ^read: comptime_inputs_read(logged)
+            front.compile.repeatable = front.compile.repeatable && stock && read.all(fn(record: shared4.ComptimeInputRecord) { record.file != "" })
+            front.compile.build_log = build_log.move()
             // The native route traces through the same sink and builds on the
             // request's threads (Host.jet jet_cli_native_executable).
             front.compile.trace_sink = trace_boxed(trace_sink)
             front.compile.compiler_threads = compiler_threads.copy()
-            front.compile.comptime_inputs = comptime_inputs_read(logged)
+            read.retain(fn(record) { record.file != "" })
+            front.compile.comptime_inputs = read.move()
             if trace_sink == .Val(sink) { sink.begin("cli.compile.checked", "", -1, -1) }
             checked: ExecutableCompiled.Checked{result: front.compile.move(), inputs: front.inputs.move(), snapshot: snapshot.move()}
             if trace_sink == .Val(sink) { sink.end("cli.compile.checked", -1) }

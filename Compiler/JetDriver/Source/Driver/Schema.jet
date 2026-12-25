@@ -4,6 +4,7 @@ use {
     schema_sys: core.sys
     schema: jet_sema.schema
     jet_environment_names.[ENV_JET_SCHEMA_CACHE_DIR]
+    sha256: jet_foundation.sha256
     foundation: jet_foundation.common
 }
 use {
@@ -60,6 +61,19 @@ read_schema_dependency: fn(root: String, type_name_value: String) -[Env, FS]> Re
         .Err(error) -> ReadOutcome.Invalid{raw: raw, error: error}
     }
     Read{name: type_name_value.copy(), cache_dir: cache, path: path, outcome: outcome}
+}
+
+// The record of a snapshot a compile looked for: a missing one is an input
+// too, and one whose bytes are unknown names no file, which nothing keeps.
+input_record: fn(read: Read) -> shared4.ComptimeInputRecord {
+    digest: if read.outcome == {
+        .Parsed(raw, _) -> Val(sha256.hex2(raw))
+        .Invalid(raw, _) -> Val(sha256.hex2(raw))
+        .Missing(_) -> Val("")
+        .IO(_, _) -> None
+    }
+    file: if digest == None { "" } else { "{read.path}" }
+    shared4.ComptimeInputRecord{path: "{read.path}", file: file, sha256: digest ?? ""}
 }
 
 load_snapshot: fn(root: String, type_name_value: String) -[Env, FS]> schema.Snapshot? {
@@ -185,7 +199,9 @@ check_schema_migrations2: fn(request: CompileRequest, registration: ^^shared3.Re
                     }
                     reads.push(read)
                 } else {
-                    if load_snapshot(root, def_name) == .Val(snapshot) {
+                    read: read_schema_dependency(root, def_name)
+                    if request.comptime_input_log == .Val(log) { log.send(input_record(read)) !! () }
+                    if read.outcome == .Parsed(_, snapshot) {
                         schema.snapshots_put(^snapshots, def_name, ^^snapshot)
                     }
                 }
