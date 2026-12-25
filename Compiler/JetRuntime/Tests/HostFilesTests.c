@@ -48,7 +48,6 @@ extern void jet_fd_lock_raw(FD *, W, W *);
 extern void jet_fd_close_raw(FD *, W *, bool *);
 extern FD *jet_fd_retain_raw(FD *);
 extern void jet_fd_drop_raw(FD *);
-extern FD *jet_fd_dup_raw(FD *, W *);
 extern W jet_fd_directory_raw(FD *, void *, W, W *);
 extern void jet_fd_truncate_raw(FD *, W, W *);
 extern void jet_fd_mkdir_at_raw(FD *, Text *, W, W *);
@@ -85,7 +84,6 @@ static void closed(FD *fd) {
     jet_fd_chmod_raw(fd,0600,error); assert(posix(error, EBADF));
     jet_fd_lock_raw(fd,LOCK_UN,error); assert(posix(error, EBADF));
     jet_fd_truncate_raw(fd,0,error); assert(posix(error, EBADF));
-    assert(!jet_fd_dup_raw(fd,error) && posix(error, EBADF));
     assert(jet_fd_directory_raw(fd,&byte,1,error)==-1 && posix(error, EBADF));
     Text name=text("missing");
     assert(!jet_fd_open_at_raw(fd,JET_STRING_ARG(&name),PF_READ,0,error) && posix(error, EBADF));
@@ -110,11 +108,8 @@ static void writer_reads(Text *path) {
     assert(jet_fd_read_raw(fd,&byte,1,error)==1 && success(error) && byte=='a');
     assert(jet_fd_seek_raw(fd,0,SEEK_END,error,&zero)==2 && success(error));
     assert(jet_fd_write_raw(fd,"b",1,error,&zero)==1 && success(error) && fd->filled==1);
-    FD *duplicate=jet_fd_dup_raw(fd,error);
-    assert(duplicate && success(error) && fd->filled==0 && duplicate->filled==0);
-    struct stat native; assert(!fstat((int)jet_fd_number_raw(duplicate),&native) && native.st_size==3);
-    assert(lseek((int)jet_fd_number_raw(duplicate),0,SEEK_CUR)==3);
-    jet_fd_drop_raw(duplicate); jet_fd_drop_raw(fd);
+    jet_fd_drop_raw(fd); // the last drop writes the buffered byte
+    struct stat native; assert(!stat((char *)path->data,&native) && native.st_size==3);
     fd=jet_fd_open_raw(JET_STRING_ARG(path),PF_WRITE|PF_TRUNCATE,0600,error);
     assert(fd && success(error));
     assert((fcntl((int)jet_fd_number_raw(fd),F_GETFL)&O_ACCMODE)==O_WRONLY);
@@ -168,8 +163,6 @@ int main(void) {
     assert(jet_fd_read_raw(reader,bytes,3,error)==3 && !memcmp(bytes,"\nb\0",3));
     assert(jet_fd_read_raw(reader,bytes,1,error)==0 && success(error));
     assert(jet_fd_seek_raw(reader,0,SEEK_SET,error,&z)==0 && success(error));
-    FD *duplicate=jet_fd_dup_raw(reader,error); assert(duplicate && duplicate!=reader && success(error));
-    jet_fd_drop_raw(duplicate);
     FD *directory=jet_fd_open_raw(JET_STRING_ARG(&d),PF_READ|PF_DIRECTORY,0,error); assert(directory && success(error));
     Text member=text("file"), dir=text("dir"), renamed=text("renamed");
     FD *at=jet_fd_open_at_raw(directory,JET_STRING_ARG(&member),PF_READ|PF_NOFOLLOW,0,error); assert(at && success(error)); jet_fd_drop_raw(at);

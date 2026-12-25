@@ -1,0 +1,123 @@
+// Copies of a listener wait on one descriptor. Two tasks accept on copies at
+// once: every connection wakes one of them and is accepted once. Letting one
+// copy go leaves the copy another task waits on accepting, and the last one
+// to go closes the socket.
+package: {
+    name: "listener_copies"
+    authority: { allow: [FS, Net, Time] }
+}
+
+use {
+    files: core.files
+    net: core.net
+    time: core.time
+}
+
+C_CONNECTIONS: 200
+
+// What each accepted client says until one says "stop", so each task ends
+// after one stop and no connection is left to a time limit.
+tcp_accepted: fn(listener: TCPListener) -> [String] (IOError | NetError)! {
+    ^said: [String]{}
+    loop {
+        ^stream: listener.accept()!
+        word: String.from_bytes_lossy(stream.read_bytes(16)!)
+        if word == "stop" { return Ok(said) }
+        said.push(word)
+    }
+}
+
+unix_accepted: fn(listener: UnixListener) -> [String] (IOError | NetError)! {
+    ^said: [String]{}
+    loop {
+        ^stream: net.unix_accept(listener)!
+        word: String.from_bytes_lossy(stream.read_bytes(16)!)
+        if word == "stop" { return Ok(said) }
+        said.push(word)
+    }
+}
+
+tcp_say: fn(addr: String, word: String) (IOError | NetError)! {
+    ^stream: net.tcp_connect(addr)!
+    stream.write_bytes(word.bytes())!
+    Ok()
+}
+
+unix_say: fn(path: String, word: String) (IOError | NetError)! {
+    ^stream: net.unix_connect(path)!
+    stream.write_bytes(word.bytes())!
+    Ok()
+}
+
+// Whether 0 to C_CONNECTIONS - 1 are all there, each once.
+each_once: fn(first: [String], second: [String]) -> Bool {
+    ^count: [String:Int]{}
+    loop word in first { count[word] = (count.get(word) ?? 0) + 1 }
+    loop word in second { count[word] = (count.get(word) ?? 0) + 1 }
+    loop n in 0..<C_CONNECTIONS {
+        if (count.get("{n}") ?? 0) != 1 { return false }
+    }
+    first.len() + second.len() == C_CONNECTIONS
+}
+
+tcp_let_go: fn(held: ^[TCPListener]) { _: held.pop() }
+
+unix_let_go: fn(held: ^[UnixListener]) { _: held.pop() }
+
+tcp: fn() (IOError | NetError | TaskFailure)! {
+    ^held: [TCPListener]{net.tcp_listen("127.0.0.1:0")!}
+    addr: held[0].local_addr()!
+    held.push(held[0])
+    held.push(held[0])
+    first: #Task { tcp_accepted(held[0]) !! panic("tcp first: {err:Debug}") }
+    second: #Task { tcp_accepted(held[1]) !! panic("tcp second: {err:Debug}") }
+    loop n in 0..<C_CONNECTIONS { tcp_say(addr, "{n}")! }
+    tcp_say(addr, "stop")!
+    tcp_say(addr, "stop")!
+    print("tcp: each accepted once {each_once(first.join()!, second.join()!)}")
+
+    waiting: #Task { tcp_accepted(held[2]) !! panic("tcp waiting: {err:Debug}") }
+    time.sleep(50ms)
+    loop _ in 0..<3 { tcp_let_go(^held) }
+    tcp_say(addr, "still here")!
+    tcp_say(addr, "stop")!
+    print("tcp: the waiting copy goes on {waiting.join()!}")
+}
+
+unix: fn(path: String) (IOError | NetError | TaskFailure)! {
+    ^held: [UnixListener]{net.unix_listen(path)!}
+    held.push(held[0])
+    held.push(held[0])
+    first: #Task { unix_accepted(held[0]) !! panic("unix first: {err:Debug}") }
+    second: #Task { unix_accepted(held[1]) !! panic("unix second: {err:Debug}") }
+    loop n in 0..<C_CONNECTIONS { unix_say(path, "{n}")! }
+    unix_say(path, "stop")!
+    unix_say(path, "stop")!
+    print("unix: each accepted once {each_once(first.join()!, second.join()!)}")
+
+    waiting: #Task { unix_accepted(held[2]) !! panic("unix waiting: {err:Debug}") }
+    time.sleep(50ms)
+    loop _ in 0..<3 { unix_let_go(^held) }
+    unix_say(path, "still here")!
+    unix_say(path, "stop")!
+    print("unix: the waiting copy goes on {waiting.join()!}")
+}
+
+// The address of a listener & its copy, both gone when this returns.
+gone: fn() -> String NetError! {
+    listener: net.tcp_listen("127.0.0.1:0")!
+    twin: [TCPListener]{listener}
+    twin[0].local_addr()!
+}
+
+closed: fn() NetError! {
+    addr: gone()!
+    print("tcp: the last one closes {net.tcp_connect(addr) == .Err(.ConnectionRefused(_))}")
+}
+
+run: fn() (IOError | NetError | TaskFailure)! {
+    tcp()!
+    dir: files.mkdtemp("listener-copies")!
+    unix("{dir}/s")!
+    closed()!
+}

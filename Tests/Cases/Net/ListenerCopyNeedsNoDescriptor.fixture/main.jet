@@ -1,0 +1,55 @@
+// With no free descriptor a listener is still copied, and the copy goes on
+// accepting after the original is gone.
+package: {
+    name: "listener_copy"
+    authority: { allow: [Env, Exec, FS.Read, Net, Time] }
+}
+
+use {
+    files: core.files
+    net: core.net
+    sys: core.sys
+}
+
+copies: fn(listener: TCPListener) -> [TCPListener] {
+    ^kept: [TCPListener]{}
+    loop _ in 0..<100 { kept.push(listener) }
+    kept
+}
+
+full: fn() -> [FileReader] {
+    ^fillers: [FileReader]{}
+    loop {
+        if files.open("/dev/null") == {
+            .Ok(reader) -> fillers.push(reader)
+            .Err(_) -> break
+        }
+    }
+    fillers
+}
+
+copied_when_full: fn(listener: TCPListener) -> [TCPListener] {
+    fillers: full()
+    kept: copies(listener)
+    print("copied: {kept.len()}, with every descriptor taken: {fillers.len() > 0}")
+    kept
+}
+
+// The copies of a listener that is gone when this returns.
+kept_copies: fn() -> [TCPListener] (IOError | NetError)! {
+    listener: net.tcp_listen("127.0.0.1:0")!
+    limit: sys.open_file_limit()!
+    held: (files.listdir("/proc/self/fd") !! panic("listing descriptors")).len()
+    sys.set_open_file_limit(Val(held + 32), limit.hard)!
+    copied_when_full(listener)
+}
+
+run: fn() (IOError | NetError)! {
+    kept: kept_copies()!
+    addr: kept[0].local_addr()!
+    same: kept[99].local_addr()! == addr
+    ^client: net.tcp_connect(addr)!
+    ^served: kept[50].accept(deadline: 5s)!
+    client.write_bytes("hi".bytes())!
+    print("same address: {same}, accepted by a copy: {served.read(2)!}")
+}

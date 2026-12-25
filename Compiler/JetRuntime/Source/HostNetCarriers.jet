@@ -4,8 +4,7 @@
 // FD72.closed16 is the close source of truth. TCP and Unix streams use the
 // same holder shape. carry8 is the bytes a text read kept for the next read
 // (net_carry_*); readBuffer56 is the block every read reuses (net_read_buffer_*).
-// Listener8 owns one FD72 reference. TCP clone duplicates the native fd;
-// Unix listener clone retains the shared fd.
+// Listener8 owns one FD72 reference; a clone retains the shared fd.
 // UDP8 -> State32(refs0, mutex8, ownedFD72*16, singleTimeoutMs24).
 #Export(c) jet_socket_stream_from_fd_raw: fn(state: I64) -> I64 {
     value: jet_rt_alloc(I64{64}, I64{8})
@@ -104,14 +103,15 @@ net_listener_drop: fn(value: I64) {
 
 #Export(c) jet_socket_listener_fd_raw: fn(value: I64) -> I64 { net_word(value, I64{0}) }
 
-#Export(c) jet_tcp_listener_clone_raw: fn(value: I64, error: I64) -> I64 {
-    state: jet_fd_dup_raw(net_word(value, I64{0}), error)
-    if (state == I64{0}) { I64{0} } else { jet_socket_listener_from_fd_raw(state) }
-}
-
-#Export(c) jet_rt_handle_clone_jet_unix_listener: fn(value: I64) -> I64 {
+// A copy of a listener is one more holder of its descriptor, so copying needs
+// no free descriptor and can't fail.
+net_listener_clone: fn(value: I64) -> I64 {
     jet_socket_listener_from_fd_raw(jet_fd_retain_raw(net_word(value, I64{0})))
 }
+
+#Export(c) jet_rt_handle_clone_jet_tcp_listener: fn(value: I64) -> I64 { net_listener_clone(value) }
+
+#Export(c) jet_rt_handle_clone_jet_unix_listener: fn(value: I64) -> I64 { net_listener_clone(value) }
 
 #Export(c) jet_udp_socket_from_fd_raw: fn(fd: I64) -> I64 {
     state: jet_rt_alloc(I64{32}, I64{8})

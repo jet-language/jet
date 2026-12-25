@@ -57,7 +57,7 @@ extern void jet_socket_stream_timeout_set_raw(Stream *, int64_t, int64_t);
 extern int64_t jet_socket_stream_timeout_get_raw(Stream *, bool, int64_t *);
 extern void jet_rt_handle_drop_jet_tcp_stream(Stream *);
 extern Listener *jet_socket_listener_from_fd_raw(FD *);
-extern Listener *jet_tcp_listener_clone_raw(Listener *, ErrorOut *);
+extern Listener *jet_rt_handle_clone_jet_tcp_listener(Listener *);
 extern Listener *jet_rt_handle_clone_jet_unix_listener(Listener *);
 extern void jet_rt_handle_drop_jet_tcp_listener(Listener *);
 extern void jet_rt_handle_drop_jet_unix_listener(Listener *);
@@ -267,8 +267,8 @@ int main(void) {
     jet_rt_handle_drop_jet_tcp_stream(stream);
 
     Listener *listener_holder = jet_socket_listener_from_fd_raw(jet_fd_retain_raw(listener));
-    Listener *listener_copy = jet_tcp_listener_clone_raw(listener_holder, &facts);
-    assert(listener_copy && listener_copy->fd != listener && listener_copy->fd->number != listener->number);
+    Listener *listener_copy = jet_rt_handle_clone_jet_tcp_listener(listener_holder);
+    assert(listener_copy && listener_copy != listener_holder && listener_copy->fd == listener);
     jet_rt_handle_drop_jet_tcp_listener(listener_copy);
     jet_rt_handle_drop_jet_tcp_listener(listener_holder);
     Listener *shared_listener = jet_socket_listener_from_fd_raw(jet_socket_create_raw(1, SOCK_STREAM, 0, &facts));

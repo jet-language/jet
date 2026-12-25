@@ -1,7 +1,7 @@
 // Vetted file transport. FD80: lock0, fd8, closed16, path24 (an owned
 // 24-byte String value cell, or 0 when the state has no path), byte buffer32,
 // capacity40 (negative = writer; positive = buffered reader), filled48, pos56,
-// refs64, flags72. Retain shares the state; dup owns a new state and a dup'ed fd.
+// refs64, flags72. Retain shares the state.
 // Memory streams have no OS descriptor. Their extra words own a Shared<[U8]>
 // at 80 and the offset of the next underlying read or write at 88.
 // ErrorOut32: domain U32@0, stage U32@4, code I64@8, kind U32@16,
@@ -357,7 +357,7 @@ fd_flush_locked: fn(state: I64) -> I64 {
     failure
 }
 
-// Read/dup have no separate WriteZero output. Preserve that flush failure as
+// Read has no separate WriteZero output. Preserve that flush failure as
 // the existing custom ErrorOut32 domain, never as invented POSIX errno 4096.
 fd_read_error: fn(result: I64, error: I64) -> I64 {
     if (result != HOST_WRITE_ZERO) { return fd_error(result, error) }
@@ -617,21 +617,6 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
         msg: rt_static_text("FileWriter flush failed on close; call finish() to handle write errors")
         jet_rt_panic_message(rt_text_data(msg), rt_text_len(msg))
     }
-}
-
-// Historical (958047768^) owns plain std.fs.File in JetFsHeld, not a buffered
-// writer. Its descriptor duplicates therefore see every preceding write. Flush
-// our private buffer before dup to preserve that visibility; the new state
-// never copies pending bytes.
-#Export(c) jet_fd_dup_raw: fn(state: I64, errno: I64) -> I64 {
-    fd_lock(state)
-    ^result: fd_flush_locked(state)
-    if (result == I64{0} && fd_is_memory(state)) { result = I64{-9} }
-    if (result == I64{0}) { result = host_sys_call_fcntl(HostSysFd{number: fd_word(state, I64{8})}, I64{1030}, I64{3}, HOST_SYS_PROGRAM) }
-    duplicate: if (result < I64{0}) { I64{0} } else { fd_new(result, fd_word(state, I64{24}), fd_word(state, I64{40}) < I64{0}) }
-    fd_unlock(state)
-    ^_: fd_read_error(result, errno)
-    duplicate
 }
 
 // Directory and path leaves borrow source-approved paths, return errno only.

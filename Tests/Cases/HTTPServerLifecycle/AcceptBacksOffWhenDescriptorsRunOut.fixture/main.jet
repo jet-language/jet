@@ -38,6 +38,23 @@ finish: fn(stream: ^TCPStream) -> String {
 // stay open until `run` ends, so the waiting connect would find no descriptor.
 close_one: fn(fillers: ^[FileReader]) { _: fillers.pop() }
 
+// A connection that takes the one free descriptor. An accept that finds nobody
+// waiting still holds a descriptor for a moment, so a refused connect tries
+// again; once connected, the descriptor is this connection's & accept has none.
+connect_with_the_last: fn(addr: String) -> TCPStream {
+    ^tries: 0
+    loop {
+        if net.tcp_connect(addr) == {
+            .Ok(stream) -> return stream
+            .Err(error) -> {
+                tries += 1
+                if tries == 100 { panic("no descriptor for the waiting connection after 100 tries: {error:Debug}") }
+                time.sleep(5ms)
+            }
+        }
+    }
+}
+
 run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     app: web.app().get("/hi", fn() { Ok(server.response(200, "hi")) })
     listening: app.bind("127.0.0.1:0")!
@@ -62,7 +79,7 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     // One descriptor is closed now, for the waiting connection; the next
     // accept then finds none.
     close_one(^fillers)
-    ^waiting: net.tcp_connect(addr)!
+    ^waiting: connect_with_the_last(addr)
     waiting.write_bytes("GET /hi HTTP/1.1{crlf()}".bytes())!
     time.sleep(300ms)
     print("served while out of descriptors: {finish(^active)}")

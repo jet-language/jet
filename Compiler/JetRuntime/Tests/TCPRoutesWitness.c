@@ -107,7 +107,7 @@ static void handles(Listener *listener, Address *address) {
     Error *error = NULL;
     Stream *client = NULL, *server = NULL;
     Listener *clone = jet_rt_handle_clone_jet_tcp_listener(listener);
-    assert(clone && clone->fd->number != listener->fd->number);
+    assert(clone && clone != listener && clone->fd == listener->fd);
     assert(jet_net_tcp_connect_addr(address, &client, &error) == 1);
     assert(jet_net_tcp_accept_deadline(clone, second, &server, &error) == 1);
     jet_rt_handle_drop_jet_tcp_listener(clone);
