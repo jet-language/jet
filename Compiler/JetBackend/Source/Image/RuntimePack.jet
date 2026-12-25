@@ -62,6 +62,15 @@ link_pack_rust_symbol: fn(name: String) -> Bool {
     false
 }
 
+// One error text per Rust symbol among `c`'s names.
+link_pack_rust_symbols: fn(c: common.LinkContext) -> [String] {
+    ^refused: [String]{}
+    loop name in c.g_name {
+        if link_pack_rust_symbol(name) { refused.push("runtime pack: Rust symbol `{name}` is not an admissible runtime dependency") }
+    }
+    refused
+}
+
 // Whether the NUL-terminated symbol name at `bufs[b][at..]` is a plain C
 // identifier and not a Rust-mangled name (`_R...` or `_ZN...`).
 link_pack_c_abi_bytes: fn(bufs: [[U8]], b: Int, at: Int) -> Bool {
@@ -708,11 +717,7 @@ x64_link_runtime_pack: fn(names: [String], bufs: ^^[[U8]], extra_roots: [String]
     imports.push("main")
     imports.push(common.LINK_FAULT_REPORT)
     common.link_collect(^c, sections, imports, [Int]{})
-    loop name in c.g_name {
-        if link_pack_rust_symbol(name) {
-            common.link_error(^c, "runtime pack: Rust symbol `{name}` is not an admissible runtime dependency")
-        }
-    }
+    loop refused in link_pack_rust_symbols(c) { common.link_error(^c, refused) }
     if c.errors.len() > 0 { return common.X64ExecutableResult{bytes: [U8]{}, errors: c.errors.copy()} }
     bytes: link_pack_write(^c, exports)
     if c.errors.len() > 0 { return common.X64ExecutableResult{bytes: [U8]{}, errors: c.errors.copy()} }
@@ -907,11 +912,7 @@ x64_link_runtime_image_objects: fn(names: [String], bufs: ^^[[U8]], threads: thr
     ^imports: common.link_linker_names()
     imports.push("main")
     common.link_collect(^c, sections, imports, [Int]{})
-    loop name in c.g_name {
-        if link_pack_rust_symbol(name) {
-            common.link_error(^c, "runtime pack: Rust symbol `{name}` is not an admissible runtime dependency")
-        }
-    }
+    loop refused in link_pack_rust_symbols(c) { common.link_error(^c, refused) }
     if c.errors.len() > 0 { return link_image_failure(c) }
     link_runtime_image_finish(c, names[0], entry_g, threads)
 }

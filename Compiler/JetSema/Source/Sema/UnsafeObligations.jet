@@ -173,8 +173,8 @@ unsafe_syscall_name: fn(type_table: foundation.Interner, type_delta: ^[foundatio
     }
 }
 
-unsafe_diagnostic: fn(result: ^UnsafeInspection, source: String, code: String, span: foundation.Span?, what: String, why: String, fix: String) {
-    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.error_optional(code, span, what, why, fix)})
+unsafe_diagnostic: fn(diagnostics: ^[UnsafeDiagnostic], source: String, code: String, span: foundation.Span?, what: String, why: String, fix: String) {
+    diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.error_optional(code, span, what, why, fix)})
 }
 
 unsafe_package_surface: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, modules: [shared3.GateModule], result: ^UnsafeInspection) {
@@ -185,7 +185,7 @@ unsafe_package_surface: fn(type_table: foundation.Interner, type_delta: ^[founda
             if !unsafe_path_within(path, allowed) {
                 loop gate in result.gates {
                     if gate.source != row.source { skip }
-                    unsafe_diagnostic(^result, row.source, "E2960", Val(gate.span), "Package policy `policy.raw` rejects `#Raw` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.raw` in `package.jet`.")
+                    unsafe_diagnostic(^result.diagnostics, row.source, "E2960", Val(gate.span), "Package policy `policy.raw` rejects `#Raw` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.raw` in `package.jet`.")
                 }
             }
         }
@@ -201,10 +201,10 @@ unsafe_package_surface: fn(type_table: foundation.Interner, type_delta: ^[founda
                     loop gate in result.gates {
                         if gate.source != row.source { skip }
                         loop operation in gate.operations {
-                            unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
+                            unsafe_memory_refusal(^result.diagnostics, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
                         }
                         loop operation in gate.memory_operations {
-                            unsafe_memory_refusal(^result, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
+                            unsafe_memory_refusal(^result.diagnostics, row.source, path, kernel.len() == 0, operation.kind, operation.span, "")
                         }
                     }
                 }
@@ -212,11 +212,11 @@ unsafe_package_surface: fn(type_table: foundation.Interner, type_delta: ^[founda
         }
         if row.expert != (Val(false)) { skip }
         if row.program.no_prelude {
-            unsafe_expert_diagnostic(^result, row.source, "#NoPrelude", path, None)
+            unsafe_expert_diagnostic(^result.diagnostics, row.source, "#NoPrelude", path, None)
         }
         loop item in row.program.items {
             if unsafe_expert_item(row.program.tables, item) == .Val(found) {
-                unsafe_expert_diagnostic(^result, row.source, found.name, path, Val(found.span))
+                unsafe_expert_diagnostic(^result.diagnostics, row.source, found.name, path, Val(found.span))
             }
         }
     }
@@ -234,11 +234,11 @@ unsafe_path_within: fn(path: String, prefixes: [String]) -> Bool {
 // fix names the safe type that replaces it, then the kernel field. `at` names
 // the operation's own source and line in the headline when the file is a
 // composed unit, whose location is the unit's.
-unsafe_memory_refusal: fn(result: ^UnsafeInspection, source: String, path: String, no_kernel: Bool, kind: String, span: foundation.Span, at: String) {
+unsafe_memory_refusal: fn(diagnostics: ^[UnsafeDiagnostic], source: String, path: String, no_kernel: Bool, kind: String, span: foundation.Span, at: String) {
     safe: if kind == "alloc_raw" || kind == "free_raw" { "hold the memory in a `[T]` list or an owner a kernel file hands out" } else { "read and write through a `[T]` list or a `View<T>` a kernel owner hands out" }
     field: if no_kernel { "name the package's kernel files in `package.jet`: `policy: {{ memory: .Kernel([\"{path}\"]) }}`" } else { "add `{path}` to `policy.memory` in `package.jet`" }
     site: if at == "" { "" } else { " at {at}" }
-    result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.error_optional("E3113", Val(span), "`{kind}`{site} is a raw memory operation outside the package's memory kernel", "Raw memory operations stand only in the kernel files `policy.memory` names, so the package's memory safety is audited in one place.", "Outside the kernel, {safe}; to make `{path}` a kernel file, {field}.")})
+    diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.error_optional("E3113", Val(span), "`{kind}`{site} is a raw memory operation outside the package's memory kernel", "Raw memory operations stand only in the kernel files `policy.memory` names, so the package's memory safety is audited in one place.", "Outside the kernel, {safe}; to make `{path}` a kernel file, {field}.")})
 }
 
 // The only sources outside Core that may keep the memory sentry's account of
@@ -335,10 +335,10 @@ unsafe_unit_kernel: fn(type_table: foundation.Interner, type_delta: ^[foundation
     loop gate in result.gates {
         if gate.source != row.source { skip }
         loop operation in gate.operations {
-            unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
+            unsafe_unit_refusal(^result.diagnostics, row.source, unit, starts, path, kernel, operation.kind, operation.span)
         }
         loop operation in gate.memory_operations {
-            unsafe_unit_refusal(^result, row.source, unit, starts, path, kernel, operation.kind, operation.span)
+            unsafe_unit_refusal(^result.diagnostics, row.source, unit, starts, path, kernel, operation.kind, operation.span)
         }
     }
     loop item in row.program.items {
@@ -352,10 +352,10 @@ unsafe_unit_kernel: fn(type_table: foundation.Interner, type_delta: ^[foundation
 // E3113 for a raw operation of a composed unit whose own source is no kernel
 // file, naming that source and line; one in the unit's import header answers
 // to the unit's own `path`.
-unsafe_unit_refusal: fn(result: ^UnsafeInspection, source: String, unit: UnitMap, starts: [Int], path: String, kernel: [String], kind: String, span: foundation.Span) {
+unsafe_unit_refusal: fn(diagnostics: ^[UnsafeDiagnostic], source: String, unit: UnitMap, starts: [Int], path: String, kernel: [String], kind: String, span: foundation.Span) {
     index: unsafe_last_at(starts, span.start) ?? -1
     if index < 0 {
-        unsafe_memory_refusal(^result, source, path, kernel.len() == 0, kind, span, "")
+        unsafe_memory_refusal(^diagnostics, source, path, kernel.len() == 0, kind, span, "")
         return
     }
     owner: unit.sources[index]
@@ -363,7 +363,7 @@ unsafe_unit_refusal: fn(result: ^UnsafeInspection, source: String, unit: UnitMap
         return
     }
     line: (unsafe_last_at(unit.line_starts, span.start) ?? 0) + 2 - owner.line
-    unsafe_memory_refusal(^result, source, owner.path, kernel.len() == 0, kind, span, "{owner.path}:{line}")
+    unsafe_memory_refusal(^diagnostics, source, owner.path, kernel.len() == 0, kind, span, "{owner.path}:{line}")
 }
 
 // A kernel file hands out owners and views, never raw addresses. Code outside
@@ -466,10 +466,10 @@ unsafe_kernel_function: fn(type_table: foundation.Interner, type_delta: ^[founda
     loop gate in result.gates {
         if gate.source != source { skip }
         loop operation in gate.operations {
-            unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
+            unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result.diagnostics)
         }
         loop operation in gate.memory_operations {
-            unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result)
+            unsafe_kernel_address(ast_names, function, owner, operation.kind, operation.span, operation.address, names, origins, ^reported, source, ^result.diagnostics)
         }
     }
 }
@@ -537,7 +537,7 @@ unsafe_address_local: fn(type_table: foundation.Interner, type_delta: ^[foundati
 
 // Refuse a raw operation inside `function` whose address comes from one of
 // `names`; each origin is reported once.
-unsafe_kernel_address: fn(ast_names: names_mod.NameTable, function: foundation.Func, owner: String, kind: String, span: foundation.Span, address: [String], names: [String], origins: [Int], reported: ^[Int], source: String, result: ^UnsafeInspection) {
+unsafe_kernel_address: fn(ast_names: names_mod.NameTable, function: foundation.Func, owner: String, kind: String, span: foundation.Span, address: [String], names: [String], origins: [Int], reported: ^[Int], source: String, diagnostics: ^[UnsafeDiagnostic]) {
     if span.start < function.span.start || span.end > function.span.end {
         return
     }
@@ -547,11 +547,11 @@ unsafe_kernel_address: fn(ast_names: names_mod.NameTable, function: foundation.F
         origin: names[origins[index]]
         if origin.starts_with("self.") {
             field: origin.slice(5, origin.len())
-            unsafe_diagnostic(^result, source, "E3114", Val(span), "`{owner}.{field}` carries a caller-chosen address to `{kind}`", "Code outside the kernel files sets the public field `{field}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Make `{field}` a `priv` field, so only the kernel files set it.")
+            unsafe_diagnostic(^diagnostics, source, "E3114", Val(span), "`{owner}.{field}` carries a caller-chosen address to `{kind}`", "Code outside the kernel files sets the public field `{field}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Make `{field}` a `priv` field, so only the kernel files set it.")
             skip
         }
         prefix: if owner == "" { "" } else { "{owner}." }
-        unsafe_diagnostic(^result, source, "E3114", Val(span), "`{prefix}{names_mod.ast_name_text(ast_names, function.name)}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{names_mod.ast_name_text(ast_names, function.name)}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or write `-[Raw]>` on `{prefix}{names_mod.ast_name_text(ast_names, function.name)}` so each caller scrubs with `#Raw(\"…\")`.")
+        unsafe_diagnostic(^diagnostics, source, "E3114", Val(span), "`{prefix}{names_mod.ast_name_text(ast_names, function.name)}` carries the caller-chosen address `{origin}` to `{kind}`", "Code outside the kernel files calls `{prefix}{names_mod.ast_name_text(ast_names, function.name)}` without a gate, so the address `{kind}` uses would skip the kernel's audit.", "Take an owner or a `View<T>` in place of `{origin}`, or write `-[Raw]>` on `{prefix}{names_mod.ast_name_text(ast_names, function.name)}` so each caller scrubs with `#Raw(\"…\")`.")
     }
 }
 
@@ -711,8 +711,8 @@ unsafe_operation_roots: fn(type_table: foundation.Interner, type_delta: ^[founda
     roots
 }
 
-unsafe_expert_diagnostic: fn(result: ^UnsafeInspection, source: String, subject: String, path: String, span: foundation.Span?) {
-    unsafe_diagnostic(^result, source, "E2960", span, "Package policy `policy.expert` rejects `{subject}` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.expert` in `package.jet`.")
+unsafe_expert_diagnostic: fn(diagnostics: ^[UnsafeDiagnostic], source: String, subject: String, path: String, span: foundation.Span?) {
+    unsafe_diagnostic(^diagnostics, source, "E2960", span, "Package policy `policy.expert` rejects `{subject}` at `{path}`", "The package policy gives `{path}` an explicit ceiling, so this source use is outside the team's declared boundary.", "Change the source or update `policy.expert` in `package.jet`.")
 }
 
 unsafe_expert_function: fn(tables: foundation.ASTTables, function: foundation.Func) -> {name: String, span: foundation.Span}? {
@@ -955,14 +955,14 @@ unsafe_visit_gate: fn(type_table: foundation.Interner, type_delta: ^[foundation.
             if gates_mod.policy_gate_allows(gates, statements_mod.PolicyKey.Unsafe) && forbidding == .Val(policy) {
                 result.diagnostics.push(UnsafeDiagnostic{source: source.copy(), diagnostic: shared3.gate_denied(statements_mod.PolicyKey.Unsafe, "{source}:{span.start}..{span.end}", Val(span), policy.source)})
             } else {
-                unsafe_diagnostic(^result, source, "E0355", Val(span), "audited gate denied by effective policy", "an organization or package policy can refuse an audited escape, including its invocation gate", "remove `--gate raw=allow` or change the owning policy")
+                unsafe_diagnostic(^result.diagnostics, source, "E0355", Val(span), "audited gate denied by effective policy", "an organization or package policy can refuse an audited escape, including its invocation gate", "remove `--gate raw=allow` or change the owning policy")
             }
             None
         }
     }
     value: effective.map(fn(policy) { policy.value }) ?? gates_mod.policy_default_gate_value(statements_mod.PolicyKey.Unsafe)
     if value == statements_mod.PolicyValue.Forbid {
-        unsafe_diagnostic(^result, source, "E3105", Val(span), "organization or package policy forbids raw code", "a lexical `#Raw` gate cannot widen the effective safety floor", "remove the low-level operation or change the outer policy through its owner")
+        unsafe_diagnostic(^result.diagnostics, source, "E3105", Val(span), "organization or package policy forbids raw code", "a lexical `#Raw` gate cannot widen the effective safety floor", "remove the low-level operation or change the outer policy through its owner")
     }
     ^provenance: [String]{}
     if effective == .Val(policy) {

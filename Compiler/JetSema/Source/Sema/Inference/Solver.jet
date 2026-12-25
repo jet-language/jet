@@ -136,7 +136,7 @@ inference_unify_fn_return: fn(type_table: foundation.Interner, type_delta: ^[fou
 // A bound names a trait of the callee's declaring module (`bound_module`),
 // which the caller need not see (`Transform.point<P: GeometryPoint>` called
 // from user code); the actual type resolves where the caller wrote it.
-inference_bound_value: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, context: ^shared3.InferenceContext, actual: foundation.TypeID, bound: String, bound_module: names.ModuleID) -> Bool? {
+inference_bound_value: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, context: shared3.InferenceContext, actual: foundation.TypeID, bound: String, bound_module: names.ModuleID) -> Bool? {
     if names.module_is_none(bound_module) || bound_module == context.caller_module_identity {
         return shared3.type_bound_satisfied_with_generics(^type_delta, graph, actual, bound, context.caller_module_identity, context.lexical_generic_params)
     }
@@ -170,7 +170,7 @@ inference_unresolved_bound_diagnostic: fn(type_table: foundation.Interner, type_
     shared3.error2("E0904", span, "the bound `{bound}` on `{param}` is a type, not a trait", "a generic bound names a trait that every type argument must implement, and `{bound}` is a concrete type", "bound `{param}` by a trait such as `Comparable`, or drop the type parameter and write `{bound}` directly")
 }
 
-inference_validate_bounds: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, context: ^shared3.InferenceContext, bindings: [shared3.InferenceBinding], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> [shared3.InferenceBoundEvidence]? {
+inference_validate_bounds: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, context: shared3.InferenceContext, bindings: [shared3.InferenceBinding], span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> [shared3.InferenceBoundEvidence]? {
     ^evidence: [shared3.InferenceBoundEvidence]{}
     declared_bindings: inference_declared_bindings(graph.interner, ^type_delta, bindings)
     loop parameter in context.type_params {
@@ -200,7 +200,7 @@ inference_validate_bounds: fn(type_delta: ^[foundation.InternerDelta], graph: sh
                     .ProjectionBound(target_text, trait_bound) -> {
                         target_raw: if entry.parse_type_text(target_text) == .Val(p) { foundation.types_intern_syntax(graph.interner, ^type_delta, p) } else { foundation.type_none() }
                         target_sub: shared3.projection_substitute_and_normalize(^type_delta, graph, head_caller, target_raw, declared_bindings, context.lexical_generic_params)
-                        psatisfied: inference_bound_value(^type_delta, graph, ^context, target_sub, trait_bound, parameter.bound_module) ?? {
+                        psatisfied: inference_bound_value(^type_delta, graph, context, target_sub, trait_bound, parameter.bound_module) ?? {
                             diagnostics.push(inference_unresolved_bound_diagnostic(graph.interner, ^type_delta, graph.mode == .Program, trait_bound, parameter.bounds, target_text, span))
                             return None
                         }
@@ -218,7 +218,7 @@ inference_validate_bounds: fn(type_delta: ^[foundation.InternerDelta], graph: sh
                 }
                 skip
             }
-            satisfied: inference_bound_value(^type_delta, graph, ^context, concrete, bound, parameter.bound_module) ?? {
+            satisfied: inference_bound_value(^type_delta, graph, context, concrete, bound, parameter.bound_module) ?? {
                 // A type argument that names nothing is the cause, not the
                 // bound it cannot be judged against.
                 // Snapshot: a lone program's names are not registered, so none
@@ -476,7 +476,7 @@ infer_validate_explicit: fn(type_delta: ^[foundation.InternerDelta], graph: Regi
     if !inference_prepare_explicit(graph.interner, ^type_delta, context, written, ^bindings, span, ^diagnostics) {
         return None
     }
-    evidence: inference_validate_bounds(^type_delta, graph, ^context, bindings, span, ^diagnostics) ?? return None
+    evidence: inference_validate_bounds(^type_delta, graph, context, bindings, span, ^diagnostics) ?? return None
     resolved_args: inference_type_args(graph.interner, ^type_delta, context, bindings) ?? return None
     Val(InferenceResult{substitutions: inference_declared_bindings(graph.interner, ^type_delta, bindings), type_args: resolved_args, parameters: [foundation.TypeID]{}, return_type: foundation.type_none(), evidence: inference_declared_evidence(evidence), complete: true, compatible: true})
 }
@@ -570,7 +570,7 @@ infer_callable: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationG
             return None
         }
     }
-    evidence: inference_validate_bounds(^type_delta, graph, ^context, bindings, span, ^diagnostics) ?? return None
+    evidence: inference_validate_bounds(^type_delta, graph, context, bindings, span, ^diagnostics) ?? return None
     raw_specialized_parameters: inference_specialized_parameters(graph.interner, ^type_delta, resolved_parameters, bindings)
     specialized_parameters: [loop sp in raw_specialized_parameters { projection_substitute_and_normalize(^type_delta, graph, caller, sp, bindings, context.lexical_generic_params) }]
     raw_specialized_return: inference_specialized_return(graph.interner, ^type_delta, return_type, bindings)

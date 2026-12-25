@@ -1856,7 +1856,7 @@ ownership_place_moved_ancestor: fn(state: shared3.OwnershipState, place: shared3
 
 ownership_active_loan_conflict: fn(state: shared3.OwnershipState, place: shared3.OwnershipPlace, access: foundation.AccessConvention) -> shared3.OwnershipLoan? {
     loop loan in state.loans {
-        if shared3.ownership_places_overlap(loan.place, place) {
+        if !loan.paused && shared3.ownership_places_overlap(loan.place, place) {
             if access == foundation.AccessConvention.Move || loan.access == foundation.AccessConvention.Write || access == foundation.AccessConvention.Write {
                 return Val(loan.copy())
             }
@@ -2288,7 +2288,8 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
             diagnostics.push(shared3.ownership_diag_view_change(program.registration_graph.interner, ^type_delta, fact, place, "be moved", overlay.ast_over_expr_span(tables, own, expr), scopes))
             return false
         }
-        conflict: ownership_active_loan_conflict(state, place, foundation.AccessConvention.Move)
+        taken: if unmarked { shared3.ownership_handed_on_access(tables, own, place, foundation.AccessConvention.Move, expr) } else { foundation.AccessConvention.Move }
+        conflict: ownership_active_loan_conflict(state, place, taken)
         if conflict == .Val(loan) {
             diagnostics.push(ownership_diag_loan_change(program.registration_graph.interner, ^type_delta, state, loan, place, "be moved", overlay.ast_over_expr_span(tables, own, expr), scopes))
             return false
@@ -6743,6 +6744,13 @@ OwnershipLoan: struct {
     // name carries it unless its own statement binds it (`w: xs.in_place()`); an
     // unbound one ends before the next statement (sema_ownership_release_dead_views).
     statement_window: Bool{false},
+    // The place a reading `loop x in place` walks where it stands: how many
+    // loops and how many bodies were open inside it (0: not a walk). It pauses
+    // while a statement runs that leads straight out of the loop
+    // (ownership_pause_left_walks).
+    walk_loops: Int{0},
+    walk_bodies: Int{0},
+    paused: Bool{false},
 }
 
 // A place a running `#Task(.Group)` child holds through a captured window
@@ -9143,6 +9151,14 @@ ownership_mark_views_contested: fn(state: ^OwnershipState, first: Int) {
     loop index in first..<state.views.len() { state.views[index].contested = true }
 }
 
+// The access a move of `expr` really makes on `place`: a plain name that stands
+// for a part of a place owns nothing, so handing it on copies the part, which
+// every reader of the place allows.
+ownership_handed_on_access: fn(tables: foundation.ASTTables, own: foundation.ASTTables, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode) -> foundation.AccessConvention {
+    if access == foundation.AccessConvention.Move && place.projections.len() > 0 && foundation.ast_over_expr_kind(tables, own, expr) == .Ident { return foundation.AccessConvention.Read }
+    access
+}
+
 ownership_conflicting_view_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode, scopes: ScopeTable) -> OwnershipViewFact? {
     loop carrier in state.views {
         if carrier.active && carrier.contested && ownership_view_fact_matches_expr(ast_names, tables, own, carrier, expr, scopes) {
@@ -9177,7 +9193,7 @@ ownership_conflicting_view_for_expr: fn(ast_names: names_mod.NameTable, tables: 
 }
 
 ownership_active_view_conflict_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode, scopes: ScopeTable) -> Bool {
-    ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, access, expr, scopes) != None
+    ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, ownership_handed_on_access(tables, own, place, access, expr), expr, scopes) != None
 }
 
 ownership_active_loan_conflict_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode, scopes: ScopeTable) -> OwnershipLoan? {
@@ -9186,9 +9202,10 @@ ownership_active_loan_conflict_for_expr: fn(ast_names: names_mod.NameTable, tabl
             return None
         }
     }
+    effective: ownership_handed_on_access(tables, own, place, access, expr)
     loop loan in state.loans {
-        if ownership_places_overlap(loan.place, place) {
-            conflicts: access == foundation.AccessConvention.Move || loan.access == foundation.AccessConvention.Write || access == foundation.AccessConvention.Write
+        if !loan.paused && ownership_places_overlap(loan.place, place) {
+            conflicts: effective == foundation.AccessConvention.Move || loan.access == foundation.AccessConvention.Write || access == foundation.AccessConvention.Write
             if conflicts {
                 if ownership_carrier_loan_exempt(ast_names, tables, own, state, expr, place, loan, scopes) || ownership_loan_contested(state, loan) {
                     skip

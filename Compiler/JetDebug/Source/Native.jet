@@ -3874,8 +3874,9 @@ Session: struct {
 
     // Trap every breakpoint's addresses in the program.
     plant_breakpoints: fn(^self) Error! {
-        loop breakpoint in self.breakpoints {
-            loop address in breakpoint.addresses {
+        loop row in 0..<self.breakpoints.len() {
+            loop at in 0..<self.breakpoints[row].addresses.len() {
+                address: self.breakpoints[row].addresses[at]
                 if !self.plant(address) {
                     return Err(Error{detail: "couldn't write a breakpoint at {shared.hex2(address)}"})
                 }
@@ -4728,13 +4729,7 @@ Session: struct {
         frames_place(^self.image.frames, base, placed, lows, lengths)
         self.breakpoints = moved
         self.lift_unwanted()
-        loop breakpoint in self.breakpoints {
-            loop address in breakpoint.addresses {
-                if !self.plant(address) {
-                    return Err(Error{detail: "couldn't write a breakpoint at {shared.hex2(address)}"})
-                }
-            }
-        }
+        self.plant_breakpoints() !! return Err(err)
         // An expression compiled before the fix was checked against the
         // sources the fix replaced.
         self.evals = [String:Shared<NativeEval>]{}
@@ -5705,10 +5700,11 @@ Session: struct {
     // this thread is stepped off a trap byte at its pc first.
     go: fn(^self, how: loader.X64TraceResume) -> Event Error! {
         if how == loader.X64TraceResume.Run {
-            loop (index, watch) in self.watches {
-                if watch.register < 0 { skip }
-                if watch.thread != self.trace.thread {
-                    if self.thread_row(watch.thread) < 0 {
+            loop index in 0..<self.watches.len() {
+                if self.watches[index].register < 0 { skip }
+                thread: self.watches[index].thread
+                if thread != self.trace.thread {
+                    if self.thread_row(thread) < 0 {
                         self.end_watch(index) !! return Err(err)
                         break
                     }
@@ -5717,7 +5713,7 @@ Session: struct {
                         stepped: self.go_free(loader.X64TraceResume.Step) !! return Err(err)
                         if stepped.ends_run() { return Ok(stepped) }
                     }
-                    self.trace.thread = watch.thread
+                    self.trace.thread = thread
                 }
                 return self.watch_steps(index)!
             }

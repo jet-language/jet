@@ -842,7 +842,10 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
     ^complete: true
     ^reachable: true
     ^index: 0
+    ^paused_walks: [Int]{}
     loop index < statements.len() {
+        ownership_resume_walks(paused_walks, ^check)
+        paused_walks = ownership_pause_left_walks(tables, statements, index, ^check)
         // Each statement is read in place (`statements[index]`): a binding of
         // the row copied the whole statement, its nested bodies included.
         check.context.lambda_statement_tails[tail_frame_depth].start_index = index + 1
@@ -1347,6 +1350,13 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                         if parameter_elements {
                             element_places = ownership_element_places(program.registration_graph.interner.names, tables, collection_expr, var_span, check)
                         }
+                        ^walked_places: [OwnershipPlace]{}
+                        if !consumes_collection && !range_source && !item_mutable {
+                            walked: stmt_for_in_driven_root(program.registration_graph.interner.names, tables, check.tables_own, collection_expr) != None || stmt_for_in_held_part(program.registration_graph.interner.names, tables, check.tables_own, collection_expr, collection, check.context.arena.tree, false) != None
+                            if walked && stmt_for_in_stable_list(program.registration_graph.interner, type_delta, collection.ty) {
+                                walked_places = ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, collection_expr, check.scopes, check.state)
+                            }
+                        }
                         scope_enter(^check.scopes, ^check.state, "for.in@{span.start}")
                         ^label_name: String?{None}
                         if label != None {
@@ -1427,6 +1437,12 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
                             check.context.iter_borrowed.push(driven)
                         } else if !borrowed_map && !range_source && stmt_for_in_held_part(program.registration_graph.interner.names, tables, check.tables_own, collection_expr, collection, check.context.arena.tree, item_mutable) == .Val(part) {
                             check.context.iter_borrowed.push(part)
+                        }
+                        stmt_for_in_hold_walk(walked_places, overlay.ast_over_expr_span(tables, check.tables_own, collection_expr), ^check)
+                        if walked_places.len() > 0 && !nested_bindingless && !is_copy2(^type_delta, item_type, environment, program, check.context.generic_params) {
+                            if var2 == .Val(second) { ownership_record_owner_loans(^check, name_text2(program, check.context, second.name), second.span, walked_places, true) } else {
+                                ownership_record_owner_loans(^check, name_text2(program, check.context, var), var_span, walked_places, true)
+                            }
                         }
                         references_before: check.state.references.len()
                         diagnostics_before: check.diagnostics.len()
@@ -1838,6 +1854,7 @@ check_statements_before: fn(type_delta: ^[foundation.InternerDelta], tables: fou
         stmt_note_silent_incomplete(tables, statements[index], statement_complete, complete, ^check, statement_diagnostics, statement_reasons)
         index += 1
     }
+    ownership_resume_walks(paused_walks, ^check)
     stmt_leave_statements(^check, tail_frame_depth, tail_body_id, entered_nesting)
     check.scopes.return_type = previous_return_type
     check.scopes.failure_carrier = previous_failure_carrier.copy()

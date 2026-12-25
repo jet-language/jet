@@ -3198,15 +3198,22 @@ jfmt_one_line_trial_lost: fn(f: JetFmt) -> Bool {
     f.one_line_trials > 0 && (f.col > JFMT_MAX_WIDTH || jfmt_out_since_has_newline(f, f.one_line_trial_start))
 }
 
+// Writes `#Name(args)` for the inline rule at row `at`. The marker is its own
+// value: its arguments are written into `f`, which holds the rules.
+jfmt_fmt_rule: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^JetFmt, at: Int) {
+    marker: f.inline_rules[at].marker
+    jfmt_write(^f, "#")
+    jfmt_fmt_marker(tables, own, ^f, marker)
+}
+
 // Writes `#Name ` for each kept rule of `site` that prefixes the construct
 // starting at `start`. A statement or declaration row targets the construct;
 // a parameter, arm or trait-member row targets its own marker, which the
 // construct follows.
 jfmt_fmt_rules_before: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^JetFmt, site: items_mod.RuleSite, start: Int) {
-    loop application in f.inline_rules {
-        if !jfmt_rule_anchored(f, application, site, start) { skip }
-        jfmt_write(^f, "#")
-        jfmt_fmt_marker(tables, own, ^f, application.marker)
+    loop at in 0..<f.inline_rules.len() {
+        if !jfmt_rule_anchored(f, f.inline_rules[at], site, start) { skip }
+        jfmt_fmt_rule(tables, own, ^f, at)
         jfmt_write(^f, " ")
     }
 }
@@ -3214,11 +3221,11 @@ jfmt_fmt_rules_before: fn(tables: foundation.ASTTables, own: foundation.ASTTable
 // Like `jfmt_fmt_rules_before`, omitting the rule whose marker span matches
 // `skip_span` (already emitted by a `#Off`/`#On` switched statement itself).
 jfmt_fmt_rules_before_skip_span: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^JetFmt, site: items_mod.RuleSite, start: Int, skip_span: foundation.Span) {
-    loop application in f.inline_rules {
-        if !jfmt_rule_anchored(f, application, site, start) { skip }
-        if application.marker.span.start == skip_span.start && application.marker.span.end == skip_span.end { skip }
-        jfmt_write(^f, "#")
-        jfmt_fmt_marker(tables, own, ^f, application.marker)
+    loop at in 0..<f.inline_rules.len() {
+        if !jfmt_rule_anchored(f, f.inline_rules[at], site, start) { skip }
+        written: f.inline_rules[at].marker.span
+        if written.start == skip_span.start && written.end == skip_span.end { skip }
+        jfmt_fmt_rule(tables, own, ^f, at)
         jfmt_write(^f, " ")
     }
 }
@@ -3314,11 +3321,10 @@ jfmt_rules_anchored_at: fn(f: JetFmt, site: items_mod.RuleSite, start: Int) -> B
 // parser keeps for a marker with no value. False when no marker is applied
 // there.
 jfmt_fmt_expression_rule: fn(tables: foundation.ASTTables, own: foundation.ASTTables, f: ^JetFmt, span: foundation.Span) -> Bool {
-    loop application in f.inline_rules {
-        if application.target == .Val(target) {
-            if target.start == span.start && target.end == span.end && (jfmt_rule_at(application, items_mod.RuleSite.Expression) || jfmt_rule_at(application, items_mod.RuleSite.Block)) {
-                jfmt_write(^f, "#")
-                jfmt_fmt_marker(tables, own, ^f, application.marker)
+    loop at in 0..<f.inline_rules.len() {
+        if f.inline_rules[at].target == .Val(target) {
+            if target.start == span.start && target.end == span.end && (jfmt_rule_at(f.inline_rules[at], items_mod.RuleSite.Expression) || jfmt_rule_at(f.inline_rules[at], items_mod.RuleSite.Block)) {
+                jfmt_fmt_rule(tables, own, ^f, at)
                 return true
             }
         }

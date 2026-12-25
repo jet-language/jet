@@ -915,7 +915,8 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
     ^stop_tails: Rows<IRX64StopTail>{}
     // The text row of the function's source path, which every stop passes.
     file_path: shared3.x64_text_rows_get(tables.texts, m.names.texts[Int{f.source_file.id}])
-    loop cold in e.colds {
+    colds: replace(^e.colds, [])
+    loop cold in colds {
         e.at = cold.at
         e.code.at = cold.at
         here: e.code.bytes.len()
@@ -1123,6 +1124,7 @@ x64_emit_colds: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
             }
         }
     }
+    if e.colds.len() > 0 { panic("x64_emit_colds: a slow path left a slow path of its own") }
 }
 
 // Where slow path `cold` leaves once it published a stop: its stop point's
@@ -1679,7 +1681,8 @@ x64_zone_stub: fn(e: ^IRX64Emitter, start: Int, end: Int) {
 // stub. A site in a stop edge (a marked function's close) gets its stub
 // after the edges: one zone call, which has no stop edge of its own.
 x64_zone_stubs: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: shared3.IRX64Allocation, tables: shared3.IRX64FunctionTables, lines: ^[emission.X64LineRow], poll: Int, trap: Int, turn: Int, from: Int) {
-    loop (nth, stub) in e.stubs {
+    stubs: replace(^e.stubs, [])
+    loop (nth, stub) in stubs {
         if nth < from { skip }
         x64_land(^e, stub.site)
         e.open = stub.open.copy()
@@ -1717,6 +1720,8 @@ x64_zone_stubs: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al:
     }
     e.sunk_site = -1
     e.sunk_end = -1
+    if e.stubs.len() > 0 { panic("x64_zone_stubs: a stub left a stub of its own") }
+    e.stubs = stubs.move()
 }
 
 // The skip of a zone site or region in code no image lists the sites of
@@ -4442,7 +4447,8 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
     ^tail_pads: [Int]{}
     ^tail_froms: [Int]{}
     ^tail_nexts: [Int]{}
-    loop (nth, pad) in e.pads {
+    pads: replace(^e.pads, [])
+    loop (nth, pad) in pads {
         ^label: exit
         bare: pad.end == pad.at + 2 && f.op[pad.at + 1] == .Return && f.a[pad.at + 1] < 0
         if !bare {
@@ -4463,7 +4469,7 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
             if probe >= 0 {
                 key: x64_pad_key(f, al, pad, pad.at + 1, -1, ^names)
                 loop probe >= 0 {
-                    prior: e.pads[entry_pads[probe]]
+                    prior: pads[entry_pads[probe]]
                     if x64_same_key(x64_pad_key(f, al, prior, prior.at + 1, -1, ^names), key) {
                         label = entry_labels[probe]
                         break
@@ -4493,7 +4499,7 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
                         if tprobe < 0 { skip }
                         tail: x64_pad_key(f, al, pad, from, token, ^names)
                         loop tprobe >= 0 {
-                            prior: e.pads[tail_pads[tprobe]]
+                            prior: pads[tail_pads[tprobe]]
                             other_key: x64_pad_key(f, al, prior, tail_froms[tprobe], tail_tokens[tprobe], ^names)
                             if x64_same_key(other_key, tail) && x64_share_safe(f, al, prior, tail_froms[tprobe], pad) {
                                 share = from
@@ -4575,6 +4581,7 @@ x64_pads: fn(e: ^IRX64Emitter, m: shared3.Module, f: shared3.Function, al: share
     e.open = [Int]{}
     e.heads = [Int]{}
     e.falses = [Int]{}
+    if e.pads.len() > 0 { panic("x64_pads: a stop edge left a stop edge of its own") }
 }
 
 // The cleanup token of stop edge `pad` (ir_stop_return's, or an inlined
@@ -6019,7 +6026,8 @@ x64_compile_body: fn(m: shared3.Module, f: shared3.Function, tables: shared3.IRX
     body_returns: e.returns.len()
     x64_pads(^e, m, f, al, tables, exit, ^lines)
     x64_zone_stubs(^e, m, f, al, tables, ^lines, poll, trap, turn, body_stubs)
-    loop (nth, site) in e.returns {
+    loop nth in 0..<e.returns.len() {
+        site: e.returns[nth]
         x64_patch(^e, site, if nth < body_returns { epilogue } else { exit })
     }
     x64_emit_colds(^e, m, f, al, tables, exit, ^lines)
