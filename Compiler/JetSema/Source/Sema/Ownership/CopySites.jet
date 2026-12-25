@@ -106,6 +106,9 @@ CopySiteWalk: struct {
     forwarded: Bool,
     // The position is a `:` view binding (sema_copy_site_check_view_binding).
     binds_view: Bool,
+    // The compiler locals of the match tables around the value that hold what
+    // `map.get(key)` lent. Their scopes have closed by now.
+    lent: [String]{[]},
 }
 
 copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
@@ -162,6 +165,7 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
         // A block (a fallback block, a hoisted match table) yields its tail.
         .InlineBlock(body) -> {
             if body.len() == 0 { return true }
+            if body[0] == .Let(local, _, init, _) && local.generated && shared3.copy_site_map_lookup(program.registration_graph.interner, type_delta, init, check.scopes) { copy_site_note_lent(^forwarding, local) }
             if body[body.len() - 1] == {
                 .ExprStmt(tail, _) -> copy_site_check_owned_walk(^type_delta, tables, tail, program, environment, ^check, forwarding)
                 .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .Return(_, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> true
@@ -176,7 +180,7 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
             walk.binds_view || copy_site_require_move_mark(^type_delta, tables, value, program, environment, ^check)
         }
         .Local(local) -> {
-            if walk.taken { return true }
+            if walk.taken { return copy_site_refuse_lent_name(^type_delta, value, program, environment, ^check) }
             if walk.forwarded && !copy_site_refuse_forwarded_param(^type_delta, value, local.name, walk.binds_view, program, environment, ^check) {
                 return false
             }
@@ -225,6 +229,8 @@ copy_site_check_owned_row: fn(type_delta: ^[foundation.InternerDelta], tables: f
     }
     if kind == .InlineBlock(body) {
         if body.len() == 0 { return true }
+        first: body_mod.stmt_at(check.context.arena.tree, body[0] - check.context.arena.tree.stmt_base)
+        if first == .Let(local, _, init, _) && local.generated && init >= base && shared3.copy_site_map_lookup(program.registration_graph.interner, type_delta, copy_site_row_place(check.context.arena.tree, init), check.scopes) { copy_site_note_lent(^forwarding, local) }
         last: body_mod.stmt_at(check.context.arena.tree, body[body.len() - 1] - check.context.arena.tree.stmt_base)
         if last == .ExprStmt(tail, _) { return copy_site_check_owned_row(^type_delta, tables, tail, ^arms, program, environment, ^check, forwarding) }
         return true
@@ -232,11 +238,19 @@ copy_site_check_owned_row: fn(type_delta: ^[foundation.InternerDelta], tables: f
     place: copy_site_row_place(check.context.arena.tree, row)
     if place.kind == .Flat(_) { return true }
     if copy_site_place_root(place) == .Val(root) && root.kind == .Local(local) && !walk.taken {
-        if copy_site_row_arm_binding(check.context.arena.tree, arms, local.name, check.scopes) == .Val(found) {
+        if copy_site_row_arm_binding(program.registration_graph.interner, type_delta, check.context.arena.tree, arms, local.name, check.scopes, walk) == .Val(found) {
             if !copy_site_check_payload(^type_delta, tables, found, local.name, root.span, place, program, environment, ^check, walk) { return false }
         }
     }
     copy_site_check_resource_place(^type_delta, place, program, environment, ^check, walk)
+}
+
+// `found.move()` over what `map.get(key)` lent: a type parameter's argument
+// decides it (GenericDuties.jet); a resource's name is refused as a place
+// alias (sema_ownership_reject_place_alias_move).
+copy_site_refuse_lent_name: fn(type_delta: ^[foundation.InternerDelta], value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> Bool {
+    if copy_site_in_place_fix(value, check.scopes) != None { return true }
+    shared3.copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check)
 }
 
 // A place read whose plain values are copied unasked: only a second owner of a
@@ -252,26 +266,28 @@ copy_site_check_resource_place: fn(type_delta: ^[foundation.InternerDelta], plac
     shared3.copy_site_refuse_resource_copy(^type_delta, place, program, environment, ^check)
 }
 
+copy_site_note_lent: fn(walk: ^CopySiteWalk, local: foundation.TLocal) { walk.lent.push(local.name.copy()) }
+
 // What the innermost of the flat `if`s in `arms` whose condition binds `name`
 // binds it to, or None.
-copy_site_row_arm_binding: fn(tree: foundation.Tree, arms: [Int], name: String, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
+copy_site_row_arm_binding: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, arms: [Int], name: String, scopes: shared3.ScopeTable, walk: CopySiteWalk) -> CopySitePatternBinding? {
     loop index in 0..<arms.len() {
         kind: body_mod.kind_at(tree, arms[arms.len() - 1 - index] - tree.node_base)
         if kind == .IfExpr(condition, _, _, _, _) {
-            found: copy_site_row_binding(tree, condition, name, scopes)
+            found: copy_site_row_binding(type_table, type_delta, tree, condition, name, scopes, walk)
             if found != None { return found }
         }
     }
     None
 }
 
-copy_site_row_binding: fn(tree: foundation.Tree, condition: foundation.IfCond, name: String, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
+copy_site_row_binding: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], tree: foundation.Tree, condition: foundation.IfCond, name: String, scopes: shared3.ScopeTable, walk: CopySiteWalk) -> CopySitePatternBinding? {
     if condition == {
-        .IfLet(pattern, subject) -> copy_site_bound_name(pattern.bindings, name, copy_site_row_place(tree, subject), scopes)
+        .IfLet(pattern, subject) -> copy_site_bound_name(type_table, type_delta, pattern.bindings, name, copy_site_row_place(tree, subject), scopes, walk)
         .And(left, right) -> {
-            found: copy_site_row_binding(tree, right, name, scopes)
+            found: copy_site_row_binding(type_table, type_delta, tree, right, name, scopes, walk)
             if found != None { return found }
-            copy_site_row_binding(tree, left, name, scopes)
+            copy_site_row_binding(type_table, type_delta, tree, left, name, scopes, walk)
         }
         .Plain(_) -> None
     }
@@ -331,7 +347,7 @@ copy_site_check_arm_payload: fn(type_delta: ^[foundation.InternerDelta], tables:
     }
     root: copy_site_place_root(value) ?? return true
     if root.kind == .Local(local) {
-        found: copy_site_pattern_binding(condition, local.name, check.scopes) ?? return true
+        found: copy_site_pattern_binding(program.registration_graph.interner, type_delta, condition, local.name, check.scopes, walk) ?? return true
         return copy_site_check_payload(^type_delta, tables, found, local.name, root.span, value, program, environment, ^check, walk)
     }
     true
@@ -342,7 +358,11 @@ copy_site_check_arm_payload: fn(type_delta: ^[foundation.InternerDelta], tables:
 copy_site_check_payload: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, found: CopySitePatternBinding, name: String, root: foundation.Span, value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
     if shared3.scope_type_is_copy(^type_delta, value.ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
     facts: shared3.classify(^type_delta, value.ty, shared3.Intent.Clone, environment, program, check.context.generic_params, false)
-    if !facts.complete || !facts.holds_resource { return true }
+    if !facts.complete { return true }
+    if !facts.holds_resource {
+        if found.lent { shared3.generic_duty_note(type_delta, value.ty, shared3.copy_site_place_text(value), false, environment, program, ^check.context) }
+        return true
+    }
     if found.in_place {
         check.diagnostics.push(shared3.error2("E0211", value.span, "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}` can't be copied out of the place it is read from", "`{name}` is a payload of storage this scope does not own; it holds a resource, which has one cleanup owner, and this position takes an owned value, so the copy and the place would both close the same resource", "use `{name}` inside its arm, where it reads the matched place, instead of carrying it out"))
         return false
@@ -368,23 +388,29 @@ copy_site_place_root: fn(value: shared3.TExpr) -> shared3.TExpr? {
 CopySitePatternBinding: struct {
     span: foundation.Span,
     in_place: Bool,
+    // The subject is what `map.get(key)` lent.
+    lent: Bool,
 }
 
-copy_site_bound_name: fn(bindings: [foundation.TPatternBindingFact], name: String, subject: shared3.TExpr, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
+copy_site_bound_name: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], bindings: [foundation.TPatternBindingFact], name: String, subject: shared3.TExpr, scopes: shared3.ScopeTable, walk: CopySiteWalk) -> CopySitePatternBinding? {
     loop binding in bindings {
-        if binding.name == name { return Val(CopySitePatternBinding{span: binding.span, in_place: copy_site_subject_reads_in_place(subject, scopes)}) }
+        if binding.name == name {
+            tabled: if subject.kind == .Local(local) { walk.lent.contains(local.name) } else { false }
+            lent: tabled || shared3.copy_site_map_lookup(type_table, type_delta, subject, scopes)
+            return Val(CopySitePatternBinding{span: binding.span, in_place: lent || copy_site_subject_reads_in_place(subject, scopes), lent: lent})
+        }
     }
     None
 }
 
 // What a condition's pattern binds `name` to, or None.
-copy_site_pattern_binding: fn(condition: shared3.TIfCond, name: String, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
+copy_site_pattern_binding: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], condition: shared3.TIfCond, name: String, scopes: shared3.ScopeTable, walk: CopySiteWalk) -> CopySitePatternBinding? {
     if condition == {
-        .IfLet(pattern, subject) -> copy_site_bound_name(pattern.bindings, name, subject, scopes)
+        .IfLet(pattern, subject) -> copy_site_bound_name(type_table, type_delta, pattern.bindings, name, subject, scopes, walk)
         .And(left, right) -> {
-            found: copy_site_pattern_binding(right, name, scopes)
+            found: copy_site_pattern_binding(type_table, type_delta, right, name, scopes, walk)
             if found != None { return found }
-            copy_site_pattern_binding(left, name, scopes)
+            copy_site_pattern_binding(type_table, type_delta, left, name, scopes, walk)
         }
         .Plain(_) -> None
     }
@@ -421,7 +447,7 @@ copy_site_require_move_mark: fn(type_delta: ^[foundation.InternerDelta], tables:
                 if shared3.ownership_span_same(known, span) { return false }
             }
         }
-        owner: if root.kind == .Local(local) { local.name.copy() } else { shared3.copy_site_place_text(root) }
+        owner: shared3.copy_site_place_text(root)
         check.diagnostics.push(copy_site_field_copy_diagnostic(shared3.copy_site_place_text(value), span, owner))
         return false
     }
@@ -958,7 +984,7 @@ copy_site_place_text: fn(value: TExpr) -> String {
 // E0211 here; true when the read is no such copy.
 copy_site_refuse_resource_copy: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     if scope_type_is_copy(^type_delta, value.ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
-    if !copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check) { return false }
+    if copy_site_in_place_fix(value, check.scopes) == None && !copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check) { return false }
     fix: copy_site_in_place_fix(value, check.scopes) ?? return true
     facts: classify(^type_delta, value.ty, Intent.Clone, environment, program, check.context.generic_params, false)
     if !facts.complete || !facts.holds_resource {
@@ -977,13 +1003,23 @@ copy_site_refuse_resource_copy: fn(type_delta: ^[foundation.InternerDelta], valu
 // keeps the value it found and closes it, so the call only lends it: a test, a
 // comparison or a `:` binding reads it there.
 copy_site_lent_lookup: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
-    if !copy_site_map_lookup(program.registration_graph.interner, type_delta, value) { return false }
-    facts: classify(^type_delta, value.ty, Intent.Clone, environment, program, check.context.generic_params, false)
+    if !copy_site_map_lookup(program.registration_graph.interner, type_delta, value, check.scopes) { return false }
+    copy_site_holds_resource(^type_delta, value.ty, program, environment, check)
+}
+
+copy_site_holds_resource: fn(type_delta: ^[foundation.InternerDelta], ty: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> Bool {
+    if foundation.type_is_none(ty) { return false }
+    facts: classify(^type_delta, ty, Intent.Clone, environment, program, check.context.generic_params, false)
     facts.complete && facts.holds_resource
 }
 
-copy_site_map_lookup: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: TExpr) -> Bool {
-    if value.kind == .Field(base, _) | .OptField(base, _, _) { return copy_site_map_lookup(type_table, type_delta, base) }
+// `map.get(key)`, a name that reads what it lent, or a field of either.
+copy_site_map_lookup: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], value: TExpr, scopes: ScopeTable) -> Bool {
+    if value.kind == .Local(local) {
+        index: scope_resolve_index(scopes, local.name) ?? return false
+        return binding_flag(scopes.bindings[index], BINDING_FLAG_MAP_LENT)
+    }
+    if value.kind == .Field(base, _) | .OptField(base, _, _) { return copy_site_map_lookup(type_table, type_delta, base, scopes) }
     if value.kind == .MethodCall(receiver, method, _, _) {
         return method.name == "get" && foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, receiver.ty)) == .Map(_, _, _)
     }
@@ -995,9 +1031,9 @@ copy_site_map_lookup: fn(type_table: foundation.Interner, type_delta: [foundatio
 // close it. E0211, as a List's `.get(n)` is; a type parameter's argument
 // decides it at each call (GenericDuties.jet). True when `value` lends none.
 copy_site_refuse_lent_lookup: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
-    if !copy_site_map_lookup(program.registration_graph.interner, type_delta, value) { return true }
+    if !copy_site_map_lookup(program.registration_graph.interner, type_delta, value, check.scopes) { return true }
     if !copy_site_lent_lookup(^type_delta, value, program, environment, check) {
-        generic_duty_note(type_delta, value.ty, "", false, environment, program, ^check.context)
+        generic_duty_note(type_delta, value.ty, copy_site_place_text(value), false, environment, program, ^check.context)
         return true
     }
     shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))

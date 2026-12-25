@@ -1350,8 +1350,9 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     is_discard: binding.name == names_mod.NAME_UNDERSCORE
     reads_projection: !is_discard && !binding.mutable && stmt_binding_reads_projection(program.registration_graph.interner.names, tables, check.tables_own, binding.init, check.scopes)
     // `found: map.get(key)` names the value where the map keeps it.
-    lent_lookup: !binding.mutable && copy_site_lent_lookup(^type_delta, init, program, environment, check)
-    owned: if is_discard || lent_lookup { true } else if reads_projection { copy_site_check_view_binding(^type_delta, tables, init, program, environment, ^check) } else { copy_site_check_guard_owned(^type_delta, tables, init, program, environment, ^check, false) }
+    map_lookup: !binding.mutable && copy_site_map_lookup(program.registration_graph.interner, type_delta, init, check.scopes)
+    lent_lookup: map_lookup && copy_site_holds_resource(^type_delta, init.ty, program, environment, check)
+    owned: if is_discard || lent_lookup || (map_lookup && init.kind == .MethodCall(_, _, _, _)) { true } else if reads_projection { copy_site_check_view_binding(^type_delta, tables, init, program, environment, ^check) } else { copy_site_check_guard_owned(^type_delta, tables, init, program, environment, ^check, false) }
     if !owned || (binding.mutable && !is_discard && !copy_site_refuse_borrowed_copy(^type_delta, tables, binding.init, "the binding `{binding_name}`", program, environment, ^check)) {
         stmt_declare_unchecked_binding(^type_delta, binding, program, environment, ^check)
         return None
@@ -1422,6 +1423,7 @@ stmt_check_binding: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
     if !binding.mutable && !string_view && (lent_lookup || reads_projection || stmt_binding_reads_projection(program.registration_graph.interner.names, tables, check.tables_own, binding.init, check.scopes)) {
         scope_mark_place_alias(^check.scopes, symbol.name)
     }
+    if map_lookup { scope_mark_map_lent(^check.scopes, symbol.name) }
     if !binding.mutable && binding.sigil_span != None {
         scope_mark_changeable_mark_at(^check.scopes, symbol.name, foundation.Span{start: binding.name_span.start, end: binding.name_span.start})
     }

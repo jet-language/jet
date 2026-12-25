@@ -1694,7 +1694,7 @@ expression_check_pattern_condition: fn(type_delta: ^[foundation.InternerDelta], 
     }
     ^facts: [foundation.TPatternBindingFact]{}
     ^bindings: [shared3.ConditionBinding]{}
-    lent_lookup: shared3.copy_site_lent_lookup(^type_delta, checked_subject, program, environment, check)
+    lent_lookup: shared3.copy_site_map_lookup(program.registration_graph.interner, type_delta, checked_subject, check.scopes)
     checked.bindings.reverse()
     loop checked.bindings.len() > 0 {
         ^updated: checked.bindings.pop() ?? break
@@ -4031,6 +4031,7 @@ expression_if_bind_subject: fn(type_delta: ^[foundation.InternerDelta], tables: 
     bounds: tree_expr_known_bounds(init)
     // The hoisted local reads its subject's place in place when the subject
     // does, so the arms' payload bindings do too.
+    map_lent: copy_site_map_lookup(program.registration_graph.interner, type_delta, init, check.scopes)
     in_place: !window && (expression_source_reads_in_place(program.registration_graph.interner.names, tables, check.tables_own, subject, check.scopes) || copy_site_lent_lookup(^type_delta, init, program, environment, check))
     access: if window { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
     // A value table's internal subject lives in the table's own frame and
@@ -4042,6 +4043,7 @@ expression_if_bind_subject: fn(type_delta: ^[foundation.InternerDelta], tables: 
         ^_: scope_declare_local(^check.scopes, symbol, key, window, access, bounds, false)
     }
     if in_place { scope_mark_place_alias(^check.scopes, name) }
+    if map_lent { scope_mark_map_lent(^check.scopes, name) }
     ownership_declare_binding(^check.state, symbol, false)
     // The arms' payload sources are rooted at this local; the subject it
     // stands for decides whether a payload moves out of a named place.
@@ -4074,7 +4076,7 @@ ConditionBinding: struct {
     // (sema_expression_record_error_value_views).
     error_value: Bool,
     // The payload stays in the map `map.get(key)` read it from
-    // (sema_copy_site_lent_lookup).
+    // (sema_copy_site_map_lookup).
     lent: Bool,
 }
 
@@ -4239,7 +4241,7 @@ expression_declare_condition_bindings: fn(type_delta: ^[foundation.InternerDelta
         extracted_view_mut: if !binding.window && !foundation.type_is_none(binding.symbol.ty) { if foundation.types_view(program.registration_graph.interner, type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, binding.symbol.ty)) == .Apply(view_name, _) { view_name == "ViewMut" } else { false } } else { false }
         access: if binding.window || extracted_view_mut { foundation.AccessConvention.Write } else { foundation.AccessConvention.Read }
         // Resolved before the binding can shadow its subject's root name.
-        in_place: !binding.window && !extracted_view_mut && (binding.lent || expression_sources_read_in_place(program.registration_graph.interner.names, tables, check.tables_own, binding.sources, check.scopes))
+        in_place: !binding.window && !extracted_view_mut && ((binding.lent && copy_site_holds_resource(^type_delta, binding.symbol.ty, program, environment, check)) || expression_sources_read_in_place(program.registration_graph.interner.names, tables, check.tables_own, binding.sources, check.scopes))
         if !scope_declare_local(^check.scopes, binding.symbol, binding.key, binding.window, access, None, false) {
             if binding.window || !expression_refines_optional(program.registration_graph.interner, ^type_delta, check.scopes, binding.symbol) {
                 if track {
@@ -4251,6 +4253,7 @@ expression_declare_condition_bindings: fn(type_delta: ^[foundation.InternerDelta
             scope_refine_local(^check.scopes, binding.symbol, binding.key)
         }
         if in_place { scope_mark_place_alias(^check.scopes, binding.symbol.name) }
+        if binding.lent { scope_mark_map_lent(^check.scopes, binding.symbol.name) }
         if !binding.window && !extracted_view_mut && binding.sources.len() > 0 {
             if ownership_expr_root_name(program.registration_graph.interner.names, tables, check.tables_own, binding.sources[0]) == .Val(subj) && !subj.starts_with("__jet_") {
                 scope_mark_pattern_subject(^check.scopes, binding.symbol.name, subj)
