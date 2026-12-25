@@ -241,7 +241,7 @@ reach_test_load_leaks: fn(call: String, owner: String) -> shared4.LoadResult Err
     load
 }
 
-// Only lookup reaches the private part. Neither caller names core.mem.
+// Only lookup reaches the private part. Neither caller names core.collections.cache.
 reach_test_load_memo_part: fn(member: String, part: String) -> shared4.LoadResult Err! {
     ^request: reach_test_request("use tools: core.devtools\nrun: fn() {{ print(tools.{member}()) }}\n")
     owner: "use {{\n    table: __core_devtools_table\n}}\n\nplain: fn() -> Int {{ 1 }}\n\nlookup: fn() -> Int {{ table.value() }}\n"
@@ -249,7 +249,7 @@ reach_test_load_memo_part: fn(member: String, part: String) -> shared4.LoadResul
     request.core_sources = [shared4.CoreSource]{
         {module_name: "core.devtools", alias: "core_devtools", path: "Core/devtools-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(owner)},
         {module_name: "__core_devtools_table", alias: "__core_devtools_table", path: "Core/devtools-reach-table.jet", owner: "core.devtools", owned_members: [String]{}, runtime: false, text: shared4.core_text(part)},
-        {module_name: "core.mem", alias: "core_mem", path: "Core/mem-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(roles)},
+        {module_name: "core.collections.cache", alias: "core_collections_cache", path: "Core/cache-reach.jet", owner: "", owned_members: [String]{}, runtime: false, text: shared4.core_text(roles)},
     }
     load: shared4.load2(request)!
     assert(load.complete && !shared4.has_errors2(load.diagnostics))
@@ -260,33 +260,33 @@ reach_test_load_memo_part: fn(member: String, part: String) -> shared4.LoadResul
     part: "#Memo value: fn() -> Int {{ 7 }}\n"
     plain: reach_test_load_memo_part("plain", part)!
     assert(!reach_test_has_module(plain, "__core_devtools_table"))
-    assert(!reach_test_has_module(plain, "core.mem"))
+    assert(!reach_test_has_module(plain, "core.collections.cache"))
     lookup: reach_test_load_memo_part("lookup", part)!
     assert(reach_test_has_module(lookup, "__core_devtools_table"))
-    assert_eq(reach_test_functions(lookup, "core.mem"), [String]{"promote"})
+    assert_eq(reach_test_functions(lookup, "core.collections.cache"), [String]{"promote"})
 }
 
 #Test("a type named Memo in a reached private Core part does not demand the role module") {
     lookup: reach_test_load_memo_part("lookup", "Memo: struct {{ n: Int }}\n\nvalue: fn() -> Int {{ Memo{{ n: 7 }}.n }}\n")!
     assert(reach_test_has_module(lookup, "__core_devtools_table"))
-    assert(!reach_test_has_module(lookup, "core.mem"))
+    assert(!reach_test_has_module(lookup, "core.collections.cache"))
 }
 
-#Test("ordinary Memo list elements and call arguments in a private part do not demand core.mem") {
+#Test("ordinary Memo list elements and call arguments in a private part do not demand core.collections.cache") {
     prefix: "Memo: struct {{ n: Int }}\n\n"
     list: reach_test_load_memo_part("lookup", "{prefix}value: fn() -> Int {{\n    xs: [Memo]{{Memo{{ n: 7 }}}}\n    return xs[0].n\n}}\n")!
     assert(reach_test_has_module(list, "__core_devtools_table"))
-    assert(!reach_test_has_module(list, "core.mem"))
+    assert(!reach_test_has_module(list, "core.collections.cache"))
     call: reach_test_load_memo_part("lookup", "{prefix}add: fn(x: Int, y: Memo) -> Int {{ x + y.n }}\n\nvalue: fn() -> Int {{ add(1, Memo{{ n: 6 }}) }}\n")!
     assert(reach_test_has_module(call, "__core_devtools_table"))
-    assert(!reach_test_has_module(call, "core.mem"))
+    assert(!reach_test_has_module(call, "core.collections.cache"))
 }
 
 #Test("Memo at either end of a private part's marker group demands its role module") {
     first: reach_test_load_memo_part("lookup", "#[Memo, Requires(true, \"ok\")] value: fn() -> Int {{ 7 }}\n")!
-    assert_eq(reach_test_functions(first, "core.mem"), [String]{"promote"})
+    assert_eq(reach_test_functions(first, "core.collections.cache"), [String]{"promote"})
     last: reach_test_load_memo_part("lookup", "#[Requires(true, \"ok\"), /* cache */ Memo(bound: none)] value: fn() -> Int {{ 7 }}\n")!
-    assert_eq(reach_test_functions(last, "core.mem"), [String]{"promote"})
+    assert_eq(reach_test_functions(last, "core.collections.cache"), [String]{"promote"})
 }
 
 
@@ -743,8 +743,8 @@ reach_test_load_pair: fn(source: String, math: String, text: String) -> shared4.
     fraction: reach_test_load_module("use m: core.math\nrun: fn() {{ print(m.plain()) }}\nkeep: fn(f: m.Fraction) -> m.Fraction {{ f }}\n", "core.math", [String]{}, text)!
     assert_eq(reach_test_types(fraction, "core.math"), [String]{"Fraction"})
     assert_eq(reach_test_functions(fraction, "core.math"), [String]{"plain", "fraction_sum"})
-    // `4i` is a Complex, as Sema types it.
-    imaginary: reach_test_load_module("use m: core.math\nrun: fn() {{ print(4i) }}\n", "core.math", [String]{}, text)!
+    // `Complex{4i}` is a Complex, as Sema types it.
+    imaginary: reach_test_load_module("use m: core.math\nrun: fn() {{ print(Complex{{4i}}) }}\n", "core.math", [String]{}, text)!
     assert_eq(reach_test_types(imaginary, "core.math"), [String]{"Complex"})
     assert_eq(reach_test_functions(imaginary, "core.math"), [String]{"complex_sum"})
 }
