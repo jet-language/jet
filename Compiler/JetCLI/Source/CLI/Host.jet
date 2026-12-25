@@ -346,15 +346,6 @@ workspace_outcome: fn(outputs: [verbs.VerbOutput?]) -> verbs.VerbOutput {
     verbs.VerbOutput{stdout: stdout.join(""), stderr: stderr.join(""), exit_code: exit_code}
 }
 
-// One workspace member's `jet test`, as its child process ended.
-TestMemberRun: struct {
-    index: Int,
-    done: Bool,
-    code: Int,
-    output: String,
-    errors: String,
-}
-
 // A workspace command in children (JetCLIPlan.TestWorkspace): each of
 // `member_args` (`test` or `doc` and its words) runs as a child `executable`
 // ("" for this jet) with its `envs` row (none when `envs` is empty). A
@@ -415,8 +406,8 @@ test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]
     program: if executable == "" { cli_sys.executable() } else { executable.copy() }
     ^child_envs: shared5.test_runs_envs(envs, member_args.len(), scratch)
     // The handed-on report holds every child's records, so they share its id.
+    report_id: evidence_io.handoff_get(evidence_io.EVIDENCE_REPORT_ID_KEY) ?? "test:runs:{cli_process.current_pid()}:{cli_time.unix_ns()}"
     if handoff != "" {
-        report_id: evidence_io.handoff_get(evidence_io.EVIDENCE_REPORT_ID_KEY) ?? "test:runs:{cli_process.current_pid()}:{cli_time.unix_ns()}"
         loop index in 0..<child_envs.len() {
             shared5.test_row_handoff_push(^child_envs[index], evidence_io.EVIDENCE_REPORT_ID_KEY, report_id)
         }
@@ -455,43 +446,46 @@ test_workspace_run: fn(names: [String], member_args: [[String]], envs: [[String]
     }
     width: if heading == "member" && !workspace_serial(member_args) { shared5.native_test_width(cli_sys.cpu_count(), shared5.memory_available2(), shared5.JET_TEST_MEMBER_MEMORY) } else { 1 }
     ^exit_code: verbs.EXIT_OK2
-    loop run in shared5.test_members_run("{workspace_command(member_args)}: {heading}", names, argvs, clean_envs, width, quiet)! {
+    runs: shared5.test_members_run("{workspace_command(member_args)}: {heading}", names, argvs, clean_envs, width, quiet)!
+    loop run in runs {
         if run.code > exit_code { exit_code = run.code }
     }
-    if scratch == "" { return verbs.VerbOutput{stdout: "", stderr: "", exit_code: exit_code} }
+    unrun: if workspace_command(member_args) == "test" { shared5.test_none_ran_lines(names, runs) } else { "" }
+    if scratch == "" { return verbs.VerbOutput{stdout: unrun, stderr: "", exit_code: exit_code} }
+    codes: [loop run in runs { run.code }]
     ^problems: ""
     if results != "" {
-        problems = shared5.test_runs_results_write(results, scratch, names, tiers, program)
+        problems = shared5.test_runs_results_write(results, scratch, names, tiers, codes, program)
     }
     if handoff != "" {
-        problems = "{problems}{shared5.test_runs_report_write(handoff, scratch, names)}"
+        problems = "{problems}{shared5.test_runs_report_write(handoff, scratch, names, codes, report_id)}"
     }
     if problems != "" && verbs.EXIT_USER_ERROR2 > exit_code {
         exit_code = verbs.EXIT_USER_ERROR2
     }
-    verbs.VerbOutput{stdout: "", stderr: problems, exit_code: exit_code}
+    verbs.VerbOutput{stdout: unrun, stderr: problems, exit_code: exit_code}
 }
 
 // Runs one member's child in its own task, so a task that stops still
 // reports its member, as a failure.
-test_member_report: fn(index: Int, argv: [String], env: [String], done: Sender<TestMemberRun>) {
+test_member_report: fn(index: Int, argv: [String], env: [String], done: Sender<shared5.TestMemberRun>) {
     member: #Task test_member(index, argv.copy(), env.copy())
-    run: member.join() !! TestMemberRun{index: index, done: true, code: verbs.EXIT_USER_ERROR2, output: "", errors: "jet test: the run of `{argv.join(" ")}` stopped before it reported\n"}
+    run: member.join() !! shared5.TestMemberRun{index: index, done: true, code: verbs.EXIT_USER_ERROR2, output: "", errors: "jet test: the run of `{argv.join(" ")}` stopped before it reported\n"}
     test_member_send(done, run).drop("nobody collects a stopped test run")
 }
 
 // One member's report to the collector; a refused send means it is gone.
-test_member_send: fn(done: Sender<TestMemberRun>, run: ^^TestMemberRun) Err! {
+test_member_send: fn(done: Sender<shared5.TestMemberRun>, run: ^^shared5.TestMemberRun) Err! {
     done.send(run)!
 }
 
-test_member: fn(index: Int, argv: [String], env: [String]) -> TestMemberRun {
+test_member: fn(index: Int, argv: [String], env: [String]) -> shared5.TestMemberRun {
     ^spec: cli_process.cmd(argv)
     loop pair in 0..<(env.len() /% 2) { spec = spec.env(env[2 * pair], env[2 * pair + 1]) }
-    receipt: spec.run() !! return TestMemberRun{index: index, done: true, code: verbs.EXIT_USER_ERROR2, output: "", errors: "jet test: couldn't run `{argv.join(" ")}`: {err:Debug}\n"}
+    receipt: spec.run() !! return shared5.TestMemberRun{index: index, done: true, code: verbs.EXIT_USER_ERROR2, output: "", errors: "jet test: couldn't run `{argv.join(" ")}`: {err:Debug}\n"}
     ^code: receipt.code
     if !receipt.success && code <= 0 { code = verbs.EXIT_USER_ERROR2 }
-    TestMemberRun{index: index, done: true, code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
+    shared5.TestMemberRun{index: index, done: true, code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
 
 // `jet emit --<tier> <file>`. `--ast` parses the file (Emit.jet). `--ir`
@@ -5253,6 +5247,15 @@ compile_core_file_check: fn(file: String, source: String, path: String, color: B
         }
     }
     output
+}
+
+// One workspace member's `jet test`, as its child process ended.
+TestMemberRun: struct {
+    index: Int,
+    done: Bool,
+    code: Int,
+    output: String,
+    errors: String,
 }
 
 // Runs each argv as a child with its `envs` row of name, value pairs set, at

@@ -375,15 +375,16 @@ test_runs_envs: fn(envs: [[String]], count: Int, scratch: String) -> [[String]] 
 // Writes the one `results` document of the runs `names`, whose children
 // handed their evidence reports to `scratch` (jet_cli_test_runs_envs): each
 // run's rows at its `tiers` entry, `jet` the compiler that ran them. The
-// problems, one line each; "" when there are none.
-test_runs_results_write: fn(path: String, scratch: String, names: [String], tiers: [String], jet: String) -[FS, Env]> String {
+// problems, one line each; "" when there are none. `codes` are the runs'
+// exits: a run that failed before its tests ran is a failing row of its name.
+test_runs_results_write: fn(path: String, scratch: String, names: [String], tiers: [String], codes: [Int], jet: String) -[FS, Env]> String {
     ^results: [testkit.CaseResult]{}
     ^problems: ""
     loop (index, tier) in tiers {
         report_path: rooted_join(scratch, "{index}.bin")
         // The child stopped before its tests ran; its own stderr says why.
         if !cli_files.exists(report_path) {
-            problems = "{problems}jet test: run `{names[index]}`: no test ran, so `results` holds none of its rows\n"
+            if codes[index] != verbs.EXIT_OK2 { results.push(test_none_ran(names[index], tier)) }
             skip
         }
         report: evidence_io.evidence_report_read(report_path) !! {
@@ -400,12 +401,59 @@ test_runs_results_write: fn(path: String, scratch: String, names: [String], tier
     problems
 }
 
+// What a result list says of a run that failed before its first test, as one
+// whose package doesn't build does.
+TEST_NONE_RAN: "none of its tests ran: its package doesn't build, or it stopped before the first one"
+
+// The failing row of such a run: a result list never leaves a package out.
+test_none_ran: fn(name: String, tier: String) -> testkit.CaseResult {
+    testkit.CaseResult{suite: test_profiles.TEST_SUITE_TESTS, case: name.copy(), tier: tier.copy(), status: test_record_status(evidence.Outcome.Failed, false), detail: TEST_NONE_RAN, exit: 0}
+}
+
+// The same as an evidence record, for a parent run.
+test_none_ran_record: fn(name: String, report_id: String) -> evidence.Record2 {
+    source: evidence.Source{path: name.copy(), line: U32{0}, column: U32{0}}
+    identity: evidence_report.evidence_identity_for_record(report_id, name, evidence.ProducerKind.Test, evidence.Kind2.Unit, source, U64{1}, TEST_NONE_RAN)
+    ^record: evidence_report.evidence_record_new(identity, evidence.Kind2.Unit, evidence.ProducerKind.Test, evidence.Outcome.Failed, U64{1}, source, evidence_report.evidence_build_empty(), evidence_report.evidence_revision_empty())
+    record.detail = TEST_NONE_RAN
+    record
+}
+
+// The closing lines of a workspace run, one for each member that failed
+// before its tests ran, so the last thing it prints is never another
+// member's `0 failed`. A `--json` child says it itself.
+test_none_ran_lines: fn(names: [String], runs: [TestMemberRun]) -> String {
+    ^lines: ""
+    loop run in runs {
+        if run.code == verbs.EXIT_OK2 || run.output.contains(" passed, ") || run.output.starts_with("{{") { skip }
+        lines = "{lines}{names[run.index]}: FAIL: {TEST_NONE_RAN}\n"
+    }
+    lines
+}
+
+#Test("Test runs: a package that doesn't build is a failing row") {
+    runs: [TestMemberRun]{
+        TestMemberRun{index: 0, done: true, code: 1, output: "", errors: "Error: Jet.UnknownFunction\n"},
+        TestMemberRun{index: 1, done: true, code: 0, output: "adds: pass\n1 passed, 0 failed, 0 skipped\n", errors: ""},
+        TestMemberRun{index: 2, done: true, code: 1, output: "0 passed, 1 failed, 0 skipped\n", errors: ""},
+        TestMemberRun{index: 3, done: true, code: 0, output: "", errors: ""},
+    }
+    assert_eq(test_none_ran_lines(["bad", "good", "red", "empty"], runs), "bad: FAIL: {TEST_NONE_RAN}\n")
+    row: test_none_ran("bad", "tests")
+    assert_eq(row.status, "FAIL")
+    assert_eq(row.case, "bad")
+    rows: test_record_results([test_none_ran_record("bad", "r")], "tests", "tests")
+    assert_eq(rows.len(), 1)
+    assert_eq(rows[0].status, "FAIL")
+}
+
 // Hands on the evidence of the runs `names`, whose children handed their
 // reports to `scratch` (jet_cli_test_runs_envs), as one report at `path`:
 // every child's records, for the parent that named `path` (a profile's
 // `tests` run, `jet prove`). A child that wrote none adds none. The problems,
-// one line each; "" when there are none.
-test_runs_report_write: fn(path: String, scratch: String, names: [String]) -[FS, Env]> String {
+// one line each; "" when there are none. `codes` are the runs' exits: a run
+// that failed before its tests ran is a failing record of its name.
+test_runs_report_write: fn(path: String, scratch: String, names: [String], codes: [Int], report_id: String) -[FS, Env]> String {
     ^records: [evidence.Record2]{}
     ^derivations: [foundation.DerivationRecord]{}
     ^problems: ""
@@ -413,7 +461,7 @@ test_runs_report_write: fn(path: String, scratch: String, names: [String]) -[FS,
         report_path: rooted_join(scratch, "{index}.bin")
         // The child stopped before its tests ran; its own stderr says why.
         if !cli_files.exists(report_path) {
-            problems = "{problems}jet test: run `{name}`: no test ran, so the handed-on evidence holds none of its records\n"
+            if codes[index] != verbs.EXIT_OK2 { records.push(test_none_ran_record(name, report_id)) }
             skip
         }
         report: evidence_io.evidence_report_read(report_path) !! {
@@ -424,7 +472,6 @@ test_runs_report_write: fn(path: String, scratch: String, names: [String]) -[FS,
         loop derivation in report.derivations.records { derivations.push(derivation.copy()) }
     }
     if records.len() == 0 { return problems }
-    report_id: records[0].identity.report_id.copy()
     merged: evidence_report.try_from_records(report_id, records, derivations) !! return "{problems}jet test: couldn't merge the runs' test evidence: {evidence_report.evidence_merge_error_text(err)}\n"
     evidence_io.evidence_report_write(merged, path) !! return "{problems}jet test: couldn't hand on the runs' test evidence: {err.message}\n"
     problems
