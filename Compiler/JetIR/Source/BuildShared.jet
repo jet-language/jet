@@ -1886,15 +1886,22 @@ shared_read: fn(m: ^Module, p: Program, b: ^Builder, result_ty: foundation.TypeI
     if failed2(b) || shared < 0 { return -1 }
     receiver_ty: ty2(^m, p, b, receiver)
     result: shared_read_on(^m, p, ^b, result_ty, shared, receiver_ty, args, access, runtime, false, true, span)
-    if access == "shared.read" || access == "cell.read" { shared_lend(m, ^b, result) }
+    if access == "shared.read" || access == "cell.read" { shared_lend(^m, p, ^b, result, span) }
     result
 }
 
-// What a read gives stays the cell's: its end closes nothing, and a move-only
-// handle isn't dropped.
-shared_lend: fn(m: Module, b: ^Builder, slot: Int) {
+// A resource a read gives stays the cell's: its end closes nothing, and only
+// the storage the read copied is freed. A move-only handle has none of its own.
+shared_lend: fn(m: ^Module, p: Program, b: ^Builder, slot: Int, span: foundation.Span) {
+    if slot < 0 { return }
+    if close_handle(m, b.f.slot_type[slot]) {
+        b.fresh[slot] = false
+        note_lent(^b, slot, true)
+        return
+    }
+    if close_glue2(^m, p, ^b, b.f.slot_type[slot], false, span) < 0 { return }
     note_lent(^b, slot, true)
-    if slot >= 0 && close_handle(m, b.f.slot_type[slot]) { b.fresh[slot] = false }
+    b.kept[slot] = true
 }
 
 // `a.same(b)` over two `Shared<T>` handles: one cell exactly when the handles
@@ -2023,7 +2030,7 @@ slots_eval_source: fn(m: ^Module, p: Program, b: ^Builder, receiver: Int, span: 
                     if failed2(b) || pool_val < 0 {
                         return SlotsSource{pool: -1, key: -1}
                     }
-                    shared_lend(m, ^b, pool_val)
+                    shared_lend(^m, p, ^b, pool_val, span)
                     hold_lent_handle_base(^m, p, ^b, pool_val, span)
                     return SlotsSource{pool: pool_val, key: shared_val}
                 }
