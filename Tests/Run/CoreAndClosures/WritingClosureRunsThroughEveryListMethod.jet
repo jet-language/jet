@@ -2,8 +2,23 @@
 // List method on every tier: each call adds to `count`, and the method's
 // result is the one a closure that writes nothing gives. map with such a
 // closure (checked as MapMut) builds a new List like any map.
+tick: fn(calls: Shared<Int>) {
+    ^count: calls.guard_edit()
+    count.value += 1
+}
+
+// The calls since the last look.
+taken: fn(calls: Shared<Int>) -> Int {
+    ^count: calls.guard_edit()
+    seen: count.value
+    count.value = 0
+    seen
+}
+
 run: fn() ParseError! {
     ^count: 0
+    // A lazy adapter keeps its closure, which counts through a shared cell.
+    calls: Shared{0}
     xs: [Int]{1, 2}
     doubled: xs.map(fn(^count, x) { count += 1; x * 2 })
     print("count {count}")
@@ -71,31 +86,26 @@ run: fn() ParseError! {
     absent: xs.binary_search_by(fn(x) { x <=> 5 })
     print("binary_search_by: {probe ?? -1} {absent ?? -1} count {count}")
 
-    count = 0
-    sorted: xs.is_sorted_by(fn(^count, x) { count += 1; x })
-    print("is_sorted_by: {sorted} count {count}")
+    sorted: xs.is_sorted_by(fn(x) { tick(calls); x })
+    print("is_sorted_by: {sorted} count {taken(calls)}")
 
     count = 0
     flat: xs.flat_map(fn(^count, x) { count += 1; [Int]{x, x} })
     print("flat_map: {flat} count {count}")
 
-    count = 0
-    head: xs.take_while(fn(^count, x) { count += 1; x < 2 }).to_list()
-    print("take_while: {head} count {count}")
+    head: xs.take_while(fn(x) { tick(calls); x < 2 }).to_list()
+    print("take_while: {head} count {taken(calls)}")
 
-    count = 0
-    tail: xs.skip_while(fn(^count, x) { count += 1; x < 2 }).to_list()
-    print("skip_while: {tail} count {count}")
+    tail: xs.skip_while(fn(x) { tick(calls); x < 2 }).to_list()
+    print("skip_while: {tail} count {taken(calls)}")
 
     // dedup_by and chunk_while on a List are the adapters `lazy()` gives.
     runs: [Int]{1, 1, 2, 4, 5}
-    count = 0
-    deduped: runs.dedup_by(fn(^count, x) { count += 1; x % 2 }).to_list()
-    print("dedup_by: {deduped} count {count}")
+    deduped: runs.dedup_by(fn(x) { tick(calls); x % 2 }).to_list()
+    print("dedup_by: {deduped} count {taken(calls)}")
 
-    count = 0
-    chunks: runs.chunk_while(fn(^count, a, b) { count += 1; b == a + 1 }).to_list()
-    print("chunk_while: {chunks} count {count}")
+    chunks: runs.chunk_while(fn(a, b) { tick(calls); b == a + 1 }).to_list()
+    print("chunk_while: {chunks} count {taken(calls)}")
 
     count = 0
     groups: xs.group_by(fn(^count, x) { count += 1; x % 2 })
@@ -110,9 +120,8 @@ run: fn() ParseError! {
     print("partition: {split.false_} {split.true_} count {count}")
 
     words: [String]{"1", "x", "2"}
-    count = 0
-    numbers: words.filter_map(fn(^count, w: String) { count += 1; Int.parse(w)! }).to_list()
-    print("filter_map: {numbers} count {count}")
+    numbers: words.filter_map(fn(w: String) { tick(calls); Int.parse(w)! }).to_list()
+    print("filter_map: {numbers} count {taken(calls)}")
 
     ^ordered: [Int]{2, 1}
     count = 0
@@ -148,9 +157,8 @@ run: fn() ParseError! {
     print("try sort_by: {names} wrote {count > 0}")
 
     // The same writing map over an Iter and over a Set.
-    count = 0
-    lazily: xs.lazy().map(fn(^count, x) { count += 1; x * 3 }).to_list()
-    print("lazy map: {lazily} count {count}")
+    lazily: xs.lazy().map(fn(x) { tick(calls); x * 3 }).to_list()
+    print("lazy map: {lazily} count {taken(calls)}")
 
     unique: Set<Int>{1, 2}
     count = 0

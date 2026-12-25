@@ -11,8 +11,17 @@ use {
     core.crypto.expert
 }
 
+#Scrub(Credential, "only the length leaves, never a byte") size_of: fn(raw: #Credential View<U8>) -> Int { raw.len() }
+
+#Scrub(Credential, "the raw signing rung takes plain bytes") seed_bytes: fn(raw: #Credential View<U8>) -> [U8] {
+    ^bytes: [U8]{}
+    loop index in 0..<raw.len() { bytes.push(raw[index]) }
+    bytes
+}
+
 raw_rung: fn(message: [U8], signer: crypto.SigningKey, verify_key: crypto.VerifyKey, recipient: crypto.X25519SecretKey, shared: crypto.SharedSecret) -[IO, Secret.Expert]> {
-    print("shared:{expert.reveal(expert.shared_secret_bytes(shared)).len()}")
+    shared_bytes: expert.shared_secret_bytes(shared)
+    print("shared:{size_of(expert.reveal(shared_bytes))}")
     key: [U8]{0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f}
     nonce: [U8]{0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57}
     box: expert.xchacha20poly1305_seal(key, nonce, message, []) !! return
@@ -21,13 +30,14 @@ raw_rung: fn(message: [U8], signer: crypto.SigningKey, verify_key: crypto.Verify
 
     password: crypto.Secret.from_text("password")
     derived: expert.argon2id(password, "somesalt".bytes(), 8192, 1, 1, 16) !! return
-    print("argon:{expert.reveal(derived).len()}")
+    print("argon:{size_of(expert.reveal(derived))}")
 
     seed: expert.signing_key_bytes(signer)
-    raw_signature: expert.ed25519_sign(expert.reveal(seed).copy(), message) !! return
+    raw_signature: expert.ed25519_sign(seed_bytes(expert.reveal(seed)), message) !! return
     strict: expert.ed25519_verify_strict(verify_key.bytes, message, raw_signature.bytes) !! return
     print("ed25519:{raw_signature.bytes.len()}:{strict}")
-    print("secret-bytes:{expert.reveal(expert.x25519_secret_bytes(recipient)).len()}")
+    recipient_bytes: expert.x25519_secret_bytes(recipient)
+    print("secret-bytes:{size_of(expert.reveal(recipient_bytes))}")
 }
 
 run: fn() {

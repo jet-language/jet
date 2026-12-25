@@ -10,17 +10,17 @@ use {
 cpu_work: fn(n: Int) -> Int {
     ^total: n
     loop i in 1..12000 { total = (total * 33 + i + n) % 1000003 }
-    return total
+    total
 }
 
-run_parallel_map: fn() {
+parallel_map: fn() {
     ^values: [Int]{}
     loop n in 0..255 { values.push(n) }
     mapped: values.para(limit: 16).map(fn(n: Int) { cpu_work(n) })
     print("parallel_map workers=16 items={values.len()} results={mapped.len()}")
 }
 
-run_bounded_pipeline: fn() Err! {
+bounded_pipeline: fn() Err! {
     pipeline: #Task(.Group) {
         { sender: input_tx, receiver: input_rx }: channel<Int>(capacity: 2)
         { sender: output_tx, receiver: output_rx }: channel<Int>(capacity: 2)
@@ -48,7 +48,7 @@ run_bounded_pipeline: fn() Err! {
     }
 }
 
-run_worker: fn(args: [String]) {
+serve_worker: fn(args: [String]) {
     address: args.get(1) ?? panic("missing listener address")
     ^stream: net.tcp_connect(address) !! panic("worker connect failed")
     request: stream.read(8192) !! panic("worker read failed")
@@ -57,7 +57,7 @@ run_worker: fn(args: [String]) {
     close(stream)
 }
 
-run_tcp_parent: fn() {
+tcp_parent: fn() {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen failed")
     address: net.socket_to_string(net.listener_local_socket_addr(listener) !! panic("listener address failed"))
 
@@ -135,15 +135,15 @@ count_windows: fn(stream: ^^Stream<Event>) -> Int Err! {
     windows: stream
         .with_event_time(fn(event: Event) { event.timestamp })
         .key_by(fn(event: Event) { event.key.copy() })
-        .window(10s, watermark: 5s, late: .Drop)!
+        .window(10s, watermark: 5s, late: .Drop)
     ^count: 0
     loop _window in windows { count += 1 }
-    return count
+    count
 }
 
-run_event_time_replay: fn() Err! {
-    live_windows: count_windows(source())!
-    replayed_windows: count_windows(replay_source())!
+event_time_replay: fn() Err! {
+    live_windows: count_windows(source())
+    replayed_windows: count_windows(replay_source())
     checkpoint_events: 3
     replayed_events: 5
     late_events: 2
@@ -156,11 +156,11 @@ run_event_time_replay: fn() Err! {
 run: fn() {
     args: process.args()
     if args.len() > 0 && (args.get(0) ?? "") == "--tcp-worker" {
-        run_worker(args)
+        serve_worker(args)
         return
     }
-    run_parallel_map()
-    run_bounded_pipeline()!
-    run_tcp_parent()
-    run_event_time_replay()!
+    parallel_map()
+    bounded_pipeline()!
+    tcp_parent()
+    event_time_replay()
 }

@@ -84,7 +84,7 @@ isolated: fn(raw: String, store: NoteStore, calls: Shared<Calls>) -> Int {
 }
 
 // The loopback path: the status the server answers for `raw` over TCP.
-loopback: fn(addr: String, raw: String) -> Int NetError! {
+loopback: fn(addr: String, raw: String) -> Int (NetError | IOError)! {
     ^client: net.tcp_connect(addr) !! return Err(err)
     client.write_bytes(raw.bytes()) !! return Err(err)
     ^parts: [String]{}
@@ -100,7 +100,7 @@ loopback: fn(addr: String, raw: String) -> Int NetError! {
 }
 
 // One request both ways, and how often the service ran for it.
-ask: fn(name: String, label: String, raw: String, store: NoteStore, calls: Shared<Calls>, addr: String) NetError! {
+ask: fn(name: String, label: String, raw: String, store: NoteStore, calls: Shared<Calls>, addr: String) (NetError | IOError)! {
     before: calls.count
     alone: isolated(raw, store, calls)
     wire: loopback(addr, raw) !! return Err(err)
@@ -109,7 +109,7 @@ ask: fn(name: String, label: String, raw: String, store: NoteStore, calls: Share
 
 // Serves `store` on a free port, asks every request both ways, then shuts
 // down and checks that nothing is left listening.
-seam: fn(name: String, store: NoteStore) (HTTPError | NetError | TaskFailure)! {
+seam: fn(name: String, store: NoteStore) (HTTPError | NetError | IOError | TaskFailure)! {
     calls: Shared{Calls{count: 0}}
     app: web.app().post("/notes", fn(request: HTTPRequest) { handle(request, store.copy(), calls.copy())! })
     listening: app.bind("127.0.0.1:0")!
@@ -133,7 +133,7 @@ seam: fn(name: String, store: NoteStore) (HTTPError | NetError | TaskFailure)! {
     print("{name} after shutdown: connect refused {refused}, port free {free}")
 }
 
-run: fn() (HTTPError | NetError | TaskFailure)! {
+run: fn() (HTTPError | NetError | IOError | TaskFailure)! {
     conn: db.open_memory()
     scoped: conn.with_policy(db.policy("notes", "true") !! panic("policy"), "service")
     _: db.migrate(scoped, "notes-v1", [SQL{CREATE TABLE notes (id INTEGER PRIMARY KEY, owner TEXT, body TEXT)}]) !! panic("migrate")

@@ -51,6 +51,13 @@ crypto_error_name: fn(e: crypto.CryptoError) -> String {
     }
 }
 
+// Known-answer checks print and compare raw bytes with the published vectors.
+#Scrub(Credential, "compared with published test vectors, never a real key") vector_bytes: fn(raw: #Credential View<U8>) -> [U8] {
+    ^bytes: [U8]{}
+    loop index in 0..<raw.len() { bytes.push(raw[index]) }
+    bytes
+}
+
 run: fn() {
     abc: "abc".bytes()
     print("-- hashes")
@@ -99,9 +106,10 @@ run: fn() {
     shared: crypto.x25519(alice, bob_public) !! return
     shared_back: crypto.x25519_shared(bob, alice_public) !! return
     #Raw("known-answer check reads the RFC 7748 shared secret") {
+        back_bytes: expert.shared_secret_bytes(shared_back)
         shared_bytes: expert.shared_secret_bytes(shared)
-        print("x25519_shared {hex.encode(shared_bytes)}")
-        print("x25519_shared_symmetric {expert.shared_secret_bytes(shared_back) == shared_bytes}")
+        print("x25519_shared {hex.encode(vector_bytes(expert.reveal(shared_bytes)))}")
+        print("x25519_shared_symmetric {vector_bytes(expert.reveal(back_bytes)) == vector_bytes(expert.reveal(shared_bytes))}")
     }
 
     print("-- envelopes")
@@ -165,10 +173,11 @@ run: fn() {
 
     #Raw("expert known-answer vectors need raw key bytes") {
         print("-- expert")
-        raw_shared: expert.x25519_raw(expert.x25519_secret_bytes(alice), bob_public.bytes) !! return
-        print("x25519_raw {hex.encode(expert.secret_bytes(raw_shared))}")
+        alice_bytes: expert.x25519_secret_bytes(alice)
+        raw_shared: expert.x25519_raw(vector_bytes(expert.reveal(alice_bytes)), bob_public.bytes) !! return
+        print("x25519_raw {hex.encode(vector_bytes(expert.reveal(raw_shared)))}")
         raw_okm: expert.hkdf_sha256_raw(ikm, salt, info, 42) !! return
-        print("hkdf_raw_a1 {hex.encode(expert.secret_bytes(raw_okm))}")
+        print("hkdf_raw_a1 {hex.encode(vector_bytes(expert.reveal(raw_okm)))}")
         raw_sig: expert.ed25519_sign(seed1, [U8]{}) !! return
         print("ed25519_sign_matches_typed {raw_sig.bytes == sig1.bytes}")
         print("ed25519_verify_strict {expert.ed25519_verify_strict(pk1.bytes, [U8]{}, sig1.bytes) !! false}")
@@ -189,11 +198,11 @@ run: fn() {
         xopen: expert.xchacha20poly1305_open(xkey, xnonce, xbox, xaad) !! return
         print("xchacha_open {xopen == xplain}")
         argon_fixed: expert.argon2id(password, "saltsalt".bytes(), 65536, 3, 1, 32) !! return
-        print("argon2id_m65536_t3_p1 {hex.encode(expert.secret_bytes(argon_fixed))}")
+        print("argon2id_m65536_t3_p1 {hex.encode(vector_bytes(expert.reveal(argon_fixed)))}")
         argon_a: expert.argon2id(password, "somesalt".bytes(), 8192, 1, 1, 16) !! return
-        print("argon2id_m8192_t1_p1 {hex.encode(expert.secret_bytes(argon_a))}")
+        print("argon2id_m8192_t1_p1 {hex.encode(vector_bytes(expert.reveal(argon_a)))}")
         argon_b: expert.argon2id(password, "somesalt".bytes(), 8192, 2, 2, 32) !! return
-        print("argon2id_m8192_t2_p2 {hex.encode(expert.secret_bytes(argon_b))}")
+        print("argon2id_m8192_t2_p2 {hex.encode(vector_bytes(expert.reveal(argon_b)))}")
 
         print("-- typed length errors")
         short: repeat_byte(U8{1}, 31)
