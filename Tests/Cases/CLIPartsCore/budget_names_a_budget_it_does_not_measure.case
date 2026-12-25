@@ -1,0 +1,19 @@
+# No declared budget goes missing without a word: one in a project file is
+# refused by name, one for another profile is noted, and a run that measured
+# none says so instead of counting zero passed budgets.
+env: NO_COLOR=1
+fixture: Fixtures/BudgetFact
+write: package.jet = "name: \"app\"\nversion: \"0.1.0\"\n\nperf.package: module {\n    budgets: [Budget{\n        name: \"in-manifest\",\n        scope: .Package,\n        metric: .PublicApiItems,\n        comparison: .Absolute,\n        limit: .AtMost(10),\n    }]\n}\n"
+step: jet budget check
+exit: 2
+stderr: ~ "`jet budget` can't measure budget `in-manifest`: `package.jet` declares it"
+stderr: ~ "move the `perf` module from `package.jet` into `run.jet` or another program file"
+stderr: !~ "passed"
+file: .jet/perf/reports absent
+write: package.jet = "name: \"app\"\nversion: \"0.1.0\"\n"
+write: src/run.jet = "perf.package: module {\n    budgets: [Budget{\n        name: \"release-only\",\n        scope: .Package,\n        metric: .PublicApiItems,\n        comparison: .Absolute,\n        limit: .AtMost(10),\n        applies: BudgetApplies{ profiles: .Only([.Release]) },\n    }]\n}\n\nrun: fn() {}\n"
+step: jet budget check
+exit: 0
+stderr: ~ "Note: budget `release-only` is not measured: it doesn't apply to a native `dev` build"
+stderr: ~ "budgets: none measured · report "
+stderr: !~ "budgets passed"

@@ -17,7 +17,11 @@ use {
     cli_time: core.time
     pipeline: jet_driver.pipeline
     foundation: jet_foundation.common
+    names: jet_foundation.names
+    parser: jet_parser.shared
     budget_specs: jet_sema.budget_specs
+    shared3: jet_sema.shared3
+    lexer: jet_lexer.shared
     shared4_mod: jet_pkg_model.shared4
 }
 use {
@@ -31,6 +35,7 @@ use {
     source_documents: jet_driver.source_documents
     status
     status_read
+    terminators: jet_lexer.terminators
     verbs: jet_driver.verbs
 }
 
@@ -526,6 +531,14 @@ plan2: fn(raw: [String], color: Bool) -> Plan4 {
 // specs of the project entry `entry` under `root` for the native target and
 // dev profile, and their report.
 run2: fn(options: Options, root: String, entry: String, color: Bool) -> verbs.VerbOutput Err! {
+    // A project file is no part of the program the check reads, so a budget
+    // in one would go unmeasured without a word.
+    loop file in ["package.jet", "workspace.jet", "env.jet"] {
+        source: cli_files.read(join(root, file)) !! skip
+        unread: configured_budgets(source)
+        if unread.len() == 0 { skip }
+        return report_output("", "E2104", "`jet budget` can't measure {if unread.len() == 1 { "budget" } else { "budgets" }} {unread.join(", ")}: `{file}` declares {if unread.len() == 1 { "it" } else { "them" }}", "`jet budget` reads the budgets in the package's program files, and `{file}` only configures the project", "move the `perf` module from `{file}` into `run.jet` or another program file", color, verbs.EXIT_USAGE2)
+    }
     prepared: prepare_overlays(entry, entry, [source_documents.SourceDocument]{}, color, None, shared4.CompileMode.Check)
     measured_start: rfc3339(cli_time.unix_ns())
     if prepared.move() == {
@@ -538,19 +551,81 @@ run2: fn(options: Options, root: String, entry: String, color: Bool) -> verbs.Ve
                 return compiler_failure(options, entry, diagnostics, color)
             }
             if projection.compile.internal_problem == .Val(problem) { return ice2(problem) }
-            active: active_budgets(projection.budgets.specs.move(), profile)
-            check2(options, root, entry, ^^active, projection.budgets.facts, measured_sources(root, snapshot), measured_start, profile, color)
+            if !projection.compile.complete {
+                return tool_failure(options, "the check of `{entry}` stopped early, so its budgets were not read", color)
+            }
+            ^active: [pipeline.BudgetSpec2]{}
+            ^elsewhere: ""
+            loop row in projection.budgets.specs.move() {
+                if applies2(row.spec, profile) {
+                    active.push(row)
+                } else {
+                    elsewhere = "{elsewhere}Note: budget `{row.spec.name}` is not measured: it doesn't apply to a native `{profile}` build\n"
+                }
+            }
+            ^output: check2(options, root, entry, ^^active, projection.budgets.facts, measured_sources(root, snapshot), measured_start, profile, color)
+            if !options.quiet { output.stderr = "{elsewhere}{output.stderr}" }
+            output
         }
     }
 }
 
-// The specs that hold under `profile`.
-active_budgets: fn(specs: ^^[pipeline.BudgetSpec2], profile: String) -> [pipeline.BudgetSpec2] {
-    ^active: [pipeline.BudgetSpec2]{}
-    loop row in specs.move() {
-        if applies2(row.spec, profile) { active.push(row) }
+// The names of the budgets a project file declares, each in backticks: those
+// of its top-level `perf.<role>: module` blocks, which alone are parsed.
+configured_budgets: fn(source: String) -> [String] {
+    ^found: [String]{}
+    if !source.contains("perf") { return found }
+    bytes: source.bytes()
+    lexed: terminators.lex(bytes)
+    tokens: significant_tokens(lexed.tokens)
+    ^depth: 0
+    ^start: -1
+    loop index in 0..<tokens.len() {
+        token: tokens[index]
+        if token.kind == lexer.TOKEN_LBRACE { depth += 1 }
+        if token.kind == lexer.TOKEN_RBRACE {
+            depth -= 1
+            if depth == 0 && start >= 0 {
+                found.extend(budget_names(String.from_bytes(bytes[start..<token.span.end]) !! ""))
+                start = -1
+            }
+        }
+        if depth != 0 || start >= 0 || token.kind != lexer.TOKEN_IDENT || index + 1 >= tokens.len() { skip }
+        if index > 0 && tokens[index - 1].kind == lexer.TOKEN_DOT { skip }
+        name: lexer.token_decoded(lexed.tables, token)
+        if tokens[index + 1].kind == lexer.TOKEN_DOT && (name == "perf" || name == "_perf") { start = token.span.start }
     }
-    active
+    found
+}
+
+// The names of the budgets the `perf` module `block` lists.
+budget_names: fn(block: String) -> [String] {
+    ^found: [String]{}
+    parsed: parser.parse_source(block.bytes())
+    loop item in parsed.program.items {
+        if item == .Module(declaration) && declaration.config == .Val(config) {
+            loop contribution in config.contributions {
+                if contribution.value == .Perf(role) {
+                    loop budget in role.budgets {
+                        ^name: "without a name"
+                        loop field in budget.fields {
+                            if names.ast_name_text(parsed.names, field.name) == "name" {
+                                name = shared3.budget_string_value(parsed.names, parsed.program.tables, field.value) ?? skip
+                            }
+                        }
+                        found.push("`{name}`")
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#Test("budgets in a project file are found by name, never in its other blocks or text") {
+    budget: "perf.package: module {{\n    budgets: [Budget{{name: \"api\", scope: .Package}}, Budget{{name: \"size\"}}]\n}}\n"
+    assert_eq(configured_budgets("name: \"app\"\n{budget}deps: {{}}\n"), [String]{"`api`", "`size`"})
+    assert_eq(configured_budgets("name: \"perf.package\"\n// perf.package: module {{}}\ndeps: {{ perf: ../perf }}\n"), [String]{})
 }
 
 // The measured members of `snapshot`: its program modules; a manifest is not
