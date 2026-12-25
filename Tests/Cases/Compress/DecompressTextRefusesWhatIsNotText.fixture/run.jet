@@ -1,0 +1,43 @@
+use {
+    gz: core.compress.gzip
+    zs: core.compress.zstd
+}
+
+gzip_text: fn(data: [U8]) -> String {
+    if gz.decompress_text(data) == {
+        .Ok(text) -> "text {text}"
+        .Err(.Malformed) -> "Malformed"
+        .Err(.Checksum) -> "Checksum"
+        .Err(.Unsupported) -> "Unsupported"
+    }
+}
+
+zstd_text: fn(data: [U8]) -> String {
+    if zs.decompress_text(data) == {
+        .Ok(text) -> "text {text}"
+        .Err(.Malformed) -> "Malformed"
+        .Err(.Checksum) -> "Checksum"
+        .Err(.Unsupported) -> "Unsupported"
+    }
+}
+
+run: fn() {
+    // 0xFF starts no UTF-8 character; the frame around it is valid.
+    not_text: [U8]{104, 105, 255}
+    gz_packed: gz.compress("héllo, 世界") !! panic("gzip")
+    zs_packed: zs.compress("héllo, 世界") !! panic("zstd")
+
+    print("gzip: {gzip_text(gz_packed)}")
+    print("gzip empty: [{gzip_text(gz.compress("") !! panic("gzip"))}]")
+    gz_bytes: gz.compress(not_text) !! panic("gzip")
+    print("gzip not UTF-8: {gzip_text(gz_bytes)}, bytes {gz.decompress(gz_bytes) == .Ok(not_text)}")
+    ^gz_damaged: gz_packed.copy()
+    gz_damaged[gz_damaged.len() - 8] = wrapping(gz_damaged[gz_damaged.len() - 8] + U8{1})
+    print("gzip damaged: {gzip_text(gz_damaged)}")
+
+    print("zstd: {zstd_text(zs_packed)}")
+    print("zstd empty: [{zstd_text(zs.compress("") !! panic("zstd"))}]")
+    zs_bytes: zs.compress(not_text) !! panic("zstd")
+    print("zstd not UTF-8: {zstd_text(zs_bytes)}, bytes {zs.decompress(zs_bytes) == .Ok(not_text)}")
+    print("zstd damaged: {zstd_text([U8]{1, 2, 3, 4, 5})}")
+}

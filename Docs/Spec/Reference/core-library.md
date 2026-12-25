@@ -1333,6 +1333,7 @@ is_gzip: fn(data: [U8]) -> Bool
 isize: fn(data: [U8]) -> Int
 magic: fn() -> [U8]
 crc: fn(data: [U8]) -> Int
+decompress_text: fn(data: [U8]) -> String GzipFileError!
 peek_isize: fn(data: [U8]) -> Int
 ```
 
@@ -1345,6 +1346,7 @@ decoder: fn(max_window: Int{C_WINDOW_MAX}) -> ZstdDecoder
 reader: fn<R: Reader>(input: ^^R, max_window: Int{C_WINDOW_MAX}) -> ZstdReader<R>
 is_zstd: fn(data: [U8]) -> Bool
 magic: fn() -> [U8]
+decompress_text: fn(data: [U8]) -> String ZstdFileError!
 ```
 
 ### `core.compute`
