@@ -11,7 +11,7 @@ use {
     types: jet_foundation.types
 }
 
-COMPARE_KEY: "main.Item.equal"
+priv compare_key: fn() -> String { "main.Item.equal" }
 
 COMPARE_SPAN: foundation.Span{start: 0, end: 0}
 
@@ -27,7 +27,7 @@ priv written_equal_program: fn(written: Bool) -> shared3.Program {
     if written {
         ^equal: shared3.glue_body()
         equal.name = "equal"
-        equal.key = COMPARE_KEY.copy()
+        equal.key = compare_key()
         equal.ret = foundation.TYPE_ID_BOOL
         equal.params = [body_mod.Parameter]{body_mod.Parameter{local: foundation.user_local("rhs", COMPARE_SPAN, item), name: "rhs", span: COMPARE_SPAN, ty: item, convention: foundation.AccessConvention.Read, public_label: "rhs", zone: foundation.ParamZone.Either, default: None, variadic: false}}
         equal.kind = foundation.TFuncKind.TraitMethod{is_unsafe: false, self_convention: Val(foundation.AccessConvention.Read), owner_type: item, trait_name: equatable, serde_codec: None}
@@ -53,20 +53,21 @@ priv written_equal_program: fn(written: Bool) -> shared3.Program {
     shared3.program_new(functions, types.DeclTable{}, ^^symbols, ^^table, [foundation.TTypeDef]{item_def}, impls, shared3.SourceTexts{}, [foundation.TConstantDef]{}, threads.compiler_threads_single())
 }
 
+priv compare_item: fn() -> foundation.Type { foundation.Type.Named{name: "main.Item"} }
+
 // How often the comparison of two values of `shape` calls the written `equal`.
 priv written_equal_calls: fn(written: Bool, shape: String) -> Int {
     p: written_equal_program(written)
     ^m: shared3.module_new()
     ^b: shared3.builder_new(shared3.function_new(^m, "same", "test:equal.same", "", "equal.jet", 1))
-    item: foundation.Type.Named{name: "main.Item"}
     ty: shared3.intern_tid(
         ^m,
         p,
         if shape == {
-            "List" -> foundation.Type.List{element: item}
-            "Option" -> foundation.Type.Option{inner: item}
-            "tuple" -> foundation.Type.Tuple{fields: [foundation.TypeTupleField]{foundation.TypeTupleField{name: "left", ty: item.copy()}, foundation.TypeTupleField{name: "right", ty: item.copy()}}}
-            else -> item
+            "List" -> foundation.Type.List{element: compare_item()}
+            "Option" -> foundation.Type.Option{inner: compare_item()}
+            "tuple" -> foundation.Type.Tuple{fields: [foundation.TypeTupleField]{foundation.TypeTupleField{name: "left", ty: compare_item()}, foundation.TypeTupleField{name: "right", ty: compare_item()}}}
+            else -> compare_item()
         },
     )
     row: shared3.value_type2(^m, p, ty) ?? panic("missing row of {shape}")
@@ -79,7 +80,7 @@ priv written_equal_calls: fn(written: Bool, shape: String) -> Int {
     assert(same >= 0)
     ^calls: 0
     loop call in b.deferred {
-        if call.key == COMPARE_KEY { calls += 1 }
+        if call.key == compare_key() { calls += 1 }
     }
     calls
 }
