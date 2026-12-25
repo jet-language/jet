@@ -1294,6 +1294,8 @@ class Host {
     this.zones = [];
     this.dragging = 0;
     this.picked = null;
+    // The handler slots the shown elements hold (holdSlots).
+    this.shown = [];
     crypto.getRandomValues(new Uint8Array(this.memory.buffer, AUX_RANDOM, 16));
   }
 
@@ -1747,6 +1749,7 @@ class Host {
     };
     this.picked = null;
     this.dragging = 0;
+    const slots = [];
     while (offset < bytes.length) {
       const [kind, slot, dropSlot, changeSlot, filesSlot, entries, pickSlot, pickKind, takeSlot, takeKind, x, y, width, height, color, role, length] = fields(17);
       const text = label(length);
@@ -1777,6 +1780,7 @@ class Host {
       const id = Number(slot);
       if (id !== 0) element.addEventListener("click", () => this.click(id));
       const changeId = Number(changeSlot);
+      slots.push([0, id], [0, changeId], [1, Number(dropSlot)], [0, Number(filesSlot)], [0, pick], [0, take], ...menu.map((entry) => [0, entry.slot]));
       if (changeId !== 0) element.addEventListener("input", () => this.change(changeId, element));
       const dropId = Number(dropSlot);
       const filesId = Number(filesSlot);
@@ -1821,22 +1825,52 @@ class Host {
           const shown = pick !== 0 ? [...menu, ...(menu.length > 0 && moves.length > 0 ? [{ kind: "0" }] : []), ...moves] : menu;
           if (shown.length === 0) return;
           event.preventDefault();
-          this.openMenu(shown, event.clientX, event.clientY);
+          const used = shown.map((entry) => [0, entry.slot ?? 0]);
+          if (moves.length > 0) used.push([0, pick], ...[...zones.keys()].map((zone) => [0, zone]));
+          this.openMenu(shown, event.clientX, event.clientY, used);
         });
       }
       root.appendChild(element);
     }
     this.zones = [...zones.values()];
+    const gone = this.shown;
+    this.shown = this.holdSlots(slots);
+    this.letSlots(gone);
     const again = focusAt >= 0 ? root.children[focusAt] : undefined;
     if (again?.tagName === focusTag) again.focus();
   }
 
+  // Holds the handlers of `slots`, each a click (0) or drop (1) slot and its
+  // id, 0 for none: they stay when a repaint ends the nodes that own them.
+  // The ones to let go of later (letSlots).
+  holdSlots(slots) {
+    const held = slots.filter(([, id]) => id !== 0);
+    for (const [kind, id] of held) this.rt.jet_ui_web_slot_hold(BigInt(kind), BigInt(id));
+    return held;
+  }
+
+  // Lets go of `held` (holdSlots) once every event that is queued by now has
+  // run, since one may name a slot of an element that is already replaced.
+  letSlots(held) {
+    if (held.length === 0) return;
+    this.turn(async () => {
+      if (this.over()) return;
+      for (const [kind, id] of held) await this.waitableCall(this.rt.jet_ui_web_slot_let, BigInt(kind), BigInt(id));
+    });
+  }
+
   // Moves what the dragged body whose pick slot is `pick` holds onto the
   // body whose take slot is `take`: its handler picks the value up, then
-  // the other's takes it. With no pick (0), as for a drop from elsewhere,
-  // the take refuses the drop. A promise of the take's end.
+  // the other's takes it, both in one entry, so no repaint comes between.
+  // With no pick (0), as for a drop from elsewhere, the take refuses the
+  // drop. A promise of the take's end.
   move(pick, take) {
-    return (pick !== 0 ? this.click(pick) : Promise.resolve()).then(() => this.click(take));
+    return this.turn(async () => {
+      if (this.outcome !== 0) return;
+      if (pick !== 0) await this.waitableCall(this.rt.jet_ui_click, BigInt(pick));
+      await this.waitableCall(this.rt.jet_ui_click, BigInt(take));
+      await this.show();
+    });
   }
 
   // A key on the focusable element of the dragged body `body`: Space picks
@@ -1877,8 +1911,9 @@ class Host {
   // entry that can't be chosen (kind 1) and a separator for any other.
   // Choosing an entry closes the menu and runs its handler as a click on a
   // scene element does; a click elsewhere or Escape closes it, and that
-  // click or key reaches nothing else.
-  openMenu(menu, x, y) {
+  // click or key reaches nothing else. The open menu holds `slots`, the ones its
+  // entries run (holdSlots).
+  openMenu(menu, x, y, slots) {
     this.closeMenu();
     const doc = globalThis.document;
     const box = doc.createElement("div");
@@ -1904,8 +1939,9 @@ class Host {
       item.textContent = entry.label;
       if (entry.kind === "3" && (entry.run !== undefined || entry.slot !== 0)) {
         item.addEventListener("click", () => {
+          const ran = entry.run !== undefined ? entry.run() : this.click(entry.slot);
           this.closeMenu();
-          return entry.run !== undefined ? entry.run() : this.click(entry.slot);
+          return ran;
         });
       } else item.disabled = true;
       box.appendChild(item);
@@ -1925,7 +1961,7 @@ class Host {
     doc.addEventListener("click", away, true);
     doc.addEventListener("keydown", escape, true);
     doc.body.appendChild(box);
-    this.menu = { box, away, escape };
+    this.menu = { box, away, escape, held: this.holdSlots(slots) };
   }
 
   // Closes the open context menu (openMenu), if there is one.
@@ -1935,6 +1971,7 @@ class Host {
     doc.removeEventListener("click", this.menu.away, true);
     doc.removeEventListener("keydown", this.menu.escape, true);
     this.menu.box.remove();
+    this.letSlots(this.menu.held);
     this.menu = null;
   }
 

@@ -130,12 +130,13 @@ ui_slots_push: fn(base: I64, env: I64, invoke: I64, release: I64) -> I64 {
     event_word(ui_slot_word(base, row, I64{3})) * UI_SLOT_ROW + row
 }
 
-// The row of registry `base` live slot `id` names, 0 for none.
+// The row of registry `base` live slot `id` names, 0 for none. A slot given up
+// lives until its last run or hold (jet_ui_web_slot_hold) ends, and runs until
+// then.
 ui_slot_row: fn(base: I64, id: I64) -> I64 {
     row: id % UI_SLOT_ROW
     if (id < UI_SLOT_ROW || row == I64{0} || row * UI_SLOT_WORDS >= event_word(base)) { return I64{0} }
     if (event_word(ui_slot_word(base, row, I64{1})) == I64{0} || event_word(ui_slot_word(base, row, I64{3})) != id / UI_SLOT_ROW) { return I64{0} }
-    if (event_word(ui_slot_word(base, row, I64{4})) >= UI_SLOT_ENDED) { return I64{0} }
     row
 }
 
@@ -200,11 +201,11 @@ ui_slot_free: fn(base: I64, row: I64) -> {env: I64, release: I64} {
     if (kind == I64{2}) {
         event_store(ui_slot_word(base, row, I64{5}), ui_slot_hidden(event_word(ui_slot_word(base, row, I64{0}))))
     }
-    if (event_word(ui_slot_word(base, row, I64{5})) != I64{0}) {
+    runs: event_word(ui_slot_word(base, row, I64{4}))
+    if (event_word(ui_slot_word(base, row, I64{5})) != I64{0} || runs >= UI_SLOT_ENDED) {
         host_unlock()
         return
     }
-    runs: event_word(ui_slot_word(base, row, I64{4}))
     if (runs != I64{0}) {
         event_store(ui_slot_word(base, row, I64{4}), runs + UI_SLOT_ENDED)
         host_unlock()
@@ -274,6 +275,22 @@ ui_slot_run_end: fn(base: I64, id: I64) {
     }
     ^_: coll_call2(run.invoke, run.env, I64{0})
     ui_slot_run_end(ui_click_slots(), id)
+}
+
+// A page holds click slot (`kind` 0) or drop slot (1) `id` while an element or
+// menu it shows, or an event it has queued, may still run it: a repaint ends
+// the node that owns the slot first. Holding counts as a run, so the handler is
+// released when jet_ui_web_slot_let ends the last one.
+#Export(c) jet_ui_web_slot_hold: fn(kind: I64, id: I64) {
+    ^_: ui_slot_run_start(if (kind == I64{0}) { ui_click_slots() } else { ui_drop_slots() }, id)
+}
+
+#Export(c) jet_ui_web_slot_let: fn(kind: I64, id: I64) {
+    base: if (kind == I64{0}) { ui_click_slots() } else { ui_drop_slots() }
+    host_lock()
+    row: ui_slot_row(base, id)
+    host_unlock()
+    if (row != I64{0}) { ui_slot_run_end(base, id) }
 }
 
 // The bytes a web host hands over, the items it is dropping or the UTF-8 text
