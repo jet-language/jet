@@ -731,7 +731,7 @@ doc2: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, json: Boo
         directory: if args.len() < 2 { cli_files.cwd() !! "." } else { args[1].copy() }
         ^notices: [String]{}
         if shared5.workspace_fan_out_members(directory, "doc", jet_argv, !jet_argv.contains("--show-default"), color, ^notices) == {
-            .Members(names, directories) -> return workspace_runs_plan("doc", jet_argv, target_at2(jet_argv, "doc"), names, directories, out, color, quiet)
+            .Members(names, directories) -> return workspace_runs_plan("doc", jet_argv, target_at2(jet_argv, "doc"), names, directories, [test_settings.TestSetting]{}, out, color, quiet)
             .Refused(plan) -> return shared5.with_notices(notices, plan)
             .Absent -> {}
         }
@@ -1540,13 +1540,13 @@ test2: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, threads: 
         // (Host.jet jet_cli_compile_core_test).
         if positionals.len() > 0 {
             if shared5.core_test_files(directory) == .Val(core) {
-                return workspace_runs_plan("test", jet_argv, target_at, core.names, core.files, None, color, quiet)
+                return workspace_runs_plan("test", jet_argv, target_at, core.names, core.files, flags, None, color, quiet)
             }
         }
         ^workspace_notices: [String]{}
         if shared5.workspace_fan_out_members(directory, "test", jet_argv, !show_default, color, ^workspace_notices) == {
             // Each child resolves its member, and writes the notices, itself.
-            .Members(names, directories) -> return workspace_runs_plan("test", jet_argv, target_at, names, directories, None, color, quiet)
+            .Members(names, directories) -> return workspace_runs_plan("test", jet_argv, target_at, names, directories, flags, None, color, quiet)
             .Refused(plan) -> return shared5.with_notices(workspace_notices, plan)
             // Resolution below writes its own notices.
             .Absent -> {}
@@ -1579,7 +1579,7 @@ test2: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, threads: 
                             [String]{evidence_io.HANDOFF_FLAG, "{sibling_handoff}", ENV_JET_TEST_SIBLING_PACKAGE, "1"},
                             [String]{evidence_io.HANDOFF_FLAG, sibling_handoff, ENV_JET_TEST_SIBLING_PACKAGE, "1"},
                         }
-                        return jet_cli_workspace_runs_plan_envs("test", jet_argv, target_at, names, directories, envs, None, color, quiet)
+                        return jet_cli_workspace_runs_plan_envs("test", jet_argv, target_at, names, directories, envs, flags, None, color, quiet)
                     }
                 }
                 return test_file(jet_argv, path, color, verbose, threads, options, flags, "", quiet)
@@ -1602,12 +1602,21 @@ test2: fn(jet_argv: [String], color: Bool, quiet: Bool, verbose: Bool, threads: 
 // every other word of `jet_argv` as written (flags, the filter, words after
 // `--`) but the `-p <member>` picks, which chose the members. With `out` (a
 // `jet doc --out`), each member writes under `<out>/<member>`. A child's
-// streams are captured, so a colored run asks for color.
-workspace_runs_plan: fn(command: String, jet_argv: [String], target_at: Int, names: [String], directories: [String], out: String?, color: Bool, quiet: Bool) -> shared5.Plan4 {
-    jet_cli_workspace_runs_plan_envs(command, jet_argv, target_at, names, directories, [[String]]{}, out, color, quiet)
+// streams are captured, so a colored run asks for color. With `results` in
+// the run's `settings` the document is this run's, one for all members: were
+// it each member's, the last to end would overwrite the others' rows. Its rows
+// name their level, so several `optimize` levels are a run of each member at
+// each of them.
+workspace_runs_plan: fn(command: String, jet_argv: [String], target_at: Int, names: [String], directories: [String], settings: [test_settings.TestSetting], out: String?, color: Bool, quiet: Bool) -[FS]> shared5.Plan4 {
+    jet_cli_workspace_runs_plan_envs(command, jet_argv, target_at, names, directories, [[String]]{}, settings, out, color, quiet)
 }
 
-priv jet_cli_workspace_runs_plan_envs: fn(command: String, jet_argv: [String], target_at: Int, names: [String], directories: [String], envs: ^^[[String]], out: String?, color: Bool, quiet: Bool) -> shared5.Plan4 {
+priv jet_cli_workspace_runs_plan_envs: fn(command: String, jet_argv: [String], target_at: Int, names: [String], directories: [String], envs: ^^[[String]], settings: [test_settings.TestSetting], out: String?, color: Bool, quiet: Bool) -[FS]> shared5.Plan4 {
+    results: test_settings.settings_get(settings, "results") ?? ""
+    if results != "" {
+        // The path is refused before any member runs.
+        if shared5.test_results_refusal(settings, color) == .Val(refusal) { return refusal }
+    }
     ^rest: [String]{}
     ^passed: false
     ^skip: false
@@ -1619,7 +1628,7 @@ priv jet_cli_workspace_runs_plan_envs: fn(command: String, jet_argv: [String], t
         if (index == 0 && argument == command) || index == target_at { skip }
         if !passed {
             if argument == "--" { passed = true }
-            if argument == "-p" || (out != None && argument == "--out") {
+            if argument == "-p" || (out != None && argument == "--out") || (results != "" && argument == "--results") {
                 skip = true
                 skip
             }
@@ -1643,7 +1652,26 @@ priv jet_cli_workspace_runs_plan_envs: fn(command: String, jet_argv: [String], t
         member_args.push(args)
         at += 1
     }
-    shared5.Plan4.TestWorkspace{names: names.copy(), member_args: member_args, envs: envs.move(), executable: "", heading: "member", results: "", tiers: [String]{}, quiet: quiet}
+    // A `list` run runs no test, so it has no verdict to write.
+    document: if test_settings.settings_on(settings, "list") { "" } else { results }
+    levels: test_settings.settings_levels(settings)
+    ^tiers: [String]{}
+    if document == "" || levels.len() < 2 {
+        if document != "" {
+            loop _ in names { tiers.push("tests") }
+        }
+        return shared5.Plan4.TestWorkspace{names: names.copy(), member_args: member_args, envs: envs.move(), executable: "", heading: "member", results: document, tiers: tiers, quiet: quiet}
+    }
+    ^runs: [String]{}
+    ^run_args: [[String]]{}
+    loop level in levels {
+        loop (index, args) in member_args {
+            runs.push("{names[index]} at optimize {level}")
+            run_args.push(shared5.test_build_argv(args, level))
+            tiers.push("tests at optimize {level}")
+        }
+    }
+    shared5.Plan4.TestWorkspace{names: runs, member_args: run_args, envs: envs.move(), executable: "", heading: "member", results: document, tiers: tiers, quiet: quiet}
 }
 
 // Where the target of `jet <command> [flags] [<target>]` is in `jet_argv`:

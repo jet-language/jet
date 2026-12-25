@@ -246,6 +246,11 @@ test_settings_refusal: fn(settings: [test_settings.TestSetting], corpus: Bool, c
     if test_settings.settings_get(settings, "cases") == .Val(list) {
         _: cli_files.read(list) !! return Val(fail2("E2104", "the `cases` file `{list}` ({test_setting_source(settings, "cases")}) can't be read: {err:Debug}", why3("E2104"), "name a file that lists one test name or corpus row id per line", color, verbs.EXIT_USER_ERROR2))
     }
+    test_results_refusal(settings, color)
+}
+
+// The refusal of a `results` file that can't be written, before a run starts.
+test_results_refusal: fn(settings: [test_settings.TestSetting], color: Bool) -[FS]> Plan4? {
     if !test_settings.settings_on(settings, "list") && test_settings.settings_get(settings, "results") == .Val(path) {
         existed: cli_files.exists(path)
         cli_files.write(path, "") !! return Val(fail2("E2104", "the `results` file `{path}` ({test_setting_source(settings, "results")}) can't be written: {err:Debug}", why3("E2104"), "name a file in a writable directory", color, verbs.EXIT_USER_ERROR2))
@@ -362,13 +367,13 @@ test_row_handoff_push: fn(row: ^[String], key: String, value: String) {
     row.push(evidence_io.handoff_push("", key, value))
 }
 
-// Each of `count` children's environment row: its `envs` row (none past
-// its end), and with a `scratch` directory the file it hands its evidence
+// Each of `count` children's environment row: its `envs` row (the rows start
+// again for a second level's runs; none without `envs`), and with a `scratch` directory the file it hands its evidence
 // report to, `<scratch>/<index>.bin`, folded into its HANDOFF_FLAG entry.
 test_runs_envs: fn(envs: [[String]], count: Int, scratch: String) -> [[String]] {
     ^rows: [[String]]{}
     loop index in 0..<count {
-        ^row: if index < envs.len() { envs[index].copy() } else { [String]{} }  // copy: each child task owns its environment row.
+        ^row: if envs.len() > 0 { envs[index % envs.len()].copy() } else { [String]{} }  // copy: each child task owns its environment row.
         if scratch != "" {
             test_row_handoff_push(^row, evidence_io.EVIDENCE_REPORT_KEY, rooted_join(scratch, "{index}.bin"))
         }
