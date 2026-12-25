@@ -451,48 +451,48 @@ priv sema_lazy_item_has_field_serde_markers: fn(item: foundation.Item) -> Bool {
     false
 }
 
-// A migration's plan with, beside each step's names, the keys data writes for
-// them: a field's own key, or, for a name the record no longer has, that name in
-// the record's casing. Any other value stays.
-priv sema_lazy_keyed_plan: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], value: foundation.CtValue) -> foundation.CtValue {
-    if value == .Struct(type_name, plan) {
-        if type_name != migrations.MIGRATION_PLAN_TYPE && !type_name.ends_with(".{migrations.MIGRATION_PLAN_TYPE}") { return value.copy() }
+// Adds to each step of a migration's plan, beside the names it holds, the keys
+// data writes for them: a field's own key, or, for a name the record no longer
+// has, that name in the record's casing. Any other value stays as it is.
+priv sema_lazy_key_plan: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item], value: ^foundation.CtValue) {
+    if value.in_place() == .Struct(type_name, plan) {
+        if type_name != migrations.MIGRATION_PLAN_TYPE && !type_name.ends_with(".{migrations.MIGRATION_PLAN_TYPE}") { return }
         record: migrations.migration_ct_text(plan, "record")
         loop item in items {
             if item == .Struct(definition) && names_mod.ast_name_text(ast_names, definition.name) == record {
                 style: shared3.data_style(ast_names, tables, tables, definition.serde_markers)
-                keyed: [loop entry in plan {
-                    if entry.name == "steps" && entry.value == .List(steps) {
-                        rows: [loop step in steps { sema_lazy_keyed_step(ast_names, tables, definition, style, step) }]
-                        foundation.NamedCtValue{name: "steps", value: foundation.CtValue.List{values: rows}}
-                    } else { entry.copy() }
-                }]
-                return foundation.CtValue.Struct{type_name: type_name.copy(), fields: keyed}
+                loop ^entry in plan {
+                    if entry.name != "steps" { skip }
+                    if entry.value.in_place() == .List(steps) {
+                        loop ^step in steps { sema_lazy_key_step(ast_names, tables, definition, style, ^step) }
+                    }
+                }
+                return
             }
         }
     }
-    value.copy()
 }
 
-priv sema_lazy_keyed_step: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, style: String?, step: foundation.CtValue) -> foundation.CtValue {
-    if step == .Struct(type_name, written) {
-        ^fields: written.copy()
-        fields.push(foundation.NamedCtValue{name: "field_key", value: foundation.CtValue.Str{value: migrations.migration_json_key(ast_names, tables, definition, style, migrations.migration_ct_text(written, "field"))}})
-        fields.push(foundation.NamedCtValue{name: "to_key", value: foundation.CtValue.Str{value: migrations.migration_json_key(ast_names, tables, definition, style, migrations.migration_ct_text(written, "to"))}})
-        return foundation.CtValue.Struct{type_name: type_name.copy(), fields: fields}
+priv sema_lazy_key_step: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, definition: foundation.StructDef, style: String?, step: ^foundation.CtValue) {
+    if step.in_place() == .Struct(_, fields) {
+        field_key: migrations.migration_json_key(ast_names, tables, definition, style, migrations.migration_ct_text(fields, "field"))
+        to_key: migrations.migration_json_key(ast_names, tables, definition, style, migrations.migration_ct_text(fields, "to"))
+        fields.push(foundation.NamedCtValue{name: "field_key", value: foundation.CtValue.Str{value: field_key}})
+        fields.push(foundation.NamedCtValue{name: "to_key", value: foundation.CtValue.Str{value: to_key}})
     }
-    step.copy()
 }
 
 priv sema_lazy_module_constants: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, items: [foundation.Item]) -> [foundation.CtValue] {
     ^out: [foundation.CtValue]{}
     loop item in items {
         if item == .Const(definition) && definition.ct == .Val(value) {
+            ^keyed: value.copy()
+            sema_lazy_key_plan(ast_names, tables, items, ^keyed)
             out.push(foundation.CtValue.Struct{
                 type_name: "ConstantInfo",
                 fields: [foundation.NamedCtValue]{
                     foundation.NamedCtValue{name: "name", value: foundation.CtValue.Str{value: names_mod.ast_name_text(ast_names, definition.name)}},
-                    foundation.NamedCtValue{name: "value", value: sema_lazy_keyed_plan(ast_names, tables, items, value)},
+                    foundation.NamedCtValue{name: "value", value: keyed},
                 },
             })
         }
