@@ -1297,13 +1297,6 @@ priv sema_call_direct_with_params: fn(type_delta: ^[foundation.InternerDelta], t
         ^inference_diagnostics: [foundation.Diagnostic]{}
         inferred: shared3.call_infer_direct_target_from_types(^type_delta, target, inferred_facts.parameter_types, inferred_facts.argument_types, expected, environment, program, check.scopes, call.name_span, ^inference_diagnostics) ?? {
             shared3.call_note_possible_bound_writes(program.registration_graph.interner.names, tables, params, binding, call.args, ^check)
-            // An argument still waiting on a compile-time value has no type
-            // yet. Checking it records the wait, so the call is checked again
-            // once the value lands, not reported as uninferrable.
-            if inferred_facts.waiting == .Val(index) {
-                ^_: shared3.check_expression(^type_delta, tables, call.args[index].expr, foundation.type_none(), program, environment, ^check)
-                return None
-            }
             if shared3.call_inference_failed_argument(^type_delta, tables, inferred_facts, call.args, program, environment, ^check) {
                 return None
             }
@@ -2404,9 +2397,9 @@ call_collect_inference_facts: fn(type_delta: ^[foundation.InternerDelta], tables
                     ^probe_diagnostics: [foundation.Diagnostic]{}
                     probed: call_probe_lambda(^type_delta, tables, args[index].expr, program, environment, ^check, ^probe_diagnostics)
                     checked: probed ?? {
-                        if failed == None && has_error_since(probe_diagnostics, 0) {
-                            failed = Val(index)
-                        }
+                        if !has_error_since(probe_diagnostics, 0) {
+                            if waiting == None { waiting = Val(index) }
+                        } else if failed == None { failed = Val(index) }
                         skip
                     }
                     // `on_drop: fn(task: Task) { … }` for `fn(T)` settles T
@@ -2465,8 +2458,16 @@ call_collect_inference_facts: fn(type_delta: ^[foundation.InternerDelta], tables
 
 // An argument that fails on its own (`facts.failed`) gave inference no type.
 // Checking it reports that error where the argument is, in place of E0904;
-// false when it checks without one.
+// false when it checks without one. True, too, for an argument that waits.
 call_inference_failed_argument: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, facts: CallInferenceFacts, args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    // An argument still waiting on a compile-time value (a closure that calls
+    // through a rule's `lower`) has no type yet. Checking it records the wait,
+    // so the call is checked again once the value lands.
+    if facts.waiting == .Val(waiting) {
+        waits_from: check.diagnostics.len()
+        ^_: check_expression(^type_delta, tables, args[waiting].expr, foundation.type_none(), program, environment, ^check)
+        if check.context.comptime_body_sources.len() > 0 || has_error_since(check.diagnostics, waits_from) { return true }
+    }
     index: facts.failed ?? return false
     mark: check.diagnostics.len()
     ^_: check_expression(^type_delta, tables, args[index].expr, facts.failed_expected, program, environment, ^check)
