@@ -22,6 +22,9 @@ Source (.jet) -> Lex -> Parse -> Resolve/Imports -> Sema -> Comptime -> JetIR ->
   same Prelude/CoreLib runtime across O0 (`jet run`, `jet dev`, comptime child
   process), O1 (`-O1`), O2 (`jet build`), and web targets where applicable. No
   interpreter or second code generator exists.
+- **No reuse by default:** every command compiles from the sources; keeping
+  results between runs is opt-in (`Docs/Spec/Reference/compiler-speed.md`,
+  "Reuse between runs").
 - **Self-hosting:** `Compiler/` is written in Jet and builds itself from an
   admitted native seed (`Docs/Spec/Contributing/bootstrap.md`).
 - **Compiler data layout:** Compiler phases use compact ID-indexed tables and

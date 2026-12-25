@@ -31,15 +31,10 @@ an irreducible cost. The two-lens contract requires:
   native images with its own x86-64 image linker; only a program's foreign C
   closure uses `CC`/`AR` when set, otherwise the C toolchain pack this jet
   ships.
-- Native AOT may reuse content-addressed Prelude/runtime and reachable-Core
-  objects. Keys include emitted source, compiler identity, target/profile flags,
-  environment, and runtime dependency identity; invalid objects fail open to
-  the complete inline program.
-- Native binary identity carries exact fixed-runtime and reachable-Core
-  digests. Disk objects are digest-verified and bounded.
-- Incremental checking uses module interfaces and dependent-only invalidation.
-  Staged source parsing is bounded and deterministic, with stable module
-  discovery order.
+- By default every command compiles from the sources. Nothing an earlier run
+  made is read or written, except the Core library image shipped with `jet`.
+- Reuse between runs is opt-in: `--incremental` or `--incremental-dir`. It
+  changes the time a command takes, never its output.
 - `jet dev` rebuilds only what an edit invalidates before restarting the
   program.
 
@@ -47,6 +42,27 @@ an irreducible cost. The two-lens contract requires:
 `jet build` remains optimized.
 The command and backend sources, rather than this paragraph, define which
 profile a particular invocation selects.
+
+## Reuse between runs
+
+With `--incremental`, `jet check`, `jet build` and `jet test` keep finished
+results in one folder, `.jet/cache/incremental` unless `--incremental-dir` names
+another. There are two levels:
+
+- **Finished results.** A check's report, a built executable or a test program,
+  each kept with a record of everything that made it: every file and folder read
+  or looked for, the settings, the environment variables and the compiler. When
+  the whole record still holds, the result is reused. When one item differs, the
+  command compiles as if nothing were kept.
+- **Parts of a compile**, kept only with `JET_INCREMENTAL_PARTS=1`: parsed files,
+  values worked out while compiling, checked function bodies and x86-64 machine
+  code. Each part's key covers what it was made from, so after an edit only the
+  parts the edit reaches are made again. Findings about a whole module are always
+  worked out again.
+
+An entry that is damaged, missing or made by another compiler counts as absent.
+A result is never kept when the compile did something the record can't cover,
+such as a download.
 
 ## Incremental and tier invariants
 
