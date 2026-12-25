@@ -1052,7 +1052,9 @@ priv alloc_link: fn(slab: I64, head: I64) {
 // ALLOC_SHARED_SLABS slabs; a slab past that gives them back (all but page 0,
 // which holds its link) and stays stacked, so what one phase of a program
 // freed does not sit under the next phase's peak. A slab taken again after it
-// gave its pages back shows that bound too small, and raises it by one slab.
+// gave its pages back shows that bound too small, and raises it by a quarter
+// slab: a program that cycles through more keeps it after a few rounds, while
+// one phase that reuses the last one's slabs earns little it leaves behind.
 // alloc_trim gives back all of them, which raises nothing.
 // An arena takes a slab from its own stack, else from its own batch of
 // ALLOC_ARENA_REGION_BATCH slabs carved off the region at once, both under
@@ -1061,7 +1063,7 @@ priv alloc_link: fn(slab: I64, head: I64) {
 // State page words: lock 736, region cursor 744, region end 752, shared
 // free-slab stack 760 (a stacked slab's first word links the next), next
 // region size 768 (zero before the first region), stacked slabs that hold
-// their pages 776, slabs the bound was raised by 944. Arena words (alloc_arena_root):
+// their pages 776, slabs taken again without their pages 944. Arena words (alloc_arena_root):
 // free-slab stack 216, its count 224, batch cursor 232, batch end 240.
 ALLOC_SLAB_BYTES: I64{65536}
 
@@ -1079,7 +1081,7 @@ ALLOC_SHARED_SLABS: I64{1024}
 
 ALLOC_SHARED_HELD: I64{776}
 
-ALLOC_SHARED_RAISED: I64{944}
+ALLOC_SHARED_RETAKEN: I64{944}
 
 // Word 8 of a stacked slab that gave its pages back: ALLOC_SLAB_PAST past the
 // shared stack's bound, ALLOC_SLAB_TRIMMED in alloc_trim. A slab that leaves
@@ -1105,7 +1107,7 @@ priv alloc_slab_give: fn(slab: I64, mark: I64) {
 priv alloc_shared_taken: fn(slab: I64) {
     mark: sync_load(wrapping(slab + I64{8}))
     if (mark == ALLOC_SLAB_TRIMMED) { return }
-    word: wrapping(alloc_root + (if (mark == ALLOC_SLAB_PAST) { ALLOC_SHARED_RAISED } else { ALLOC_SHARED_HELD }))
+    word: wrapping(alloc_root + (if (mark == ALLOC_SLAB_PAST) { ALLOC_SHARED_RETAKEN } else { ALLOC_SHARED_HELD }))
     step: if (mark == ALLOC_SLAB_PAST) { I64{1} } else { I64{-1} }
     sync_store(word, wrapping(sync_load(word) + step))
 }
@@ -1291,7 +1293,7 @@ priv alloc_slab_retire: fn(root: I64, slab: I64) {
         return
     }
     held_word: wrapping(alloc_root + ALLOC_SHARED_HELD)
-    bound: wrapping(ALLOC_SHARED_SLABS + sync_load(wrapping(alloc_root + ALLOC_SHARED_RAISED)))
+    bound: wrapping(ALLOC_SHARED_SLABS + (sync_load(wrapping(alloc_root + ALLOC_SHARED_RETAKEN)) >> I64{2}))
     // Read without the stack's lock: a race only moves the bound by a batch
     // per arena, and no other arena waits for the pages to go.
     full: sync_load(held_word) >= bound
@@ -1916,8 +1918,9 @@ priv alloc_large_shard_mark: fn(shard: I64) {
     }
 }
 
-// A purged hit would fault its pages back in. Allow that much more hot
-// storage on subsequent frees. A lost race merely delays growth; never
+// A purged hit would fault its pages back in. Allow a quarter as much more
+// hot storage on subsequent frees, so repeated reuse earns its space and one
+// burst does not. A lost race merely delays growth; never
 // spin or hold a shard lock while adjusting this admission heuristic.
 priv alloc_large_note_reuse: fn(bytes: I64) {
     cell: wrapping(alloc_root + ALLOC_LARGE_REUSE_BYTES)
@@ -1925,7 +1928,7 @@ priv alloc_large_note_reuse: fn(bytes: I64) {
     active: sync_load(wrapping(alloc_root + ALLOC_LARGE_ACTIVE_SHARDS))
     cap: wrapping(active * wrapping(ALLOC_LARGE_ROW_COUNT * ALLOC_LARGE_ROW_LIMIT))
     if (old < cap) {
-        grown: wrapping(old + bytes)
+        grown: wrapping(old + (bytes >> I64{2}))
         ^_: sync_cas(cell, old, if (grown < cap) { grown } else { cap })
     }
 }
@@ -2279,7 +2282,7 @@ alloc_trim: fn() {
     chain: sync_load(stack)
     sync_store(stack, I64{0})
     sync_store(held_word, I64{0})
-    sync_store(wrapping(alloc_root + ALLOC_SHARED_RAISED), I64{0})
+    sync_store(wrapping(alloc_root + ALLOC_SHARED_RETAKEN), I64{0})
     alloc_unlock(lock)
     ^tail: I64{0}
     ^slab: chain
