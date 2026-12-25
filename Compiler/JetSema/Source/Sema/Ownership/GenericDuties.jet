@@ -18,6 +18,7 @@ generic_duty_same: fn(left: shared3.GenericDuty, right: shared3.GenericDuty) -> 
 
 generic_duty_diagnostic: fn(call: shared3.GenericCall, argument: shared3.GenericCallArgument, duty: shared3.GenericDuty) -> foundation.Diagnostic {
     shown: argument.shown
+    in_core: call.callee.contains(":{names.MODULE_CORE_PREFIX}")
     site: if duty.owner == "" || duty.owner == call.name { "" } else { " in `{duty.owner}`" }
     if duty.moved {
         return shared3.error2(
@@ -31,12 +32,13 @@ generic_duty_diagnostic: fn(call: shared3.GenericCall, argument: shared3.Generic
     if duty.written {
         copied: if duty.place == "" { "a `{argument.param}` value" } else { "`{duty.place}`" }
         why: argument.copy_why.copy() ?? "`{shown}` can't be copied"
+        fix: if in_core { generic_duty_core_fix(call) } else { "move the value instead of copying it{site}, or call `{call.name}` with a type that copies" }
         return shared3.error2(
             "E0211",
             call.span,
             "`{call.name}` copies {copied}{site}, and here `{argument.param}` is `{shown}`, which can't be copied",
             "{why}; generic code is checked against each type it is called with",
-            "move the value instead of copying it{site}, or call `{call.name}` with a type that copies",
+            fix,
         )
     }
     copied: if duty.place == "" { "a `{argument.param}` value" } else { "`{duty.place}`" }
@@ -46,8 +48,14 @@ generic_duty_diagnostic: fn(call: shared3.GenericCall, argument: shared3.Generic
         call.span,
         "`{call.name}` copies {copied}{site} out of the place it reads, and here `{argument.param}` is `{shown}`, which can't be copied",
         "`{shown}` holds a resource, which has one cleanup owner, so the copy and the place would both close it; generic code is checked against each type it is called with",
-        "take the owner with `^^` and move {taken}{site} out, or call `{call.name}` with a type that holds no resource",
+        if in_core { generic_duty_core_fix(call) } else { "take the owner with `^^` and move {taken}{site} out, or call `{call.name}` with a type that holds no resource" },
     )
+}
+
+// The way out where the callee is Core's (`m.update(n)`, `m.values()`): its body
+// isn't the caller's to change, so the caller walks the collection itself.
+generic_duty_core_fix: fn(call: shared3.GenericCall) -> String {
+    "read the values where they are (`loop value in items`) or move them out (`loop value in items.move()`), where a Map gives `(key, value)`, or call `{call.name}` with a type that copies"
 }
 
 // The id of function key `key`, interned with an empty duty row when new.

@@ -984,7 +984,7 @@ copy_site_place_text: fn(value: TExpr) -> String {
 // E0211 here; true when the read is no such copy.
 copy_site_refuse_resource_copy: fn(type_delta: ^[foundation.InternerDelta], value: TExpr, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
     if scope_type_is_copy(^type_delta, value.ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
-    if copy_site_in_place_fix(value, check.scopes) == None && !copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check) { return false }
+    if copy_site_map_lookup(program.registration_graph.interner, type_delta, value, check.scopes) { return copy_site_refuse_lent_lookup(^type_delta, value, program, environment, ^check) }
     fix: copy_site_in_place_fix(value, check.scopes) ?? return true
     facts: classify(^type_delta, value.ty, Intent.Clone, environment, program, check.context.generic_params, false)
     if !facts.complete || !facts.holds_resource {
@@ -1036,6 +1036,8 @@ copy_site_refuse_lent_lookup: fn(type_delta: ^[foundation.InternerDelta], value:
         generic_duty_note(type_delta, value.ty, copy_site_place_text(value), false, environment, program, ^check.context)
         return true
     }
+    // A `??` judges its subject, and the place that takes its result does again.
+    loop reported in check.diagnostics { if reported.code == "E0211" && reported.span == Val(value.span) { return false } }
     shown: foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))
     check.diagnostics.push(error2("E0211", value.span, "`.get(key)` can't give a copy of a value that holds a resource", "the result would be `{shown}`, whose resource the map still owns, so both would close it", "read the value where it is (`map[key]`, or `if map.get(key) == .Val(value)`), or take it out with `.remove(key)`"))
     false
