@@ -191,7 +191,11 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
             }
             walk.binds_view || copy_site_require_move_mark(^type_delta, tables, value, program, environment, ^check)
         }
-        .Flat(row) -> walk.taken || copy_site_check_owned_row(^type_delta, tables, row, None, program, environment, ^check, walk)
+        .Flat(row) -> {
+            if walk.taken { return true }
+            ^arms: [Int]{}
+            copy_site_check_owned_row(^type_delta, tables, row, ^arms, program, environment, ^check, walk)
+        }
         // An authored copy or a window is not a payload move.
         .IntLit(_, _) | .StrLit(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .RawOf(_) | .DistinctRaw(_) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) -> true
     }
@@ -201,37 +205,39 @@ copy_site_check_owned_walk: fn(type_delta: ^[foundation.InternerDelta], tables: 
 // flat (the carrier of a returned value, a `??` block, a match table), through
 // its rows. It judges only a place that holds a resource: a second owner of one
 // closes it twice. A plain value read there is copied, as before. `arms` holds
-// the conditions of the `if` arms around the row, innermost last: a name one of
-// them binds is out of scope by now.
-copy_site_check_owned_row: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, row: Int, arms: shared3.TIfCond?, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
+// the rows of the `if`s whose `then` arm the row is in, innermost last: a name
+// one of their conditions binds is out of scope by now.
+copy_site_check_owned_row: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, row: Int, arms: ^[Int], program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
     base: check.context.arena.tree.node_base
     if row < base { return true }
     kind: body_mod.kind_at(check.context.arena.tree, row - base)
-    if kind == .Present(inner) | .Ok(inner) | .Err(inner) | .TraitBox(inner, _) { return copy_site_check_owned_row(^type_delta, tables, inner, arms, program, environment, ^check, walk) }
+    if kind == .Present(inner) | .Ok(inner) | .Err(inner) | .TraitBox(inner, _) { return copy_site_check_owned_row(^type_delta, tables, inner, ^arms, program, environment, ^check, walk) }
     ^forwarding: walk
     forwarding.forwarded = true
-    if kind == .IfExpr(condition, _, then_value, _, else_value) {
-        own: copy_site_row_condition(check.context.arena.tree, condition)
-        inside: if arms == .Val(outer) { shared3.TIfCond.And{left: outer.copy(), right: own} } else { own }
-        left: copy_site_check_owned_row(^type_delta, tables, then_value, Val(inside), program, environment, ^check, forwarding)
-        right: copy_site_check_owned_row(^type_delta, tables, else_value, arms, program, environment, ^check, forwarding)
+    if kind == .IfExpr(_, _, then_value, _, else_value) {
+        arms.push(row)
+        left: copy_site_check_owned_row(^type_delta, tables, then_value, ^arms, program, environment, ^check, forwarding)
+        _: arms.pop()
+        right: copy_site_check_owned_row(^type_delta, tables, else_value, ^arms, program, environment, ^check, forwarding)
         return left && right
     }
     if kind == .OrFallback(inner, fallback, _) {
-        left: copy_site_check_owned_row(^type_delta, tables, inner, arms, program, environment, ^check, forwarding)
-        right: if fallback == .Value(other) { copy_site_check_owned_row(^type_delta, tables, other, arms, program, environment, ^check, forwarding) } else { true }
+        left: copy_site_check_owned_row(^type_delta, tables, inner, ^arms, program, environment, ^check, forwarding)
+        right: if fallback == .Value(other) { copy_site_check_owned_row(^type_delta, tables, other, ^arms, program, environment, ^check, forwarding) } else { true }
         return left && right
     }
     if kind == .InlineBlock(body) {
         if body.len() == 0 { return true }
         last: body_mod.stmt_at(check.context.arena.tree, body[body.len() - 1] - check.context.arena.tree.stmt_base)
-        if last == .ExprStmt(tail, _) { return copy_site_check_owned_row(^type_delta, tables, tail, arms, program, environment, ^check, forwarding) }
+        if last == .ExprStmt(tail, _) { return copy_site_check_owned_row(^type_delta, tables, tail, ^arms, program, environment, ^check, forwarding) }
         return true
     }
     place: copy_site_row_place(check.context.arena.tree, row)
     if place.kind == .Flat(_) { return true }
-    if arms == .Val(condition) {
-        if !copy_site_check_arm_payload(^type_delta, tables, condition, place, program, environment, ^check, walk) { return false }
+    if copy_site_place_root(place) == .Val(root) && root.kind == .Local(local) && !walk.taken {
+        if copy_site_row_arm_binding(check.context.arena.tree, arms, local.name, check.scopes) == .Val(found) {
+            if !copy_site_check_payload(^type_delta, tables, found, local.name, root.span, place, program, environment, ^check, walk) { return false }
+        }
     }
     copy_site_check_resource_place(^type_delta, place, program, environment, ^check, walk)
 }
@@ -249,17 +255,28 @@ copy_site_check_resource_place: fn(type_delta: ^[foundation.InternerDelta], plac
     shared3.copy_site_refuse_resource_copy(^type_delta, place, program, environment, ^check)
 }
 
-// The condition of a flat `if` as far as its pattern's bindings and their
-// subject, which is all the payload rule (sema_copy_site_check_arm_payload) reads.
-copy_site_row_condition: fn(tree: foundation.Tree, condition: foundation.IfCond) -> shared3.TIfCond {
-    if condition == {
-        .Plain(value) -> shared3.TIfCond.Plain{value: copy_site_row_place(tree, value)}
-        .And(left, right) -> shared3.TIfCond.And{left: copy_site_row_condition(tree, left), right: copy_site_row_condition(tree, right)}
-        .IfLet(pattern, subject) -> {
-            read: copy_site_row_place(tree, subject)
-            shape: shared3.TPatternShape.Absent{span: read.span}
-            shared3.TIfCond.IfLet{pattern: shared3.TPattern{shape: shape, bindings: pattern.bindings.copy(), enum_type: None, position: pattern.position, mutable: pattern.mutable, boxed: pattern.boxed}, subj: read}
+// What the innermost of the flat `if`s in `arms` whose condition binds `name`
+// binds it to, or None.
+copy_site_row_arm_binding: fn(tree: foundation.Tree, arms: [Int], name: String, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
+    loop index in 1..=arms.len() {
+        kind: body_mod.kind_at(tree, arms[arms.len() - index] - tree.node_base)
+        if kind == .IfExpr(condition, _, _, _, _) {
+            found: copy_site_row_binding(tree, condition, name, scopes)
+            if found != None { return found }
         }
+    }
+    None
+}
+
+copy_site_row_binding: fn(tree: foundation.Tree, condition: foundation.IfCond, name: String, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
+    if condition == {
+        .IfLet(pattern, subject) -> copy_site_bound_name(pattern.bindings, name, copy_site_row_place(tree, subject), scopes)
+        .And(left, right) -> {
+            found: copy_site_row_binding(tree, right, name, scopes)
+            if found != None { return found }
+            copy_site_row_binding(tree, left, name, scopes)
+        }
+        .Plain(_) -> None
     }
 }
 
@@ -316,21 +333,27 @@ copy_site_check_arm_payload: fn(type_delta: ^[foundation.InternerDelta], tables:
     }
     root: copy_site_place_root(value) ?? return true
     if root.kind == .Local(local) {
-        found: copy_site_pattern_binding(condition, local.name) ?? return true
-        if shared3.scope_type_is_copy(^type_delta, value.ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
-        facts: shared3.classify(^type_delta, value.ty, shared3.Intent.Clone, environment, program, check.context.generic_params, false)
-        if !facts.complete || !facts.holds_resource { return true }
-        if copy_site_subject_reads_in_place(found.subject, check.scopes) {
-            check.diagnostics.push(shared3.error2("E0211", value.span, "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}` can't be copied out of the place it is read from", "`{local.name}` is a payload of storage this scope does not own; it holds a resource, which has one cleanup owner, and this position takes an owned value, so the copy and the place would both close the same resource", "use `{local.name}` inside its arm, where it reads the matched place, instead of carrying it out"))
-            return false
-        }
-        if walk.binds_view || !shared3.copy_site_payload_of_named_subject(program.registration_graph.interner.names, tables, check.tables_own, check.state, shared3.ownership_payload_key(found.fact.name, found.fact.span)) {
-            return true
-        }
-        check.diagnostics.push(copy_site_move_mark_diagnostic(shared3.copy_site_place_text(value), foundation.Span{start: root.span.start, end: value.span.end}, "its matched subject"))
-        return false
+        found: copy_site_pattern_binding(condition, local.name, check.scopes) ?? return true
+        return copy_site_check_payload(^type_delta, tables, found, local.name, root.span, value, program, environment, ^check, walk)
     }
     true
+}
+
+// A read `value` of the payload `name` (its root, read at `root`), which a
+// condition bound as `found` says.
+copy_site_check_payload: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, found: CopySitePatternBinding, name: String, root: foundation.Span, value: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck, walk: CopySiteWalk) -> Bool {
+    if shared3.scope_type_is_copy(^type_delta, value.ty, environment, program) || foundation.types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
+    facts: shared3.classify(^type_delta, value.ty, shared3.Intent.Clone, environment, program, check.context.generic_params, false)
+    if !facts.complete || !facts.holds_resource { return true }
+    if found.in_place {
+        check.diagnostics.push(shared3.error2("E0211", value.span, "`{foundation.type_name(foundation.types_syntax(program.registration_graph.interner, type_delta, value.ty))}` can't be copied out of the place it is read from", "`{name}` is a payload of storage this scope does not own; it holds a resource, which has one cleanup owner, and this position takes an owned value, so the copy and the place would both close the same resource", "use `{name}` inside its arm, where it reads the matched place, instead of carrying it out"))
+        return false
+    }
+    if walk.binds_view || !shared3.copy_site_payload_of_named_subject(program.registration_graph.interner.names, tables, check.tables_own, check.state, shared3.ownership_payload_key(name, found.span)) {
+        return true
+    }
+    check.diagnostics.push(copy_site_move_mark_diagnostic(shared3.copy_site_place_text(value), foundation.Span{start: root.start, end: value.span.end}, "its matched subject"))
+    return false
 }
 
 // The root name read of a name or field chain (`d`, `d.a.b`), or None.
@@ -342,27 +365,28 @@ copy_site_place_root: fn(value: shared3.TExpr) -> shared3.TExpr? {
     }
 }
 
+// Where a condition's pattern declares a name, and whether the subject it binds
+// from is read in place.
 CopySitePatternBinding: struct {
-    fact: foundation.TPatternBindingFact,
-    subject: shared3.TExpr,
+    span: foundation.Span,
+    in_place: Bool,
 }
 
-// The binding fact a condition's pattern declares for `name`, with the
-// subject it binds from, or None.
-copy_site_pattern_binding: fn(condition: shared3.TIfCond, name: String) -> CopySitePatternBinding? {
+copy_site_bound_name: fn(bindings: [foundation.TPatternBindingFact], name: String, subject: shared3.TExpr, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
+    loop binding in bindings {
+        if binding.name == name { return Val(CopySitePatternBinding{span: binding.span, in_place: copy_site_subject_reads_in_place(subject, scopes)}) }
+    }
+    None
+}
+
+// What a condition's pattern binds `name` to, or None.
+copy_site_pattern_binding: fn(condition: shared3.TIfCond, name: String, scopes: shared3.ScopeTable) -> CopySitePatternBinding? {
     if condition == {
-        .IfLet(pattern, subject) -> {
-            loop binding in pattern.bindings {
-                if binding.name == name {
-                    return Val(CopySitePatternBinding{fact: binding.copy(), subject: subject.copy()})
-                }
-            }
-            None
-        }
+        .IfLet(pattern, subject) -> copy_site_bound_name(pattern.bindings, name, subject, scopes)
         .And(left, right) -> {
-            found: copy_site_pattern_binding(right, name)
+            found: copy_site_pattern_binding(right, name, scopes)
             if found != None { return found }
-            copy_site_pattern_binding(left, name)
+            copy_site_pattern_binding(left, name, scopes)
         }
         .Plain(_) -> None
     }
