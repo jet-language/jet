@@ -12,7 +12,7 @@ use {
     core.prelude.[ExpandItems, ExpandItemsResult]
     core.grammar.error.[GrammarError, GrammarFault, GrammarFaultKind, GrammarFaults, GrammarReport, TextSpot, grammar_error_text, grammar_fault_code, grammar_faults, grammar_report]
     core.grammar.plan.[GrammarData, GrammarKeywords, GrammarPlan, GrammarPrinter, GrammarScanner, GrammarSource]
-    core.grammar.runtime.[GRAMMAR_MAX_DEPTH, GrammarCursor, GrammarPen, NO_HOLE, NO_TOKEN, bounds_column, check_dsl_errors, check_errors, check_hole_span, check_resync, check_shape, code_point_width, cursor_depth, cursor_enter, cursor_expect, cursor_fail, cursor_leave, cursor_of, cursor_of_parts, cursor_resync, cursor_take, grammar_scanner, into_result, into_token, is_word_byte, keyword_find, keyword_next, lexer_column, lexer_match, lexer_match_to, literal_end, parse_decide, parse_end, parse_error, parse_text, parse_token, pen_of, print_error, print_extra, print_missing, print_result, print_text, print_text_in, print_token, print_ungrouped, scan, scan_after, skip_at, word_end, word_shaped]
+    core.grammar.runtime
     core.grammar.sink.[GrammarSink]
     __core_grammar_analyze.[mark_nullable, mark_parents, report_left_recursion, resolve, split_operators]
     __core_grammar_expand.[expand_grammar_data, expand_grammar_items]
@@ -402,7 +402,7 @@ priv grammar_notation_tokens: fn(raw: String) -[]> [DSLToken] {
             i += 1
             skip
         }
-        i += code_point_width(b)
+        i += runtime.code_point_width(b)
     }
     tokens
 }
@@ -420,14 +420,14 @@ priv grammar_ident_byte: fn(b: Int) -> Bool {
 /// token (strings, character classes, custom delimiters) so unbalanced `}` inside
 /// them never closes the enclosing Jet DSL literal early.
 priv grammar_dsl_scan_end: fn(plan: GrammarPlan, source: String, start: Int) -[]> Int? {
-    scanner: grammar_scanner(plan)
+    scanner: runtime.grammar_scanner(plan)
     bytes: source.bytes()
     n: bytes.len()
     ^pos: start
     ^depth: 1
     loop pos < n {
-        skipped: skip_at(scanner, bytes, pos, n, 0)
-        if skipped.kind != NO_TOKEN && skipped.end > pos {
+        skipped: runtime.skip_at(scanner, bytes, pos, n, 0)
+        if skipped.kind != runtime.NO_TOKEN && skipped.end > pos {
             pos = skipped.end
             skip
         }
@@ -449,14 +449,14 @@ priv grammar_dsl_scan_end: fn(plan: GrammarPlan, source: String, start: Int) -[]
         ^best_end: pos
         loop k in 1..<plan.tokens.len() {
             if k < scanner.lexer.starts.len() && scanner.lexer.starts[k] >= 0 {
-                m: lexer_match_to(scanner.lexer, k, bytes, pos, n)
+                m: runtime.lexer_match_to(scanner.lexer, k, bytes, pos, n)
                 if m > best_end { best_end = m }
             }
         }
         if best_end > pos {
             pos = best_end
         } else {
-            pos += code_point_width(b)
+            pos += runtime.code_point_width(b)
         }
     }
     None
@@ -479,25 +479,25 @@ priv grammar_dsl_classify_token: fn(name: String, is_keyword: Bool, is_skip: Boo
 
 /// Auto-derives LSP semantic tokens from a `GrammarPlan`'s compiled DFA.
 priv grammar_dsl_tokens: fn(plan: GrammarPlan, raw: String) -[]> [DSLToken] {
-    scanner: grammar_scanner(plan)
+    scanner: runtime.grammar_scanner(plan)
     bytes: raw.bytes()
     n: bytes.len()
     ^tokens: [DSLToken]{}
     ^pos: 0
     loop pos < n {
-        skipped: skip_at(scanner, bytes, pos, n, 0)
-        if skipped.kind != NO_TOKEN && skipped.end > pos {
+        skipped: runtime.skip_at(scanner, bytes, pos, n, 0)
+        if skipped.kind != runtime.NO_TOKEN && skipped.end > pos {
             tok_kind: grammar_dsl_classify_token(scanner.names[skipped.kind], false, true, false)
             if tok_kind >= 0 { tokens.push(DSLToken{span: DSLSpan{start: pos, end: skipped.end}, kind: tok_kind}) }
             pos = skipped.end
             skip
         }
-        ^best_kind: NO_TOKEN
+        ^best_kind: runtime.NO_TOKEN
         ^best_end: pos
         first: Int{bytes[pos]}
         if grammar_ident_start(first) {
-            wend: word_end(bytes, pos, n)
-            entry: keyword_find(scanner.keywords, bytes, pos, wend)
+            wend: runtime.word_end(bytes, pos, n)
+            entry: runtime.keyword_find(scanner.keywords, bytes, pos, wend)
             if entry >= 0 {
                 best_kind = scanner.keywords.kinds[entry]
                 best_end = wend
@@ -506,25 +506,25 @@ priv grammar_dsl_tokens: fn(plan: GrammarPlan, raw: String) -[]> [DSLToken] {
         loop k in 1..<plan.tokens.len() {
             if scanner.words[k] { skip }
             if scanner.texts[k] != "" {
-                m: literal_end(scanner, k, bytes, pos, n)
+                m: runtime.literal_end(scanner, k, bytes, pos, n)
                 if m > best_end {
                     best_kind = k
                     best_end = m
                 }
             } else if k < scanner.lexer.starts.len() && scanner.lexer.starts[k] >= 0 {
-                m: lexer_match_to(scanner.lexer, k, bytes, pos, n)
+                m: runtime.lexer_match_to(scanner.lexer, k, bytes, pos, n)
                 if m > best_end {
                     best_kind = k
                     best_end = m
                 }
             }
         }
-        if best_kind != NO_TOKEN && best_end > pos {
+        if best_kind != runtime.NO_TOKEN && best_end > pos {
             tok_kind: grammar_dsl_classify_token(scanner.names[best_kind], scanner.words[best_kind], false, scanner.texts[best_kind] != "")
             if tok_kind >= 0 { tokens.push(DSLToken{span: DSLSpan{start: pos, end: best_end}, kind: tok_kind}) }
             pos = best_end
         } else {
-            pos += code_point_width(first)
+            pos += runtime.code_point_width(first)
         }
     }
     tokens
@@ -536,7 +536,7 @@ priv grammar_dsl_tokens: fn(plan: GrammarPlan, raw: String) -[]> [DSLToken] {
 /// `check_parts` does, the holes taken where the grammar has a `HOLE`, and
 /// returns semantic `DSLToken`s alongside exact-span `DSLError`s.
 priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[String], DSLSlot> {
-    scanner: grammar_scanner(plan)
+    scanner: runtime.grammar_scanner(plan)
     bytes: raw.bytes()
     n: bytes.len()
     ^parts: [String]{}
@@ -547,8 +547,8 @@ priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[
     ^part_from: 0
     ^pos: 0
     loop pos < n {
-        skipped: skip_at(scanner, bytes, pos, n, 0)
-        if skipped.kind != NO_TOKEN && skipped.end > pos {
+        skipped: runtime.skip_at(scanner, bytes, pos, n, 0)
+        if skipped.kind != runtime.NO_TOKEN && skipped.end > pos {
             tok_kind: grammar_dsl_classify_token(scanner.names[skipped.kind], false, true, false)
             if tok_kind >= 0 { tokens.push(DSLToken{span: DSLSpan{start: pos, end: skipped.end}, kind: tok_kind}) }
             pos = skipped.end
@@ -574,11 +574,11 @@ priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[
                 skip
             }
         }
-        ^best_kind: NO_TOKEN
+        ^best_kind: runtime.NO_TOKEN
         ^best_end: pos
         if grammar_ident_start(b) {
-            wend: word_end(bytes, pos, n)
-            entry: keyword_find(scanner.keywords, bytes, pos, wend)
+            wend: runtime.word_end(bytes, pos, n)
+            entry: runtime.keyword_find(scanner.keywords, bytes, pos, wend)
             if entry >= 0 {
                 best_kind = scanner.keywords.kinds[entry]
                 best_end = wend
@@ -587,25 +587,25 @@ priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[
         loop k in 1..<plan.tokens.len() {
             if scanner.words[k] { skip }
             if scanner.texts[k] != "" {
-                m: literal_end(scanner, k, bytes, pos, n)
+                m: runtime.literal_end(scanner, k, bytes, pos, n)
                 if m > best_end {
                     best_kind = k
                     best_end = m
                 }
             } else if k < scanner.lexer.starts.len() && scanner.lexer.starts[k] >= 0 {
-                m: lexer_match_to(scanner.lexer, k, bytes, pos, n)
+                m: runtime.lexer_match_to(scanner.lexer, k, bytes, pos, n)
                 if m > best_end {
                     best_kind = k
                     best_end = m
                 }
             }
         }
-        if best_kind != NO_TOKEN && best_end > pos {
+        if best_kind != runtime.NO_TOKEN && best_end > pos {
             tok_kind: grammar_dsl_classify_token(scanner.names[best_kind], scanner.words[best_kind], false, scanner.texts[best_kind] != "")
             if tok_kind >= 0 { tokens.push(DSLToken{span: DSLSpan{start: pos, end: best_end}, kind: tok_kind}) }
             pos = best_end
         } else {
-            w: code_point_width(b)
+            w: runtime.code_point_width(b)
             errors.push(DSLError{span: DSLSpan{start: pos, end: pos + w}, message: "unexpected character in DSL literal"})
             pos += w
         }
@@ -613,9 +613,9 @@ priv grammar_dsl_parse: fn(plan: GrammarPlan, raw: String) -[]> DSLParseResult<[
     parts.push(DSLSpan.byte_slice(bytes, part_from, n))
     start: grammar_dsl_start(plan)
     if errors.len() == 0 && start >= 0 {
-        ^cursor: cursor_of_parts(parts)
+        ^cursor: runtime.cursor_of_parts(parts)
         ran: grammar_check_rule(plan, scanner, ^cursor, start)
-        loop error in check_errors(^cursor, scanner, ran) {
+        loop error in runtime.check_errors(^cursor, scanner, ran) {
             at: grammar_dsl_raw_offset(parts, part_starts, error.offset)
             end: if at < n { at + 1 } else { at }
             errors.push(DSLError{span: DSLSpan{start: at, end: end}, message: grammar_error_text(error.expected, error.found)})
@@ -653,17 +653,17 @@ priv grammar_dsl_raw_offset: fn(parts: [String], part_starts: [Int], flat: Int) 
 // rule `plan.operators[op]` at a precedence `level`. The runtime and
 // generated checks follow the same plan. Each returns whether it ran to
 // its end; the check stops at its first error, which the cursor records.
-priv grammar_check_rule: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, rule: Int) -> Bool {
+priv grammar_check_rule: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^runtime.GrammarCursor, rule: Int) -> Bool {
     loop (op, op_rule) in plan.operators {
         if op_rule.rule == rule { return grammar_check_level(plan, scanner, ^cursor, op, 0) }
     }
-    if !cursor_enter(^cursor) { return false }
+    if !runtime.cursor_enter(^cursor) { return false }
     if !grammar_check_node(plan, scanner, ^cursor, plan.tree.rules[rule].body) { return false }
-    cursor_leave(^cursor)
+    runtime.cursor_leave(^cursor)
     true
 }
 
-priv grammar_check_node: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, n: Int) -> Bool {
+priv grammar_check_node: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^runtime.GrammarCursor, n: Int) -> Bool {
     node: plan.tree.nodes[n]
     if node.kind == .Alt {
         loop child in node.children {
@@ -673,12 +673,12 @@ priv grammar_check_node: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: 
     }
     if node.kind == .Choice {
         if node.children.len() == 1 { return grammar_check_node(plan, scanner, ^cursor, node.children[0]) }
-        branch: parse_decide(^cursor, scanner, plan.decision_of[n])
+        branch: runtime.parse_decide(^cursor, scanner, plan.decision_of[n])
         if branch < 0 || branch >= node.children.len() { return false }
         return grammar_check_node(plan, scanner, ^cursor, node.children[branch])
     }
     if node.kind == .Optional {
-        branch: parse_decide(^cursor, scanner, plan.decision_of[n])
+        branch: runtime.parse_decide(^cursor, scanner, plan.decision_of[n])
         if branch < 0 { return false }
         return branch != 0 || grammar_check_node(plan, scanner, ^cursor, node.children[0])
     }
@@ -686,7 +686,7 @@ priv grammar_check_node: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: 
         ^first: node.kind == .Plus
         loop {
             if !first {
-                branch: parse_decide(^cursor, scanner, plan.decision_of[n])
+                branch: runtime.parse_decide(^cursor, scanner, plan.decision_of[n])
                 if branch < 0 { return false }
                 if branch == 1 { return true }
             }
@@ -695,18 +695,18 @@ priv grammar_check_node: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: 
         }
     }
     if node.kind == .Ref && node.token < 0 { return grammar_check_rule(plan, scanner, ^cursor, node.rule) }
-    if node.kind == .Ref || node.kind == .Literal || node.kind == .Hole || node.kind == .End { return parse_token(^cursor, scanner, node.token) }
+    if node.kind == .Ref || node.kind == .Literal || node.kind == .Hole || node.kind == .End { return runtime.parse_token(^cursor, scanner, node.token) }
     // A class or `.` is a token rule's alone: no parser rule holds one.
     true
 }
 
-priv grammar_check_level: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, op: Int, level: Int) -> Bool {
-    if !cursor_enter(^cursor) { return false }
+priv grammar_check_level: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^runtime.GrammarCursor, op: Int, level: Int) -> Bool {
+    if !runtime.cursor_enter(^cursor) { return false }
     op_rule: plan.operators[op]
     primary: plan.tree.nodes[op_rule.primary]
     ^alt: primary.children[0]
     if primary.children.len() > 1 {
-        branch: parse_decide(^cursor, scanner, plan.decision_of[op_rule.primary])
+        branch: runtime.parse_decide(^cursor, scanner, plan.decision_of[op_rule.primary])
         if branch < 0 || branch >= primary.children.len() { return false }
         alt = primary.children[branch]
     }
@@ -719,10 +719,10 @@ priv grammar_check_level: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor:
     tails_node: plan.tree.nodes[op_rule.repeat].children[0]
     tails: plan.tree.nodes[tails_node].children
     loop {
-        if parse_decide(^cursor, scanner, plan.decision_of[op_rule.repeat]) != 0 { break }
+        if runtime.parse_decide(^cursor, scanner, plan.decision_of[op_rule.repeat]) != 0 { break }
         ^tail: tails[0]
         if tails.len() > 1 {
-            branch: parse_decide(^cursor, scanner, plan.decision_of[tails_node])
+            branch: runtime.parse_decide(^cursor, scanner, plan.decision_of[tails_node])
             if branch < 0 || branch >= tails.len() { return false }
             tail = tails[branch]
         }
@@ -737,13 +737,13 @@ priv grammar_check_level: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor:
         }
         if looser { break }
     }
-    cursor_leave(^cursor)
+    runtime.cursor_leave(^cursor)
     true
 }
 
 // The elements of alternative `alt` from element `from` on; an operand of
 // the operator rule `op` at the level `operands` gives it.
-priv grammar_check_alt: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^GrammarCursor, op: Int, alt: Int, operands: [Int], from: Int) -> Bool {
+priv grammar_check_alt: fn(plan: GrammarPlan, scanner: GrammarScanner, cursor: ^runtime.GrammarCursor, op: Int, alt: Int, operands: [Int], from: Int) -> Bool {
     kids: plan.tree.nodes[alt].children
     loop k in from..<kids.len() {
         if k < operands.len() && operands[k] >= 0 {
@@ -774,7 +774,7 @@ priv plan_of: fn(text: String) -> GrammarPlan {
 /// The token kind of the keyword `word` spells, or -1.
 priv kind_of: fn(keywords: GrammarKeywords, word: String) -> Int {
     bytes: word.bytes()
-    entry: keyword_find(keywords, bytes, 0, bytes.len())
+    entry: runtime.keyword_find(keywords, bytes, 0, bytes.len())
     if entry < 0 { return -1 }
     keywords.kinds[entry]
 }
@@ -788,16 +788,16 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int {
 }
 
 #Test("a word is a keyword only when spelled as a word") {
-    assert(word_shaped("select"))
-    assert(word_shaped("_rowid_"))
-    assert(word_shaped("x2"))
-    assert(!word_shaped("2x"))
-    assert(!word_shaped("->"))
-    assert(!word_shaped("a-b"))
-    assert(!word_shaped(""))
-    assert_eq(word_end("ab_9-c".bytes(), 0, 6), 4)
-    assert_eq(word_end("ab_9-c".bytes(), 4, 6), 4)
-    assert_eq(word_end("ab_9-c".bytes(), 0, 2), 2)
+    assert(runtime.word_shaped("select"))
+    assert(runtime.word_shaped("_rowid_"))
+    assert(runtime.word_shaped("x2"))
+    assert(!runtime.word_shaped("2x"))
+    assert(!runtime.word_shaped("->"))
+    assert(!runtime.word_shaped("a-b"))
+    assert(!runtime.word_shaped(""))
+    assert_eq(runtime.word_end("ab_9-c".bytes(), 0, 6), 4)
+    assert_eq(runtime.word_end("ab_9-c".bytes(), 4, 6), 4)
+    assert_eq(runtime.word_end("ab_9-c".bytes(), 0, 2), 2)
 }
 
 #Test("each word literal is found from its word, an i literal in any case") {
@@ -818,9 +818,9 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int {
 #Test("a word lexes from inside a longer text") {
     plan: plan_of("s : 'select'i name=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
     bytes: "(SELECT x)".bytes()
-    end: word_end(bytes, 1, bytes.len())
+    end: runtime.word_end(bytes, 1, bytes.len())
     assert_eq(end, 7)
-    entry: keyword_find(plan.keywords, bytes, 1, end)
+    entry: runtime.keyword_find(plan.keywords, bytes, 1, end)
     assert(entry >= 0)
     assert_eq(plan.keywords.kinds[entry], token_kind(plan, "\"select\""))
 }
@@ -829,16 +829,16 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int {
     plan: plan_of("s : 'select'i 'a' # Folded | '(' 'SELECT' ')' # Exact ;\nWS : ' '+ -> skip ;")
     keywords: plan.keywords
     bytes: "SELECT".bytes()
-    first: keyword_find(keywords, bytes, 0, bytes.len())
+    first: runtime.keyword_find(keywords, bytes, 0, bytes.len())
     assert(first >= 0)
-    second: keyword_next(keywords, first, bytes, 0, bytes.len())
+    second: runtime.keyword_next(keywords, first, bytes, 0, bytes.len())
     assert(second >= 0)
     assert(keywords.kinds[first] != keywords.kinds[second])
-    assert_eq(keyword_next(keywords, second, bytes, 0, bytes.len()), -1)
+    assert_eq(runtime.keyword_next(keywords, second, bytes, 0, bytes.len()), -1)
     lower: "select".bytes()
-    only: keyword_find(keywords, lower, 0, lower.len())
+    only: runtime.keyword_find(keywords, lower, 0, lower.len())
     assert(only >= 0)
-    assert_eq(keyword_next(keywords, only, lower, 0, lower.len()), -1)
+    assert_eq(runtime.keyword_next(keywords, only, lower, 0, lower.len()), -1)
 }
 
 #Test("a grammar-backed DSL body is checked by the grammar, a hole only at a HOLE") {
@@ -888,42 +888,42 @@ priv token_kind: fn(plan: GrammarPlan, name: String) -> Int {
     loop lexer in [plain.lexer, masked.lexer] {
         assert_eq(lexer.ascii.len(), 128)
         loop cp in 0..<128 {
-            assert_eq(lexer_column(lexer, cp), bounds_column(lexer, cp))
+            assert_eq(runtime.lexer_column(lexer, cp), runtime.bounds_column(lexer, cp))
         }
     }
-    assert(lexer_column(masked.lexer, 97) != lexer_column(masked.lexer, 49))
-    assert_eq(lexer_column(masked.lexer, 233), bounds_column(masked.lexer, 233))
+    assert(runtime.lexer_column(masked.lexer, 97) != runtime.lexer_column(masked.lexer, 49))
+    assert_eq(runtime.lexer_column(masked.lexer, 233), runtime.bounds_column(masked.lexer, 233))
 }
 
 #Test("a token matches its longest text") {
     plan: plan_of("a : value=NUM ;\nNUM : [0-9]+ ('.' [0-9]+)? ;")
-    assert_eq(lexer_match(plan.lexer, 1, "12.5x".bytes(), 0), 4)
-    assert_eq(lexer_match(plan.lexer, 1, "12.x".bytes(), 0), 2)
-    assert_eq(lexer_match(plan.lexer, 1, "a1".bytes(), 0), -1)
-    assert_eq(lexer_match(plan.lexer, 1, "a1".bytes(), 1), 2)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "12.5x".bytes(), 0), 4)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "12.x".bytes(), 0), 2)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "a1".bytes(), 0), -1)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "a1".bytes(), 1), 2)
 }
 
 #Test("fragments are matched inside the tokens that name them") {
     plan: plan_of("a : value=NUM ;\nNUM : DIGIT+ ;\nfragment DIGIT : [0-9] ;")
-    assert_eq(lexer_match(plan.lexer, 1, "123;".bytes(), 0), 3)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "123;".bytes(), 0), 3)
 }
 
 #Test("a non-greedy repeat stops at the literal after it") {
     plan: plan_of("a : COMMENT ;\nCOMMENT : '/*' .*? '*/' ;")
-    assert_eq(lexer_match(plan.lexer, 1, "/* a */ b */".bytes(), 0), 7)
-    assert_eq(lexer_match(plan.lexer, 1, "/* open".bytes(), 0), -1)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "/* a */ b */".bytes(), 0), 7)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "/* open".bytes(), 0), -1)
 }
 
 #Test("Unicode property classes match by property") {
     plan: plan_of("a : word=WORD ;\nWORD : \\p{{L}}+ ;")
     assert(plan.lexer.masked)
-    assert_eq(lexer_match(plan.lexer, 1, "héllo1".bytes(), 0), 6)
-    assert_eq(lexer_match(plan.lexer, 1, "1a".bytes(), 0), -1)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "héllo1".bytes(), 0), 6)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "1a".bytes(), 0), -1)
 }
 
 #Test("a literal and a token class that match the same text are no clash") {
     plan: plan_of("s : 'select'i name=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
-    assert_eq(lexer_match(plan.lexer, 1, "select".bytes(), 0), 6)
+    assert_eq(runtime.lexer_match(plan.lexer, 1, "select".bytes(), 0), 6)
 }
 
 /// The token kind `scanner` names `name`.
@@ -939,7 +939,7 @@ priv SELECT: "s : 'select'i name=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"
 priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : [ \\n]+ -> skip ;"
 
 #Test("the scanner names each kind and marks keywords, skips and holes") {
-    scanner: grammar_scanner(plan_of("s : 'go' '->' name=NAME HOLE<slot=Value> ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
+    scanner: runtime.grammar_scanner(plan_of("s : 'go' '->' name=NAME HOLE<slot=Value> ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
     assert_eq(scanner.names[0], "end of input")
     go: scanner_kind(scanner, "\"go\"")
     arrow: scanner_kind(scanner, "\"->\"")
@@ -952,304 +952,304 @@ priv LIST: "s : '[' items+=NAME (',' items+=NAME)* ']' ;\nNAME : [a-z]+ ;\nWS : 
 }
 
 #Test("a keyword lexes only where it can come, and only as a whole word") {
-    scanner: grammar_scanner(plan_of(SELECT))
+    scanner: runtime.grammar_scanner(plan_of(SELECT))
     select: scanner_kind(scanner, "\"select\"")
     name: scanner_kind(scanner, "NAME")
-    cursor: cursor_of("  select abc")
-    first: scan(scanner, cursor, [select, name])
+    cursor: runtime.cursor_of("  select abc")
+    first: runtime.scan(scanner, cursor, [select, name])
     assert_eq(first.kind, select)
     assert_eq(first.start, 2)
     assert_eq(first.end, 8)
-    assert_eq(scan(scanner, cursor, [name]).kind, name)
-    assert_eq(scan(scanner, cursor_of("SeLeCt"), [select, name]).kind, select)
-    longer: scan(scanner, cursor_of("selects"), [select, name])
+    assert_eq(runtime.scan(scanner, cursor, [name]).kind, name)
+    assert_eq(runtime.scan(scanner, runtime.cursor_of("SeLeCt"), [select, name]).kind, select)
+    longer: runtime.scan(scanner, runtime.cursor_of("selects"), [select, name])
     assert_eq(longer.kind, name)
     assert_eq(longer.end, 7)
 }
 
 #Test("the longest literal wins, and a literal beats a token rule of its length") {
-    scanner: grammar_scanner(plan_of("s : '-' '>' # Split | '->' # Arrow | name=NAME '=' # Name ;\nNAME : [a-z=]+ ;\nWS : ' '+ -> skip ;"))
+    scanner: runtime.grammar_scanner(plan_of("s : '-' '>' # Split | '->' # Arrow | name=NAME '=' # Name ;\nNAME : [a-z=]+ ;\nWS : ' '+ -> skip ;"))
     dash: scanner_kind(scanner, "\"-\"")
     arrow: scanner_kind(scanner, "\"->\"")
     equals: scanner_kind(scanner, "\"=\"")
     name: scanner_kind(scanner, "NAME")
-    assert_eq(scan(scanner, cursor_of("->"), [dash, arrow]).kind, arrow)
-    assert_eq(scan(scanner, cursor_of("- >"), [dash, arrow]).kind, dash)
-    assert_eq(scan(scanner, cursor_of("="), [name, equals]).kind, equals)
-    assert_eq(scan(scanner, cursor_of("=a"), [name, equals]).kind, name)
+    assert_eq(runtime.scan(scanner, runtime.cursor_of("->"), [dash, arrow]).kind, arrow)
+    assert_eq(runtime.scan(scanner, runtime.cursor_of("- >"), [dash, arrow]).kind, dash)
+    assert_eq(runtime.scan(scanner, runtime.cursor_of("="), [name, equals]).kind, equals)
+    assert_eq(runtime.scan(scanner, runtime.cursor_of("=a"), [name, equals]).kind, name)
 }
 
 #Test("taking a token moves the cursor, and a decision can read past it") {
-    scanner: grammar_scanner(plan_of(LIST))
+    scanner: runtime.grammar_scanner(plan_of(LIST))
     open: scanner_kind(scanner, "\"[\"")
     name: scanner_kind(scanner, "NAME")
     comma: scanner_kind(scanner, "\",\"")
-    ^cursor: cursor_of("[ a , b ]")
-    _: cursor_expect(cursor, scanner, [open])
-    item: scan(scanner, cursor, [name])
-    after: scan_after(scanner, cursor, item, [comma])
+    ^cursor: runtime.cursor_of("[ a , b ]")
+    _: runtime.cursor_expect(cursor, scanner, [open])
+    item: runtime.scan(scanner, cursor, [name])
+    after: runtime.scan_after(scanner, cursor, item, [comma])
     assert_eq(after.kind, comma)
     assert_eq(after.start, 4)
     assert_eq(cursor.at, 1)
-    cursor_take(cursor, item)
+    runtime.cursor_take(cursor, item)
     assert_eq(cursor.at, 3)
 }
 
 #Test("the end of input and a character nothing matches") {
-    scanner: grammar_scanner(plan_of(LIST))
+    scanner: runtime.grammar_scanner(plan_of(LIST))
     name: scanner_kind(scanner, "NAME")
-    end: scan(scanner, cursor_of("   "), [name])
+    end: runtime.scan(scanner, runtime.cursor_of("   "), [name])
     assert_eq(end.kind, 0)
     assert_eq(end.start, 3)
-    stray: scan(scanner, cursor_of(" #"), [name])
-    assert_eq(stray.kind, NO_TOKEN)
+    stray: runtime.scan(scanner, runtime.cursor_of(" #"), [name])
+    assert_eq(stray.kind, runtime.NO_TOKEN)
     assert_eq(stray.start, 1)
 }
 
 #Test("an error gives line:column, the expected names and what was found") {
-    scanner: grammar_scanner(plan_of(LIST))
+    scanner: runtime.grammar_scanner(plan_of(LIST))
     open: scanner_kind(scanner, "\"[\"")
     name: scanner_kind(scanner, "NAME")
     close: scanner_kind(scanner, "\"]\"")
     comma: scanner_kind(scanner, "\",\"")
-    ^cursor: cursor_of("[a,\n  #é")
-    _: cursor_expect(cursor, scanner, [open])
-    _: cursor_expect(cursor, scanner, [name])
-    _: cursor_expect(cursor, scanner, [comma, close])
-    stray: scan(scanner, cursor, [name])
-    cursor_fail(cursor, scanner, stray, [name, name])
+    ^cursor: runtime.cursor_of("[a,\n  #é")
+    _: runtime.cursor_expect(cursor, scanner, [open])
+    _: runtime.cursor_expect(cursor, scanner, [name])
+    _: runtime.cursor_expect(cursor, scanner, [comma, close])
+    stray: runtime.scan(scanner, cursor, [name])
+    runtime.cursor_fail(cursor, scanner, stray, [name, name])
     assert_eq(cursor.errors.len(), 1)
     assert_eq("{cursor.errors[0]}", "2:3: expected NAME, found \"#\"")
     assert_eq(cursor.errors[0].offset, 6)
-    ^ended: cursor_of("[a")
-    _: cursor_expect(ended, scanner, [open])
-    _: cursor_expect(ended, scanner, [name])
-    _: cursor_expect(ended, scanner, [comma, close])
+    ^ended: runtime.cursor_of("[a")
+    _: runtime.cursor_expect(ended, scanner, [open])
+    _: runtime.cursor_expect(ended, scanner, [name])
+    _: runtime.cursor_expect(ended, scanner, [comma, close])
     assert_eq("{ended.errors[0]}", "1:3: expected \",\" or \"]\", found end of input")
 }
 
 #Test("a newline the parser cannot take is found as the end of a line") {
-    scanner: grammar_scanner(plan_of("s : '[' name=NAME ']' ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
+    scanner: runtime.grammar_scanner(plan_of("s : '[' name=NAME ']' ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
     open: scanner_kind(scanner, "\"[\"")
     name: scanner_kind(scanner, "NAME")
     close: scanner_kind(scanner, "\"]\"")
-    ^cursor: cursor_of("[a\n]")
-    _: cursor_expect(cursor, scanner, [open])
-    _: cursor_expect(cursor, scanner, [name])
-    _: cursor_expect(cursor, scanner, [close])
+    ^cursor: runtime.cursor_of("[a\n]")
+    _: runtime.cursor_expect(cursor, scanner, [open])
+    _: runtime.cursor_expect(cursor, scanner, [name])
+    _: runtime.cursor_expect(cursor, scanner, [close])
     assert_eq("{cursor.errors[0]}", "1:3: expected \"]\", found end of line")
 }
 
 #Test("one error per resync point: after an error the parser is quiet to the next stop") {
-    scanner: grammar_scanner(plan_of(LIST))
+    scanner: runtime.grammar_scanner(plan_of(LIST))
     open: scanner_kind(scanner, "\"[\"")
     name: scanner_kind(scanner, "NAME")
     close: scanner_kind(scanner, "\"]\"")
     comma: scanner_kind(scanner, "\",\"")
-    ^cursor: cursor_of("[a, #b c, %]")
-    _: cursor_expect(cursor, scanner, [open])
-    _: cursor_expect(cursor, scanner, [name])
-    _: cursor_expect(cursor, scanner, [comma, close])
-    stray: cursor_expect(cursor, scanner, [name])
-    assert_eq(stray.kind, NO_TOKEN)
-    _: cursor_expect(cursor, scanner, [name])
+    ^cursor: runtime.cursor_of("[a, #b c, %]")
+    _: runtime.cursor_expect(cursor, scanner, [open])
+    _: runtime.cursor_expect(cursor, scanner, [name])
+    _: runtime.cursor_expect(cursor, scanner, [comma, close])
+    stray: runtime.cursor_expect(cursor, scanner, [name])
+    assert_eq(stray.kind, runtime.NO_TOKEN)
+    _: runtime.cursor_expect(cursor, scanner, [name])
     assert_eq(cursor.errors.len(), 1)
-    stop: cursor_resync(cursor, scanner, [comma, close])
+    stop: runtime.cursor_resync(cursor, scanner, [comma, close])
     assert_eq(stop.kind, comma)
     assert_eq(stop.start, 8)
-    cursor_take(cursor, stop)
-    _: cursor_expect(cursor, scanner, [name])
+    runtime.cursor_take(cursor, stop)
+    _: runtime.cursor_expect(cursor, scanner, [name])
     assert_eq(cursor.errors.len(), 2)
     assert_eq("{cursor.errors[1]}", "1:11: expected NAME, found \"%\"")
-    last: cursor_resync(cursor, scanner, [comma, close])
+    last: runtime.cursor_resync(cursor, scanner, [comma, close])
     assert_eq(last.kind, close)
     assert_eq(last.start, 11)
 }
 
 #Test("resync at the end of the input stays quiet") {
-    scanner: grammar_scanner(plan_of(LIST))
+    scanner: runtime.grammar_scanner(plan_of(LIST))
     open: scanner_kind(scanner, "\"[\"")
     name: scanner_kind(scanner, "NAME")
     comma: scanner_kind(scanner, "\",\"")
     close: scanner_kind(scanner, "\"]\"")
-    ^cursor: cursor_of("[# a b")
-    _: cursor_expect(cursor, scanner, [open])
-    _: cursor_expect(cursor, scanner, [name])
-    end: cursor_resync(cursor, scanner, [comma, close])
+    ^cursor: runtime.cursor_of("[# a b")
+    _: runtime.cursor_expect(cursor, scanner, [open])
+    _: runtime.cursor_expect(cursor, scanner, [name])
+    end: runtime.cursor_resync(cursor, scanner, [comma, close])
     assert_eq(end.kind, 0)
     assert_eq(end.start, 6)
-    cursor_fail(cursor, scanner, end, [close])
+    runtime.cursor_fail(cursor, scanner, end, [close])
     assert_eq(cursor.errors.len(), 1)
 }
 
 #Test("a check resyncs a repeat at its separator and its closing token, and keeps every error") {
-    scanner: grammar_scanner(plan_of(LIST))
+    scanner: runtime.grammar_scanner(plan_of(LIST))
     open: scanner_kind(scanner, "\"[\"")
     name: scanner_kind(scanner, "NAME")
     comma: scanner_kind(scanner, "\",\"")
     close: scanner_kind(scanner, "\"]\"")
-    ^cursor: cursor_of_parts(["[a %, b c]"])
-    _: cursor_expect(cursor, scanner, [open])
-    assert(cursor_enter(cursor))
-    depth: cursor_depth(cursor)
-    _: cursor_expect(cursor, scanner, [name])
-    assert(cursor_enter(cursor))
-    _: cursor_expect(cursor, scanner, [comma, close])
-    assert(check_resync(cursor, scanner, depth, [comma, close], comma))
-    assert_eq(cursor_depth(cursor), depth)
-    _: cursor_expect(cursor, scanner, [comma])
-    _: cursor_expect(cursor, scanner, [name])
-    _: cursor_expect(cursor, scanner, [comma, close])
-    assert(!check_resync(cursor, scanner, depth, [comma, close], comma))
-    _: cursor_expect(cursor, scanner, [close])
-    cursor_leave(cursor)
-    errors: check_errors(cursor, scanner, true)
+    ^cursor: runtime.cursor_of_parts(["[a %, b c]"])
+    _: runtime.cursor_expect(cursor, scanner, [open])
+    assert(runtime.cursor_enter(cursor))
+    depth: runtime.cursor_depth(cursor)
+    _: runtime.cursor_expect(cursor, scanner, [name])
+    assert(runtime.cursor_enter(cursor))
+    _: runtime.cursor_expect(cursor, scanner, [comma, close])
+    assert(runtime.check_resync(cursor, scanner, depth, [comma, close], comma))
+    assert_eq(runtime.cursor_depth(cursor), depth)
+    _: runtime.cursor_expect(cursor, scanner, [comma])
+    _: runtime.cursor_expect(cursor, scanner, [name])
+    _: runtime.cursor_expect(cursor, scanner, [comma, close])
+    assert(!runtime.check_resync(cursor, scanner, depth, [comma, close], comma))
+    _: runtime.cursor_expect(cursor, scanner, [close])
+    runtime.cursor_leave(cursor)
+    errors: runtime.check_errors(cursor, scanner, true)
     assert_eq(errors.len(), 2)
     assert_eq("{errors[0]}", "1:4: expected \",\" or \"]\", found \"%\"")
     assert_eq("{errors[1]}", "1:9: expected \",\" or \"]\", found \"c\"")
-    ^trailing: cursor_of_parts(["[a b"])
-    _: cursor_expect(trailing, scanner, [open])
-    _: cursor_expect(trailing, scanner, [name])
-    left: check_errors(trailing, scanner, true)
+    ^trailing: runtime.cursor_of_parts(["[a b"])
+    _: runtime.cursor_expect(trailing, scanner, [open])
+    _: runtime.cursor_expect(trailing, scanner, [name])
+    left: runtime.check_errors(trailing, scanner, true)
     assert_eq(left.len(), 1)
     assert("{left[0]}".starts_with("1:4: expected end of input"))
-    ^whole: cursor_of_parts(["[a]"])
-    _: cursor_expect(whole, scanner, [open])
-    _: cursor_expect(whole, scanner, [name])
-    _: cursor_expect(whole, scanner, [close])
-    assert_eq(check_errors(whole, scanner, true).len(), 0)
+    ^whole: runtime.cursor_of_parts(["[a]"])
+    _: runtime.cursor_expect(whole, scanner, [open])
+    _: runtime.cursor_expect(whole, scanner, [name])
+    _: runtime.cursor_expect(whole, scanner, [close])
+    assert_eq(runtime.check_errors(whole, scanner, true).len(), 0)
 }
 
 #Test("a check's hole and errors sit at their bytes, and a refused check has no shape") {
     plan: plan_of("s : name=NAME HOLE<slot=Value> ';' ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
-    scanner: grammar_scanner(plan)
-    ^cursor: cursor_of_parts(["ab ", ";"])
+    scanner: runtime.grammar_scanner(plan)
+    ^cursor: runtime.cursor_of_parts(["ab ", ";"])
     ran: grammar_check_rule(plan, scanner, cursor, grammar_dsl_start(plan))
-    assert_eq(check_hole_span(cursor).start, 3)
-    taken: check_dsl_errors(cursor, scanner, ran)
+    assert_eq(runtime.check_hole_span(cursor).start, 3)
+    taken: runtime.check_dsl_errors(cursor, scanner, ran)
     assert_eq(taken.len(), 0)
-    assert(check_shape(["ab ", ";"], taken) == Val([String]{"ab ", ";"}))
-    ^refused: cursor_of_parts(["ab ;"])
+    assert(runtime.check_shape(["ab ", ";"], taken) == Val([String]{"ab ", ";"}))
+    ^refused: runtime.cursor_of_parts(["ab ;"])
     stopped: grammar_check_rule(plan, scanner, refused, grammar_dsl_start(plan))
-    missing: check_dsl_errors(refused, scanner, stopped)
+    missing: runtime.check_dsl_errors(refused, scanner, stopped)
     assert_eq(missing.len(), 1)
     assert_eq(missing[0].span.start, 3)
-    assert(check_shape(["ab ;"], missing) == None)
+    assert(runtime.check_shape(["ab ;"], missing) == None)
 }
 
 #Test("a hole sits between parts, and no token runs across it") {
-    scanner: grammar_scanner(plan_of("s : name=NAME HOLE<slot=Value> other=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
+    scanner: runtime.grammar_scanner(plan_of("s : name=NAME HOLE<slot=Value> other=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
     name: scanner_kind(scanner, "NAME")
     hole: scanner_kind(scanner, "a `Value` hole")
-    ^cursor: cursor_of_parts(["ab ", " cd"])
-    first: scan(scanner, cursor, [name])
+    ^cursor: runtime.cursor_of_parts(["ab ", " cd"])
+    first: runtime.scan(scanner, cursor, [name])
     assert_eq(first.end, 2)
-    cursor_take(cursor, first)
-    assert_eq(scan(scanner, cursor, [name]).kind, NO_HOLE)
-    at: scan(scanner, cursor, [hole])
+    runtime.cursor_take(cursor, first)
+    assert_eq(runtime.scan(scanner, cursor, [name]).kind, runtime.NO_HOLE)
+    at: runtime.scan(scanner, cursor, [hole])
     assert_eq(at.kind, hole)
     assert_eq(at.start, 3)
-    cursor_take(cursor, at)
-    second: scan(scanner, cursor, [name])
+    runtime.cursor_take(cursor, at)
+    second: runtime.scan(scanner, cursor, [name])
     assert_eq(second.start, 4)
     assert_eq(second.end, 6)
-    glued: scan(scanner, cursor_of_parts(["ab", "cd"]), [name])
+    glued: runtime.scan(scanner, runtime.cursor_of_parts(["ab", "cd"]), [name])
     assert_eq(glued.end, 2)
-    ^refused: cursor_of_parts(["ab", "cd"])
-    _: cursor_expect(refused, scanner, [name])
-    _: cursor_expect(refused, scanner, [name])
+    ^refused: runtime.cursor_of_parts(["ab", "cd"])
+    _: runtime.cursor_expect(refused, scanner, [name])
+    _: runtime.cursor_expect(refused, scanner, [name])
     assert_eq("{refused.errors[0]}", "1:3: expected NAME, found a hole")
 }
 
 #Test("nesting deeper than the bound is an error, not a stack overflow") {
-    ^cursor: cursor_of("x")
-    loop _ in 0..<GRAMMAR_MAX_DEPTH { assert(cursor_enter(cursor)) }
-    assert(!cursor_enter(cursor))
-    assert_eq("{cursor.errors[0]}", "1:1: unexpected nesting deeper than {GRAMMAR_MAX_DEPTH} rules")
-    cursor_leave(cursor)
-    assert_eq(cursor.depth, GRAMMAR_MAX_DEPTH)
+    ^cursor: runtime.cursor_of("x")
+    loop _ in 0..<runtime.GRAMMAR_MAX_DEPTH { assert(runtime.cursor_enter(cursor)) }
+    assert(!runtime.cursor_enter(cursor))
+    assert_eq("{cursor.errors[0]}", "1:1: unexpected nesting deeper than {runtime.GRAMMAR_MAX_DEPTH} rules")
+    runtime.cursor_leave(cursor)
+    assert_eq(cursor.depth, runtime.GRAMMAR_MAX_DEPTH)
 }
 
 #Test("a decision reads as far as it needs and takes no token") {
     plan: plan_of("s : name=NAME '=' value=NAME # Set | name=NAME '(' ')' # Call ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
-    scanner: grammar_scanner(plan)
+    scanner: runtime.grammar_scanner(plan)
     decision: plan.decision_of[plan.tree.rules[0].body]
-    ^set: cursor_of("a = b")
-    assert_eq(parse_decide(set, scanner, decision), 0)
+    ^set: runtime.cursor_of("a = b")
+    assert_eq(runtime.parse_decide(set, scanner, decision), 0)
     assert_eq(set.at, 0)
-    ^call: cursor_of("a ( )")
-    assert_eq(parse_decide(call, scanner, decision), 1)
+    ^call: runtime.cursor_of("a ( )")
+    assert_eq(runtime.parse_decide(call, scanner, decision), 1)
     assert_eq(call.errors.len(), 0)
-    ^neither: cursor_of("a ;")
-    assert_eq(parse_decide(neither, scanner, decision), -1)
+    ^neither: runtime.cursor_of("a ;")
+    assert_eq(runtime.parse_decide(neither, scanner, decision), -1)
     assert_eq(neither.errors.len(), 1)
     assert("{neither.errors[0]}".starts_with("1:3: expected "))
 }
 
 #Test("a parse takes tokens by kind, reads their text and ends at the end of the input") {
-    scanner: grammar_scanner(plan_of("s : name=NAME '=' value=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
+    scanner: runtime.grammar_scanner(plan_of("s : name=NAME '=' value=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;"))
     name: scanner_kind(scanner, "NAME")
     equals: scanner_kind(scanner, "\"=\"")
-    ^cursor: cursor_of("ab = cd")
-    assert_eq(parse_text(cursor, scanner, name) ?? "", "ab")
-    assert(parse_token(cursor, scanner, equals))
-    assert_eq(parse_text(cursor, scanner, name) ?? "", "cd")
-    assert(parse_end(cursor, scanner))
-    ^trailing: cursor_of("ab = cd ef")
-    _: parse_text(trailing, scanner, name)
-    _: parse_token(trailing, scanner, equals)
-    _: parse_text(trailing, scanner, name)
-    assert(!parse_end(trailing, scanner))
-    assert("{parse_error(trailing)}".starts_with("1:9: expected "))
-    ^wrong: cursor_of("ab cd")
-    _: parse_text(wrong, scanner, name)
-    assert(!parse_token(wrong, scanner, equals))
+    ^cursor: runtime.cursor_of("ab = cd")
+    assert_eq(runtime.parse_text(cursor, scanner, name) ?? "", "ab")
+    assert(runtime.parse_token(cursor, scanner, equals))
+    assert_eq(runtime.parse_text(cursor, scanner, name) ?? "", "cd")
+    assert(runtime.parse_end(cursor, scanner))
+    ^trailing: runtime.cursor_of("ab = cd ef")
+    _: runtime.parse_text(trailing, scanner, name)
+    _: runtime.parse_token(trailing, scanner, equals)
+    _: runtime.parse_text(trailing, scanner, name)
+    assert(!runtime.parse_end(trailing, scanner))
+    assert("{runtime.parse_error(trailing)}".starts_with("1:9: expected "))
+    ^wrong: runtime.cursor_of("ab cd")
+    _: runtime.parse_text(wrong, scanner, name)
+    assert(!runtime.parse_token(wrong, scanner, equals))
     assert_eq(wrong.errors.len(), 1)
-    assert("{parse_error(wrong)}".starts_with("1:4: expected \"=\""))
-    assert(!parse_end(wrong, scanner))
+    assert("{runtime.parse_error(wrong)}".starts_with("1:4: expected \"=\""))
+    assert(!runtime.parse_end(wrong, scanner))
 }
 
 #Test("a printer writes tokens apart only where they would run together") {
     plan: plan_of("s : name=NAME '=' value=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
-    scanner: grammar_scanner(plan)
+    scanner: runtime.grammar_scanner(plan)
     name: scanner_kind(scanner, "NAME")
     equals: scanner_kind(scanner, "\"=\"")
     ^out: [U8]{}
-    ^pen: pen_of(out)
-    assert(print_text(out, pen, scanner, plan.printer, "name", "ab", name))
-    print_token(out, pen, plan.printer, equals)
-    assert(print_text(out, pen, scanner, plan.printer, "value", "cd", name))
-    assert(print_text(out, pen, scanner, plan.printer, "value", "ef", name))
-    assert_eq(print_result(out), "ab=cd ef")
+    ^pen: runtime.pen_of(out)
+    assert(runtime.print_text(out, pen, scanner, plan.printer, "name", "ab", name))
+    runtime.print_token(out, pen, plan.printer, equals)
+    assert(runtime.print_text(out, pen, scanner, plan.printer, "value", "cd", name))
+    assert(runtime.print_text(out, pen, scanner, plan.printer, "value", "ef", name))
+    assert_eq(runtime.print_result(out), "ab=cd ef")
 }
 
 #Test("a field's text prints only as all of one token, and a refusal takes back the print") {
     plan: plan_of("s : name=NAME op=('+' | '-') ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
-    scanner: grammar_scanner(plan)
+    scanner: runtime.grammar_scanner(plan)
     name: scanner_kind(scanner, "NAME")
     kinds: [Int]{scanner_kind(scanner, "\"+\""), scanner_kind(scanner, "\"-\"")}
     ^out: [U8]{}
     loop b in "> ".bytes() { out.push(b) }
-    ^pen: pen_of(out)
-    assert(print_text(out, pen, scanner, plan.printer, "name", "ab", name))
-    assert(print_text_in(out, pen, scanner, plan.printer, "op", "-", kinds))
-    assert(!print_text_in(out, pen, scanner, plan.printer, "op", "*", kinds))
-    assert(!print_text(out, pen, scanner, plan.printer, "name", "a b", name))
-    assert_eq("{print_error(out, pen)}", "1:4: expected \"+\" or \"-\" for `op`, found \"*\"")
-    assert_eq(print_result(out), "> ")
+    ^pen: runtime.pen_of(out)
+    assert(runtime.print_text(out, pen, scanner, plan.printer, "name", "ab", name))
+    assert(runtime.print_text_in(out, pen, scanner, plan.printer, "op", "-", kinds))
+    assert(!runtime.print_text_in(out, pen, scanner, plan.printer, "op", "*", kinds))
+    assert(!runtime.print_text(out, pen, scanner, plan.printer, "name", "a b", name))
+    assert_eq("{runtime.print_error(out, pen)}", "1:4: expected \"+\" or \"-\" for `op`, found \"*\"")
+    assert_eq(runtime.print_result(out), "> ")
     ^empty: [U8]{}
-    ^blank: pen_of(empty)
-    assert(!print_text(empty, blank, scanner, plan.printer, "name", "", name))
-    assert_eq("{print_error(empty, blank)}", "1:1: expected NAME for `name`, found \"\"")
-    ^missing_pen: pen_of(empty)
-    assert(!print_missing(empty, missing_pen, "value"))
-    assert_eq("{print_error(empty, missing_pen)}", "1:1: expected a value for `value`, found none")
-    ^extra_pen: pen_of(empty)
-    assert(!print_extra(empty, extra_pen, "items"))
-    assert_eq("{print_error(empty, extra_pen)}", "1:1: expected the end of `items`, found another element")
-    ^ungrouped_pen: pen_of(empty)
-    assert(!print_ungrouped(empty, ungrouped_pen, "Add"))
-    assert_eq("{print_error(empty, ungrouped_pen)}", "1:1: expected a value that binds as tightly as its place, found `Add`, which the grammar cannot parenthesize")
+    ^blank: runtime.pen_of(empty)
+    assert(!runtime.print_text(empty, blank, scanner, plan.printer, "name", "", name))
+    assert_eq("{runtime.print_error(empty, blank)}", "1:1: expected NAME for `name`, found \"\"")
+    ^missing_pen: runtime.pen_of(empty)
+    assert(!runtime.print_missing(empty, missing_pen, "value"))
+    assert_eq("{runtime.print_error(empty, missing_pen)}", "1:1: expected a value for `value`, found none")
+    ^extra_pen: runtime.pen_of(empty)
+    assert(!runtime.print_extra(empty, extra_pen, "items"))
+    assert_eq("{runtime.print_error(empty, extra_pen)}", "1:1: expected the end of `items`, found another element")
+    ^ungrouped_pen: runtime.pen_of(empty)
+    assert(!runtime.print_ungrouped(empty, ungrouped_pen, "Add"))
+    assert_eq("{runtime.print_error(empty, ungrouped_pen)}", "1:1: expected a value that binds as tightly as its place, found `Add`, which the grammar cannot parenthesize")
 }
 
 /// A sink that writes each event it receives as text.
@@ -1264,22 +1264,22 @@ priv EventText: struct {
 }
 
 #Test("a parse into a sink sends the skipped tokens before each token it takes") {
-    scanner: grammar_scanner(plan_of(LIST))
+    scanner: runtime.grammar_scanner(plan_of(LIST))
     open: scanner_kind(scanner, "\"[\"")
     close: scanner_kind(scanner, "\"]\"")
     name: scanner_kind(scanner, "NAME")
     space: scanner_kind(scanner, "WS")
-    ^cursor: cursor_of(" [ ab x")
+    ^cursor: runtime.cursor_of(" [ ab x")
     ^sink: EventText{text: ""}
-    assert(into_token(cursor, scanner, open, sink))
-    assert(into_token(cursor, scanner, name, sink))
-    if into_result(cursor) == {
+    assert(runtime.into_token(cursor, scanner, open, sink))
+    assert(runtime.into_token(cursor, scanner, name, sink))
+    if runtime.into_result(cursor) == {
         .Ok(at) -> assert_eq(at, 5)
         .Err(error) -> panic("{error:Debug}")
     }
-    assert(!into_token(cursor, scanner, close, sink))
+    assert(!runtime.into_token(cursor, scanner, close, sink))
     assert_eq(sink.text, "{space}:0-1 {open}:1-2 {space}:2-3 {name}:3-5 ")
-    if into_result(cursor) == {
+    if runtime.into_result(cursor) == {
         .Ok(at) -> panic("ended at {at}")
         .Err(error) -> assert("{error:Debug}".starts_with("grammar error at 1:7 (offset 6): expected \"]\""))
     }

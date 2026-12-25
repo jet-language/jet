@@ -3,7 +3,6 @@ use {
     xkb_syntax: __core_ui_syntax_xkb
     core.term.[Key]
     core.ui.[UIError]
-    internal.[lex, parse_keymap, compile, key_at, press_text, ui_key, refresh, update_key, one_sym, real_mod_index, hex, test_keymap_source, test_keymap, exercise]
 }
 
 // core.ui.xkb — the XKB keyboard engine for native windows, in pure Jet.
@@ -276,7 +275,7 @@ Keymap: struct {
         self.base_group = 0
         self.latched_group = 0
         self.locked_group = if layout >= 2147483648 { layout - 4294967296 } else { layout }
-        refresh(^self)
+        internal.refresh(^self)
     }
 
     /// A key press (`down`) or release of evdev key `code`: the key's
@@ -288,11 +287,11 @@ Keymap: struct {
     /// km.press(16, true).text // => q
     /// ```
     press: fn(^self, code: Int, down: Bool) -> {key: Key, text: String} {
-        index: key_at(self, code + 8)
+        index: internal.key_at(self, code + 8)
         if index < 0 { return {key: Key.Unknown, text: ""} }
-        key: ui_key(self, index)
-        text: if down { press_text(^self, index) } else { "" }
-        if !self.server { update_key(^self, index, down) }
+        key: internal.ui_key(self, index)
+        text: if down { internal.press_text(^self, index) } else { "" }
+        if !self.server { internal.update_key(^self, index, down) }
         {key: key, text: text}
     }
 
@@ -303,7 +302,7 @@ Keymap: struct {
     /// km.repeats(16) // => true
     /// ```
     repeats: fn(self, code: Int) -> Bool {
-        index: key_at(self, code + 8)
+        index: internal.key_at(self, code + 8)
         index >= 0 && self.keys[index].repeats
     }
 
@@ -334,9 +333,9 @@ Keymap: struct {
     /// km.keysym(16) // => 113
     /// ```
     keysym: fn(self, code: Int) -> Int {
-        index: key_at(self, code + 8)
+        index: internal.key_at(self, code + 8)
         if index < 0 { return 0 }
-        one_sym(self, index)
+        internal.one_sym(self, index)
     }
 
     /// The name of keysym `sym` as xkb_keysym_get_name writes it: "eacute",
@@ -350,8 +349,8 @@ Keymap: struct {
     keysym_name: fn(self, sym: Int) -> String {
         value: sym & 4294967295
         if self.sym_names.get(value) == .Val(name) { return name }
-        if value >= 16777472 && value <= 17891327 { return "U{hex(value - 16777216, 4)}" }
-        "0x{hex(value, 8).to_lower()}"
+        if value >= 16777472 && value <= 17891327 { return "U{internal.hex(value - 16777216, 4)}" }
+        "0x{internal.hex(value, 8).to_lower()}"
     }
 
     /// The active layout's name (name[GroupN]), else "Group N".
@@ -376,7 +375,7 @@ Keymap: struct {
     /// km.active("Shift") // => false
     /// ```
     active: fn(self, name: String) -> Bool {
-        real: real_mod_index(name)
+        real: internal.real_mod_index(name)
         if real >= 0 { return (self.mods >> real) & 1 == 1 }
         loop v in 0..<self.vmod_names.len() {
             if self.vmod_names[v].to_lower() == name.to_lower() {
@@ -395,7 +394,7 @@ Keymap: struct {
 /// ```
 keymap: fn(bytes: [U8]) -> Keymap UIError! {
     ^p: Parser{
-        toks: lex(bytes)!,
+        toks: internal.lex(bytes)!,
         at: 0,
         names: [String:Int]{},
         synthetic: [String:Int]{},
@@ -412,8 +411,8 @@ keymap: fn(bytes: [U8]) -> Keymap UIError! {
         modmap: [ModmapEntry]{},
         layouts: [String]{},
     }
-    parse_keymap(^p)!
-    compile(^p)!
+    internal.parse_keymap(^p)!
+    internal.compile(^p)!
 }
 
 // The parser, compiler and state machine behind the public items above:
@@ -2148,7 +2147,7 @@ priv internal: module {
 // --- tests -------------------------------------------------------------------
 
 #Test("keysym, keysym_name, layout and active report the keyboard state") {
-    ^km: test_keymap()
+    ^km: internal.test_keymap()
     assert_eq(km.layout()!, "English (US)")
     assert_eq(km.keysym_name(km.keysym(16)!)!, "q")
     _: km.press(42, true)
@@ -2172,7 +2171,7 @@ priv internal: module {
 }
 
 #Test("a small US+DE keymap parses and types its levels") {
-    ^km: test_keymap()
+    ^km: internal.test_keymap()
     plain: km.press(16, true)
     assert_eq(plain.key, Key.Char('q'))
     assert_eq(plain.text, "q")
@@ -2192,7 +2191,7 @@ priv internal: module {
 }
 
 #Test("Alt+Shift switches to the DE group, where AltGr reaches level 3") {
-    ^km: test_keymap()
+    ^km: internal.test_keymap()
     _: km.press(42, true)
     _: km.press(56, true)
     _: km.press(56, false)
@@ -2209,7 +2208,7 @@ priv internal: module {
 }
 
 #Test("the compositor's modifiers pick the group and level; dead keys compose") {
-    ^km: test_keymap()
+    ^km: internal.test_keymap()
     km.modifiers(depressed: 0, latched: 0, locked: 0, group: 1)
     dead: km.press(13, true)
     assert_eq(dead.key, Key.Char("'".chars()[0]))
@@ -2245,12 +2244,12 @@ priv internal: module {
 }
 
 #Test("a hostile keymap or compositor causes only typed errors") {
-    source: test_keymap_source()
+    source: internal.test_keymap_source()
     loop cut in 0..<source.len() {
         if cut % 3 != 0 { skip }
         if keymap(source[0..<cut]) == .Ok(km) {
             ^hostile: km
-            exercise(^hostile)
+            internal.exercise(^hostile)
         }
     }
     swaps: "{{}};9\"<[]=+,-".bytes()
@@ -2261,14 +2260,14 @@ priv internal: module {
             mutated[at] = swap
             if keymap(mutated) == .Ok(km) {
                 ^hostile: km
-                exercise(^hostile)
+                internal.exercise(^hostile)
             }
         }
     }
     huge: "xkb_keymap {{ xkb_keycodes {{ <A> = 4294967296; }}; }};"
     assert(keymap(huge.bytes()) == .Err(.Protocol("xkb keymap line 1: keycode 4294967296 is out of range")))
-    ^km: test_keymap()
-    exercise(^km)
+    ^km: internal.test_keymap()
+    internal.exercise(^km)
 }
 
 priv check_xkb_syntax: fn(text: String) -> Int? {
@@ -2276,7 +2275,7 @@ priv check_xkb_syntax: fn(text: String) -> Int? {
 }
 
 #Test("XKB grammar parses the full US+DE keymap, prints back, and refuses broken syntax") {
-    source: String.from_bytes(test_keymap_source()) !! panic("test keymap utf8")
+    source: String.from_bytes(internal.test_keymap_source()) !! panic("test keymap utf8")
     assert_eq(check_xkb_syntax(source), Val(4))
     printed: xkb_syntax.print_keymap(source) ?? panic("XKB grammar print")
     assert_eq(check_xkb_syntax(printed), Val(4))

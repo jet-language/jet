@@ -17,8 +17,8 @@
 // skip work as dead code. `expect.diagnostics` (diagnostics shape only) is
 // the number of errors a correct compiler reports.
 //
-// Both compilers build these packages: one package, one flat namespace across
-// its files (E0624 forbids the same top-level name in two files), no path
+// Both compilers build these packages: one package, no top-level name used in
+// two files, no path
 // dependencies (the bootstrap runner authorizes one source root), no bounded
 // trait method calls through a type parameter and no mutation inside `#run`
 // (both unsupported by the generated compiler today).

@@ -4,28 +4,28 @@
 // with an error bound and falls back to an accurate path.
 use {
     core.math.[INFINITY, NAN, copysign, fabs, fma, from_bits, is_nan, to_bits, __from_bits_i64, __to_bits_i64]
-    __core_math_exp_log_tables.[EXPCR_HARD, EXPCR_T0, EXPCR_T1, EXPCR_CH, EXP10CR_C, EXP10CR_HARD, EXP2CR_HARD, EXP2CR_T0, EXP2CR_T1, EXP2CR_CD, EXPM1CR_CS, EXPM1CR_CL, EXPM1CR_HARD, EXP_T1, EXP_T2, EXP2M1_FAST, EXP2M1_ACCURATE, EXP10M1_FAST, EXP10M1_ACCURATE, EXP2M1_TINY_HARD, EXP10M1_TINY_HARD, LOG1PCR_RT, LOG1PCR_LN, LOG1PCR_RF, LOG1PCR_LF, LOG1PCR_CZ, LOG1PCR_CZL, LOG1PCR_CY, LOG1PCR_CL, LOG1PCR_C2, LOG1PCR_C3, LOG1PCR_C4, LOG_FAST_INVERSE, LOG_FAST_LOG_INVERSE, LOG_P1, LOG_P1A, LOG_DINT_INVERSE, LOG_DINT_LOG_INVERSE, LOG_DINT_P, LOG2P1_ACCURATE, LOG2P1_HARD, LOG10P1_ACCURATE, LOG10P1_HARD]
-    __core_math_precise.[add_dd, clz64, d_mul, exact_bit_length, fast_sum_dd, fast_two_sum, float_i64, hard_case, horner_dd_x, mul_dd_tiny, round_ties_even, s_mul, tint_coef, whole_i64]
+    exp_log_tables: __core_math_exp_log_tables
+    precise: __core_math_precise
 }
 
 // e^(xh + xl) within 2^-74.139 relatively, for |xl/xh| < 2^-23.89 and |xl| <
 // 2^-14.3486: x = k log(2)/4096 + y, then 2^(k/4096) e^y.
 priv exp_dd_fast: fn(xh: Float, xl: Float) -> {hi: Float, lo: Float} {
-    k: round_ties_even(xh * Float{5909.278887481194})
-    kp: s_mul(k, Float{0.0001692253858788929}, Float{5.661735385366942e-21})
-    y: fast_two_sum(xh - kp.hi, xl)
+    k: precise.round_ties_even(xh * Float{5909.278887481194})
+    kp: precise.s_mul(k, Float{0.0001692253858788929}, Float{5.661735385366942e-21})
+    y: precise.fast_two_sum(xh - kp.hi, xl)
     exp_dd_tail(k, exp_q1(y.hi, y.lo - kp.lo))
 }
 
 // 2^(k/4096) (qh + ql) for whole k with 2^(k/4096) a normal Float: 2^(k/4096)
 // from EXP_T1 and EXP_T2, the power of two exactly.
 priv exp_dd_tail: fn(k: Float, q: {hi: Float, lo: Float}) -> {hi: Float, lo: Float} {
-    kk: whole_i64(k)
+    kk: precise.whole_i64(k)
     m: (kk >> 12) + 0x3FF
     i2: Int{(kk >> 6) & 0x3F}
     i1: Int{kk & 0x3F}
-    t: d_mul(EXP_T2[2 * i1], EXP_T2[2 * i1 + 1], EXP_T1[2 * i2], EXP_T1[2 * i2 + 1])
-    r: d_mul(t.hi, t.lo, q.hi, q.lo)
+    t: precise.d_mul(exp_log_tables.EXP_T2[2 * i1], exp_log_tables.EXP_T2[2 * i1 + 1], exp_log_tables.EXP_T1[2 * i2], exp_log_tables.EXP_T1[2 * i2 + 1])
+    r: precise.d_mul(t.hi, t.lo, q.hi, q.lo)
     if m == 0x7FF {
         // 2^1024 is no Float: scale by 2 and 2^1023
         s: __from_bits_i64(0x7FE0_0000_0000_0000)
@@ -40,9 +40,9 @@ priv exp_dd_tail: fn(k: Float, q: {hi: Float, lo: Float}) -> {hi: Float, lo: Flo
 priv exp_q1: fn(zh: Float, zl: Float) -> {hi: Float, lo: Float} {
     z: zh + zl
     q: fma(fma(Float{0.0416666666881331}, zh, Float{0.16666666679041395}), z, Float{0.5})
-    a: fast_two_sum(Float{1.0}, q * z)
-    b: d_mul(zh, zl, a.hi, a.lo)
-    c: fast_two_sum(Float{1.0}, b.hi)
+    a: precise.fast_two_sum(Float{1.0}, q * z)
+    b: precise.d_mul(zh, zl, a.hi, a.lo)
+    c: precise.fast_two_sum(Float{1.0}, b.hi)
     {hi: c.hi, lo: b.lo + c.lo}
 }
 
@@ -54,23 +54,23 @@ priv exp_q2: fn(zh: Float, zl: Float) -> {hi: Float, lo: Float} {
     q = fma(q, z, Float{0.008333333333333333})
     q = fma(q, z, Float{0.041666666666666664})
     h: q * z
-    a: fast_two_sum(Float{0.16666666666666666}, h)
-    b: d_mul(a.hi, fma(q, z, -h) + (a.lo + Float{9.251858539246562e-18}), zh, zl)
-    c: fast_two_sum(Float{0.5}, b.hi)
-    d: d_mul(c.hi, b.lo + c.lo, zh, zl)
-    e: fast_two_sum(Float{1.0}, d.hi)
-    f: d_mul(e.hi, d.lo + e.lo, zh, zl)
-    g: fast_two_sum(Float{1.0}, f.hi)
+    a: precise.fast_two_sum(Float{0.16666666666666666}, h)
+    b: precise.d_mul(a.hi, fma(q, z, -h) + (a.lo + Float{9.251858539246562e-18}), zh, zl)
+    c: precise.fast_two_sum(Float{0.5}, b.hi)
+    d: precise.d_mul(c.hi, b.lo + c.lo, zh, zl)
+    e: precise.fast_two_sum(Float{1.0}, d.hi)
+    f: precise.d_mul(e.hi, d.lo + e.lo, zh, zl)
+    g: precise.fast_two_sum(Float{1.0}, f.hi)
     {hi: g.hi, lo: f.lo + g.lo}
 }
 
 // (h + l) - 1 for h + l = b^x, with the larger operand first.
 priv dd_minus_one: fn(x: Float, h: Float, l: Float) -> {hi: Float, lo: Float} {
     if (x >= Float{0.0}) {
-        u: fast_two_sum(h, Float{-1.0})
+        u: precise.fast_two_sum(h, Float{-1.0})
         return {hi: u.hi, lo: l + u.lo}
     }
-    u: fast_two_sum(Float{-1.0}, h)
+    u: precise.fast_two_sum(Float{-1.0}, h)
     {hi: u.hi, lo: l + u.lo}
 }
 
@@ -116,35 +116,35 @@ priv exp_cr_subnormal: fn(y: Float) -> Float {
 // exp's accurate path for |x| > 2^-54: a degree-7 double-double polynomial
 // after a three-part Cody-Waite reduction, then EXPCR_HARD's exceptions.
 priv exp_cr_accurate: fn(n: Float) -> Float {
-    t: round_ties_even(n * Float{5909.278887481194})
-    jt: whole_i64(t)
+    t: precise.round_ties_even(n * Float{5909.278887481194})
+    jt: precise.whole_i64(t)
     i0: Int{(jt >> 6) & 0x3F}
     i1: Int{jt & 0x3F}
     ie: jt >> 12
-    tt: exp_cr_muldd(EXPCR_T0[2 * i0 + 1], EXPCR_T0[2 * i0], EXPCR_T1[2 * i1 + 1], EXPCR_T1[2 * i1])
+    tt: exp_cr_muldd(exp_log_tables.EXPCR_T0[2 * i0 + 1], exp_log_tables.EXPCR_T0[2 * i0], exp_log_tables.EXPCR_T1[2 * i1 + 1], exp_log_tables.EXPCR_T1[2 * i1])
     dx: n - Float{0.00016922538588914904} * t
     dxl0: Float{1.0256140314162804e-14} * t
     dxll: Float{3.2042720746546034e-31} * t + fma(Float{1.0256140314162804e-14}, t, -dxl0)
-    d: fast_two_sum(dx, dxl0)
+    d: precise.fast_two_sum(dx, dxl0)
     dxl: d.lo + dxll
-    f0: exp_cr_poly(d.hi, dxl, EXPCR_CH, 7)
+    f0: exp_cr_poly(d.hi, dxl, exp_log_tables.EXPCR_CH, 7)
     f1: exp_cr_muldd(d.hi, dxl, f0.hi, f0.lo)
     f2: exp_cr_muldd(f1.hi, f1.lo, tt.hi, tt.lo)
     // fastsum(th, tl, fh, fl)
-    s0: fast_two_sum(tt.hi, f2.hi)
+    s0: precise.fast_two_sum(tt.hi, f2.hi)
     ^fh: s0.hi
     fl: (tt.lo + f2.lo) + s0.lo
     bits: __to_bits_i64(n)
     if bits < 0 && bits & 0x7FFF_FFFF_FFFF_FFFF > 0x4086_232B_DD7A_BCD2 {
-        s: fast_two_sum(__from_bits_i64((1 - ie) << 52), fh)
+        s: precise.fast_two_sum(__from_bits_i64((1 - ie) << 52), fh)
         return exp_cr_subnormal(s.hi + (fl + s.lo))
     }
-    s: fast_two_sum(fh, fl)
+    s: precise.fast_two_sum(fh, fl)
     fh = s.hi
     // a low part within 4 units of 2^-53 fh's power-of-two boundary: the
     // result may be one of EXPCR_HARD's exceptions
     if (__to_bits_i64(s.lo) + 4) & 0x000F_FFFF_FFFF_FFFF <= 4 {
-        r: hard_case(EXPCR_HARD, n)
+        r: precise.hard_case(exp_log_tables.EXPCR_HARD, n)
         if !is_nan(r) { fh = r }
     }
     exp_cr_scale(fh, ie)
@@ -177,14 +177,14 @@ priv exp2_cr_polydd: fn(xh: Float, c: [Float], n: Int) -> {hi: Float, lo: Float}
 // reduced 4096 x, then EXP2CR_HARD's exceptions.
 priv exp2_cr_accurate: fn(n: Float) -> Float {
     sx: Float{4096.0} * n
-    fx: round_ties_even(sx)
+    fx: precise.round_ties_even(sx)
     z: sx - fx
-    k: whole_i64(fx)
+    k: precise.whole_i64(fx)
     i1: Int{k & 0x3F}
     i0: Int{(k >> 6) & 0x3F}
     ie: k >> 12
-    tt: exp_cr_muldd(EXP2CR_T0[2 * i0 + 1], EXP2CR_T0[2 * i0], EXP2CR_T1[2 * i1 + 1], EXP2CR_T1[2 * i1])
-    f0: exp2_cr_polydd(z, EXP2CR_CD, 6)
+    tt: exp_cr_muldd(exp_log_tables.EXP2CR_T0[2 * i0 + 1], exp_log_tables.EXP2CR_T0[2 * i0], exp_log_tables.EXP2CR_T1[2 * i1 + 1], exp_log_tables.EXP2CR_T1[2 * i1])
+    f0: exp2_cr_polydd(z, exp_log_tables.EXP2CR_CD, 6)
     f1: exp2_cr_mulddd(z, f0.hi, f0.lo)
     ^fh: f1.hi
     ^fl: f1.lo
@@ -195,8 +195,8 @@ priv exp2_cr_accurate: fn(n: Float) -> Float {
         }
         if k & 0xFFF == 0 {
             // 4096 x is a multiple of 4096: th + tl is 1
-            a: fast_two_sum(tt.hi, fh)
-            b: fast_two_sum(a.lo, fl)
+            a: precise.fast_two_sum(tt.hi, fh)
+            b: precise.fast_two_sum(a.lo, fl)
             fh = a.hi
             fl = b.hi
             if __to_bits_i64(fl) & 0x000F_FFFF_FFFF_FFFF == 0 {
@@ -206,21 +206,21 @@ priv exp2_cr_accurate: fn(n: Float) -> Float {
             }
         } else {
             p: exp_cr_muldd(fh, fl, tt.hi, tt.lo)
-            s: fast_two_sum(tt.hi, p.hi)
+            s: precise.fast_two_sum(tt.hi, p.hi)
             fh = s.hi
             fl = (tt.lo + p.lo) + s.lo
         }
-        r: fast_two_sum(fh, fl)
+        r: precise.fast_two_sum(fh, fl)
         fh = r.hi
         if (__to_bits_i64(r.lo) + 2) & 0x000F_FFFF_FFFF_FFFF <= 2 {
-            fh = exp_cr_listed(n, fh, EXP2CR_HARD, 0x0034_C797_3B21_6FBD_5FD7_665F, 8677191773140, Float{5.551115123125783e-17})
+            fh = exp_cr_listed(n, fh, exp_log_tables.EXP2CR_HARD, 0x0034_C797_3B21_6FBD_5FD7_665F, 8677191773140, Float{5.551115123125783e-17})
         }
         return exp_cr_scale(fh, ie)
     }
     p: exp_cr_muldd(fh, fl, tt.hi, tt.lo)
-    s: fast_two_sum(tt.hi, p.hi)
+    s: precise.fast_two_sum(tt.hi, p.hi)
     sl: (tt.lo + p.lo) + s.lo
-    u: fast_two_sum(__from_bits_i64((1 - ie) << 52), s.hi)
+    u: precise.fast_two_sum(__from_bits_i64((1 - ie) << 52), s.hi)
     exp_cr_subnormal(u.hi + (sl + u.lo))
 }
 
@@ -246,18 +246,18 @@ priv exp_cr_listed: fn(n: Float, f: Float, xs: [Float], low: Int, neg: Int, tail
 // exp10's accurate path: a three-part reduction x = t log10(2)/4096 + dx,
 // a degree-6 double-double polynomial, then EXP10CR_HARD's exceptions.
 priv exp10_cr_accurate: fn(n: Float) -> Float {
-    t: round_ties_even(Float{13606.617476658635} * n)
-    jt: whole_i64(t)
+    t: precise.round_ties_even(Float{13606.617476658635} * n)
+    jt: precise.whole_i64(t)
     i1: Int{jt & 0x3F}
     i0: Int{(jt >> 6) & 0x3F}
     ie: jt >> 12
-    tt: exp_cr_muldd(EXP2CR_T0[2 * i0 + 1], EXP2CR_T0[2 * i0], EXP2CR_T1[2 * i1 + 1], EXP2CR_T1[2 * i1])
+    tt: exp_cr_muldd(exp_log_tables.EXP2CR_T0[2 * i0 + 1], exp_log_tables.EXP2CR_T0[2 * i0], exp_log_tables.EXP2CR_T1[2 * i1 + 1], exp_log_tables.EXP2CR_T1[2 * i1])
     dx: n - Float{0.00007349365125719487} * t
     dxl0: Float{-2.795678930181113e-14} * t
     dxll: Float{-6.5950754538526695e-31} * t + fma(Float{-2.795678930181113e-14}, t, -dxl0)
     dxh: dx + dxl0
     dxl: ((dx - dxh) + dxl0) + dxll
-    f0: exp10_cr_opolydd(dxh, dxl, EXP10CR_C, 6)
+    f0: exp10_cr_opolydd(dxh, dxl, exp_log_tables.EXP10CR_C, 6)
     f1: exp_cr_muldd(dxh, dxl, f0.hi, f0.lo)
     ^fh: f1.hi
     fl: f1.lo
@@ -265,9 +265,9 @@ priv exp10_cr_accurate: fn(n: Float) -> Float {
     if bits >= 0 || bits & 0x7FFF_FFFF_FFFF_FFFF < 0x4073_3A71_46F7_2A42 {
         if jt & 0xFFF == 0 {
             // th + tl is 1
-            a: fast_two_sum(fh, fl)
-            b: fast_two_sum(tt.hi, a.hi)
-            c: fast_two_sum(b.lo, a.lo)
+            a: precise.fast_two_sum(fh, fl)
+            b: precise.fast_two_sum(tt.hi, a.hi)
+            c: precise.fast_two_sum(b.lo, a.lo)
             ^hb: __to_bits_i64(c.hi)
             if hb & 0x000F_FFFF_FFFF_FFFF == 0 {
                 // c.hi a power of 2: moved half its exponent's unit toward c.lo
@@ -276,21 +276,21 @@ priv exp10_cr_accurate: fn(n: Float) -> Float {
             fh = b.hi + __from_bits_i64(hb)
         } else {
             p: exp_cr_muldd(fh, fl, tt.hi, tt.lo)
-            s: fast_two_sum(tt.hi, p.hi)
-            r: fast_two_sum(s.hi, (tt.lo + p.lo) + s.lo)
+            s: precise.fast_two_sum(tt.hi, p.hi)
+            r: precise.fast_two_sum(s.hi, (tt.lo + p.lo) + s.lo)
             fh = r.hi
             lb: __to_bits_i64(r.lo)
             // a low part near 0, half or one unit of fh, or tiny
             if (lb + 4) & 0x000F_FFFF_FFFF_FFFF <= 4 || (lb >> 52) & 0x7FF < 918 {
-                fh = exp_cr_listed(n, fh, EXP10CR_HARD, 0x0003_781B_19E1_7EB3_7EF5_AC3F_E7C6, 371470981966157, Float{5.551115123125783e-17})
+                fh = exp_cr_listed(n, fh, exp_log_tables.EXP10CR_HARD, 0x0003_781B_19E1_7EB3_7EF5_AC3F_E7C6, 371470981966157, Float{5.551115123125783e-17})
             }
         }
         return exp_cr_scale(fh, ie)
     }
     p: exp_cr_muldd(fh, fl, tt.hi, tt.lo)
-    s: fast_two_sum(tt.hi, p.hi)
+    s: precise.fast_two_sum(tt.hi, p.hi)
     sl: (tt.lo + p.lo) + s.lo
-    u: fast_two_sum(__from_bits_i64((1 - ie) << 52), s.hi)
+    u: precise.fast_two_sum(__from_bits_i64((1 - ie) << 52), s.hi)
     exp_cr_subnormal(u.hi + (sl + u.lo))
 }
 
@@ -316,21 +316,21 @@ priv exp10_cr_opolydd: fn(xh: Float, xl: Float, c: [Float], n: Int) -> {hi: Floa
 // exceptions.
 priv exp_m1_cr_accurate: fn(n: Float) -> Float {
     if fabs(n) < (Float{0.25}) {
-        c: EXPM1CR_CL
+        c: exp_log_tables.EXPM1CR_CL
         fl0: n * (c[0] + n * (c[1] + n * (c[2] + n * (c[3] + n * (c[4] + n * c[5])))))
-        f0: exp_m1_cr_opolyddd(n, EXPM1CR_CS, 0, 11, fl0)
+        f0: exp_m1_cr_opolyddd(n, exp_log_tables.EXPM1CR_CS, 0, 11, fl0)
         f1: exp_m1_cr_mulddd(f0.hi, f0.lo, n)
         f2: exp_m1_cr_mulddd(f1.hi, f1.lo, n)
         f3: exp_m1_cr_mulddd(f2.hi, f2.lo, n)
         hx: Float{0.5} * n
         x2h: n * hx
         x2l: fma(n, hx, -x2h)
-        s: fast_two_sum(x2h, f3.hi)
+        s: precise.fast_two_sum(x2h, f3.hi)
         sl: (x2l + f3.lo) + s.lo
-        a: fast_two_sum(n, s.hi)
-        b: fast_two_sum(a.lo, sl)
-        c0: fast_two_sum(a.hi, b.hi)
-        c1: fast_two_sum(c0.lo, b.lo)
+        a: precise.fast_two_sum(n, s.hi)
+        b: precise.fast_two_sum(a.lo, sl)
+        c0: precise.fast_two_sum(a.hi, b.hi)
+        c1: precise.fast_two_sum(c0.lo, b.lo)
         ^v1: c1.hi
         vb: to_bits(v1)
         if vb & 0x000F_FFFF_FFFF_FFFF == 0 {
@@ -341,34 +341,34 @@ priv exp_m1_cr_accurate: fn(n: Float) -> Float {
         }
         return c0.hi + v1
     }
-    t: round_ties_even(n * Float{5909.278887481194})
+    t: precise.round_ties_even(n * Float{5909.278887481194})
     jt: checked(Int{t}) ?? 0
     i0: (jt >> 6) & 0x3F
     i1: jt & 0x3F
     ie: jt >> 12
-    tt: exp_cr_muldd(EXP2CR_T0[2 * i0 + 1], EXP2CR_T0[2 * i0], EXP2CR_T1[2 * i1 + 1], EXP2CR_T1[2 * i1])
+    tt: exp_cr_muldd(exp_log_tables.EXP2CR_T0[2 * i0 + 1], exp_log_tables.EXP2CR_T0[2 * i0], exp_log_tables.EXP2CR_T1[2 * i1 + 1], exp_log_tables.EXP2CR_T1[2 * i1])
     dx: n - Float{0.00016922538588914904} * t
     dxl0: Float{1.0256140314162804e-14} * t
     dxll: Float{3.2042720746546034e-31} * t + fma(Float{1.0256140314162804e-14}, t, -dxl0)
     dxh: dx + dxl0
     dxl: ((dx - dxh) + dxl0) + dxll
-    f0: exp_m1_cr_opolydd(dxh, dxl, EXPCR_CH, 0, 7, Float{0.0})
+    f0: exp_m1_cr_opolydd(dxh, dxl, exp_log_tables.EXPCR_CH, 0, 7, Float{0.0})
     f1: exp_cr_muldd(dxh, dxl, f0.hi, f0.lo)
     f2: exp_cr_muldd(f1.hi, f1.lo, tt.hi, tt.lo)
-    s: fast_two_sum(tt.hi, f2.hi)
+    s: precise.fast_two_sum(tt.hi, f2.hi)
     ^fh: s.hi
     ^fl: (tt.lo + f2.lo) + s.lo
     off: -from_bits((1023 - ie) << 52)
     if ie < 53 {
-        o: fast_two_sum(off, fh)
+        o: precise.fast_two_sum(off, fh)
         fh = o.hi
         fl += o.lo
     } else if ie < 104 {
-        o: fast_two_sum(fh, off)
+        o: precise.fast_two_sum(fh, off)
         fh = o.hi
         fl += o.lo
     }
-    r: fast_two_sum(fh, fl)
+    r: precise.fast_two_sum(fh, fl)
     fh = r.hi
     if (to_bits(r.lo) + 8) & 0x000F_FFFF_FFFF_FFFF <= 8 { fh = exp_m1_cr_listed(n, fh) }
     exp_cr_scale(fh, ie)
@@ -377,7 +377,7 @@ priv exp_m1_cr_accurate: fn(n: Float) -> Float {
 // exp_m1's exceptions: exp_cr_listed with a tail of 2^-54 units of f.
 priv exp_m1_cr_listed: fn(n: Float, f: Float) -> Float {
     tail: from_bits((((to_bits(f) >> 52) & 0x7FF) - 54) << 52)
-    exp_cr_listed(n, f, EXPM1CR_HARD, 0x0C06_76F5_8B0D_65BD_5553, 0x30_0E81_651C, tail)
+    exp_cr_listed(n, f, exp_log_tables.EXPM1CR_HARD, 0x0C06_76F5_8B0D_65BD_5553, 0x30_0E81_651C, tail)
 }
 
 // (xh + xl) c as a double-double, xl c's rounding error dropped.
@@ -391,13 +391,13 @@ priv exp_m1_cr_mulddd: fn(xh: Float, xl: Float, c: Float) -> {hi: Float, lo: Flo
 // = 0, log1p.c's and lgamma.c's polydd).
 priv exp_m1_cr_opolydd: fn(xh: Float, xl: Float, c: [Float], o: Int, n: Int, l: Float) -> {hi: Float, lo: Float} {
     ^i: n - 1
-    t: fast_two_sum(c[o + 2 * i], l)
+    t: precise.fast_two_sum(c[o + 2 * i], l)
     ^ch: t.hi
     ^cl: c[o + 2 * i + 1] + t.lo
     loop i > 0 {
         i -= 1
         p: exp_cr_muldd(xh, xl, ch, cl)
-        s: fast_two_sum(c[o + 2 * i], p.hi)
+        s: precise.fast_two_sum(c[o + 2 * i], p.hi)
         ch = s.hi
         cl = (c[o + 2 * i + 1] + p.lo) + s.lo
     }
@@ -409,13 +409,13 @@ priv exp_m1_cr_opolydd: fn(xh: Float, xl: Float, c: [Float], o: Int, n: Int, l: 
 // polydddfst).
 priv exp_m1_cr_opolyddd: fn(x: Float, c: [Float], o: Int, n: Int, l: Float) -> {hi: Float, lo: Float} {
     ^i: n - 1
-    t: fast_two_sum(c[o + 2 * i], l)
+    t: precise.fast_two_sum(c[o + 2 * i], l)
     ^ch: t.hi
     ^cl: c[o + 2 * i + 1] + t.lo
     loop i > 0 {
         i -= 1
         p: exp_m1_cr_mulddd(ch, cl, x)
-        s: fast_two_sum(c[o + 2 * i], p.hi)
+        s: precise.fast_two_sum(c[o + 2 * i], p.hi)
         ch = s.hi
         cl = (c[o + 2 * i + 1] + p.lo) + s.lo
     }
@@ -426,14 +426,14 @@ priv exp_m1_cr_opolyddd: fn(x: Float, c: [Float], o: Int, n: Int, l: Float) -> {
 // polynomial, double-double from degree 3 down; beyond, e^(x log(2)) - 1.
 priv exp2_m1_fast: fn(x: Float, tiny: Bool) -> {hi: Float, lo: Float, err: Float} {
     if tiny {
-        p: EXP2M1_FAST
+        p: exp_log_tables.EXP2M1_FAST
         x2: x * x
         c8: fma(p[12], x2, fma(p[11], x, p[10]))
         c4: fma(c8, x2 * x2, fma(fma(p[9], x, p[8]), x2, fma(p[7], x, p[6])))
-        r: horner_dd_x(x, c4, Float{0.0}, p, 3)
+        r: precise.horner_dd_x(x, c4, Float{0.0}, p, 3)
         return {hi: r.hi, lo: r.lo, err: Float{1.768181277393352e-20} * r.hi}
     }
-    s: s_mul(x, Float{0.6931471805599453}, Float{2.3190468138462996e-17})
+    s: precise.s_mul(x, Float{0.6931471805599453}, Float{2.3190468138462996e-17})
     e: exp_dd_fast(s.hi, s.lo)
     d: dd_minus_one(x, e.hi, e.lo)
     {hi: d.hi, lo: d.lo, err: Float{5.327043144841498e-22} * d.hi}
@@ -442,14 +442,14 @@ priv exp2_m1_fast: fn(x: Float, tiny: Bool) -> {hi: Float, lo: Float, err: Float
 // exp2_m1 for 4.530329207760484e-16 < |x| <= 1/8 when the fast path cannot
 // round: a degree-15 polynomial, double-double from degree 8 down.
 priv exp2_m1_accurate_tiny: fn(x: Float) -> Float {
-    r: hard_case(EXP2M1_TINY_HARD, x)
+    r: precise.hard_case(exp_log_tables.EXP2M1_TINY_HARD, x)
     if !is_nan(r) { return r }
-    q: EXP2M1_ACCURATE
+    q: exp_log_tables.EXP2M1_ACCURATE
     x2: x * x
     c13: fma(q[22], x2, fma(q[21], x, q[20]))
     c11: fma(q[19], x, q[18])
-    s: fast_two_sum(q[16], q[17] * x + c11 * x2 + c13 * (x2 * x2))
-    p: horner_dd_x(x, s.hi, s.lo, q, 8)
+    s: precise.fast_two_sum(q[16], q[17] * x + c11 * x2 + c13 * (x2 * x2))
+    p: precise.horner_dd_x(x, s.hi, s.lo, q, 8)
     p.hi + p.lo
 }
 
@@ -457,14 +457,14 @@ priv exp2_m1_accurate_tiny: fn(x: Float) -> Float {
 // polynomial, double-double from degree 4 down; beyond, e^(x log(10)) - 1.
 priv exp10_m1_fast: fn(x: Float, tiny: Bool) -> {hi: Float, lo: Float, err: Float} {
     if tiny {
-        p: EXP10M1_FAST
+        p: exp_log_tables.EXP10M1_FAST
         x2: x * x
         c9: fma(p[14], x2, fma(p[13], x, p[12]))
         c5: fma(c9, x2 * x2, fma(fma(p[11], x, p[10]), x2, fma(p[9], x, p[8])))
-        r: horner_dd_x(x, c5, Float{0.0}, p, 4)
+        r: precise.horner_dd_x(x, c5, Float{0.0}, p, 4)
         return {hi: r.hi, lo: r.lo, err: Float{3.520480687025686e-21} * r.hi}
     }
-    s: s_mul(x, Float{2.302585092994046}, Float{-2.1707562233822494e-16})
+    s: precise.s_mul(x, Float{2.302585092994046}, Float{-2.1707562233822494e-16})
     e: exp_dd_fast(s.hi, s.lo)
     d: dd_minus_one(x, e.hi, e.lo)
     {hi: d.hi, lo: d.lo, err: Float{3.1267427154504446e-22} * d.hi}
@@ -473,14 +473,14 @@ priv exp10_m1_fast: fn(x: Float, tiny: Bool) -> {hi: Float, lo: Float, err: Floa
 // exp10_m1 for 2^-54 < |x| <= 1/16 when the fast path cannot round: a
 // degree-17 polynomial, double-double from degree 10 down.
 priv exp10_m1_accurate_tiny: fn(x: Float) -> Float {
-    r: hard_case(EXP10M1_TINY_HARD, x)
+    r: precise.hard_case(exp_log_tables.EXP10M1_TINY_HARD, x)
     if !is_nan(r) { return r }
-    q: EXP10M1_ACCURATE
+    q: exp_log_tables.EXP10M1_ACCURATE
     x2: x * x
     c15: fma(q[26], x2, fma(q[25], x, q[24]))
     c13: fma(q[23], x, q[22])
-    s: fast_two_sum(q[20], q[21] * x + c13 * x2 + c15 * (x2 * x2))
-    p: horner_dd_x(x, s.hi, s.lo, q, 10)
+    s: precise.fast_two_sum(q[20], q[21] * x + c13 * x2 + c15 * (x2 * x2))
+    p: precise.horner_dd_x(x, s.hi, s.lo, q, 10)
     p.hi + p.lo
 }
 
@@ -493,32 +493,32 @@ priv exp10_m1_accurate_tiny: fn(x: Float) -> Float {
 // (x, 1) as the C keeps it.
 priv one_plus: fn(x: Float, cap: Float) -> {hi: Float, lo: Float} {
     if (x >= cap) { return {hi: x, lo: Float{1.0}} }
-    if (x > Float{1.0}) { return fast_two_sum(x, Float{1.0}) }
-    fast_two_sum(Float{1.0}, x)
+    if (x > Float{1.0}) { return precise.fast_two_sum(x, Float{1.0}) }
+    precise.fast_two_sum(Float{1.0}, x)
 }
 
 // log(1 + z) - z for |z| < 0.0021210 as a double-double within 2^-78.25
 // (CORE-MATH's p_1).
 priv log_p1: fn(z: Float) -> {hi: Float, lo: Float} {
-    c: LOG_P1
+    c: exp_log_tables.LOG_P1
     z2h: z * z
     z2l: fma(z, z, -z2h)
     ph: fma(fma(fma(c[6], z, c[5]), z2h, fma(c[4], z, c[3])), z, c[2]) * z2h
-    s: fast_two_sum(Float{-0.5} * z2h, ph * z)
+    s: precise.fast_two_sum(Float{-0.5} * z2h, ph * z)
     {hi: s.hi, lo: s.lo + Float{-0.5} * z2l}
 }
 
 // log(1 + z) - z for |z| < 2^-5 as a double-double within 2^-67.14
 // (CORE-MATH's p_1a); below 2^-255 the square is dropped, as in the C.
 priv log_p1a: fn(z: Float) -> {hi: Float, lo: Float} {
-    c: LOG_P1A
+    c: exp_log_tables.LOG_P1A
     big: (fabs(z) >= Float{1.727233711018889e-77})
     z2h: if big { z * z } else { Float{0.0} }
     z2l: if big { fma(z, z, -z2h) } else { Float{0.0} }
     p710: fma(fma(c[10], z, c[9]), z2h, fma(c[8], z, c[7]))
     p36: fma(fma(c[6], z, c[5]), z2h, fma(c[4], z, c[3]))
     ph: fma(fma(p710, z2h * z2h, p36), z, c[2]) * z2h
-    s: fast_two_sum(Float{-0.5} * z2h, ph * z)
+    s: precise.fast_two_sum(Float{-0.5} * z2h, ph * z)
     {hi: s.hi, lo: s.lo + Float{-0.5} * z2l}
 }
 
@@ -532,12 +532,12 @@ priv log_fast: fn(e0: Int, v: Float) -> {hi: Float, lo: Float} {
     sh: if c { 44 } else { 43 }
     i: (m >> sh) - 362
     y: if c { v * Float{0.5} } else { v }
-    z: fma(LOG_FAST_INVERSE[i], y, Float{-1.0})
+    z: fma(exp_log_tables.LOG_FAST_INVERSE[i], y, Float{-1.0})
     p: log_p1(z)
     ee: Float{e}
     // log(2) as hi + lo, hi a multiple of 2^-42 so that e hi is exact
-    s: fast_two_sum(fma(ee, Float{0.6931471805598903}, LOG_FAST_LOG_INVERSE[2 * i]), z)
-    l: p.hi + (s.lo + (LOG_FAST_LOG_INVERSE[2 * i + 1] + p.lo))
+    s: precise.fast_two_sum(fma(ee, Float{0.6931471805598903}, exp_log_tables.LOG_FAST_LOG_INVERSE[2 * i]), z)
+    l: p.hi + (s.lo + (exp_log_tables.LOG_FAST_LOG_INVERSE[2 * i + 1] + p.lo))
     {hi: s.hi, lo: fma(ee, Float{5.497923018708371e-14}, l)}
 }
 
@@ -568,17 +568,17 @@ priv log_cr_fast: fn(n: Float, ln: Bool) -> {hi: Float, lo: Float} {
     v: __from_bits_i64(m | 0x3FF0_0000_0000_0000)
     y: if c { v * Float{0.5} } else { v }
     one: ln && (i == 149 || i == 150)
-    r: if one { Float{1.0} } else { LOG_FAST_INVERSE[i] }
-    l1: if one { Float{0.0} } else { LOG_FAST_LOG_INVERSE[2 * i] }
-    l2: if one { Float{0.0} } else { LOG_FAST_LOG_INVERSE[2 * i + 1] }
+    r: if one { Float{1.0} } else { exp_log_tables.LOG_FAST_INVERSE[i] }
+    l1: if one { Float{0.0} } else { exp_log_tables.LOG_FAST_LOG_INVERSE[2 * i] }
+    l2: if one { Float{0.0} } else { exp_log_tables.LOG_FAST_LOG_INVERSE[2 * i + 1] }
     z: fma(r, y, Float{-1.0})
     z2: z * z
     p45: fma(Float{-0.16660715889531294}, z, Float{0.20000091537201936})
     p23: fma(Float{-0.25000000030374225}, z, Float{0.33333333333196213})
     ph: fma(fma(p45, z2, p23), z, Float{-0.49999999999999967}) * z2
-    ee: float_i64(e)
+    ee: precise.float_i64(e)
     // log(2) as hi + lo, hi a multiple of 2^-42 so that e hi is exact
-    s: fast_two_sum(fma(ee, Float{0.6931471805598903}, l1), z)
+    s: precise.fast_two_sum(fma(ee, Float{0.6931471805598903}, l1), z)
     l: ph + (s.lo + l2)
     {hi: s.hi, lo: fma(ee, Float{5.497923018708371e-14}, l)}
 }
@@ -592,7 +592,7 @@ priv ln_cr_tiny: fn(n: Float) -> Float {
     p6: Float{-0.1666673819284923} + r * Float{0.142855366547185}
     p4: (Float{-0.24999999999904501} + r * Float{0.200000000012976}) + r2 * p6
     p2: (Float{-0.5} + r * Float{0.3333333333333333}) + r2 * p4
-    s: fast_two_sum(r, r2 * p2)
+    s: precise.fast_two_sum(r, r2 * p2)
     eps: Float{7.877406409464993e-19}
     lb: s.hi + (s.lo - eps * r)
     ub: s.hi + (s.lo + eps * r)
@@ -604,8 +604,8 @@ priv ln_cr_tiny: fn(n: Float) -> Float {
 // CORE-MATH's log2.c and log1p.c): when the middle word is a power of 2 the
 // tail l moves it one unit its own way.
 priv log_cr_round3: fn(h: Float, m: Float, l: Float) -> Float {
-    w0: fast_two_sum(h, m)
-    w1: fast_two_sum(w0.lo, l)
+    w0: precise.fast_two_sum(h, m)
+    w1: precise.fast_two_sum(w0.lo, l)
     tb: to_bits(w1.hi)
     if tb & 0xF_FFFF_FFFF_FFFF != 0 { return w0.hi + w1.hi }
     d: if (tb < 0) != (to_bits(w1.lo) < 0) { -1 } else { 1 }
@@ -620,10 +620,10 @@ priv ln_1p_cr_small: fn(n: Float, a: Int) -> {hi: Float, lo: Float, err: Float} 
         if a < 0x3EA1_9B00_0000_0000 {
             return {hi: n, lo: x2 * (Float{-0.5000000000000516} + n * Float{0.33333333333338494}), err: eps}
         }
-        c: LOG1PCR_C2
+        c: exp_log_tables.LOG1PCR_C2
         return {hi: n, lo: x2 * ((c[0] + n * c[1]) + x2 * (c[2] + n * c[3])), err: eps}
     }
-    c: LOG1PCR_C3
+    c: exp_log_tables.LOG1PCR_C3
     x3: x2 * n
     x4: x2 * x2
     hx: Float{-0.5} * n
@@ -637,26 +637,26 @@ priv ln_1p_cr_small: fn(n: Float, a: Int) -> {hi: Float, lo: Float, err: Float} 
 // err): 1 + x = t + dt, then t = 2^je v with r v - 1 small for rf's r.
 priv ln_1p_cr_large: fn(n: Float, b: Int) -> {hi: Float, lo: Float, err: Float} {
     dt0: if b < 0x4690_0000_0000_0000 { Float{1.0} } else { Float{0.0} }
-    s: if b < 0x4340_0000_0000_0000 { fast_two_sum(Float{1.0}, n) } else { {hi: n, lo: dt0} }
+    s: if b < 0x4340_0000_0000_0000 { precise.fast_two_sum(Float{1.0}, n) } else { {hi: n, lo: dt0} }
     j: to_bits(s.hi) - 0x3FE6_A000_0000_0000
     j1: (j >> 46) & 0x3F
     je: j >> 52
     big: je >= 1022
     // near the top of the range t and dt shrink instead of rf's r growing
     sc: if big { from_bits((2044 - je) << 52) } else { Float{1.0} }
-    rb: to_bits(LOG1PCR_RF[j1])
+    rb: to_bits(exp_log_tables.LOG1PCR_RF[j1])
     rs: if big { from_bits(rb - (1021 << 52)) } else { from_bits(rb - (je << 52)) }
     t: if big { s.hi * sc } else { s.hi }
     dt: if big { s.lo * sc } else { s.lo }
     dh: rs * t
     dl: fma(rs, t, -dh) + rs * dt
-    xd: fast_two_sum(dh - Float{1.0}, dl)
+    xd: precise.fast_two_sum(dh - Float{1.0}, dl)
     x2: xd.hi * xd.hi
-    c: LOG1PCR_C4
+    c: exp_log_tables.LOG1PCR_C4
     xl: xd.lo + x2 * ((c[0] + xd.hi * c[1]) + x2 * ((c[2] + xd.hi * c[3]) + x2 * (c[4] + xd.hi * c[5])))
     ee: Float{je}
     // log(2) as 0.6931471805601177 - 1.7239444525614835e-13
-    ln: fast_sum_dd(LOG1PCR_LF[2 * j1 + 1] + Float{0.6931471805601177} * ee, LOG1PCR_LF[2 * j1] + Float{-1.7239444525614835e-13} * ee, xd.hi, xl)
+    ln: precise.fast_sum_dd(exp_log_tables.LOG1PCR_LF[2 * j1 + 1] + Float{0.6931471805601177} * ee, exp_log_tables.LOG1PCR_LF[2 * j1] + Float{-1.7239444525614835e-13} * ee, xd.hi, xl)
     {hi: ln.hi, lo: ln.lo, err: Float{4.404571325722362e-20}}
 }
 
@@ -668,15 +668,15 @@ priv ln_1p_cr_refine: fn(x: Float, a: Float) -> Float {
         x2h: x * x
         x2l: fma(x, x, -x2h)
         x3: exp2_cr_mulddd(x, x2h, x2l)
-        cz: LOG1PCR_CZL
+        cz: exp_log_tables.LOG1PCR_CZL
         sl: x * ((cz[0] + x * cz[1]) + x2h * (cz[2] + x * cz[3]))
-        s0: exp_m1_cr_opolyddd(x, LOG1PCR_CZ, 0, 5, sl)
+        s0: exp_m1_cr_opolyddd(x, exp_log_tables.LOG1PCR_CZ, 0, 5, sl)
         s1: exp_cr_muldd(s0.hi, s0.lo, x3.hi, x3.lo)
-        m: fast_sum_dd(Float{-0.5} * x2h, Float{-0.5} * x2l, s1.hi, s1.lo)
+        m: precise.fast_sum_dd(Float{-0.5} * x2h, Float{-0.5} * x2l, s1.hi, s1.lo)
         return log_cr_round3(x, m.hi, m.lo)
     }
     // 2^16 / log(2)
-    j: checked(Int{round_ties_even(a * Float{94548.4621996991})}) ?? 0
+    j: checked(Int{precise.round_ties_even(a * Float{94548.4621996991})}) ?? 0
     i: j + 34952
     j1: (i >> 12) & 15
     j2: (i >> 8) & 15
@@ -684,7 +684,7 @@ priv ln_1p_cr_refine: fn(x: Float, a: Float) -> Float {
     j4: i & 15
     je: i >> 16
     // LOG1PCR_LN[k] for k in 0..<4 holds 16 (lo, mid, hi) triples
-    ln: LOG1PCR_LN
+    ln: exp_log_tables.LOG1PCR_LN
     k1: 3 * j1
     k2: 3 * (16 + j2)
     k3: 3 * (32 + j3)
@@ -693,12 +693,12 @@ priv ln_1p_cr_refine: fn(x: Float, a: Float) -> Float {
     l1: (ln[k1 + 1] + ln[k2 + 1]) + (ln[k3 + 1] + ln[k4 + 1])
     l2: (ln[k1 + 2] + ln[k2 + 2]) + (ln[k3 + 2] + ln[k4 + 2])
     two: b < 0x4690_0000_0000_0000 && x > Float{-0.5}
-    p: add_dd(Float{1.0}, Float{0.0}, x, Float{0.0})
+    p: precise.add_dd(Float{1.0}, Float{0.0}, x, Float{0.0})
     far: if b >= 0x4690_0000_0000_0000 { x } else { Float{1.0} + x }
     t0: if two { p.hi } else { far }
     dt0: if two { p.lo } else { Float{0.0} }
     t: from_bits(to_bits(t0) - (je << 52))
-    rt: LOG1PCR_RT
+    rt: exp_log_tables.LOG1PCR_RT
     t12: rt[j1] * rt[16 + j2]
     t34: rt[32 + j3] * rt[48 + j4]
     th: t12 * t34
@@ -707,29 +707,29 @@ priv ln_1p_cr_refine: fn(x: Float, a: Float) -> Float {
     dl: fma(th, t, -dh)
     sh: tl * t
     sl: fma(tl, t, -sh)
-    x0: fast_two_sum(dh - Float{1.0}, dl)
-    x1: fast_sum_dd(x0.hi, x0.lo, sh, sl)
+    x0: precise.fast_two_sum(dh - Float{1.0}, dl)
+    x1: precise.fast_sum_dd(x0.hi, x0.lo, sh, sl)
     ^xh: x1.hi
     ^xl: x1.lo
     if dt0 != 0.0 {
         dt: from_bits(to_bits(dt0) - (je << 52))
         ddh: th * dt
-        x2: fast_sum_dd(xh, xl, ddh, fma(th, dt, -ddh) + tl * dt)
+        x2: precise.fast_sum_dd(xh, xl, ddh, fma(th, dt, -ddh) + tl * dt)
         xh = x2.hi
         xl = x2.lo
     }
-    cl: LOG1PCR_CL
+    cl: exp_log_tables.LOG1PCR_CL
     tail: xh * ((cl[0] + xh * cl[1]) + (xh * xh) * (cl[2] + xh * cl[3]))
-    q0: exp_m1_cr_opolydd(xh, xl, LOG1PCR_CY, 0, 5, tail)
+    q0: exp_m1_cr_opolydd(xh, xl, exp_log_tables.LOG1PCR_CY, 0, 5, tail)
     q: exp_cr_muldd(xh, xl, q0.hi, q0.lo)
     if je == 0 {
-        r: add_dd(l1, l0, q.hi, q.lo)
+        r: precise.add_dd(l1, l0, q.hi, q.lo)
         return log_cr_round3(l2, r.hi, r.lo)
     }
     // log(2) as a triple-double
     ee: Float{je}
-    m: fast_sum_dd(Float{-1.7239444525615996e-13} * ee, Float{1.1612227229362532e-26} * ee, l1, l0)
-    r: add_dd(m.hi, m.lo, q.hi, q.lo)
+    m: precise.fast_sum_dd(Float{-1.7239444525615996e-13} * ee, Float{1.1612227229362532e-26} * ee, l1, l0)
+    r: precise.add_dd(m.hi, m.lo, q.hi, q.lo)
     log_cr_round3(Float{0.6931471805601177} * ee + l2, r.hi, r.lo)
 }
 
@@ -737,8 +737,8 @@ priv ln_1p_cr_refine: fn(x: Float, a: Float) -> Float {
 // + cl: x + (log(1 + x) - x), times 1/log(b), within 0x1.d4p-62 |hi|.
 priv log_1p_fast_small: fn(x: Float, ch: Float, cl: Float) -> {hi: Float, lo: Float, err: Float} {
     p: log_p1a(x)
-    s: fast_two_sum(x, p.hi)
-    d: d_mul(s.hi, s.lo + p.lo, ch, cl)
+    s: precise.fast_two_sum(x, p.hi)
+    d: precise.d_mul(s.hi, s.lo + p.lo, ch, cl)
     {hi: d.hi, lo: d.lo, err: Float{3.9641141931501256e-19} * d.hi}
 }
 
@@ -749,7 +749,7 @@ priv log_1p_fast: fn(x: {hi: Float, lo: Float}, ch: Float, cl: Float, error_boun
     f: log_fast((b >> 52) - 1023, from_bits(b & 0xF_FFFF_FFFF_FFFF | 0x3FF0_0000_0000_0000))
     // beyond 2^1022 the C drops xl / xh, which would underflow
     c: if (x.hi <= Float{4.49423283715579e307}) { x.lo / x.hi } else { Float{0.0} }
-    d: d_mul(f.hi, f.lo + c, ch, cl)
+    d: precise.d_mul(f.hi, f.lo + c, ch, cl)
     {hi: d.hi, lo: d.lo, err: error_bound}
 }
 
@@ -787,7 +787,7 @@ priv dint_add: fn(a0: {sig: Int, ex: Int, sgn: Int}, b0: {sig: Int, ex: Int, sgn
             ex += 1
         }
     }
-    lz: 128 - exact_bit_length(c)
+    lz: 128 - precise.exact_bit_length(c)
     {sig: c << lz, ex: ex - lz, sgn: a.sgn}
 }
 
@@ -812,7 +812,7 @@ priv dint_mul_int: fn(n: Int, a: {sig: Int, ex: Int, sgn: Int}) -> {sig: Int, ex
     sgn: if n < 0 { 1 - a.sgn } else { a.sgn }
     w2: (1 << 128) - 1
     hi: (a.sig >> 64) * c
-    m0: if (hi >> 64) == 0 { 64 } else { clz64(hi >> 64) }
+    m0: if (hi >> 64) == 0 { 64 } else { precise.clz64(hi >> 64) }
     ^m: m0
     t: (hi << m) & w2
     l: ((((a.sig & 0xFFFF_FFFF_FFFF_FFFF) * c) << (m - 1)) & w2) >> 63
@@ -832,7 +832,7 @@ priv dint_from_float: fn(x: Float) -> {sig: Int, ex: Int, sgn: Int} {
     f: (u >> 52) & 0x7FF
     lead: if f != 0 { 0x10_0000_0000_0000 } else { 0 }
     m: (u & 0xF_FFFF_FFFF_FFFF) + lead
-    t: if m != 0 { clz64(m) } else { 0 }
+    t: if m != 0 { precise.clz64(m) } else { 0 }
     drop: if t > 11 { t - 12 } else { 0 }
     sgn: if (x < Float{0.0}) { 1 } else { 0 }
     {sig: m << (t + 64), ex: f - 1023 - drop, sgn: sgn}
@@ -867,11 +867,11 @@ priv dint_log: fn(x: {sig: Int, ex: Int, sgn: Int}) -> {sig: Int, ex: Int, sgn: 
     e: if big { x.ex + 1 } else { x.ex }
     sh: if big { 120 } else { 119 }
     i: (x.sig >> sh) - 128
-    z: dint_add({sig: 1 << 127, ex: 0, sgn: 1}, dint_mul({sig: x.sig, ex: x.ex - e, sgn: x.sgn}, tint_coef(LOG_DINT_INVERSE, i)))
-    ^p: tint_coef(LOG_DINT_P, 0)
-    loop k in 1..<13 { p = dint_add(tint_coef(LOG_DINT_P, k), dint_mul(z, p)) }
+    z: dint_add({sig: 1 << 127, ex: 0, sgn: 1}, dint_mul({sig: x.sig, ex: x.ex - e, sgn: x.sgn}, precise.tint_coef(exp_log_tables.LOG_DINT_INVERSE, i)))
+    ^p: precise.tint_coef(exp_log_tables.LOG_DINT_P, 0)
+    loop k in 1..<13 { p = dint_add(precise.tint_coef(exp_log_tables.LOG_DINT_P, k), dint_mul(z, p)) }
     ln2: {sig: 0xB172_17F7_D1CF_79AB_C9E3_B398_03F2_F6AF, ex: -1, sgn: 0}
-    dint_add(dint_add(tint_coef(LOG_DINT_LOG_INVERSE, i), dint_mul(z, p)), dint_mul_int(e, ln2))
+    dint_add(dint_add(precise.tint_coef(exp_log_tables.LOG_DINT_LOG_INVERSE, i), dint_mul(z, p)), dint_mul_int(e, ln2))
 }
 
 // log_b(1 + x) for |x| >= 2^-5 in 128-bit floats, rounded to nearest, with
@@ -894,13 +894,13 @@ priv log2_1p_accurate: fn(x: Float) -> Float {
             if ax == from_bits(0x2_C316_A144_59D8) {
                 return copysign(from_bits(0x3_FC1C_E8B1_583F), x)
             }
-            return mul_dd_tiny(x, Float{1.4426950408889634}, Float{2.0355273740931033e-17})
+            return precise.mul_dd_tiny(x, Float{1.4426950408889634}, Float{2.0355273740931033e-17})
         }
-        r: hard_case(LOG2P1_HARD, x)
+        r: precise.hard_case(exp_log_tables.LOG2P1_HARD, x)
         if !is_nan(r) { return r }
         // degree 17 down to 11 in Floats, 10 to 8 adding the low part, then
         // double-double coefficients
-        c: LOG2P1_ACCURATE
+        c: exp_log_tables.LOG2P1_ACCURATE
         ^h: fma(c[23], x, c[22])
         ^i: 21
         loop i >= 17 {
@@ -909,13 +909,13 @@ priv log2_1p_accurate: fn(x: Float) -> Float {
         }
         ^l: Float{0.0}
         loop i >= 14 {
-            p: s_mul(x, h, l)
+            p: precise.s_mul(x, h, l)
             s: c[i] + p.hi
             l = p.lo + (p.hi - (s - c[i]))
             h = s
             i -= 1
         }
-        q: horner_dd_x(x, h, l, c, 7)
+        q: precise.horner_dd_x(x, h, l, c, 7)
         return q.hi + q.lo
     }
     b: to_bits(x)
@@ -930,13 +930,13 @@ priv log10_1p_accurate: fn(x: Float) -> Float {
     ax: fabs(x)
     if (ax < Float{0.03125}) {
         if (ax < Float{1.1830521861667747e-271}) {
-            return mul_dd_tiny(x, Float{0.4342944819032518}, Float{1.098319650216765e-17})
+            return precise.mul_dd_tiny(x, Float{0.4342944819032518}, Float{1.098319650216765e-17})
         }
-        r: hard_case(LOG10P1_HARD, x)
+        r: precise.hard_case(exp_log_tables.LOG10P1_HARD, x)
         if !is_nan(r) { return r }
         // degree 17 down to 10 in Floats, 9 adding the product's error, then
         // double-double coefficients
-        c: LOG10P1_ACCURATE
+        c: exp_log_tables.LOG10P1_ACCURATE
         ^h: fma(c[24], x, c[23])
         ^i: 22
         loop i >= 17 {
@@ -945,7 +945,7 @@ priv log10_1p_accurate: fn(x: Float) -> Float {
         }
         hp: x * h
         s: c[16] + hp
-        q: horner_dd_x(x, s, fma(x, h, -hp) + (hp - (s - c[16])), c, 8)
+        q: precise.horner_dd_x(x, s, fma(x, h, -hp) + (hp - (s - c[16])), c, 8)
         return q.hi + q.lo
     }
     // the 128-bit path's one hard case

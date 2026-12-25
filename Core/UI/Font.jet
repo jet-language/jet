@@ -2,7 +2,6 @@ use {
     data: __core_ui_font_data
     math: core.math
     core.ui.[UIRect]
-    internal.[font_error, raw16, raw32, directory, table, within, no_ranges, vertical_metrics, advance_units, pick_cmap, map_format4, map_format12, glyph_points, kerning_lookups, glyph_classes, kern_table, decode, shape, positions, wrap_paragraph, cached_mask, fingerprint, size_64, units_64, min_int, max_int, raster_glyph, mask_of, tiny_font, control_square, filled, survives]
 }
 
 // core.ui.font — TrueType faces for ui text, in pure Jet.
@@ -203,7 +202,7 @@ Face: struct {
     /// typeface.glyph(0x10FFFF) // => 0
     /// ```
     glyph: fn(self, scalar: Int) -> Int {
-        id: if self.cmap_format == 12 { map_format12(self, scalar) } else { map_format4(self, scalar) }
+        id: if self.cmap_format == 12 { internal.map_format12(self, scalar) } else { internal.map_format4(self, scalar) }
         if id < 0 || id >= self.glyph_count { 0 } else { id }
     }
 
@@ -215,7 +214,7 @@ Face: struct {
     /// typeface.advance(id, 32.0) == 2.0 * typeface.advance(id, 16.0) // => true
     /// ```
     advance: fn(self, id: Int, size_px: Float) -> Float {
-        Float{advance_units(self, id)} * size_px / Float{self.units}
+        Float{internal.advance_units(self, id)} * size_px / Float{self.units}
     }
 
     /// Glyph `id`'s outline; an id outside the face is glyph 0's.
@@ -230,7 +229,7 @@ Face: struct {
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
         // The face checked every glyph when it loaded.
-        glyph_points(self, glyph, 0, UNSCALED, ^points, ^ends) !! return GlyphOutline{contours: [[OutlinePoint]]{}}
+        internal.glyph_points(self, glyph, 0, UNSCALED, ^points, ^ends) !! return GlyphOutline{contours: [[OutlinePoint]]{}}
         ^contours: [[OutlinePoint]]{}
         ^first: 0
         loop end in ends {
@@ -249,8 +248,8 @@ Face: struct {
     /// run.glyphs[1].cluster // => 1
     /// ```
     layout: fn(self, text: String, size_px: Float) -> TextRun {
-        shaped: shape(self, text)
-        adjusted: positions(self, shaped.ids)
+        shaped: internal.shape(self, text)
+        adjusted: internal.positions(self, shaped.ids)
         scale: size_px / Float{self.units}
         ^glyphs: [PlacedGlyph]{}
         ^pen: 0
@@ -286,7 +285,7 @@ Face: struct {
         loop {
             ^stop: start
             loop stop < bytes.len() && (Int{bytes[stop]}) != 10 { stop += 1 }
-            wrap_paragraph(self, bytes, start, stop, size_px, max_width, ^lines)
+            internal.wrap_paragraph(self, bytes, start, stop, size_px, max_width, ^lines)
             if stop >= bytes.len() { break }
             start = stop + 1
         }
@@ -308,7 +307,7 @@ Face: struct {
     /// ```
     raster: fn(self, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
         shift: if x_frac > 0.0 && x_frac < 1.0 { Int{math.round(x_frac * 64.0)} } else { 0 }
-        raster_glyph(self, id, size_64(size_px), shift)
+        internal.raster_glyph(self, id, internal.size_64(size_px), shift)
     }
 }
 
@@ -352,47 +351,47 @@ FontError: struct {
 /// ```
 face: fn(bytes: [U8]) -> Face FontError! {
     if bytes.len() < 12 {
-        return Err(font_error("a font needs at least 12 bytes, got {bytes.len()}"))
+        return Err(internal.font_error("a font needs at least 12 bytes, got {bytes.len()}"))
     }
-    version: raw32(bytes, 0)
+    version: internal.raw32(bytes, 0)
     if version == {
-        1330926671 -> return Err(font_error("CFF (PostScript) outlines are not supported; use a TrueType (glyf) build"))
-        1953784678 -> return Err(font_error("font collections are not supported; pass one font"))
+        1330926671 -> return Err(internal.font_error("CFF (PostScript) outlines are not supported; use a TrueType (glyf) build"))
+        1953784678 -> return Err(internal.font_error("font collections are not supported; pass one font"))
         else -> {}
     }
     if version != 65536 && version != 1953658213 {
-        return Err(font_error("not a TrueType font (sfnt version {version})"))
+        return Err(internal.font_error("not a TrueType font (sfnt version {version})"))
     }
-    tables: directory(bytes)!
-    head: table(tables, "head") ?? return Err(font_error("the font has no head table"))
-    maxp: table(tables, "maxp") ?? return Err(font_error("the font has no maxp table"))
-    hhea: table(tables, "hhea") ?? return Err(font_error("the font has no hhea table"))
-    hmtx: table(tables, "hmtx") ?? return Err(font_error("the font has no hmtx table"))
-    cmap: table(tables, "cmap") ?? return Err(font_error("the font has no cmap table"))
-    glyf: table(tables, "glyf") ?? return Err(font_error(if table(tables, "CFF ") == .Val(_) { "CFF (PostScript) outlines are not supported; use a TrueType (glyf) build" } else { "the font has no glyf table" }))
-    loca: table(tables, "loca") ?? return Err(font_error("the font has no loca table"))
-    within(head, 54, "head")!
-    within(maxp, 6, "maxp")!
-    within(hhea, 36, "hhea")!
-    units: raw16(bytes, head.offset + 18)
+    tables: internal.directory(bytes)!
+    head: internal.table(tables, "head") ?? return Err(internal.font_error("the font has no head table"))
+    maxp: internal.table(tables, "maxp") ?? return Err(internal.font_error("the font has no maxp table"))
+    hhea: internal.table(tables, "hhea") ?? return Err(internal.font_error("the font has no hhea table"))
+    hmtx: internal.table(tables, "hmtx") ?? return Err(internal.font_error("the font has no hmtx table"))
+    cmap: internal.table(tables, "cmap") ?? return Err(internal.font_error("the font has no cmap table"))
+    glyf: internal.table(tables, "glyf") ?? return Err(internal.font_error(if internal.table(tables, "CFF ") == .Val(_) { "CFF (PostScript) outlines are not supported; use a TrueType (glyf) build" } else { "the font has no glyf table" }))
+    loca: internal.table(tables, "loca") ?? return Err(internal.font_error("the font has no loca table"))
+    internal.within(head, 54, "head")!
+    internal.within(maxp, 6, "maxp")!
+    internal.within(hhea, 36, "hhea")!
+    units: internal.raw16(bytes, head.offset + 18)
     if units < 16 || units > 16384 {
-        return Err(font_error("head: units per em {units} is outside 16..16384"))
+        return Err(internal.font_error("head: units per em {units} is outside 16..16384"))
     }
-    loca_format: raw16(bytes, head.offset + 50)
+    loca_format: internal.raw16(bytes, head.offset + 50)
     if loca_format > 1 {
-        return Err(font_error("head: index-to-loc format {loca_format} is neither 0 nor 1"))
+        return Err(internal.font_error("head: index-to-loc format {loca_format} is neither 0 nor 1"))
     }
-    glyph_count: raw16(bytes, maxp.offset + 4)
-    if glyph_count == 0 { return Err(font_error("maxp: the font has no glyphs")) }
-    hmetrics: raw16(bytes, hhea.offset + 34)
+    glyph_count: internal.raw16(bytes, maxp.offset + 4)
+    if glyph_count == 0 { return Err(internal.font_error("maxp: the font has no glyphs")) }
+    hmetrics: internal.raw16(bytes, hhea.offset + 34)
     if hmetrics == 0 || hmetrics > glyph_count {
-        return Err(font_error("hhea: {hmetrics} horizontal metrics for {glyph_count} glyphs"))
+        return Err(internal.font_error("hhea: {hmetrics} horizontal metrics for {glyph_count} glyphs"))
     }
-    within(hmtx, hmetrics * 4, "hmtx")!
+    internal.within(hmtx, hmetrics * 4, "hmtx")!
     loca_width: if loca_format == 1 { 4 } else { 2 }
-    within(loca, (glyph_count + 1) * loca_width, "loca")!
-    vertical: vertical_metrics(bytes, hhea, table(tables, "OS/2"))!
-    picked: pick_cmap(bytes, cmap)!
+    internal.within(loca, (glyph_count + 1) * loca_width, "loca")!
+    vertical: internal.vertical_metrics(bytes, hhea, internal.table(tables, "OS/2"))!
+    picked: internal.pick_cmap(bytes, cmap)!
     ^out: Face{
         bytes: bytes.copy(),
         glyph_count: glyph_count,
@@ -411,22 +410,22 @@ face: fn(bytes: [U8]) -> Face FontError! {
         cmap_count: picked.count,
         lookups: [PairLookup]{},
         kern_pairs: [Int:Int]{},
-        classes: no_ranges(),
-        fingerprint: fingerprint(bytes),
+        classes: internal.no_ranges(),
+        fingerprint: internal.fingerprint(bytes),
     }
     // Every outline is read once now, so later queries cannot fail.
     loop id in 0..<glyph_count {
         ^points: [OutlinePoint]{}
         ^ends: [Int]{}
-        glyph_points(out, id, 0, UNSCALED, ^points, ^ends)!
+        internal.glyph_points(out, id, 0, UNSCALED, ^points, ^ends)!
     }
-    if table(tables, "GPOS") == .Val(gpos) { out.lookups = kerning_lookups(bytes, gpos)! }
-    if out.lookups.len() == 0 && table(tables, "kern") == .Val(kern) {
-        out.kern_pairs = kern_table(bytes, kern)!
+    if internal.table(tables, "GPOS") == .Val(gpos) { out.lookups = internal.kerning_lookups(bytes, gpos)! }
+    if out.lookups.len() == 0 && internal.table(tables, "kern") == .Val(kern) {
+        out.kern_pairs = internal.kern_table(bytes, kern)!
     }
     ^mask: 0
     loop lookup in out.lookups { mask |= lookup.skip_mask }
-    if mask != 0 && table(tables, "GDEF") == .Val(gdef) { out.classes = glyph_classes(bytes, gdef)! }
+    if mask != 0 && internal.table(tables, "GDEF") == .Val(gdef) { out.classes = internal.glyph_classes(bytes, gdef)! }
     Ok(out)
 }
 
@@ -540,7 +539,7 @@ GlyphCache: struct {
     /// ```
     glyph: fn(^self, font_face: Face, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
         quarter: if x_frac > 0.0 && x_frac < 1.0 { Int{math.round(x_frac * 4.0)} } else { 0 }
-        cached_mask(^self, font_face, id, size_64(size_px), quarter)
+        internal.cached_mask(^self, font_face, id, internal.size_64(size_px), quarter)
     }
 }
 
@@ -605,13 +604,13 @@ blend: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, mask: Glyph
     if width <= 0 || height <= 0 || stride_bytes < width * 4 || pixels.len() < width * 4 || mask.width <= 0 || mask.height <= 0 || mask.coverage.len() < mask.width * mask.height {
         return
     }
-    rows: min_int(height, (pixels.len() - width * 4) /% stride_bytes + 1)
+    rows: internal.min_int(height, (pixels.len() - width * 4) /% stride_bytes + 1)
     x0: x + mask.left
     y0: y - mask.top
-    col_lo: max_int(max_int(x0, clip.x), 0)
-    col_hi: min_int(min_int(x0 + mask.width, clip.x + clip.width), width)
-    row_lo: max_int(max_int(y0, clip.y), 0)
-    row_hi: min_int(min_int(y0 + mask.height, clip.y + clip.height), rows)
+    col_lo: internal.max_int(internal.max_int(x0, clip.x), 0)
+    col_hi: internal.min_int(internal.min_int(x0 + mask.width, clip.x + clip.width), width)
+    row_lo: internal.max_int(internal.max_int(y0, clip.y), 0)
+    row_hi: internal.min_int(internal.min_int(y0 + mask.height, clip.y + clip.height), rows)
     opacity: (argb >> 24) & 255
     if col_lo >= col_hi || row_lo >= row_hi || opacity == 0 {
         return
@@ -653,20 +652,20 @@ blend: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, mask: Glyph
 /// advance // => 19
 /// ```
 draw_text: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, glyph_cache: ^GlyphCache, font_face: Face, text: String, size_px: Float, x: Int, baseline_y: Int, argb: Int, clip: UIRect) -> Int {
-    size: size_64(size_px)
+    size: internal.size_64(size_px)
     if size == 0 { return 0 }
-    shaped: shape(font_face, text)
-    adjusted: positions(font_face, shaped.ids)
+    shaped: internal.shape(font_face, text)
+    adjusted: internal.positions(font_face, shaped.ids)
     ^pen: 0
     loop k in 0..<shaped.ids.len() {
-        at: x * 64 + units_64(pen + adjusted.x_offsets[k], size, font_face.units)
+        at: x * 64 + internal.units_64(pen + adjusted.x_offsets[k], size, font_face.units)
         whole: at /% 64
-        mask: cached_mask(^glyph_cache, font_face, shaped.ids[k], size, (at - whole * 64 + 8) /% 16)
-        rise: units_64(adjusted.y_offsets[k], size, font_face.units)
+        mask: internal.cached_mask(^glyph_cache, font_face, shaped.ids[k], size, (at - whole * 64 + 8) /% 16)
+        rise: internal.units_64(adjusted.y_offsets[k], size, font_face.units)
         blend(^pixels, width, height, stride_bytes, mask, whole, baseline_y - (rise + 32) /% 64, argb, clip)
         pen += adjusted.advances[k]
     }
-    (units_64(pen, size, font_face.units) + 32) /% 64
+    (internal.units_64(pen, size, font_face.units) + 32) /% 64
 }
 
 // The table readers, shaper and rasterizer behind the public items above:
@@ -2014,7 +2013,7 @@ priv internal: module {
 }
 
 #Test("cmap format 12 and the kern table work without GPOS") {
-    face: face(tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
+    face: face(internal.tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
     assert_eq(face.glyph(0x1F600), 1)
     assert_eq(face.glyph(65), 0)
     run: face.layout("😀😀", 1024.0)
@@ -2028,7 +2027,7 @@ priv internal: module {
 }
 
 #Test("raster covers a square exactly, at whole and half pixel positions") {
-    face: face(tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
+    face: face(internal.tiny_font()) !! panic("the tiny font does not load: {err:Debug}")
     whole: face.raster(1, 1024.0, 0.0)
     assert_eq(whole.width, 100)
     assert_eq(whole.height, 100)
@@ -2055,10 +2054,10 @@ priv internal: module {
 
 // FreeType 2.14.3's smooth renderer draws these bytes for the same contours.
 #Test("a contour of control points only starts between its last and first") {
-    round: mask_of(control_square(0, 250), [Int]{3}, 0)
+    round: internal.mask_of(internal.control_square(0, 250), [Int]{3}, 0)
     assert_eq([Int]{round.left, round.top, round.width, round.height}, [Int]{0, 4, 4, 4})
     assert_eq(round.coverage, [U8]{88, 214, 209, 71, 234, 255, 255, 209, 238, 255, 255, 214, 107, 238, 234, 88})
-    inset: mask_of(control_square(10, 250), [Int]{3}, 0)
+    inset: internal.mask_of(internal.control_square(10, 250), [Int]{3}, 0)
     assert_eq(inset.coverage, [U8]{67, 209, 213, 78, 197, 255, 255, 213, 194, 255, 255, 209, 57, 194, 197, 67})
 }
 
@@ -2094,34 +2093,34 @@ priv internal: module {
     // mul(255, 127) = 127 of each byte, and alpha 128 + 127 = 255.
     mask: GlyphMask{width: 2, height: 1, left: 0, top: 1, coverage: [U8]{255, 128}}
     all: UIRect{x: 0, y: 0, width: 2, height: 1}
-    ^white: filled(2, [U8]{255, 255, 255, 255})
+    ^white: internal.filled(2, [U8]{255, 255, 255, 255})
     blend(white, 2, 1, 8, mask, 0, 1, 0xFF000000, all)
     assert_eq(white, [U8]{0, 0, 0, 255, 127, 127, 127, 255})
-    ^clipped: filled(2, [U8]{255, 255, 255, 255})
+    ^clipped: internal.filled(2, [U8]{255, 255, 255, 255})
     blend(clipped, 2, 1, 8, mask, 0, 1, 0xFF000000, UIRect{x: 1, y: 0, width: 5, height: 5})
     assert_eq(clipped, [U8]{255, 255, 255, 255, 127, 127, 127, 255})
     // White on a clear canvas: mul(255, 128) = 128, premultiplied.
-    ^clear: filled(2, [U8]{0, 0, 0, 0})
+    ^clear: internal.filled(2, [U8]{0, 0, 0, 0})
     blend(clear, 2, 1, 8, mask, 0, 1, 0xFFFFFFFF, all)
     assert_eq(clear, [U8]{255, 255, 255, 255, 128, 128, 128, 128})
     // Color order B, G, R, A; a translucent source: half green (sa 128)
     // over blue keeps mul(255, 127) = 127 of the blue and adds
     // mul(255, 128) = 128 of green.
-    ^blue: filled(1, [U8]{255, 0, 0, 255})
+    ^blue: internal.filled(1, [U8]{255, 0, 0, 255})
     blend(blue, 1, 1, 4, GlyphMask{width: 1, height: 1, left: 0, top: 1, coverage: [U8]{255}}, 0, 1, 0x8000FF00, all)
     assert_eq(blue, [U8]{127, 128, 0, 255})
     // A translucent canvas: coverage 200 of black keeps mul(64, 55) = 14
     // of each byte, and alpha 200 + mul(128, 55) = 228.
-    ^gray: filled(1, [U8]{64, 64, 64, 128})
+    ^gray: internal.filled(1, [U8]{64, 64, 64, 128})
     blend(gray, 1, 1, 4, GlyphMask{width: 1, height: 1, left: 0, top: 1, coverage: [U8]{200}}, 0, 1, 0xFF000000, all)
     assert_eq(gray, [U8]{14, 14, 14, 228})
     // Alpha 20 of white over Jet black, 0x0B0B0D: 20 + mul(11, 235) = 30
     // and 20 + mul(13, 235) = 32, so 0x1E1E20, as a design tool mixes it.
-    ^jet: filled(1, [U8]{13, 11, 11, 255})
+    ^jet: internal.filled(1, [U8]{13, 11, 11, 255})
     blend(jet, 1, 1, 4, GlyphMask{width: 1, height: 1, left: 0, top: 1, coverage: [U8]{255}}, 0, 1, 0x14FFFFFF, all)
     assert_eq(jet, [U8]{32, 30, 30, 255})
     // Rows `stride_bytes` apart: the padding after each row stays.
-    ^padded: filled(6, [U8]{9, 9, 9, 9})
+    ^padded: internal.filled(6, [U8]{9, 9, 9, 9})
     tall: GlyphMask{width: 1, height: 2, left: 0, top: 2, coverage: [U8]{255, 255}}
     blend(padded, 2, 2, 12, tall, 1, 2, 0xFF102030, UIRect{x: 0, y: 0, width: 2, height: 2})
     assert_eq(padded, [U8]{9, 9, 9, 9, 48, 32, 16, 255, 9, 9, 9, 9, 9, 9, 9, 9, 48, 32, 16, 255, 9, 9, 9, 9})
@@ -2129,18 +2128,18 @@ priv internal: module {
     ^short: [U8]{0, 0, 0, 0}
     blend(short, 2, 4, 8, mask, -5, 3, 0xFF000000, UIRect{x: 0, y: 0, width: 9, height: 9})
     assert_eq(short, [U8]{0, 0, 0, 0})
-    ^narrow: filled(2, [U8]{0, 0, 0, 0})
+    ^narrow: internal.filled(2, [U8]{0, 0, 0, 0})
     blend(narrow, 2, 1, 4, mask, 0, 1, 0xFF000000, all)
-    assert_eq(narrow, filled(2, [U8]{0, 0, 0, 0}))
+    assert_eq(narrow, internal.filled(2, [U8]{0, 0, 0, 0}))
     // A hand-built mask with less coverage than its size paints nothing.
     blend(narrow, 2, 1, 8, GlyphMask{width: 2, height: 2, left: 0, top: 1, coverage: [U8]{255, 255}}, 0, 1, 0xFF000000, all)
-    assert_eq(narrow, filled(2, [U8]{0, 0, 0, 0}))
+    assert_eq(narrow, internal.filled(2, [U8]{0, 0, 0, 0}))
 }
 
 #Test("draw_text paints a line and returns its advance") {
     face: regular()
     ^kept: cache()
-    ^canvas: filled(64 * 24, [U8]{0, 0, 0, 0})
+    ^canvas: internal.filled(64 * 24, [U8]{0, 0, 0, 0})
     advance: draw_text(canvas, 64, 24, 256, kept, face, "AV", 16.0, 2, 18, 0xFFFFFFFF, UIRect{x: 0, y: 0, width: 64, height: 24})
     assert_eq(advance, 19)
     ^inked: 0
@@ -2159,18 +2158,18 @@ priv internal: module {
 }
 
 #Test("a hostile font file causes only typed errors") {
-    fonts: [[U8]]{tiny_font(), data.FONT_REGULAR}
+    fonts: [[U8]]{internal.tiny_font(), data.FONT_REGULAR}
     loop source in fonts {
         loop cut in 0..<source.len() {
             if cut % 509 != 0 && cut > 400 { skip }
-            survives(source[0..<cut].copy())
+            internal.survives(source[0..<cut].copy())
         }
         loop at in 0..<source.len() {
             if at % 263 != 0 && at > 300 { skip }
             loop value in ([Int]{0, 1, 127, 128, 255}) {
                 ^mutated: source.copy()
                 mutated[at] = U8{value}
-                survives(mutated)
+                internal.survives(mutated)
             }
         }
     }
@@ -2185,8 +2184,8 @@ priv internal: module {
 #Test("the built-in faces are the shipped font files") {
     // The fingerprint sum over AtkinsonHyperlegibleNext-Regular.ttf (65068
     // bytes) and -Bold.ttf (66792 bytes), computed outside Jet over the files.
-    assert_eq(fingerprint(data.FONT_REGULAR), 1256397185)
-    assert_eq(fingerprint(data.FONT_BOLD), 522119484)
+    assert_eq(internal.fingerprint(data.FONT_REGULAR), 1256397185)
+    assert_eq(internal.fingerprint(data.FONT_BOLD), 522119484)
     assert_eq(regular().fingerprint, 1256397185)
     assert_eq(bold().fingerprint, 522119484)
 }
