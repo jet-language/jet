@@ -1,0 +1,54 @@
+// The host identity a budget report carries on a machine that doesn't show
+// every fact, as a virtual machine or a container.
+use {
+    budget_measure: jet_cli.budget_measure
+    budget_report: jet_foundation.budget_report
+    canonical_json: jet_foundation.canonical_json
+    cli_files: core.files
+}
+
+budget_host_fact: fn(provider: canonical_json.CanonicalJSON, key: String) -> canonical_json.CanonicalJSON {
+    if provider == .Object(fields) {
+        loop field in fields {
+            if field.key == key { return field.value.copy() }  // copy: the caller keeps the provider.
+        }
+    }
+    canonical_json.CanonicalJSON.Null
+}
+
+#Test("a machine fact without its file is recorded as unknown and measuring goes on") {
+    scratch: cli_files.temp_dir("jet-budget-host") !! panic("budget host scratch")
+    root: scratch.path
+    bare: budget_measure.budget_provider("CompilerFacts", root) !! panic("no machine file: {err.message}")
+    loop key in [String]{"cpu_model", "kernel", "memory_bytes", "power_governor"} {
+        assert(budget_host_fact(bare, key) == .String("unknown"), "{key} is unknown")
+    }
+    budget_report.perf_validate_provider(bare) !! panic("a report takes unknown facts: {err.message}")
+    assert_eq(budget_measure.budget_unknown_note(bare), "note: processor model, kernel version, memory size, power setting unknown on this machine\n")
+
+    // The same machine twice is one identity.
+    again: budget_measure.budget_provider("CompilerFacts", root) !! panic("read again: {err.message}")
+    assert(budget_host_fact(again, "hardware_fingerprint") == budget_host_fact(bare, "hardware_fingerprint"), "unknown equals unknown")
+
+    // Every file but the power governor's, as on a virtual machine.
+    cli_files.create_dir_all("{root}/proc/sys/kernel") !! panic("proc")
+    cli_files.write("{root}/proc/cpuinfo", "processor\t: 0\nmodel name\t: Fixture CPU\n") !! panic("cpuinfo")
+    cli_files.write("{root}/proc/meminfo", "MemTotal:       2048 kB\nMemFree: 1 kB\n") !! panic("meminfo")
+    cli_files.write("{root}/proc/sys/kernel/osrelease", "7.0.0\n") !! panic("osrelease")
+    virtual: budget_measure.budget_provider("CompilerFacts", root) !! panic("no governor: {err.message}")
+    assert(budget_host_fact(virtual, "cpu_model") == .String("Fixture CPU"), "processor model")
+    assert(budget_host_fact(virtual, "kernel") == .String("7.0.0"), "kernel version")
+    assert(budget_host_fact(virtual, "memory_bytes") == .Integer("2097152"), "memory size")
+    assert(budget_host_fact(virtual, "power_governor") == .String("unknown"), "power setting")
+    budget_report.perf_validate_provider(virtual) !! panic("a report takes an unknown governor: {err.message}")
+    assert_eq(budget_measure.budget_unknown_note(virtual), "note: power setting unknown on this machine\n")
+
+    // Known facts make another machine and need no note.
+    governor: "{root}/sys/devices/system/cpu/cpu0/cpufreq"
+    cli_files.create_dir_all(governor) !! panic("sys")
+    cli_files.write("{governor}/scaling_governor", "performance\n") !! panic("governor")
+    known: budget_measure.budget_provider("CompilerFacts", root) !! panic("every file: {err.message}")
+    assert(budget_host_fact(known, "power_governor") == .String("performance"), "power setting is read")
+    assert(budget_host_fact(known, "hardware_fingerprint") != budget_host_fact(virtual, "hardware_fingerprint"), "unknown differs from a known setting")
+    assert_eq(budget_measure.budget_unknown_note(known), "")
+}

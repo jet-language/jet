@@ -384,20 +384,24 @@ budget_quantity: fn(value: budget_specs.BudgetQuantity) -> budget_mod.PerfRation
     }
 }
 
+// What a report records for a machine fact its host doesn't show, as a virtual
+// machine shows no CPU power governor. It equals only itself, so history taken
+// where the fact is known stays another machine's.
+BUDGET_UNKNOWN: "unknown"
+
 // The host identity a measurement is taken under, with its fingerprint over
 // every other field; history is comparable only under the same identity.
-budget_provider: fn(provider: String) -> canonical_json.CanonicalJSON shared5.Failure! {
+// `host` is the root the machine files are read under: "" outside tests.
+budget_provider: fn(provider: String, host: String) -> canonical_json.CanonicalJSON shared5.Failure! {
     kind: budget_specs.budget_provider_kind(provider)
     protocol: shared5.budget_provider_version(kind)
     cpu_arch: shared5.host_triple(cli_sys.arch(), cli_sys.name()).before("-")
     if cpu_arch == "" { return Err(shared5.failure2("host triple has no architecture")) }
-    cpuinfo: cli_files.read("/proc/cpuinfo") !! return Err(shared5.failure2("cannot read CPU identity: {shared5.io_error_text(err)}"))
-    cpu_model: budget_proc_value(cpuinfo, "model name") ?? (budget_proc_value(cpuinfo, "Hardware") ?? return Err(shared5.failure2("CPU model is unavailable")))
-    meminfo: cli_files.read("/proc/meminfo") !! return Err(shared5.failure2("cannot read memory identity: {shared5.io_error_text(err)}"))
-    total: budget_proc_value(meminfo, "MemTotal") ?? return Err(shared5.failure2("memory total is unavailable"))
-    memory_kib: Int.parse(total.before(" ")) !! return Err(shared5.failure2("memory total is malformed"))
-    kernel: budget_read_trimmed("/proc/sys/kernel/osrelease", "kernel identity")!
-    power_governor: budget_read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "CPU power governor")!
+    cpuinfo: cli_files.read("{host}/proc/cpuinfo") !! ""
+    cpu_model: budget_proc_value(cpuinfo, "model name") ?? (budget_proc_value(cpuinfo, "Hardware") ?? BUDGET_UNKNOWN)
+    memory: budget_memory_total(cli_files.read("{host}/proc/meminfo") !! "")
+    kernel: budget_host_text("{host}/proc/sys/kernel/osrelease")
+    power_governor: budget_host_text("{host}/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
     body: budget_report_mod.perf_report_object_new(
         [canonical_json.JSONField]{
             canonical_json.JSONField{key: "cpu_arch", value: canonical_json.CanonicalJSON.String(cpu_arch)},
@@ -407,7 +411,7 @@ budget_provider: fn(provider: String) -> canonical_json.CanonicalJSON shared5.Fa
             canonical_json.JSONField{key: "kernel", value: canonical_json.CanonicalJSON.String(kernel)},
             canonical_json.JSONField{key: "kind", value: canonical_json.CanonicalJSON.String(kind)},
             canonical_json.JSONField{key: "logical_cpus", value: canonical_json.CanonicalJSON.Integer("{cli_sys.cpu_count()}")},
-            canonical_json.JSONField{key: "memory_bytes", value: canonical_json.CanonicalJSON.Integer("{memory_kib * 1024}")},
+            canonical_json.JSONField{key: "memory_bytes", value: memory},
             canonical_json.JSONField{key: "os", value: canonical_json.CanonicalJSON.String(cli_sys.name())},
             canonical_json.JSONField{key: "power_governor", value: canonical_json.CanonicalJSON.String(power_governor)},
             canonical_json.JSONField{key: "version", value: canonical_json.CanonicalJSON.String(protocol.version.copy())},
@@ -423,18 +427,47 @@ budget_provider: fn(provider: String) -> canonical_json.CanonicalJSON shared5.Fa
 budget_proc_value: fn(text: String, key: String) -> String? {
     loop line in text.lines() {
         if line.split_once(":") == .Val(pair) {
-            if pair.before.trim() == key { return Val(pair.after.trim()) }
+            if pair.before.trim() == key {
+                value: pair.after.trim()
+                return if value == "" { None } else { Val(value) }
+            }
         }
     }
     None
 }
 
-// The trimmed text of the host file `path`; `label` names it in the failure.
-budget_read_trimmed: fn(path: String, label: String) -> String shared5.Failure! {
-    text: cli_files.read(path) !! return Err(shared5.failure2("cannot read {label}: {shared5.io_error_text(err)}"))
+// The memory total of a `/proc/meminfo` text in bytes, or BUDGET_UNKNOWN.
+budget_memory_total: fn(meminfo: String) -> canonical_json.CanonicalJSON {
+    unknown: canonical_json.CanonicalJSON.String(BUDGET_UNKNOWN)
+    total: budget_proc_value(meminfo, "MemTotal") ?? return unknown
+    kib: Int.parse(total.before(" ")) !! return unknown
+    canonical_json.CanonicalJSON.Integer("{kib * 1024}")
+}
+
+// The trimmed text of the machine file `path`, or BUDGET_UNKNOWN when it can't
+// be read or is empty.
+budget_host_text: fn(path: String) -> String {
+    text: cli_files.read(path) !! return BUDGET_UNKNOWN
     value: text.trim()
-    if value.copy() == "" { return Err(shared5.failure2("{label} is empty")) }
-    Ok(value.copy())
+    if value == "" { return BUDGET_UNKNOWN }
+    value.copy()  // copy: the file's text ends here.
+}
+
+// The note naming the machine facts `provider` records as unknown, or "".
+budget_unknown_note: fn(provider: canonical_json.CanonicalJSON) -> String {
+    ^names: [String]{}
+    loop field in shared5.budget_fields(provider) {
+        if field.value != .String(BUDGET_UNKNOWN) { skip }
+        if field.key == {
+            "cpu_model" -> names.push("processor model")
+            "kernel" -> names.push("kernel version")
+            "memory_bytes" -> names.push("memory size")
+            "power_governor" -> names.push("power setting")
+            else -> {}
+        }
+    }
+    if names.len() == 0 { return "" }
+    "note: {names.join(", ")} unknown on this machine\n"
 }
 
 // The trend over accepted reports, oldest first; insufficient below three.
@@ -605,6 +638,8 @@ BudgetBuilt: struct {
     report_id: String,
     results: [BudgetResult],
     fail: Int,
+    // Names the machine facts this host doesn't show; "" when it shows all.
+    note: String,
 }
 
 // The report over the measured budgets: `ordered` is sorted by name,
@@ -616,8 +651,10 @@ budget_build: fn(root: String, ordered: ^^[pipeline.BudgetSpec2], facts: pipelin
     package: budget_package(root)
     prefix: join(root, "")
     ^measured: [BudgetMeasured]{}
+    ^note: ""
     loop row in ordered.move() {
-        provider: budget_provider(row.spec.provider)!
+        provider: budget_provider(row.spec.provider, "")!
+        note = budget_unknown_note(provider)  // every budget runs on this one machine.
         ^base: budget_base(^^row, ^^provider, package, prefix, profile)!
         base.samples = budget_samples(base.located.spec, facts, artifact, services, benches)!
         measured.push(base)
@@ -742,7 +779,7 @@ budget_build: fn(root: String, ordered: ^^[pipeline.BudgetSpec2], facts: pipelin
     )
     bytes: canonical_json.json_bytes(report)
     _: budget_report_mod.perf_verify_budget_report(bytes) !! return Err(failure2(err.message))
-    Ok(BudgetBuilt{report: report, bytes: bytes, report_id: report_id, results: results, fail: fail})
+    Ok(BudgetBuilt{report: report, bytes: bytes, report_id: report_id, results: results, fail: fail, note: note})
 }
 
 // The fields of a canonical object; empty for any other value.
@@ -841,7 +878,7 @@ budget_emit: fn(options: Options, built: BudgetBuilt, report_path: String, creat
                 line = "budgets: {passing}{budget_count(warn, "warning", "warnings")} · report {short}"
             }
         }
-        stderr = "{stderr}{line}\n"
+        stderr = "{stderr}{built.note}{line}\n"
     }
     verbs.VerbOutput{stdout: "", stderr: stderr, exit_code: exit_code}
 }
