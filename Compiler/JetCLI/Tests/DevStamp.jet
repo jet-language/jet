@@ -2,6 +2,7 @@
 use {
     shared5: jet_cli.shared5
     shared4: jet_driver.shared4
+    body: jet_foundation.body
     cli_crypto: core.crypto
     cli_sys: core.sys
     cli_files: core.files
@@ -20,6 +21,21 @@ use {
     cli_files.write("{root}/app.jet", "run: fn() {{ print(2) }}\n") !! panic("edited source")
     assert(shared5.dev_stamp(root, [String]{}) != first)
     cli_files.remove_all(root) !! panic("dev stamp cleanup")
+}
+
+// The program may print, and its user save an asset, before `jet dev` looks at
+// the folder for the first time.
+#Test("jet dev sees an asset edited before it first looks") {
+    root: "{cli_sys.temp_dir()}/jet-dev-asset-{cli_process.current_pid()}"
+    cli_files.create_dir_all("{root}/Assets") !! panic("test root")
+    cli_files.write("{root}/Assets/Coin.txt", "coin") !! panic("first asset")
+    seen: shared4.asset_files_stamp("{root}/Assets", ["Coin.txt"])
+    digest: shared4.comptime_members_digest(["Coin.txt"])
+    read: [shared4.ComptimeInputRecord]{shared4.ComptimeInputRecord{path: "{body.JET_COMPTIME_DIR_PREFIX}Assets/**", file: "{root}/Assets/**", sha256: digest, glob: "Assets/**", seen: seen}}
+    assert(shared5.dev_inputs_current(read), "the folder is as the build saw it")
+    cli_files.write("{root}/Assets/Coin.txt", "gold coin") !! panic("edited asset")
+    assert(!shared5.dev_inputs_current(read), "an asset edited since the build is a change")
+    cli_files.remove_all(root) !! panic("dev asset cleanup")
 }
 
 #Test("jet dev sees an edit to a file a comptime block read") {

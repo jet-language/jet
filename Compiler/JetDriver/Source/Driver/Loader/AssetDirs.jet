@@ -87,25 +87,25 @@ expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables,
     found: if shared4.build_checked_path(inputs, base_dir, folder) == {
         .Val(path) -> path
         .None -> {
-            asset_dir_record(request, base_dir, record, folder, shared4.comptime_members_digest([String]{}))
+            asset_dir_record(request, base_dir, record, folder, shared4.comptime_members_digest([String]{}), "")
             problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't find the folder `{folder}`", "there is no folder `{folder}` in this file's directory", "create the folder beside this file, or fix the path — it is relative to the file's own directory"))
             return
         }
         .Err(error) -> {
-            asset_dir_record(request, base_dir, record, folder, "")
+            asset_dir_record(request, base_dir, record, folder, "", "")
             problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't read `{folder}`", error.message, "check that the folder can be read"))
             return
         }
     }
     if found.file {
-        asset_dir_record(request, base_dir, record, folder, "")
+        asset_dir_record(request, base_dir, record, folder, "", "")
         problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{folder}`, a file", "`#Dir` reads a folder, and its value is the folder's files", "name the folder that holds the file, or embed the file with `embed_bytes(\"{folder}\")`"))
         return
     }
     // The path on disk ends with the written one. A disk that ignores case
     // would accept `assets` for `Assets`, which another machine refuses.
     if !found.path.ends_with("/{folder}") {
-        asset_dir_record(request, base_dir, record, folder, "")
+        asset_dir_record(request, base_dir, record, folder, "", "")
         if found.path.to_lower().ends_with("/{folder.to_lower()}") {
             count: shared4.build_split_rel(folder).len()
             parts: shared4.build_split_rel(found.path)
@@ -118,11 +118,11 @@ expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables,
     }
     walk: shared4.asset_walk(inputs, found.path)
     if walk.problem == .Val(problem) {
-        asset_dir_record(request, base_dir, record, folder, "")
+        asset_dir_record(request, base_dir, record, folder, "", "")
         problems.push(diagnostics_mod.diagnostic_from_registry("E0955", Val(span), "`#Dir` can't walk `{folder}`", problem, "check that the folder and every folder inside it can be read"))
         return
     }
-    asset_dir_record(request, base_dir, record, folder, shared4.asset_members_digest(walk))
+    asset_dir_record(request, base_dir, record, folder, shared4.asset_members_digest(walk), shared4.asset_files_stamp(found.path, walk.files))
     if walk.link == .Val(link) {
         problems.push(asset_dir_link_error("{folder}/{link}", span))
         return
@@ -141,9 +141,9 @@ expand_asset_dir: fn(names: ^names_mod.NameTable, tables: ^foundation.ASTTables,
 
 // The comptime input record of an asset folder: `record` names it in the
 // folder a program ships, and its glob walks it.
-asset_dir_record: fn(request: shared4.CompileRequest, base_dir: String, record: String, folder: String, digest: ^^String) {
+asset_dir_record: fn(request: shared4.CompileRequest, base_dir: String, record: String, folder: String, digest: ^^String, seen: ^^String) {
     if request.comptime_input_log == .Val(log) {
-        log.send(shared4.ComptimeInputRecord{path: "{record}/**", file: "{base_dir}/{folder}/**", sha256: digest, glob: "{folder}/**"}) !! ()
+        log.send(shared4.ComptimeInputRecord{path: "{record}/**", file: "{base_dir}/{folder}/**", sha256: digest, glob: "{folder}/**", seen: seen}) !! ()
     }
 }
 

@@ -26,6 +26,7 @@ use {
     eval: jet_eval.shared
     fold: jet_sema.fold
     comptime_inputs_crypto: core.crypto
+    comptime_inputs_files: core.files
 }
 use {
     body: jet_foundation.body
@@ -390,12 +391,15 @@ shared4: module {
 // embedding file's directory, and `file`, that directory joined with it. A
 // file read has the SHA-256 of its bytes and no `glob`; a `find` has its
 // `glob` (relative to the directory it walks) and the SHA-256 of its sorted
-// membership (jet_driver_comptime_glob_digest).
+// membership (jet_driver_comptime_glob_digest). `seen` is a `#Dir` folder's
+// asset_files_stamp as the load walked it, "" where no walk took one: it tells
+// `jet dev` of an edit made since, and is no part of the build's identity.
 ComptimeInputRecord: struct {
     path: String,
     file: String,
     sha256: String,
     glob: String{""},
+    seen: String{""},
 }
 
 // The output a compile makes, as its hooks see it through a payload's
@@ -434,6 +438,32 @@ comptime_glob_membership: fn(inputs: SharedBuildInputs, record: ComptimeInputRec
 asset_members_digest: fn(walk: AssetWalk) -> String {
     if walk.link == .Val(link) { return comptime_members_digest([String]{"{walk.files.join("\n")}\n{link}@"}) }
     comptime_members_digest(walk.files)
+}
+
+// Moves when the bytes of one of an asset folder's `files` change: their
+// latest modification time and their sizes together.
+asset_files_stamp: fn(folder: String, files: [String]) -[FS.Read]> String {
+    ^latest: 0
+    ^size: 0
+    loop file in files {
+        info: comptime_inputs_files.stat("{folder}/{file}") !! skip
+        size += info.size
+        modified: info.modified.to_unix_ns() !! skip
+        if modified > latest { latest = modified }
+    }
+    "{latest}:{size}"
+}
+
+// Whether the `#Dir` folder `record` names still holds the bytes the load
+// saw there; true where the record has no stamp.
+asset_folder_unchanged: fn(inputs: SharedBuildInputs, record: ComptimeInputRecord) -[FS.Read]> Bool {
+    record.seen == "" || asset_folder_stamp(inputs, record) == record.seen
+}
+
+// The stamp now of the `#Dir` folder `record` names.
+asset_folder_stamp: fn(inputs: SharedBuildInputs, record: ComptimeInputRecord) -[FS.Read]> String {
+    folder: record.file.removesuffix("/**")
+    asset_files_stamp(folder, asset_walk(inputs, folder).files)
 }
 
 // Marks each package of `packages` that is one of the Jet toolchain's own
