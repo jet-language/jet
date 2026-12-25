@@ -283,7 +283,6 @@ undocumented user controls.
 | `JET_BIN` | `Compiler` | path |  |  | The jet under test, handed to the Jetpack bootstrap and to suite children. |
 | `JET_BIND_TEMP` | `Jetpack/PackageModel` | path |  |  | The private scratch directory a foreign binder's supervisor gives its worker. |
 | `JET_BOOTSTRAP_*` | `Tools/Perf/Scaling/Gate` | text, one variable per field |  |  | The runner protocol the scaling gate (`Tools/Perf/Scaling/Gate`) hands a compiler of kind `bootstrap`, in an otherwise cleared environment: `MODE`, `FACTORY_TIER`, `SOURCE_ROOT`, `ENTRY`, `OUTPUT` and `RECEIPT`. |
-| `JET_BUDGET_BUILD` | `Compiler/JetCLI` | `1` |  |  | Set to `1` for the build `jet budget` measures: that build leaves the budgets to it. |
 | `JET_BUILD_OUTPUT` | `Jetpack/Foundation` | path |  |  | The output directory inside the native build sandbox. |
 | `JET_BUILD_THREADS` | `Compiler/JetCLI` | positive integer |  | `jet build --threads` | The compiler thread cap `jet build --threads N` hands every step it runs, outside the step's key; a jet the step starts (a `jet doc` of the toolchain's runtime-pack step, say) takes it when its own command line names none. |
 | `JET_CI_EVIDENCE_DIR` | `Compiler/JetCLI` | path |  |  | Receives each corpus suite's case verdicts as `<suite>.json`. |
