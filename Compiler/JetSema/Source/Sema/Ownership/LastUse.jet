@@ -141,32 +141,6 @@ ownership_body_holds: fn(tables: foundation.ASTTables, own: foundation.ASTTables
     shared3.compiler_index_stmt_span(tables, own, body[0]).start <= after && after <= shared3.compiler_index_stmt_span(tables, own, body[body.len() - 1]).end
 }
 
-// Whether `statement` is a call, a write or a binding that holds no block and
-// no `??`, either of which could `skip`.
-ownership_falls_through: fn(tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode) -> Bool {
-    kind: foundation.ast_over_stmt_kind(tables, own, statement)
-    ^values: [foundation.ExprNode]{}
-    if {
-        kind == .Expr -> values.push(foundation.ast_over_stmt_expr(tables, own, statement).expr)
-        kind == .Val -> values.push(foundation.ast_over_stmt_val(tables, own, statement).binding.init)
-        kind == .Assign -> {
-            assign_view: foundation.ast_over_stmt_assign(tables, own, statement)
-            values.push(assign_view.place)
-            values.push(assign_view.value)
-        }
-        else -> return false
-    }
-    ^nodes: [foundation.ExprNode]{}
-    loop value in values {
-        walk.ast_visit_expr(tables, own, value, fn(^nodes, node: foundation.ExprNode) { nodes.push(node) })
-    }
-    loop node in nodes {
-        node_kind: foundation.ast_over_expr_kind(tables, own, node)
-        if node_kind == .OrFallback || node_kind == .If { return false }
-    }
-    true
-}
-
 // Whether the next statement after the one a tail frame is checking is the
 // `return` that ends its body, and nothing written in this one can jump past
 // it (`?? skip`): what the outer bodies read later is not reached from here.
@@ -175,7 +149,21 @@ ownership_tail_before_return: fn(tables: foundation.ASTTables, check: shared3.Bo
     count: check.tail_store.bodies[frame.body_id].statements.len()
     if frame.start_index < 1 || frame.start_index != count - 1 { return false }
     if foundation.ast_over_stmt_kind(tables, check.tables_own, check.tail_store.bodies[frame.body_id].statements[count - 1]) != .Return { return false }
-    ownership_falls_through(tables, check.tables_own, check.tail_store.bodies[frame.body_id].statements[frame.start_index - 1])
+    statement: check.tail_store.bodies[frame.body_id].statements[frame.start_index - 1]
+    kind: foundation.ast_over_stmt_kind(tables, check.tables_own, statement)
+    ^nodes: [foundation.ExprNode]{}
+    if kind == .Expr {
+        walk.ast_visit_expr(tables, check.tables_own, foundation.ast_over_stmt_expr(tables, check.tables_own, statement).expr, fn(^nodes, node: foundation.ExprNode) { nodes.push(node) })
+    } else if kind == .Assign {
+        assign_view: foundation.ast_over_stmt_assign(tables, check.tables_own, statement)
+        walk.ast_visit_expr(tables, check.tables_own, assign_view.place, fn(^nodes, node: foundation.ExprNode) { nodes.push(node) })
+        walk.ast_visit_expr(tables, check.tables_own, assign_view.value, fn(^nodes, node: foundation.ExprNode) { nodes.push(node) })
+    } else { return false }
+    loop node in nodes {
+        node_kind: foundation.ast_over_expr_kind(tables, check.tables_own, node)
+        if node_kind == .OrFallback || node_kind == .If { return false }
+    }
+    true
 }
 
 // Whether the statement a tail frame is checking is a `return`.
@@ -665,24 +653,5 @@ ownership_name_live_after_symbol: fn(type_table: foundation.Interner, type_delta
         frame_index = if frame_index == last_frame_index && ownership_tail_before_return(tables, check, frame_index) { check.context.statement_return_floor - 1 } else { frame_index - 1 }
     }
     false
-}
-
-// The way statement `index` of `statements` leads straight out of a loop:
-// Val(true) by the `return` that ends the body, Val(false) by its `break`. Each
-// statement on the way only falls through, so nothing reaches the loop's next
-// turn once `index` ran.
-ownership_leaves_after: fn(tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], index: Int) -> Bool? {
-    last: statements[statements.len() - 1]
-    last_kind: foundation.ast_over_stmt_kind(tables, own, last)
-    returns: last_kind == .Return
-    if !returns {
-        if last_kind != .Jump { return None }
-        jump_view: foundation.ast_over_stmt_jump(tables, own, last)
-        if jump_view.kind != .Break || jump_view.label != None { return None }
-    }
-    loop at in index..<statements.len() - 1 {
-        if !ownership_falls_through(tables, own, statements[at]) { return None }
-    }
-    Val(returns)
 }
 }

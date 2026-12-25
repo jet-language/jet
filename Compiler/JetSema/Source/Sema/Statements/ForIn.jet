@@ -1539,59 +1539,6 @@ stmt_for_in_borrow_map: fn(ast_names: names_mod.NameTable, tables: foundation.AS
     true
 }
 
-// Holds each of `places`, what a reading loop walks where it stands, until the
-// loop's scope closes: a write of the place or of an owner of it would free or
-// move the elements the walk still reads.
-stmt_for_in_hold_walk: fn(places: [OwnershipPlace], span: foundation.Span, check: ^BodyCheck) {
-    loop place in places {
-        check.context.iter_borrowed.push(ownership_place_name(place))
-        seq: ownership_next_sequence(^check.state)
-        check.state.loans.push(
-            OwnershipLoan{
-                place: ownership_place_snapshot(place),
-                access: foundation.AccessConvention.Read,
-                span: span,
-                scope_depth: check.state.scope_depth,
-                seq: seq,
-                carrier_fact_seq: -1,
-                carrier_id: foundation.symbol_none(),
-                walk_loops: check.context.defers.loops.len() + 1,
-                walk_bodies: check.context.lambda_statement_tails.len(),
-            },
-        )
-    }
-}
-
-// Pauses the loans of the walks that statement `index` of `statements` leads
-// straight out of (ownership_leaves_after), so `items.remove(i)` before a
-// `return` stays legal. An element name read after the write keeps its own
-// loan. The paused loans, by their sequence numbers.
-ownership_pause_left_walks: fn(tables: foundation.ASTTables, statements: [foundation.StmtNode], index: Int, check: ^BodyCheck) -> [Int] {
-    ^paused: [Int]{}
-    ^walks: false
-    loop loan in check.state.loans {
-        if loan.walk_loops > 0 && !loan.paused { walks = true }
-    }
-    if !walks { return paused }
-    returns: ownership_leaves_after(tables, check.tables_own, statements, index) ?? return paused
-    loop at in 0..<check.state.loans.len() {
-        if check.state.loans[at].walk_loops == 0 || check.state.loans[at].paused { skip }
-        left: if returns { check.state.loans[at].walk_bodies > check.context.statement_return_floor } else { check.state.loans[at].walk_loops == check.context.defers.loops.len() }
-        if left {
-            check.state.loans[at].paused = true
-            paused.push(check.state.loans[at].seq)
-        }
-    }
-    paused
-}
-
-ownership_resume_walks: fn(paused: [Int], check: ^BodyCheck) {
-    if paused.len() == 0 { return }
-    loop at in 0..<check.state.loans.len() {
-        if paused.contains(check.state.loans[at].seq) { check.state.loans[at].paused = false }
-    }
-}
-
 // Use the loop diagnostic for assignments to a held place or an enclosing
 // owner. The overlap test uses symbol identity and typed projections, not
 // the display name used by the collection diagnostics.
@@ -1599,7 +1546,7 @@ stmt_for_in_reject_assignment: fn(ast_names: names_mod.NameTable, tables: founda
     if check.context.iter_borrowed.len() == 0 || check.state.loans.len() == 0 { return false }
     loop changed in ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, target, check.scopes, check.state) {
         loop loan in check.state.loans {
-            if loan.paused || loan.access != foundation.AccessConvention.Read || !ownership_places_overlap(loan.place, changed) { skip }
+            if loan.access != foundation.AccessConvention.Read || !ownership_places_overlap(loan.place, changed) { skip }
             source: ownership_place_name(loan.place)
             if check.context.iter_borrowed.contains(source) {
                 check.diagnostics.push(collection_changed_in_loop(source, "an assignment to `{ownership_place_name(changed)}`", overlay.ast_over_expr_span(tables, check.tables_own, target)))
