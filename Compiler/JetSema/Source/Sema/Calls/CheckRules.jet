@@ -1571,6 +1571,7 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         loop argument in args { end = argument.span.end }
     }
     span: foundation.Span{start: effective_name_span.start, end: end}
+    ^passed: [Int]{}
     waiting: [loop index in 0..<rules.len() {
         if comptime_body_value_find_in(check.context, environment, environment.module_identity, site_owner, rules[index].span, effective_name_span) == .Val(landed) {
             if rules[index].lowers {
@@ -1584,15 +1585,28 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
                 hearing.rejected = true
                 return hearing
             }
+            if rules[index].paired && receiver != None && effective_site == "" { passed.push(index) }
             skip
         }
         index
     }]
-    if waiting.len() == 0 { return hearing }
+    if waiting.len() == 0 && passed.len() == 0 { return hearing }
     // A check without the registration graph (a compile-time run's own
     // program) hears no rule; the compile's own check of the same call does.
     graph: program.registration_graph
     keys: rule_table_keys(table, frame, check.scopes)
+    loop index in passed {
+        // A chain is checked again when the call after it is lowered; the
+        // same call is no pair of itself.
+        again: loop row in check.context.rule_tables.passed {
+            if row.owner == owner && row.name_span == effective_name_span && row.module_identity == rules[index].module_identity && row.rule == rules[index].span { break true }
+        } ?? false
+        if again { skip }
+        ^call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
+        call.words[CALL_RULE_PAIRED_WORD] = 1
+        check.context.rule_tables.passed.push(PassedRuleCall{owner: "{owner}", module_identity: rules[index].module_identity, rule: rules[index].span, call: call.move(), name_span: effective_name_span})
+    }
+    if waiting.len() == 0 { return hearing }
     // Each waiting rule takes its own row, made for it, so none is copied:
     // a call most often has one rule.
     loop index in waiting {
@@ -1601,6 +1615,7 @@ call_rules_hear: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         }
         ^call: rule_call_value(^type_delta, tables, graph, callee, name, effective_name_span, span, args, bound, type_args, receiver_type, receiver_known, effective_receiver_span, source, keys, owner, program, environment, ^check, receiver_expr: receiver)
         call.words[CALL_RULE_PAIRED_WORD] = if rules[index].paired { 1 } else { 0 }
+        if rules[index].paired { call_rules_pass_again(^type_delta, program, environment, ^check, owner, rules[index], effective_name_span) }
         call_rule_stage(^type_delta, program, environment, ^check, owner, site_owner, rules[index], call, effective_name_span)
     }
     hearing.staged = true
@@ -1654,7 +1669,9 @@ call_rules_after_binding: fn(hearing_in: CallRuleHearing, from: Int, held: ^^[fo
 // them and where it is written; `joined` and `joined_tables`: each binding
 // made from a chain and that chain's table; `calls_at` and `call_tables`:
 // each heard method call's name and its receiver's table, which a call
-// chained on it adds to.
+// chained on it adds to. `passed`: the calls a paired rule has already let
+// pass, which a call of their table that is only heard now pairs with
+// (call_rules_pass_again).
 RuleTables: struct {
     heard: [RuleBinding]{[RuleBinding]{}},
     assigned: [RuleBinding]{[RuleBinding]{}},
@@ -1663,6 +1680,34 @@ RuleTables: struct {
     joined_tables: [String]{[String]{}},
     calls_at: [Int]{[Int]{}},
     call_tables: [String]{[String]{}},
+    passed: [PassedRuleCall]{[PassedRuleCall]{}},
+}
+
+// A call whose answer from the paired rule at `rule` landed without a
+// rejection.
+PassedRuleCall: struct {
+    owner: String,
+    module_identity: names.ModuleID,
+    rule: foundation.Span,
+    call: CallRuleHeard,
+    name_span: foundation.Span,
+}
+
+// Stages again the calls of this body `rule` let pass, before the call at
+// `for_span` it hears now: a rule pairs the calls of one batch, and a call
+// chained on one that waited for its lowering is heard a pass later than it.
+// Their sites are keyed for that call, so nothing reads their answers twice.
+call_rules_pass_again: fn(type_delta: ^[foundation.InternerDelta], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck, owner: String, rule: CallRule, for_span: foundation.Span) {
+    ^kept: [PassedRuleCall]{}
+    ^again: [PassedRuleCall]{}
+    passed: replace(^check.context.rule_tables.passed, [PassedRuleCall]{})
+    loop row in passed.move() {
+        if row.owner == owner && row.module_identity == rule.module_identity && row.rule == rule.span { again.push(row) } else { kept.push(row) }
+    }
+    check.context.rule_tables.passed = kept.move()
+    loop row in again.move() {
+        call_rule_stage(^type_delta, program, environment, ^check, owner, "{owner}.again.{for_span.start}", rule, row.call.move(), row.name_span)
+    }
 }
 
 // After the binding `binding` checks: a binding made from a heard call
