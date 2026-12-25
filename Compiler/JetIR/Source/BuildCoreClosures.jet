@@ -27,13 +27,14 @@ closure_unref: fn(p: shared3.Program, m: ^shared3.Module, b: ^shared3.Builder, b
 }
 
 // ---------------------------------------------------------------------------
-// Function values: a heap box with its count word at 0, its code at 8, its
+// Function values: a box with its count word at 0, its code at 8, its
 // release helper at 16, its form word at 24 (IR_FN_FORM), its clone helper
 // at 32 (IR_FN_CLONE) and the captures from 40. Every function value is a
 // counted owner of its box: a copy is a box of its own whose captures each
 // copy under their own copy law (ir_closure_copy), a drop retires one owner
 // (jet_ir_closure_drop), and the last owner runs the release helper, which
-// drops the captures the box owns and frees it.
+// drops the captures the box owns and frees it. A function value that captures
+// nothing is a constant in a static box (ir_closure_constant).
 
 // Whether the value in `slot` is a function value.
 closure_slot: fn(m: shared3.Module, b: shared3.Builder, slot: Int) -> Bool {
@@ -481,6 +482,40 @@ closure_box: fn(m: ^Module, p: Program, b: ^Builder, row: Int, bytes: Int, captu
     release: temp2(m, ^b, pointer_row)
     emit2(^b.f, Op2.FunctionAddress, release, release_id, -1, -1, b.line)
     emit2(^b.f, Op2.Store, -1, boxed, 16, release, b.line)
+    boxed
+}
+
+// The function value of type row `row` that captures nothing and runs
+// function `id`: a constant. One static box per function (`m.constant_rows`,
+// by the function's symbol) holds the form word and an immortal (negative)
+// count, which jet_rt_native_closure_retain and jet_rt_native_closure_unref
+// leave alone, so the box needs no release helper and making the value
+// allocates nothing. A static object's words name data rows only, so the
+// program writes the code word, and only where it is not there yet: later
+// evaluations on every thread just read the box. The slot borrows the box,
+// as a read of a static constant does (BuildStatic.jet ir_static_read).
+closure_constant: fn(m: ^Module, p: Program, b: ^Builder, row: Int, id: Int) -> Int {
+    form: fn_form(m, p, row_ty2(m, p, row)) ?? FN_PLAIN
+    key: "closure:{name2(m, m.functions[id].symbol)}|{form}"
+    ^object: names.name_column_value(m.constant_rows_keys, m.constant_rows, key) ?? -1
+    if object < 0 {
+        ^box: [U8]{}
+        loop at in 0..<FN_CAPTURES { box.push(if at < 8 { U8{255} } else if at == FN_FORM { U8{form} } else { U8{0} }) }
+        object = data_add(^m, box)
+        data_object(^m, object, [DataReloc]{})
+        names.name_column_set(^m.constant_rows_keys, ^m.constant_rows, key, object)
+    }
+    pointer_row: pointer_row2(^m)
+    boxed: temp2(m, ^b, row)
+    emit2(^b.f, Op2.DataAddress, boxed, object, -1, -1, b.line)
+    code: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.FunctionAddress, code, id, -1, -1, b.line)
+    held: temp2(m, ^b, pointer_row)
+    emit2(^b.f, Op2.Load, held, boxed, 8, -1, b.line)
+    missing: bool_op(p, ^m, ^b, Op2.Ne, held, code)
+    open_if(^b.f, missing, b.line)
+    emit2(^b.f, Op2.Store, -1, boxed, 8, code, b.line)
+    end2(^b.f, b.line)
     boxed
 }
 

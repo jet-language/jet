@@ -13546,6 +13546,10 @@ lambda_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, lambd
         captures.push(CaptureSlot{name: capture.local.name.copy(), offset: offset, row: value_row, by_ref: by_ref, owned_row: owned_row, body_owned: body_owned, borrowed: borrowed, close: close, held: held})
         offset += size
     }
+    if captures.len() == 0 && !task_body {
+        constant: lambda_function(^m, ^b, lambda, captures, false, once_body: once)
+        return closure_constant(^m, p, ^b, row, constant)
+    }
     // A box's release visits every owned capture. Stage the captures
     // under their individual cleanup duties until all clones and the
     // allocation have succeeded; never unwind a partially filled box.
@@ -13715,7 +13719,7 @@ build_lambda: fn(m: ^Module, p: Program, b: ^Builder, job: LambdaJob) {
         b.bindings[first + index] = Binding{name: name, slot: held, owned: has_drop2(m, b, held)}
         close_arm(^m, p, ^b, held, false, span)
     }
-    if job.task_body || job.once_body {
+    if job.task_body || (job.once_body && job.captures.len() > 0) {
         started: word_const(^m, ^b, 1)
         emit2(^b.f, Op2.Store, -1, env, TASK_STARTED, started, b.line)
     }
@@ -13967,10 +13971,10 @@ constant2: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, key: S
     comptime(^m, p, ^b, ty, definition.value, span)
 }
 
-// A named function used as a value of the function type `ty`: a closure box
-// (no captures) whose code is an adapter taking the box first, then the
-// value's parameters, and calling the function (a function value is the
-// closure of a thunk). One adapter per function and value type.
+// A named function used as a value of the function type `ty`: a constant
+// closure box (ir_closure_constant) whose code is an adapter taking the box
+// first, then the value's parameters, and calling the function (a function
+// value is the closure of a thunk). One adapter per function and value type.
 function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, key: String, span: foundation.Span) -> Int {
     row: value_type2(^m, p, ty) ?? return type_fail(m, p, ^b, span, ty)
     signature: untag2(m, p, ty)
@@ -14082,12 +14086,7 @@ function_value: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, k
         m.functions.push(a.f.move())
         function_bind(^m, adapter_key, adapter)
     }
-    boxed: closure_box(^m, p, ^b, row, FN_CAPTURES, [CaptureSlot]{})
-    pointer_row: pointer_row2(^m)
-    code: temp2(m, ^b, pointer_row)
-    emit2(^b.f, Op2.FunctionAddress, code, adapter, -1, -1, b.line)
-    emit2(^b.f, Op2.Store, -1, boxed, 8, code, b.line)
-    boxed
+    closure_constant(^m, p, ^b, row, adapter)
 }
 
 comptime: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, value: foundation.TComptimeValue, span: foundation.Span) -> Int {

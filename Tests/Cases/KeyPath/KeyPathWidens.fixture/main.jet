@@ -1,0 +1,47 @@
+use forms: core.web.forms
+
+Address: struct { city: String, zip: Int }
+
+User: struct { name: String, address: Address, tags: [String] }
+
+Line: struct { sku: String }
+
+Order: struct { id: Int, lines: [Line] }
+
+Rule: struct { at: FieldPath<User>, reason: String }
+
+// The root of a generic address comes from the value beside it.
+place: fn<T>(value: T, at: FieldPath<T>) -> String { "{at} {at.segments().len()}" }
+
+shown: fn(at: FieldPath<User>) -> String { "{at}" }
+
+returned: fn(path: KeyPath<User, String>) -> FieldPath<User> { path.copy() }
+
+widened: fn() -> String {
+    city: KeyPath<User, String>{.address.city}
+    address: KeyPath<User, Address>{.address}
+    zip: KeyPath<Address, Int>{.zip}
+    tags: KeyPath<User, [String]>{.tags}
+    ^bound: FieldPath<User>{.name}
+    bound = city.copy()
+    rule: Rule{at: city.copy(), reason: "city is required"}
+    joined: address.then(zip)
+    order: Order{id: 1, lines: [Line]{{sku: "A1"}}}
+    user: User{name: "Ada", address: Address{city: "", zip: 1}, tags: [String]{}}
+    ^out: [String]{}
+    out.push("{bound} {rule.at} {shown(city)} {returned(city)} {shown(joined)} {shown(tags)}")
+    out.push("{place(order, .lines[0].sku)}, {place(user, city)}, {place(user, .tags)}")
+    // The five checks that take an address take a stored key path too.
+    if FieldChecks.over(user).check(false, at: city, reason: rule.reason).finish() == .Err(failed) {
+        out.push("{failed.has_error_at(city)} {failed.has_error_at(joined)} {failed.errors_at(city).len()} {failed.fields[0].is_at(city)}")
+    }
+    taken: forms.action_error<User>().with_error_at(city, "taken")
+    out.push("{taken.has_error_at(city)} {taken.has_error_at(tags)}")
+    out.join("\n")
+}
+
+run: fn() {
+    print(widened())
+    baked: #run widened()
+    print(baked == widened())
+}

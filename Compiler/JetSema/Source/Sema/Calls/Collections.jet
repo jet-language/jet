@@ -73,9 +73,25 @@ call_collections_check_argument: fn(type_delta: ^[foundation.InternerDelta], tab
         key_path_slot = !open_slot && !is_lambda && req_params.len() == 1 && shared3.key_path_expr_hint(^type_delta, tables, argument.expr, program, environment, check)
     }
     self_typed: !callback && shared3.stmt_numeric_slot_self_typed(^type_delta, tables, argument.expr, required, program, environment, check)
+    // A bound method value (`rows.sort_by(ranking.key)`) is the lambda that calls it.
+    ^callback_expr: argument.expr
+    if open_slot {
+        bound: shared3.expression_bound_callback(^type_delta, tables, argument.expr, required, program, environment, ^check)
+        if bound.invalid {
+            check.context.lambda_lending_views = previous_lending
+            check.context.borrow_ctx = previous_borrow
+            check.context.allow_string_view_read = previous_view_read
+            check.context.callback_failure_open = false
+            return None
+        }
+        if bound.read == .Val(generated) {
+            callback_expr = generated
+            open_slot = false
+        }
+    }
     ^checked: if {
         open_slot || key_path_slot || self_typed -> shared3.check_expression(^type_delta, tables, argument.expr, foundation.type_none(), program, environment, ^check)
-        callback -> shared3.expression_lambda_collection_callback(^type_delta, tables, argument.expr, required, program, environment, ^check)
+        callback -> shared3.expression_lambda_collection_callback(^type_delta, tables, callback_expr, required, program, environment, ^check)
         // An open callback result is adopted here and checked below.
         else -> shared3.check_expression(^type_delta, tables, argument.expr, required, program, environment, ^check)
     }

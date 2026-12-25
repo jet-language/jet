@@ -1904,7 +1904,7 @@ call_local_method_candidates: fn(type_delta: ^[foundation.InternerDelta], tables
 // that parameter's own types: `query.group_by(fn(row) { row.team })` or
 // `apply_list(xs, fn(item) { item.n })` types the closure parameter from the
 // container's element/value type, and the lambda's return fills the output
-// type parameter.
+// type parameter. A bound method given there does the same.
 call_lambda_open_returns: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, generic_params: [InferenceTypeParam], receiver_type: foundation.TypeID, receiver_value: foundation.TypeID, fact_parameters: [foundation.TypeID], fact_arguments: [foundation.TypeID], params: [CallParam], binding: CallBinding, args: [foundation.CallArg], program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> [CallLambdaReturn] {
     ^returns: [CallLambdaReturn]{}
     if generic_params.len() == 0 { return returns }
@@ -1926,7 +1926,9 @@ call_lambda_open_returns: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     }
     loop index in 0..<args.len() {
         slot: if index < call_slot_count(binding) { call_slot_at(binding, index) } else { -1 }
-        if slot < 0 || slot >= params.len() || !(foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Lambda) || call_lambda_params_written(tables, check.tables_own, args[index].expr) { skip }
+        if slot < 0 || slot >= params.len() || call_lambda_params_written(tables, check.tables_own, args[index].expr) { skip }
+        is_lambda: foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) == .Lambda
+        if !is_lambda && foundation.ast_over_expr_kind(tables, check.tables_own, args[index].expr) != .Field { skip }
         declared: call_parameter_type(program.registration_graph.interner, type_delta, params[slot])
         if foundation.type_is_none(declared) { skip }
         required: projection_substitute_and_normalize(^type_delta, program.registration_graph, type_module_row(program.registration_graph, caller_module), declared, bindings, environment.generic_params)
@@ -1944,7 +1946,15 @@ call_lambda_open_returns: fn(type_delta: ^[foundation.InternerDelta], tables: fo
             if open_params || !open_return { skip }
             hint: foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: required_params, ret: foundation.type_none(), effect_bound: bound, param_contract: None, call_metadata: None, return_view_provenance: None})
             ^probe_diagnostics: [foundation.Diagnostic]{}
-            probed: probe_callback(^type_delta, tables, args[index].expr, hint, program, environment, ^check, ^probe_diagnostics) ?? skip
+            // A bound method (`apply(user, ranking.key)`) is the lambda that calls it.
+            ^callback: args[index].expr
+            if !is_lambda {
+                body_check_swap_diagnostics(^check, ^probe_diagnostics)
+                bound_method: expression_bound_callback(^type_delta, tables, args[index].expr, hint, program, environment, ^check)
+                body_check_swap_diagnostics(^check, ^probe_diagnostics)
+                if bound_method.read == .Val(generated) { callback = generated } else { skip }
+            }
+            probed: probe_callback(^type_delta, tables, callback, hint, program, environment, ^check, ^probe_diagnostics) ?? skip
             fact: call_lambda_return_fact(program.registration_graph.interner, ^type_delta, index, required, probed.ty) ?? skip
             resolved_val: call_resolved_type(^type_delta, fact.value, environment, program)
             _: inference_unify_inner(program.registration_graph.interner, ^type_delta, context, fact.required, resolved_val, ^bindings, "argument {index + 1}", ^conflict)

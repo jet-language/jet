@@ -2379,8 +2379,18 @@ call_collect_inference_facts: fn(type_delta: ^[foundation.InternerDelta], tables
                     ^probe_diagnostics: [foundation.Diagnostic]{}
                     value: probe_expression(^type_delta, tables, args[index].expr, foundation.type_none(), program, environment, ^check, ^probe_diagnostics)
                     if value == .Val(checked) {
-                        parameter_types.push(required2)
-                        argument_types.push(checked.ty.copy())
+                        // A key path fills `fn(T) -> V` as its reader, so its root and
+                        // leaf settle the function's parameter and result. The whole
+                        // function type meets the slot: a written result `V` also
+                        // carries the slot's failure row.
+                        path_type: key_path_resolve(^type_delta, checked.ty, program, environment, check)
+                        if foundation.types_view(program.registration_graph.interner, type_delta, required2) == .Fn(slot_params, _, _, _, _, _) && slot_params.len() == 1 && !foundation.type_is_none(path_type) && foundation.types_view(program.registration_graph.interner, type_delta, path_type) == .Apply(_, path_args) {
+                            parameter_types.push(required2)
+                            argument_types.push(foundation.types_make(program.registration_graph.interner, ^type_delta, foundation.TypeView.Fn{params: [foundation.TypeID]{path_args[0]}, ret: path_args[1], effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None}))
+                        } else {
+                            parameter_types.push(required2)
+                            argument_types.push(checked.ty.copy())
+                        }
                     } else {
                         named: call_function_name_value(^type_delta, tables, args[index].expr, program, environment, ^check)
                         if !foundation.type_is_none(named) {

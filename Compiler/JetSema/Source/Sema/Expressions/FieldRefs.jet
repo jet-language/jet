@@ -881,19 +881,25 @@ field_ref_check: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
         if field_path_selector(program.registration_graph.interner.names, tables, check.tables_own, expr) {
             return field_path_check_as(^type_delta, tables, expr, fp_type, expected, program, environment, ^check)
         }
-        if key_path_expr_hint(^type_delta, tables, expr, program, environment, check) {
+        if key_path_expr_hint(^type_delta, tables, expr, program, environment, check) || key_path_expr_probe(^type_delta, tables, expr, program, environment, ^check) {
             kp_val: check_expression(^type_delta, tables, expr, foundation.type_none(), program, environment, ^check) ?? return SpecialCheck{handled: true, value: None}
             if field_path_root_matches(^type_delta, fp_type, kp_val.ty, program, environment, check) {
                 widened: field_path_from_key_path(^type_delta, fp_type, ^^kp_val, overlay.ast_over_expr_span(tables, check.tables_own, expr), program, environment, ^check) ?? return SpecialCheck{handled: true, value: None}
                 return SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, widened, expected, environment, program, ^check.diagnostics)}
             }
+            if key_path_root_mismatch(^type_delta, fp_type, kp_val.ty, overlay.ast_over_expr_span(tables, check.tables_own, expr), program, environment, check) == .Val(mismatch) {
+                check.diagnostics.push(mismatch)
+                return SpecialCheck{handled: true, value: None}
+            }
             return SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, kp_val, expected, environment, program, ^check.diagnostics)}
         }
         return SpecialCheck{handled: false, value: None}
     }
-    if !field_ref_selector(program.registration_graph.interner.names, tables, check.tables_own, expr) { return SpecialCheck{handled: false, value: None} }
+    selects: field_ref_selector(program.registration_graph.interner.names, tables, check.tables_own, expr)
+    if !selects && !field_path_is_bare_chain(tables, check.tables_own, expr) { return SpecialCheck{handled: false, value: None} }
     ref_type: key_path_resolve(^type_delta, wanted, program, environment, check)
     if foundation.type_is_none(ref_type) { return SpecialCheck{handled: false, value: None} }
+    if !selects { return key_path_index_refused(tables, expr, program, ^check) }
     field_ref_check_as(^type_delta, tables, expr, ref_type, expected, program, environment, ^check)
 }
 
@@ -922,7 +928,18 @@ key_path_literal: fn(type_delta: ^[foundation.InternerDelta], tables: foundation
         checked: built.value.move() ?? return SpecialCheck{handled: true, value: None}
         return SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)}
     }
+    if body == .Value(indexed) && field_path_is_bare_chain(tables, check.tables_own, indexed) { return key_path_index_refused(tables, indexed, program, ^check) }
     SpecialCheck{handled: false, value: None}
+}
+
+// A selector with a list position (`.steps[0].title`) where a `KeyPath` is
+// expected: a key path reads and writes one stored place of every value of its
+// root, so only an address, a `FieldPath`, holds a position.
+key_path_index_refused: fn(tables: foundation.ASTTables, expr: foundation.ExprNode, program: ProgramTables, check: ^BodyCheck) -> SpecialCheck {
+    chain_text: field_path_chain_text(program.registration_graph.interner.names, tables, check.tables_own, expr)
+    span: foundation.Span{start: overlay.ast_over_expr_source_start(tables, check.tables_own, expr), end: overlay.ast_over_expr_span(tables, check.tables_own, expr).end}
+    check.diagnostics.push(error2("E0302", span, "`{chain_text}` has a list position, which a key path can't hold", "a `KeyPath` names stored fields only, so it can read and write the same place of any value", "name the list's field and index the list it gives, or use a `FieldPath` to address one element"))
+    SpecialCheck{handled: true, value: None}
 }
 
 // Extract `.a.b.c` into ordered steps `[(a, span_a), (b, span_b), (c, span_c)]`.
@@ -1170,7 +1187,6 @@ field_path_resolve_string: fn(type_delta: ^[foundation.InternerDelta], tables: f
                 current = fact.field_ty
             }
             .Index(index_expr, step_span) -> {
-                checked_idx: check_expression(^type_delta, tables, index_expr, foundation.TYPE_ID_INT, program, environment, ^check) ?? return None
                 ^indexed_base: expr_expected_type(^type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, current), environment, program)
                 if foundation.types_view(program.registration_graph.interner, type_delta, indexed_base) == .Option(opt_inner) {
                     indexed_base = expr_expected_type(^type_delta, expr_unwrap_tag(program.registration_graph.interner, type_delta, opt_inner), environment, program)
@@ -1183,6 +1199,7 @@ field_path_resolve_string: fn(type_delta: ^[foundation.InternerDelta], tables: f
                         return None
                     }
                 }
+                checked_idx: check_expression(^type_delta, tables, index_expr, foundation.TYPE_ID_INT, program, environment, ^check) ?? return None
                 parts.push(TStrPart.Literal{text: "{pending_lit}["})
                 parts.push(TStrPart.Interpolation{value: checked_idx, debug: false})
                 pending_lit = "]"
@@ -1227,6 +1244,19 @@ field_path_try_from_key_path: fn(type_delta: ^[foundation.InternerDelta], fp_ty:
     {compatible: true, value: sema_field_path_literal(program.registration_graph.interner, type_delta, fp_ty, ^^target, ^^name_owned, span)}
 }
 
+// A stored `KeyPath<T, V>` offered where the `FieldPath` `fp_ty` of another root
+// is expected; None for any other value or for equal roots.
+key_path_root_mismatch: fn(type_delta: ^[foundation.InternerDelta], fp_ty: foundation.TypeID, offered: foundation.TypeID, span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: BodyCheck) -> foundation.Diagnostic? {
+    kp_ty: key_path_resolve(^type_delta, offered, program, environment, check)
+    if foundation.type_is_none(kp_ty) || field_path_root_matches(^type_delta, fp_ty, kp_ty, program, environment, check) { return None }
+    if foundation.types_view(program.registration_graph.interner, type_delta, fp_ty) == .Apply(_, wanted) && wanted.len() == 1 && foundation.types_view(program.registration_graph.interner, type_delta, kp_ty) == .Apply(_, given) && given.len() == 2 {
+        wanted_root: type_show_unquoted(program.registration_graph.interner, type_delta, wanted[0])
+        given_root: type_show_unquoted(program.registration_graph.interner, type_delta, given[0])
+        return Val(error2("E0190", span, "this key path starts at `{given_root}`, but an address in `{wanted_root}` is expected", "a key path fills a `FieldPath` of its own root only: a field of `{given_root}` names no place in `{wanted_root}`", "use a key path that starts at `{wanted_root}`, such as `KeyPath<{wanted_root}, …>{{.field}}`"))
+    }
+    None
+}
+
 // Fast non-failing hint that `expr` is a `KeyPath<T, V>` value (an explicit
 // `KeyPath<T, V>{...}` literal or an expression whose known scope type is
 // `KeyPath<T, V>`).
@@ -1244,6 +1274,16 @@ key_path_expr_hint: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         return !foundation.type_is_none(key_path_resolve(^type_delta, known_ty, program, environment, check))
     }
     false
+}
+
+// Whether a read or call `expr`, whose type no name states (`city.copy()`,
+// `form.place()`), gives a `KeyPath<T, V>`.
+key_path_expr_probe: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, expr: foundation.ExprNode, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
+    kind: foundation.ast_over_expr_kind(tables, check.tables_own, expr)
+    if kind != .MethodCall && kind != .Call && kind != .Field && kind != .Index { return false }
+    ^probe_diagnostics: [foundation.Diagnostic]{}
+    probed: probe_expression(^type_delta, tables, expr, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) ?? return false
+    !foundation.type_is_none(key_path_resolve(^type_delta, probed.ty, program, environment, check))
 }
 
 // Coerce a checked `KeyPath<T, V>` value to `fn(T) -[]> V` by cloning its pure

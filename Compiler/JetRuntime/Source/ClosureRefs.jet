@@ -7,10 +7,13 @@
 // Sync.jet's atomic words perform the access: the caller's owned reference
 // keeps the aligned header live, and the locked compare-exchange publishes one
 // more owner on retain, and on unref gives release ordering and the last
-// owner's acquire before its release helper runs.
+// owner's acquire before its release helper runs. A negative count is a
+// constant's box (a function value without captures): it has no owners to
+// count, and no thread writes it here.
 #Export(c) jet_rt_native_closure_retain: fn(boxed: I64) {
     loop {
         count: sync_load(boxed)
+        if (count < I64{0}) { return }
         if (count == I64{9223372036854775807}) { rt_seq_capacity_overflow_stop() }
         if (sync_cas(boxed, count, count + I64{1}) == count) {
             return
@@ -21,6 +24,7 @@
 #Export(c) jet_rt_native_closure_unref: fn(boxed: I64) -> Bool {
     loop {
         count: sync_load(boxed)
+        if (count < I64{0}) { return false }
         if (sync_cas(boxed, count, count - I64{1}) == count) { return count == I64{1} }
     }
 }

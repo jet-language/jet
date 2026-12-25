@@ -238,6 +238,17 @@ row in §6. "Ballot" means a row in §7.
   constant. A `jet perf` allocation view of a loop that builds 10^6
   selectors is recorded as a measurement, not a gate (AGENTS:
   architectural cards record measurements without gating on them).
+- **added 2026-12-24, as built:** removing `Shared` was not enough. Measured
+  before this change, one path literal still made three heap boxes each time
+  it was evaluated, for its reader, writer and modifier. The fix is general: a
+  function value that captures nothing (a lambda or a named function) is one
+  static box with an immortal count (JetIR `ir_closure_constant`), so a path
+  literal's parts are constants. The `KeyPath` value itself, which points at
+  them, is still filled in where the literal is evaluated. The fixture is
+  `Tests/Cases/KeyPath/key_paths_are_constants.case`: no `jet_rt_alloc` in the
+  emitted code of a loop over path literals at O0 and O2, and the program
+  passes `-[!Mem.Alloc, !Time.Wait]>`, `--deny Time.Wait` and eight tasks that
+  evaluate the same constants at once.
 
 ### A4. Dropping `Shared` changes copy and equality semantics
 
@@ -621,6 +632,13 @@ Paths (exclusive):
   `Tests/Conformance/Corpus/Core/Web/Forms/action_field_error.jet`, and the
   example use `Examples/Apps/Web/StateSurface.jet:202`, which moves to the
   typed `with_error_at` (its `.out` changes only with a spec-checked reason);
+- **added 2026-12-24:** the rest of `Compiler/JetRuntime/Source/UIFormActionError.jet`
+  with its witness: `jet_web_forms_action_error`, `jet_web_forms_action_form_error`
+  and `jet_rt_handle_{clone,drop,eq}_jet_web_form_action_error`. Reason:
+  `Core/Web/Forms.jet` builds and drops the error as an ordinary Jet struct, so
+  only the witness called them. The compiler composes `jet_rt_handle_drop_{atom}`
+  names from the rows of `IR_RUNTIME_HANDLES` and `IR_NATIVE_PROVIDER_HANDLES`
+  alone, and neither has a row for this type;
 - delete `Tests/UI/web_app_field_error_unknown_path.{jet,stderr}`,
   `Tests/Cases/WebApp/field_error_path_is_checked.case` and
   `Tests/Cases/WebApp/FieldErrorPathIsChecked.fixture/`;

@@ -5508,7 +5508,21 @@ composition via `.then(next)`, `Equatable`, `Display`, and direct bracket
 indexing (`root[path]`, `root[.address.city]`, `root[path] = value`, and
 compound `root[path] += delta` on mutable bindings). Only the compiler builds a
 `KeyPath`: no text becomes one, and direct struct literals naming its private
-fields report **E0605**. See
+fields report **E0605**.
+
+A `KeyPath<T, V>` value fills a function slot `fn(T) -> V` as its reader:
+`users.sort_by(by_name)`, `users.map(by_name)`, `query.sort_by(by_name)` and a
+program's own callbacks, whose type parameters it settles. A bound method value
+such as `ranking.key` fills the same slots.
+
+`FieldPath<T>` names a place in `T` without reading it, so its steps may also
+be list positions and pass through optional fields:
+`.steps[i].title`, `.ship_to.city`. Validation errors, form errors and
+`FieldChecks.check(…, at: …)` take one. A `KeyPath<T, V>` fills a
+`FieldPath<T>` of the same root on its own; one of another root is refused with
+**E0190**, as it names no place there. A position on anything but a list is **E0505**, and a position in a
+`KeyPath` is **E0302**. `patch.set(.age, 20)` sets one direct field of a
+`#Patchable` type's patch by selector. See
 [`KeyPaths.jet`](../../Examples/Types/KeyPaths.jet).
 
 An `impl` head that names a declaration through a module alias binds the alias

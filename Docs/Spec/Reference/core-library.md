@@ -4346,7 +4346,6 @@ typed_set: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>,
 typed_set_async_validator: fn<Model, T, E>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>, timing: WebFormValidationTiming, delay_ms: Int, validator: fn(String) E!) (E | WebFormError)!
 typed_set_action: fn<Model, E>(form: WebFormTyped<Model>, handler: fn(WebFormDecodedInput) -> String E!) E!
 action_error: fn<Model>() -> WebFormActionError<Model>
-action_field_error: fn<Model>(error: WebFormActionError<Model>, field_name: String, message: String) -> WebFormActionError<Model>
 action_form_error: fn<Model>(error: WebFormActionError<Model>, message: String) -> WebFormActionError<Model>
 action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError<Model>!
 action_validation: fn<Model>(failed: ValidationError<Model>) -> WebFormActionError<Model>

@@ -1127,6 +1127,18 @@ expression_optional_chain_error: fn(type_table: foundation.Interner, type_delta:
 }
 
 shared3: module {
+// `value.method` passed to a collection callback whose result type is still
+// open: the read of the bound method, checked by the caller as the lambda it
+// stands for. No read for a field, a type's own function or any other value.
+expression_bound_callback: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, argument: foundation.ExprNode, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> {read: foundation.ExprNode?, invalid: Bool} {
+    if foundation.ast_over_expr_kind(tables, check.tables_own, argument) != .Field || expr_is_bare_member_chain(tables, check.tables_own, argument) { return {read: None, invalid: false} }
+    field_view: foundation.ast_over_expr_field(tables, check.tables_own, argument)
+    ^probe_diagnostics: [foundation.Diagnostic]{}
+    receiver: probe_expression(^type_delta, tables, field_view.base, foundation.type_none(), program, environment, ^check, ^probe_diagnostics) ?? return {read: None, invalid: false}
+    ^bound: expression_bound_method(^type_delta, tables, field_view.base, foundation.ast_over_name_text(program.registration_graph.interner.names, check.tables_own, field_view.member), field_view.span, receiver.ty, expected, program, environment, ^check)
+    {read: bound.read.move(), invalid: bound.invalid}
+}
+
 expression_index_kind: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], kind: foundation.IndexKind, base: foundation.TypeID) -> foundation.TIndexKind {
     if kind == {
         .Unknown -> if foundation.types_view(type_table, type_delta, base) == .Map(_, _, _) { foundation.TIndexKind.Map } else { foundation.TIndexKind.List }

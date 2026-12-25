@@ -1,0 +1,40 @@
+Address: struct { city: String, zip: Int }
+
+Step: struct { title: String }
+
+Order: struct { id: Int, ship_to: Address?, steps: [Step] }
+
+#Patchable
+User: struct { name: String, age: Int, address: Address }
+
+same_place: fn(path: FieldPath<User>) -> FieldPath<User> { path.copy() }
+
+shown: fn() -> String {
+    ^out: [String]{}
+    loop i in 0..<2 {
+        at: FieldPath<Order>{.steps[i].title}
+        out.push("{at} {at.segments().len()}")
+    }
+    // A key path fills an address of the same root on its own.
+    city: KeyPath<User, String>{.address.city}
+    out.push("{same_place(city)} {FieldPath<User>{.address.city} == same_place(city)}")
+    // A step through an optional field names the place, whatever it holds now.
+    loop order in
+        [Order]{{id: 1, ship_to: None, steps: [Step]{}}, {id: 2, ship_to: Val(Address{city: "", zip: 1}), steps: [Step]{}}} {
+        if FieldChecks.over(order).check(false, at: .ship_to.city, reason: "city is required").finish() == .Err(failed) {
+            out.push("{failed.has_error_at(.ship_to.city)} {failed.has_error_at(.ship_to.zip)} {failed.fields[0].is_at<Order>(.ship_to.city)} {failed.fields[0].path}")
+        }
+    }
+    ^patch: User.Patch{}
+    patch.set(.age, 20)
+    patch.set(.name, "Bea")
+    after: User{name: "Bo", age: 19, address: Address{city: "Cork", zip: 2}}.apply(patch)
+    out.push("{after.name} {after.age} {after.address.city}")
+    out.join("\n")
+}
+
+run: fn() {
+    print(shown())
+    baked: #run shown()
+    print(baked == shown())
+}

@@ -426,7 +426,7 @@ WebFormActionError: struct<Model> {
     /// and indexed list steps such as `.steps[i].title`).
     ///
     /// ```jet
-    /// error: action_field_error(action_error<WebFormFieldState>(), "name", "taken")
+    /// error: action_error<WebFormFieldState>().with_error_at(.name, "taken")
     /// error.errors_at(.name)[0] // => taken
     /// ```
     errors_at: fn(self, path: FieldPath<Model>) -> [String] {
@@ -450,7 +450,7 @@ WebFormActionError: struct<Model> {
     /// error.errors_at(.name)[0] // => taken
     /// ```
     with_error_at: fn(self, path: FieldPath<Model>, message: String) -> WebFormActionError<Model> {
-        action_field_error(self, path.name(), message)
+        action_error_at(self, path.name(), message)
     }
 
     impl Display {
@@ -900,14 +900,9 @@ action_error: fn<Model>() -> WebFormActionError<Model> {
     WebFormActionError<Model>{field_errors: [String:[String]]{}, form_errors: [String]{}}
 }
 
-/// `error` with `message` added against field `field_name`; an empty or oversized name or message leaves it as it was.
-///
-/// ```jet
-/// error: action_field_error(action_error<WebFormFieldState>(), "email", "taken")
-/// taken: error.field_errors.get("email") ?? panic("no errors")
-/// taken[0] // => taken
-/// ```
-action_field_error: fn<Model>(error: WebFormActionError<Model>, field_name: String, message: String) -> WebFormActionError<Model> {
+// `error` with `message` added at the rendered place `field_name`; an empty or
+// oversized name or message leaves it as it was.
+priv action_error_at: fn<Model>(error: WebFormActionError<Model>, field_name: String, message: String) -> WebFormActionError<Model> {
     if field_name.len() == 0 || field_name.len() > 128 || message.len() == 0 || message.len() > C_MAX_FORM_TEXT {
         return error.copy()
     }
@@ -980,7 +975,11 @@ action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError<Mo
 action_validation: fn<Model>(failed: ValidationError<Model>) -> WebFormActionError<Model> {
     ^out: action_error<Model>()
     loop failure in failed.fields {
-        out = if failure.path.len() == 0 { action_form_error(out, failure.reason) } else { action_field_error(out, failure.path, failure.reason) }
+        out = if failure.path.len() == 0 {
+            action_form_error(out, failure.reason)
+        } else {
+            action_error_at(out, failure.path, failure.reason)
+        }
     }
     out
 }

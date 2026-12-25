@@ -1,15 +1,26 @@
 // Typed key paths (`KeyPath<T, V>`): compiler-checked, composable paths to
 // stored fields (including nested structs, generic structs, and enum shared
 // fields) with read/write indexing, `.modify`, `.then`, `Display`, and `==`.
+// A path also fills a function slot (`sort_by`) and a typed patch; `FieldPath<T>`
+// names a place that may hold list positions, such as an error's.
 Address: struct {
     city: String,
     zip: Int,
 }
 
+#Patchable
 User: struct {
     name: String,
     age: Int,
     address: Address,
+}
+
+Step: struct {
+    title: String,
+}
+
+Order: struct {
+    steps: [Step],
 }
 
 Box: struct<T> {
@@ -26,9 +37,7 @@ Event: enum {
 
 read_field: fn<T, V>(root: T, path: KeyPath<T, V>) -> V { root[path] }
 
-write_field: fn<T, V>(root: ^T, path: KeyPath<T, V>, value: ^^V) {
-    root[path] = value.move()
-}
+write_field: fn<T, V>(root: ^T, path: KeyPath<T, V>, value: ^^V) { root[path] = value.move() }
 
 run: fn() {
     city_path: KeyPath<User, String>{.address.city}
@@ -63,4 +72,21 @@ run: fn() {
     ev_copy: ev.copy()
     ev[ev_at] = 99
     print("enum={ev[ev_at]} copy={ev_copy.at}")
+
+    // A stored path fills a function of its root and value.
+    by_zip: KeyPath<User, Int>{.address.zip}
+    ^users: [User]{user.copy(), User{name: "Linus", age: 55, address: Address{city: "Helsinki", zip: 100}}}
+    users.sort_by(by_zip)
+    print("sorted={users.map(KeyPath<User, String>{.name})}")
+
+    // A field path only names a place, so it may hold list positions.
+    order: Order{steps: [Step]{{title: "Pack"}, {title: ""}}}
+    loop (i, step) in order.steps {
+        if step.title == "" { print("missing={FieldPath<Order>{.steps[i].title}}") }
+    }
+
+    // A typed patch sets fields by selector and applies them at once.
+    ^patch: User.Patch{}
+    patch.set(.age, 56)
+    print("patched={users[0].apply(patch).age}")
 }

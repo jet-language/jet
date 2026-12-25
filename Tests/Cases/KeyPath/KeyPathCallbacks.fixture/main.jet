@@ -1,0 +1,76 @@
+use core.data
+
+Address: struct { city: String, zip: Int }
+
+User: struct { name: String, age: Int, address: Address }
+
+// A bound method value (`ranking.key`) fills the same slots a key path does.
+Ranking: struct {
+    sign: Int,
+
+    key: fn(self, user: User) -> Int { self.sign * user.age }
+}
+
+apply_key: fn<T, V>(value: T, key: fn(T) -> V) -> V { key(value) }
+
+// The same slot in a generic method and in a type's own function.
+Box: struct<T> {
+    value: T,
+
+    read: fn<V>(self, key: fn(T) -> V) -> V { key(self.value) }
+
+    first: fn<V>(values: [T], key: fn(T) -> V) -> V { key(values[0]) }
+}
+
+pure_zip: fn(path: KeyPath<User, Int>, user: User) -[]> Int { path.get(user) }
+
+names: fn(users: [User]) -> String { ([loop user in users { user.name.copy() }]).join(",") }
+
+people: fn() -> [User] {
+    [User]{
+        {name: "Cy", age: 36, address: Address{city: "Oslo", zip: 3}},
+        {name: "Ada", age: 41, address: Address{city: "Bern", zip: 1}},
+        {name: "Bo", age: 19, address: Address{city: "Cork", zip: 2}},
+    }
+}
+
+stored_paths: fn() -> String {
+    by_name: KeyPath<User, String>{.name}
+    by_zip: KeyPath<User, Int>{.address.zip}
+    ^users: people()
+    users.sort_by(by_name)
+    first: names(users)
+    users.sort_by_desc(by_zip)
+    second: names(users)
+    cities: users.map(KeyPath<User, String>{.address.city}).join(",")
+    "{first} {second} {cities} {apply_key(users[0], by_zip)} {pure_zip(by_zip, users[1])}"
+}
+
+bound_methods: fn() -> String {
+    ranking: Ranking{sign: -1}
+    ^users: people()
+    users.sort_by(ranking.key)
+    oldest: names(users)
+    users.sort_by_desc(ranking.key)
+    "{oldest} {names(users)} {users.map(ranking.key)} {apply_key(users[0], ranking.key)}"
+}
+
+methods: fn() -> String {
+    ranking: Ranking{sign: -1}
+    by_city: KeyPath<User, String>{.address.city}
+    users: people()
+    box: Box<User>{value: users[1].copy()}
+    "{box.read(by_city)} {box.read(ranking.key)} {Box.first(users, by_city)} {Box.first(users, ranking.key)}"
+}
+
+run: fn() {
+    print(stored_paths())
+    print(bound_methods())
+    print(methods())
+    paths_baked: #run stored_paths()
+    methods_baked: #run bound_methods()
+    print("{paths_baked == stored_paths()} {methods_baked == bound_methods()}")
+    by_name: KeyPath<User, String>{.name}
+    sorted: data.query(people()).sort_by(by_name).collect() !! panic("{err:Debug}")
+    print(names(sorted))
+}
