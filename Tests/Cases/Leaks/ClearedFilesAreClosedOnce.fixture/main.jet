@@ -1,0 +1,119 @@
+// Each step puts open files into a collection and empties it. The files end
+// there, once: the process holds as many descriptors as before the step.
+use {
+    files: core.files
+}
+
+Held: struct { file: FileReader, name: String }
+
+descriptors: fn() -> Int { (files.listdir("/proc/self/fd") !! panic("listing descriptors")).len() }
+
+open: fn() -> FileReader { files.open("/dev/null") !! panic("open") }
+
+clear_all: fn<T>(items: ^[T]) { items.clear() }
+
+pop_one: fn(xs: ^[FileReader]) { _: xs.pop() }
+
+report: fn(step: String, before: Int, kept: Int) {
+    print("{step}: kept {kept}, still open {descriptors() - before}")
+}
+
+list_clear: fn() {
+    before: descriptors()
+    ^xs: [FileReader]{open(), open(), open()}
+    xs.clear()
+    report("list", before, xs.len())
+    xs.push(open())
+    xs.clear()
+    report("list filled again", before, xs.len())
+}
+
+list_clear_generic: fn() {
+    before: descriptors()
+    ^xs: [FileReader]{open(), open()}
+    clear_all(^xs)
+    report("through a type parameter", before, xs.len())
+}
+
+list_clear_popped: fn() {
+    before: descriptors()
+    ^xs: [FileReader]{open(), open(), open()}
+    pop_one(^xs)
+    xs.clear()
+    report("after a pop", before, xs.len())
+}
+
+list_clear_optional: fn() {
+    before: descriptors()
+    ^xs: [FileReader?]{Val(open()), None, Val(open())}
+    xs.clear()
+    report("optionals", before, xs.len())
+}
+
+list_clear_nested: fn() {
+    before: descriptors()
+    ^xs: [[FileReader]]{[FileReader]{open(), open()}, [FileReader]{open()}}
+    xs.clear()
+    report("lists", before, xs.len())
+}
+
+list_clear_struct: fn() {
+    before: descriptors()
+    ^xs: [Held]{Held{file: open(), name: "a name that is longer than {before}"}}
+    xs.clear()
+    report("structs with a text", before, xs.len())
+}
+
+list_assign: fn() {
+    before: descriptors()
+    ^xs: [FileReader]{open(), open()}
+    xs = [FileReader]{}
+    report("assigned", before, xs.len())
+}
+
+list_retain: fn() {
+    before: descriptors()
+    ^xs: [FileReader]{open(), open()}
+    xs.retain(fn(_: FileReader) -> Bool { false })
+    report("retain", before, xs.len())
+}
+
+list_splice: fn() {
+    before: descriptors()
+    ^xs: [FileReader]{open(), open(), open()}
+    xs.splice(0..<3, [FileReader]{})
+    report("splice", before, xs.len())
+}
+
+queue_clear: fn() {
+    before: descriptors()
+    ^xs: Queue<FileReader>.new()
+    xs.push_back(open())
+    xs.push_back(open())
+    xs.clear()
+    report("queue", before, xs.len())
+}
+
+map_overwrite: fn() {
+    before: descriptors()
+    ^m: [Int: FileReader]{}
+    m[1] = open()
+    m[1] = open()
+    report("map overwritten", before + 1, m.len())
+    m.clear()
+    report("map", before, m.len())
+}
+
+run: fn() {
+    list_clear()
+    list_clear_generic()
+    list_clear_popped()
+    list_clear_optional()
+    list_clear_nested()
+    list_clear_struct()
+    list_assign()
+    list_retain()
+    list_splice()
+    queue_clear()
+    map_overwrite()
+}
