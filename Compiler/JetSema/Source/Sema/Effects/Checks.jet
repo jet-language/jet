@@ -13436,6 +13436,49 @@ effect_walk_region_enter: fn(type_table: foundation.Interner, type_delta: ^[foun
     Val(EffectWalk.Region{node_index: node_index, region: region, in_transact: in_transact})
 }
 
+// The slots of the lambdas written outside `region`, a `#FX(…)` block's span,
+// that the block names through a `:` local, and of those they name in turn. A
+// function's row holds such a lambda where it is written
+// (sema_effect_local_lambda_call). A block that calls it or hands it on holds
+// it where the block names it, as if it were written there.
+effect_region_named_lambdas: fn(tree: foundation.Tree, region: foundation.Span) -> [Int] {
+    ^bound_symbols: [foundation.SymbolID]{}
+    ^bound_slots: [Int]{}
+    loop statement in tree.stmts {
+        if statement == .Wide(stmt_slot) && tree.wide_stmts[stmt_slot] == .Let(bound, _, init, _) {
+            if bound.mutable { skip }
+            symbol: bound.symbol_id ?? skip
+            slot: effect_written_lambda_slot(tree, init) ?? skip
+            if tree.wide_nodes[slot] == .Lambda(lambda) && !foundation.template_within(tree.templates, region, lambda.source_span) {
+                bound_symbols.push(symbol)
+                bound_slots.push(slot)
+            }
+        }
+    }
+    ^named: [Int]{}
+    if bound_slots.len() == 0 { return named }
+    ^extent: [foundation.Span]{region}
+    ^at: 0
+    loop at < extent.len() {
+        loop row in 0..<tree.nodes.len() {
+            if !foundation.template_within(tree.templates, extent[at], tree.nodes[row].span) { skip }
+            if tree.nodes[row].kind == .Wide(wide) && tree.wide_nodes[wide] == .Local(local) {
+                symbol: local.symbol_id ?? skip
+                loop known in 0..<bound_symbols.len() {
+                    slot: bound_slots[known]
+                    if bound_symbols[known] != symbol || named.contains(slot) { skip }
+                    named.push(slot)
+                    if tree.wide_nodes[slot] == .Lambda(lambda) {
+                        loop span in effect_lambda_extent(tree, lambda) { extent.push(span) }
+                    }
+                }
+            }
+        }
+        at += 1
+    }
+    named
+}
+
 // The node of the part of `function` inside `span`, a `#FX(…)` or `#Transact`
 // block keyed `{function.key}#{label}@{start}`: its own sites, its call edges
 // and its call sites, walked as its owner's were but from none of them. The
@@ -13476,13 +13519,23 @@ effect_region_walk: fn(type_table: foundation.Interner, type_delta: ^[foundation
     loop statement in function.body {
         effect_walk_stmt_children(type_table, ^type_delta, EffectWalk.Region{node_index: 0, region: span, in_transact: in_transact}, ^local_nodes, facts, module_facts, ^ignored, caller, function.tree, body_mod.stmt_at(function.tree, statement))
     }
+    ^extent: [foundation.Span]{span}
+    if label == "FX" {
+        loop slot in effect_region_named_lambdas(function.tree, span) {
+            if function.tree.wide_nodes[slot] == .Lambda(lambda) {
+                effect_merge_lambda(^local_nodes, 0, facts, module_facts, caller, function.tree, lambda)
+                effect_walk_lambda_children(type_table, ^type_delta, EffectWalk.LambdaBody{node_index: 0, isolated: false}, ^local_nodes, facts, module_facts, ^ignored, caller, function.tree, lambda)
+                loop part in effect_lambda_extent(function.tree, lambda) { extent.push(part) }
+            }
+        }
+    }
     ^walked: local_nodes.pop() ?? panic("the region node left the local list")
     // The local walk sees the helper, not the callback or implementation
     // selected later during resolution. Replay just this region's sites;
     // the same helper may be called elsewhere with a different argument.
     if nodes[owner].rare == .Val(rare) {
         loop reach in rare.instance_reaches {
-            if foundation.template_within(rare.templates, span, reach.span) { walked.call_edges.push(reach.target.copy()) }
+            if effect_span_within_extents(rare.templates, reach.span, extent) { walked.call_edges.push(reach.target.copy()) }
         }
     }
     shared3.effect_node_settle_edges(^walked)

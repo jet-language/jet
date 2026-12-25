@@ -4666,7 +4666,8 @@ run: fn() {
 ```
 
 The region permits only the listed effects, including effects reached through a
-call, or reports E0712. It is a ceiling, not a grant: the operations still
+call and those of every function it names, wherever that function is written,
+or reports E0712. It is a ceiling, not a grant: the operations still
 happen and contribute to the enclosing function's inferred row. A block whose
 list has no scoped `FS` or `Net` entry disappears in generated code.
 
