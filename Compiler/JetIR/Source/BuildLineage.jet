@@ -1481,6 +1481,14 @@ slots_limit_in: fn(table: foundation.Interner, store: foundation.TypeID) -> Int 
     parts.limit ?? 0
 }
 
+// Whether one of the type arguments `args` names `store`.
+lineage_any_names_store: fn(p: Program, args: [foundation.TypeID], store: foundation.TypeID) -> Bool {
+    loop arg in args {
+        if lineage_names_store(p, arg, store) { return true }
+    }
+    false
+}
+
 // Whether the type `ty` names `store`, in itself or in an argument.
 lineage_names_store: fn(p: Program, ty: foundation.TypeID, store: foundation.TypeID) -> Bool {
     if ty == store { return true }
@@ -1538,15 +1546,11 @@ priv(package) lineage_receiver_only: fn(p: Program, carriers: [LineageCarrier], 
             ty: foundation.expr_type_id(function.tree.expr_types, node.id) ?? skip
             if node.kind == .Wide(slot) {
                 wide: function.tree.wide_nodes[slot]
-                ^type_args: [foundation.TypeID]{}
                 if wide == .CtLit(_) { lineage_held_in(p, ty, ^seen, ^held) }
-                if wide == .Call(_, args, _) { type_args = args.copy() }
-                if wide == .IndirectCall(_, args, _, _) { type_args = args.copy() }
-                if wide == .MethodCall(_, _, args, _) { type_args = args.copy() }
-                if wide == .StaticCall(_, _, _, args, _) { type_args = args.copy() }
-                loop arg in type_args {
-                    if lineage_names_store(p, arg, store) { return false }
-                }
+                if wide == .Call(_, args, _) && lineage_any_names_store(p, args, store) { return false }
+                if wide == .IndirectCall(_, args, _, _) && lineage_any_names_store(p, args, store) { return false }
+                if wide == .MethodCall(_, _, args, _) && lineage_any_names_store(p, args, store) { return false }
+                if wide == .StaticCall(_, _, _, args, _) && lineage_any_names_store(p, args, store) { return false }
             }
             if foundation.type_is_none(ty) || !lineage_names_store(p, ty, store) { skip }
             kind: body_mod.kind_at(function.tree, index)
@@ -2279,8 +2283,12 @@ slots_shape: fn(m: ^Module, p: Program, inner: foundation.TypeID) -> SlotsShape?
     entry: value_type2(^m, p, entry_carrier) ?? return None
     value: member_of_row(^m, p, entry, "__value") ?? return None
     element: value_type2(^m, p, inner) ?? return None
-    id_def: type_def(p, "{LINEAGE_MODULE}.ID") ?? type_def(p, "core.collections.lineage.ID") ?? return None
-    id_ty: type_make2(^m, p, foundation.TypeView.Apply{name: p.types[id_def].key.copy(), args: [foundation.TypeID]{inner}})
+    id_key: if {
+        type_def(p, "{LINEAGE_MODULE}.ID") != None -> "{LINEAGE_MODULE}.ID"
+        type_def(p, "core.collections.lineage.ID") != None -> "core.collections.lineage.ID"
+        else -> return None
+    }
+    id_ty: type_make2(^m, p, foundation.TypeView.Apply{name: id_key, args: [foundation.TypeID]{inner}})
     id: value_type2(^m, p, id_ty) ?? return None
     id_index: member_of_row(^m, p, id, "__index") ?? return None
     ^entry_stamp: -1
