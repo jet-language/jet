@@ -435,32 +435,160 @@ projection_lookup_concrete: fn(type_delta: ^[foundation.InternerDelta], graph: s
     // back to this lookup, so the second visit answers that there is none.
     // The type counts with its arguments: the `Item` of one `Map` adapter over
     // another leads to the `Item` of the inner one, which is no circle.
-    visit: "{owner_ty.id}.{member}"
     if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(graph.interner)) }
-    if type_delta[0].projecting.contains(visit) {
-        type_delta[0].projecting.push(visit)
-        return ProjectionLookup.Missing
-    }
-    at: type_delta[0].projecting.len()
-    type_delta[0].projecting.push(^^visit)
+    visit: foundation.OpenedName{owner: Int{owner_ty.id}, row: -1, member: foundation.delta_name_intern(graph.interner, ^type_delta[0], member)}
+    at: shared3.type_name_open(^type_delta, graph, visit) ?? return ProjectionLookup.Missing
     found: projection_lookup_concrete_nominal(^type_delta, graph, caller, graph.modules[nominal_row.module_index].nominals[nominal_row.row], owner_ty, member, depth, lexical_generic_params)
+    if shared3.type_name_close(^type_delta, at) { return ProjectionLookup.Missing }
+    found
+}
+
+shared3: module {
+// Opens `name`, an alias or an associated type, to resolve the type it stands
+// for, and returns the place type_name_close takes. None when `name` is open
+// already: it leads back to itself, and the walk ends here.
+type_name_open: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, name: foundation.OpenedName) -> Int? {
+    if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(graph.interner)) }
+    ^first: 0
+    loop first < type_delta[0].projecting.len() && type_delta[0].projecting[first] != name { first += 1 }
+    at: type_delta[0].projecting.len()
+    if first < at && type_delta[0].circle.len() == 0 {
+        // A name that stands twice is no step: its second place only tells
+        // the first one of an earlier circle (type_name_close).
+        ^steps: [foundation.OpenedName]{}
+        loop index in first..<at {
+            step: type_delta[0].projecting[index]
+            ^earlier: 0
+            loop type_delta[0].projecting[earlier] != step { earlier += 1 }
+            if earlier == index { steps.push(step) }
+        }
+        type_delta[0].circle = steps
+    }
+    type_delta[0].projecting.push(name)
+    if first < at { return None }
+    Val(at)
+}
+
+// Closes the name opened at `at`, and returns whether it lies on a circle: a
+// second visit lay below it, so it has no type. A visit to a name that was
+// opened further out stays, since that one still has to hear of it.
+type_name_close: fn(type_delta: ^[foundation.InternerDelta], at: Int) -> Bool {
     if type_delta[0].projecting.len() == at + 1 {
         _: type_delta[0].projecting.pop()
-        return found
+        return false
     }
-    // A second visit lay below this one: no type on that circle has a value.
-    // One that began further out still has to hear of it.
-    ^outer: [String]{}
+    ^outer: [foundation.OpenedName]{}
     loop type_delta[0].projecting.len() > at + 1 {
         met: type_delta[0].projecting.pop() ?? break
         if met != type_delta[0].projecting[at] { outer.push(met) }
     }
     _: type_delta[0].projecting.pop()
     loop { type_delta[0].projecting.push(outer.pop() ?? break) }
-    ProjectionLookup.Missing
+    true
 }
 
-shared3: module {
+// One place a type gets a name others can use: an alias, or an associated
+// type of an `impl`.
+TypeNameSite: struct {
+    module_index: Int,
+    span: foundation.Span,
+}
+
+// The associated type values the module at `module_index` writes, each with
+// the type that owns it.
+type_associated_sites: fn(graph: RegistrationGraph, module_index: Int) -> [{owner: foundation.TypeID, member: names_mod.Name, site: TypeNameSite}] {
+    ^sites: [{owner: foundation.TypeID, member: names_mod.Name, site: TypeNameSite}]{}
+    loop index in 0..<graph.modules[module_index].impls.len() {
+        loop associated in graph.modules[module_index].impls[index].associated_types {
+            sites.push({owner: graph.modules[module_index].impls[index].target_type, member: associated.declaration.name, site: TypeNameSite{module_index: module_index, span: associated.declaration.span}})
+        }
+    }
+    loop index in 0..<graph.modules[module_index].nominals.len() {
+        if graph.modules[module_index].nominals[index].source == .SourceAST(item) {
+            loop block in registration_item_trait_blocks(item) {
+                loop associated in block.assoc_type_impls {
+                    sites.push({owner: graph.modules[module_index].nominals[index].ty, member: associated.name, site: TypeNameSite{module_index: module_index, span: associated.span}})
+                }
+            }
+        }
+    }
+    sites
+}
+
+// Refuses each associated type whose value leads back to itself, as
+// type_alias_cycles_check refuses such an alias. It asks the walk that
+// resolves a type everywhere (type_name_open), so a circle is what that walk
+// calls one, through aliases, other owners and type arguments too. A type
+// that holds itself in a field is none: no field is opened. It runs once
+// every marker has expanded: until then `impl Shape.Patched { Patch:
+// Shape.Patch }` names a type its marker has yet to declare.
+type_associated_cycles_check: fn(type_delta: ^[foundation.InternerDelta], graph: ^RegistrationGraph) {
+    if type_delta.len() == 0 { type_delta.push(foundation.interner_fork_delta(graph.interner)) }
+    ^reported: [foundation.OpenedName]{}
+    loop module_index in 0..<graph.modules.len() {
+        if module_index < graph.jci_mounted.len() && graph.jci_mounted[module_index] { skip }
+        sites: type_associated_sites(graph, module_index)
+        loop value in sites {
+            type_delta[0].circle = [foundation.OpenedName]{}
+            _: projection_lookup_concrete(^type_delta, graph, module_index, value.owner, graph_name_text(graph, value.member), 0)
+            circle: replace(^type_delta[0].circle, [foundation.OpenedName]{})
+            if circle.len() == 0 || reported.contains(circle[0]) { skip }
+            // The report points to the last step written in one of the
+            // program's own modules.
+            ^at: value.site
+            loop step in circle {
+                reported.push(step)
+                if type_opened_name_site(^type_delta, graph, step, module_index) == .Val(place) && !names_mod.module_is_core(graph.modules[place.module_index].module_identity) { at = place }
+            }
+            registration_push_graph_diagnostic(^graph, at.module_index, type_circle_error(^type_delta, graph, circle, module_index, at.span))
+            graph.complete = false
+        }
+    }
+}
+
+// E0394 for `circle`, each name leading to the next and the last to the first,
+// with the file and line each is written at (`B.Qe` (shapes.jet:12)). The steps
+// may stand in several modules, so they are told in the text; `at` is the
+// place the report itself points to.
+type_circle_error: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, circle: [foundation.OpenedName], asked: Int, at: foundation.Span) -> foundation.Diagnostic {
+    ^chain: [String]{}
+    loop step in circle {
+        written: if type_opened_name_site(^type_delta, graph, step, asked) == .Val(place) { type_name_site_shown(graph, place) } else { "" }
+        chain.push("{type_opened_name_shown(type_delta, graph, step)}{written}")
+    }
+    chain.push(type_opened_name_shown(type_delta, graph, circle[0]))
+    error2("E0394", at, "type alias cycle: {chain.join(" -> ")}", "transparent type aliases must expand to a non-alias type", "break the cycle by making one target a concrete type")
+}
+
+// `Pe` for an alias, `B.Qe` for an associated type, in backticks.
+priv type_opened_name_shown: fn(type_delta: [foundation.InternerDelta], graph: RegistrationGraph, name: foundation.OpenedName) -> String {
+    if name.row >= 0 { return "`{graph.modules[name.owner].nominals[name.row].symbol.name}`" }
+    owner: foundation.type_name(types.type_unqualified_nominals(foundation.types_syntax(graph.interner, type_delta, foundation.TypeID{id: U32{name.owner}})))
+    "`{owner}.{foundation.delta_name_text(graph.interner, type_delta[0], name.member)}`"
+}
+
+// Where `name` is written, asked from module `asked`.
+priv type_opened_name_site: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, name: foundation.OpenedName, asked: Int) -> TypeNameSite? {
+    if name.row >= 0 { return Val(TypeNameSite{module_index: name.owner, span: graph.modules[name.owner].nominals[name.row].symbol.span}) }
+    owner_row: type_resolve_nominal_row_at(^type_delta, graph, foundation.TypeID{id: U32{name.owner}}, asked) ?? return None
+    loop module_index in 0..<graph.modules.len() {
+        loop value in type_associated_sites(graph, module_index) {
+            if value.member != name.member { skip }
+            value_row: type_resolve_nominal_row_at(^type_delta, graph, value.owner, module_index) ?? skip
+            if value_row.module_index == owner_row.module_index && value_row.row == owner_row.row { return Val(value.site) }
+        }
+    }
+    None
+}
+
+// ` (shapes.jet:12)`, or nothing for a place no file holds.
+priv type_name_site_shown: fn(graph: RegistrationGraph, site: TypeNameSite) -> String {
+    file: source_file_at(graph.modules[site.module_index].source_segments, "", graph.modules[site.module_index].source_origin, site.span)
+    line: source_line_at(graph.modules[site.module_index].source_segments, site.span) ?? return ""
+    if file == "" { return "" }
+    " ({file.split("/").to_list().last() ?? file}:{line})"
+}
+
 // Fast check so declarations with no projection constraints pay O(P) and zero
 // allocations.
 projection_has_constraints: fn(generic_params: [foundation.TGenericParam]) -> Bool {

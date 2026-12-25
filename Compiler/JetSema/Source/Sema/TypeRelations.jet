@@ -558,7 +558,10 @@ type_graph_resolve_head: fn(type_delta: ^[foundation.InternerDelta], graph: shar
                 if graph.modules[row.module_index].nominals[row.row].kind == shared3.RegistrationNominalKind.TypeAlias && graph.modules[row.module_index].nominals[row.row].source == .SourceAST(item) {
                     if item == .TypeAlias(definition) {
                         if definition.type_params.len() == 0 && definition.target == .Named(_) {
-                            return shared3.type_graph_resolve_named(^type_delta, graph, foundation.type_name(definition.target), shared3.registration_module_index2(graph, graph.modules[row.module_index].nominals[row.row].symbol.module_identity) ?? -1)
+                            at: shared3.type_name_open(^type_delta, graph, foundation.OpenedName{owner: row.module_index, row: row.row, member: names_mod.name_empty()}) ?? return type_written_id(^type_delta, graph, name, written)
+                            opened: shared3.type_graph_resolve_named(^type_delta, graph, foundation.type_name(definition.target), shared3.registration_module_index2(graph, graph.modules[row.module_index].nominals[row.row].symbol.module_identity) ?? -1)
+                            if shared3.type_name_close(^type_delta, at) { return type_written_id(^type_delta, graph, name, written) }
+                            return opened
                         }
                         // A record alias (`Bounds: {min: Int, max: Int}`)
                         // names its record type, which has no other name; an
@@ -567,7 +570,10 @@ type_graph_resolve_head: fn(type_delta: ^[foundation.InternerDelta], graph: shar
                         if definition.type_params.len() == 0 {
                             target_id: foundation.types_intern_syntax(graph.interner, ^type_delta, definition.target)
                             if shared3.registration_record_type(graph.interner, type_delta, target_id) || shared3.registration_generic_application(graph.interner, type_delta, target_id) {
-                                return shared3.type_resolve_declared_recursive(^type_delta, graph, target_id, shared3.registration_module_index2(graph, graph.modules[row.module_index].nominals[row.row].symbol.module_identity) ?? -1, [foundation.TGenericParam]{})
+                                at: shared3.type_name_open(^type_delta, graph, foundation.OpenedName{owner: row.module_index, row: row.row, member: names_mod.name_empty()}) ?? return type_written_id(^type_delta, graph, name, written)
+                                opened: shared3.type_resolve_declared_recursive(^type_delta, graph, target_id, shared3.registration_module_index2(graph, graph.modules[row.module_index].nominals[row.row].symbol.module_identity) ?? -1, [foundation.TGenericParam]{})
+                                if shared3.type_name_close(^type_delta, at) { return type_written_id(^type_delta, graph, name, written) }
+                                return opened
                             }
                         }
                     }
@@ -794,19 +800,16 @@ type_alias_cycle_visit: fn(graph: ^shared3.RegistrationGraph, rows: [TypeAliasCy
         if marks[target] == 1 {
             ^start: 0
             loop start < path.len() && path[start] != target { start += 1 }
-            ^chain: [String]{}
-            loop index in start..<path.len() {
+            circle: [loop index in start..<path.len() {
                 row: rows[path[index]]
-                chain.push(graph.modules[row.module_index].nominals[row.row].symbol.name.copy())
-            }
-            target_row: rows[target]
-            chain.push(graph.modules[target_row.module_index].nominals[target_row.row].symbol.name.copy())
+                foundation.OpenedName{owner: row.module_index, row: row.row, member: names_mod.name_empty()}
+            }]
             closing: rows[at]
             nominal: graph.modules[closing.module_index].nominals[closing.row]
             item: shared3.registration_nominal_source_item(nominal.source) ?? return
             if item == .TypeAlias(definition) {
-                chain_text: chain.join(" -> ")
-                shared3.registration_push_graph_diagnostic(^graph, closing.module_index, shared3.error2("E0394", definition.target_span, "type alias cycle: {chain_text}", "transparent type aliases must expand to a non-alias type", "break the cycle by making one target a concrete type"))
+                ^type_delta: [foundation.InternerDelta]{}
+                shared3.registration_push_graph_diagnostic(^graph, closing.module_index, shared3.type_circle_error(^type_delta, graph, circle, closing.module_index, definition.target_span))
             }
         }
     }
@@ -3742,9 +3745,9 @@ type_resolve_declared_recursive: fn(type_delta: ^[foundation.InternerDelta], gra
     if type_delta[0].resolved.get(key) == .Val(known) { return known }
     visits: type_delta[0].projecting.len()
     resolved: type_resolve_declared_rows(^type_delta, graph, ty, caller, generic_params, def_row, site_names)
-    // An associated type met again below, whose first lookup is still under
-    // way (projection_lookup_concrete), cut this answer short. It holds for
-    // that lookup alone: one asked from elsewhere on the circle differs.
+    // A name met again below, which is still being opened (type_name_open),
+    // cut this answer short. It holds for that walk alone: one asked from
+    // elsewhere on the circle differs.
     if type_delta[0].projecting.len() != visits { return resolved }
     if Int{ty.id} < settled_base && Int{resolved.id} < settled_base {
         type_delta[0].settled.resolved[key] = resolved
