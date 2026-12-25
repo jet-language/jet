@@ -1,0 +1,36 @@
+use {
+    db: core.db
+    env: core.sys
+    json: core.encoding.json
+}
+
+// The package's style: data in camelCase, columns in capitals.
+#Codable
+Profile: struct {
+    user_id: Int,
+    avatar_url: String,
+}
+
+// A flag keeps its own style: `--avatar-url`.
+#CLI
+Args: struct {
+    avatar_url: String,
+}
+
+run: fn(args: Args) {
+    print(json.to_string(Profile{user_id: 7, avatar_url: args.avatar_url.copy()}) !! panic("text"))
+    // So does a variable: `SHOP_USER_ID`.
+    if env.decode<Profile>(prefix: "SHOP_", file: "") == {
+        .Ok(profile) -> print("{profile.user_id} {profile.avatar_url}")
+        .Err(errors) -> loop error in errors { print("{error.path}: {error.reason}") }
+    }
+    store: db.open_memory()
+    policy: db.policy("profiles", "true") !! panic("policy")
+    scoped: store.with_policy(policy, "owner")
+    _: db.migrate(scoped, "profiles-v1", [SQL{CREATE TABLE profiles (USER_ID INTEGER, AVATAR_URL TEXT)}]) !! panic("migrate")
+    _: scoped.execute(SQL{INSERT INTO profiles (USER_ID, AVATAR_URL) VALUES (8, 'b.png')}) !! panic("insert")
+    row: (scoped.query_one(SQL{SELECT USER_ID, AVATAR_URL FROM profiles}) !! None) ?? panic("query")
+    profile: db.decode<Profile>(row) !! panic("row")
+    print("{profile.user_id} {profile.avatar_url}")
+    _: scoped.close()
+}
