@@ -210,8 +210,9 @@ FS_HELD_ERRNO_ELOOP: I64{OS_ERRNO_ELOOP}
 // RESOLVE_BENEATH and RESOLVE_NO_MAGICLINKS, so the kernel resolves the
 // whole path and refuses every step out of `dirfd`, a `..` above it, an
 // absolute link, and a /proc magic link. Unless `inside_root`, it also
-// refuses every symbolic link (RESOLVE_NO_SYMLINKS, O_NOFOLLOW). With
-// `inside_root` a link is followed while its target stays below `dirfd`.
+// refuses every symbolic link, the final part too (RESOLVE_NO_SYMLINKS alone:
+// O_NOFOLLOW beside O_DIRECTORY reports a link as ENOTDIR). With `inside_root`
+// a link is followed while its target stays below `dirfd`.
 // O_CLOEXEC is always set; `mode` reaches the kernel only with O_CREAT,
 // which openat2 requires. `path` is a borrowed NUL path and `how` 24
 // writable bytes (flags@0, mode@8, resolve@16). EINTR and EAGAIN (a racing
@@ -219,17 +220,14 @@ FS_HELD_ERRNO_ELOOP: I64{OS_ERRNO_ELOOP}
 // a kernel without openat2, or a syscall filter that refuses it, reports
 // -ENOSYS. Returns the new descriptor, or -errno.
 fs_held_open_beneath: fn(dirfd: I64, path: I64, flags: I64, mode: I64, inside_root: Bool, how: I64) -> I64 {
-    nofollow: if inside_root { I64{0} } else { I64{131072} }
     no_symlinks: if inside_root { I64{0} } else { FS_HELD_RESOLVE_NO_SYMLINKS }
-    fs_held_open_resolved(dirfd, path, flags | nofollow, mode, FS_HELD_RESOLVE_BENEATH | no_symlinks, how)
+    fs_held_open_resolved(dirfd, path, flags, mode, FS_HELD_RESOLVE_BENEATH | no_symlinks, how)
 }
 
 // Acquire the grant itself without first resolving it through an ambient
 // open. An absolute grant starts at /; relative grants stay beneath cwd.
 fs_held_open_root: fn(path: I64, how: I64) -> I64 {
     beneath: if rt_text_byte(path) == I64{47} { I64{0} } else { FS_HELD_RESOLVE_BENEATH }
-    // RESOLVE_NO_SYMLINKS covers the final directory too. O_NOFOLLOW
-    // with O_DIRECTORY can mask a final link as ENOTDIR instead of ELOOP.
     fs_held_open_resolved(I64{-100}, path, I64{65536}, I64{0}, beneath | FS_HELD_RESOLVE_NO_SYMLINKS, how)
 }
 
