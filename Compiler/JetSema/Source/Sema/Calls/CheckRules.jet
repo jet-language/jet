@@ -1767,12 +1767,15 @@ rule_table_assigned: fn(symbols: types_mod.SymbolTable, root: String, at: founda
 // checked type: its error is reported, or it waits for another rule's answer.
 // Nothing can be said of the call until that value checks.
 call_rules_reads_unchecked: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, args: [foundation.CallArg], scopes: ScopeTable) -> Bool {
-    ^read: [String]{}
+    // The visitor keeps only the expressions: one that captured the syntax
+    // tables would copy them for each argument.
+    ^read: [foundation.ExprNode]{}
     loop argument in args {
-        walk_mod.ast_visit_expr(tables, own, argument.expr, fn(^read, expression: foundation.ExprNode) { call_note_ident(ast_names, tables, own, ^read, expression) })
+        walk_mod.ast_visit_expr(tables, own, argument.expr, fn(^read, expression: foundation.ExprNode) { read.push(expression) })
     }
-    loop name in read {
-        index: scope_resolve_index(scopes, name) ?? skip
+    loop expression in read {
+        if foundation.ast_over_expr_kind(tables, own, expression) != .Ident { skip }
+        index: scope_resolve_index(scopes, foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expression).name)) ?? skip
         symbol: scopes.bindings[index].symbol
         if symbol.kind == types_mod.SymbolKind.Local && foundation.type_is_none(symbol.ty) { return true }
     }
