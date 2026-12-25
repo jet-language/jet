@@ -30,7 +30,10 @@ IndexRecords: struct {
 }
 
 index_parsed: fn(label: String, source: String) -> foundation.ParseResult {
-    parsed: entry.parse_generated_source(source.bytes())
+    index_without_errors(label, entry.parse_generated_source(source.bytes()))
+}
+
+index_without_errors: fn(label: String, parsed: ^^foundation.ParseResult) -> foundation.ParseResult {
     loop diagnostic in parsed.diagnostics {
         if diagnostic.severity == diagnostic_mod.ERROR { panic("{label} does not parse: {diagnostic.what}") }
     }
@@ -110,7 +113,10 @@ require: fn(label: String, names: names_mod.NameTable, index: role_index.RoleInd
 }
 
 require_source: fn(label: String, source: String) -> IndexRecords {
-    parsed: index_parsed(label, source)
+    require_parsed(label, index_parsed(label, source))
+}
+
+require_parsed: fn(label: String, parsed: ^^foundation.ParseResult) -> IndexRecords {
     index: role_index.build3(parsed.names, parsed.program.items)
     records: index_records(parsed.program.items.move())
     require(label, parsed.names, index, records)
@@ -118,7 +124,8 @@ require_source: fn(label: String, source: String) -> IndexRecords {
 }
 
 #Test("the role index reads every Prelude marker and value tag as the parser records it") {
-    records: require_source("Prelude/Markers.jet", foundation.MARKER_SOURCE)
+    // As the compiler reads it: only this source declares the hooks themselves.
+    records: require_parsed("Prelude/Markers.jet", index_without_errors("Prelude/Markers.jet", entry.parse_marker_prelude()))
     assert(records.markers.len() > 20, "Prelude/Markers.jet declares no markers")
     assert_eq(records.tags.len(), 4)
 }
@@ -128,8 +135,23 @@ require_source: fn(label: String, source: String) -> IndexRecords {
     assert(records.facts.len() > 20, "Prelude/Facts.jet declares no fact planes")
 }
 
+// `source` with each declared bundle blanked to spaces, so every other byte
+// keeps its place. A bundle is a name for its members and no effect, and only
+// the vocabulary's scan reads it; each must stand in the text exactly once,
+// with exactly the members the scan read.
+without_bundles: fn(source: String) -> String {
+    ^text: source.copy()
+    loop bundle in effect_vocabulary.BUNDLES {
+        written: "{bundle.name}: struct {{\n    impl Effect {{\n        members: [{bundle.members.join(", ")}],\n    }}\n}}\n"
+        parts: text.split(written).to_list()
+        assert_eq(parts.len(), 2)
+        text = parts.join(" ".repeat(written.bytes().len()))
+    }
+    text
+}
+
 #Test("the role index reads every canonical effect as the parser records it") {
-    records: require_source("the canonical effect module", effect_vocabulary.EFFECT_CANONICAL_MODULE.source)
+    records: require_source("the canonical effect module", without_bundles(effect_vocabulary.EFFECT_CANONICAL_MODULE.source))
     assert_eq(records.effects.len(), effect_vocabulary.EFFECT_CANONICAL_MODULE.decls.len())
     loop (at, declared) in effect_vocabulary.EFFECT_CANONICAL_MODULE.decls {
         assert_eq(records.effects[at].name, declared.name)

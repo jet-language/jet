@@ -27,8 +27,23 @@ canonical_effect_parsed: fn(label: String, source: String) -> [foundation.Effect
     decls
 }
 
-canonical_effect_require: fn(label: String, effects: effect_vocabulary.EffectModuleSource) {
-    parsed: canonical_effect_parsed(label, effects.source)
+// `source` with each declared bundle blanked to spaces, so every other byte
+// keeps its place. A bundle is a name for its members and no effect, and only
+// the vocabulary's scan reads it; each must stand in the text exactly once,
+// with exactly the members the scan read.
+without_bundles: fn(source: String) -> String {
+    ^text: source.copy()
+    loop bundle in effect_vocabulary.BUNDLES {
+        written: "{bundle.name}: struct {{\n    impl Effect {{\n        members: [{bundle.members.join(", ")}],\n    }}\n}}\n"
+        parts: text.split(written).to_list()
+        assert_eq(parts.len(), 2)
+        text = parts.join(" ".repeat(written.bytes().len()))
+    }
+    text
+}
+
+canonical_effect_require: fn(label: String, effects: effect_vocabulary.EffectModuleSource, parsed_text: String) {
+    parsed: canonical_effect_parsed(label, parsed_text)
     if parsed.len() != effects.decls.len() {
         panic("{label}: the parser reads {parsed.len()} effect declarations, the module holds {effects.decls.len()}")
     }
@@ -49,13 +64,13 @@ canonical_effect_require: fn(label: String, effects: effect_vocabulary.EffectMod
 }
 
 #Test("canonical effect module matches the parser") {
-    canonical_effect_require("canonical", effect_vocabulary.EFFECT_CANONICAL_MODULE)
+    canonical_effect_require("canonical", effect_vocabulary.EFFECT_CANONICAL_MODULE, without_bundles(effect_vocabulary.EFFECT_CANONICAL_MODULE.source))
 }
 
 #Test("effect module of one source matches the parser") {
     source: "// Effects.\nStore: enum {{\n    Read, // a read\n    Write,\n\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ self == .Write }}\n    }}\n}}\n\n  IO: struct {{\n    impl Effect {{}}\n}}\nLaunch: struct {{\n    impl Effect {{\n        irreversible: fn(self) -> Bool {{ true }}\n    }}\n}}\n"
     effects: effect_vocabulary.vocabulary_module(source)
-    canonical_effect_require("one source", effects)
+    canonical_effect_require("one source", effects, source)
     if effects.decls.len() != 5 || effects.decls[1].name != "Store.Read" || !effects.decls[0].irreversible || !effects.decls[2].irreversible || effects.decls[1].irreversible {
         panic("one source: unexpected declarations {effects.decls:Debug}")
     }
