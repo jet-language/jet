@@ -326,9 +326,10 @@ defaults: { test: quick }
 while the compiler, the settings, the environment, the machine and everything
 the row read are unchanged. A row whose program reads the clock or a file's
 times, draws random numbers, opens a database or calls foreign code is never
-kept, and the next run says why. Two things it can't see: whether a program the row didn't build
-itself (`date`, a tool built before) reads the clock, and free memory or load;
-so a kept result also ends after seven days.
+kept, nor is a row that starts a program the run didn't build (`date`, a shell,
+a tool built before): nobody sees what such a program reads of the clock. The
+next run says why. Free memory and the machine's load are no input, so a kept
+result also ends after seven days.
 `optimize:` runs the `tests` suite once per listed level, and runs a golden
 corpus at the matching tiers (none is `jet run`, basic `jet build`, full
 `jet build --release`). Each run's rows are its baseline in
