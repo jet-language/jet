@@ -372,17 +372,18 @@ call_effect_trait_method: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     failed: SpecialCheck{handled: true, value: None}
     graph: program.registration_graph
     nominal: graph.modules[resolved.module_index].nominals[resolved.nominal_row]
-    ^found_method: RegistrationTraitMethod?{None}
-    loop candidate in nominal.trait_methods {
+    ^found_row: -1
+    loop (row, candidate) in nominal.trait_methods {
         if candidate.symbol.name == method {
-            found_method = Val(candidate.copy())
+            found_row = row
             break
         }
     }
-    trait_method: found_method ?? {
+    if found_row < 0 {
         check.diagnostics.push(error2("E0302", method_span, "effect trait `{written}` has no method `{method}`", "an `#Effect` trait exposes only the methods declared in its trait body", "call a method declared on `{written}`"))
         return failed
     }
+    trait_method: nominal.trait_methods[found_row]
     param_offset: if trait_method.parameters.len() > 0 && trait_method.parameters[0].name == "self" { 1 } else { 0 }
     expected_count: trait_method.parameters.len() - param_offset
     if args.len() != expected_count {
@@ -394,7 +395,7 @@ call_effect_trait_method: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     loop arg_index in 0..<args.len() {
         param: trait_method.parameters[param_offset + arg_index]
         param_ty: type_resolve_declared_recursive(^type_delta, graph, param.ty, resolved.module_index, [foundation.TGenericParam]{})
-        params.push(CallParam{label: param.name.copy(), name: param.name.copy(), zone: foundation.ParamZone.PositionalOnly, default: None, default_ref: None, convention: param.convention, ty: param_ty, variadic: false})
+        params.push(CallParam{label: "", name: param.name.copy(), zone: foundation.ParamZone.PositionalOnly, default: None, default_ref: None, convention: param.convention, ty: param_ty, variadic: false})
         checked_arg: check_expression(^type_delta, tables, args[arg_index].expr, param_ty, program, environment, ^check) ?? return failed
         taken: param.convention == foundation.AccessConvention.Move && !scope_type_is_copy(^type_delta, checked_arg.ty, environment, program) && call_marked_move_place(^type_delta, tables, check.tables_own, args[arg_index].expr, checked_arg, program, environment)
         given: call_marked_move_value(^type_delta, tables, program, environment, ^check, taken, args[arg_index].expr, ^^checked_arg) ?? return failed
@@ -420,7 +421,7 @@ call_effect_trait_method: fn(type_delta: ^[foundation.InternerDelta], tables: fo
     }
     method_ref: foundation.TMethodRef{symbol: trait_method.symbol.id.copy(), name: method.copy(), mangled: false, trait_owner: Val(resolved.trait_symbol.id.copy()), operator_identity: None}
     call_effect_token: effect_trait_method_token(resolved, trait_method)
-    call_node: node2(program.registration_graph.interner, ^check.context, result_ty, foundation.NodeKind.HostCall{call: foundation.BodyHostCall.EffectCall{effect_key: resolved.effect_key.copy(), effect_token: call_effect_token, trait_name: resolved.trait_name.copy(), default_provider: resolved.meta.default_provider.copy(), method: method_ref, type_args: call_type_args.move(), args: checked_args.move()}}, span)
+    call_node: node2(program.registration_graph.interner, ^check.context, result_ty, foundation.NodeKind.HostCall{call: foundation.BodyHostCall.EffectCall{effect_key: resolved.effect_key.move(), effect_token: call_effect_token, trait_name: resolved.trait_name.copy(), default_provider: resolved.meta.default_provider.copy(), method: method_ref, type_args: call_type_args.move(), args: checked_args.move()}}, span)
     SpecialCheck{handled: true, value: expr_expected_owned(^type_delta, call_node, expected, environment, program, ^check.diagnostics)}
 }
 

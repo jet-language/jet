@@ -2109,78 +2109,104 @@ CALL_RULE_PAYLOAD_BYTES: 16777216
 // premises it gave; its payload is the rule's value as canonical JSON. False
 // when the payload has no such JSON, which is reported (E0984).
 call_rule_records: fn(landed: foundation.TComptimeValue, rule: CallRule, name: String, call_span: foundation.Span, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> Bool {
-    if landed == .Present(answer) {
-        made: fact_struct_field(answer, "derivation") ?? return true
-        if made == .Present(value) {
-            graph: program.registration_graph
-            at: comptime_reflection_span_of(fact_struct_field(value, "span") ?? return true) ?? call_span
-            maker: type_module_row(graph, rule.module_identity)
-            // The marker as a program writes it (`ecs.ScheduleCheck`), not by
-            // its module's identity.
-            marker: "{if maker >= 0 { graph.modules[maker].module_name.copy() } else { names.module_text(graph.module_table, rule.module_identity) }}.{rule.marker}"
-            tree: rule_payload_dyn(fact_struct_field(value, "payload") ?? return true)
-            encoded: json.canonical(tree) !! {
-                check.diagnostics.push(error2("E0984", at, "the evidence `{marker}` recorded has no canonical JSON: {err.reason}", "the compiler keeps a rule's payload as canonical JSON, so equal evidence always has the same identity", "record values JSON can hold exactly: finite numbers, and a whole number past 2^53 as text"))
-                return false
+    made: rule_record_made(landed) ?? return true
+    ^at: call_span
+    ^claim: ""
+    ^proved_by: ""
+    ^premises: [String]{}
+    ^tree: Dyn.Null
+    if made.move() == .Struct(_, fields) {
+        loop field in fields.move() {
+            if {
+                field.name == "span" -> at = comptime_reflection_span_of(field.value) ?? call_span
+                field.name == "claim" -> claim = rule_record_text(^^field.value)
+                field.name == "rule" -> proved_by = rule_record_text(^^field.value)
+                field.name == "premises" -> premises = rule_record_texts(^^field.value)
+                field.name == "payload" -> tree = rule_payload_dyn(^^field.value)
+                else -> {}
             }
-            if encoded.len() > CALL_RULE_PAYLOAD_BYTES {
-                check.diagnostics.push(error2("E0984", at, "the evidence `{marker}` recorded takes {encoded.len()} bytes, over the {CALL_RULE_PAYLOAD_BYTES} a record may hold", "each record is kept with the checked body and shown by `jet explain`, so its payload is bounded", "record the facts a reader needs, not all the rule computed"))
-                return false
-            }
-            module_path: if scope_caller_index(environment, graph) == .Val(row) { graph.modules[row].module_path.copy() } else { names.module_text(graph.module_table, environment.module_identity) }
-            identity: derivations.derivation_identity(module_path, "", "", shared_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, at))
-            premises: [loop premise in rule_record_texts(value, "premises") { premise }]
-            record: derivations.marker_derivation_record("{module_path}.{name}@{at.start}", rule_record_text(value, "claim"), marker, rule_record_text(value, "rule"), premises, identity, encoded)
-            loop held in check.context.derivations {
-                if held.record.id == record.id { return true }
-            }
-            check.context.derivations.push(foundation.MarkerDerivation{span: at, record: record})
         }
     }
+    graph: program.registration_graph
+    maker: type_module_row(graph, rule.module_identity)
+    // The marker as a program writes it (`ecs.ScheduleCheck`), not by its
+    // module's identity.
+    marker: if maker >= 0 { "{graph.modules[maker].module_name}.{rule.marker}" } else { "{names.module_text(graph.module_table, rule.module_identity)}.{rule.marker}" }
+    encoded: json.canonical(tree) !! {
+        check.diagnostics.push(error2("E0984", at, "the evidence `{marker}` recorded has no canonical JSON: {err.reason}", "the compiler keeps a rule's payload as canonical JSON, so equal evidence always has the same identity", "record values JSON can hold exactly: finite numbers, and a whole number past 2^53 as text"))
+        return false
+    }
+    if encoded.len() > CALL_RULE_PAYLOAD_BYTES {
+        check.diagnostics.push(error2("E0984", at, "the evidence `{marker}` recorded takes {encoded.len()} bytes, over the {CALL_RULE_PAYLOAD_BYTES} a record may hold", "each record is kept with the checked body and shown by `jet explain`, so its payload is bounded", "record the facts a reader needs, not all the rule computed"))
+        return false
+    }
+    module_path: if scope_caller_index(environment, graph) == .Val(row) { "{graph.modules[row].module_path}" } else { names.module_text(graph.module_table, environment.module_identity) }
+    identity: derivations.derivation_identity(module_path, "", "", shared_source_file_at(environment.source_segments, environment.source_file, environment.source_origin, at))
+    record: derivations.marker_derivation_record("{module_path}.{name}@{at.start}", claim, marker, proved_by, ^^premises, identity, ^^encoded)
+    loop held in check.context.derivations {
+        if held.record.id == record.id { return true }
+    }
+    check.context.derivations.push(foundation.MarkerDerivation{span: at, record: record})
     true
 }
 
-rule_record_text: fn(row: foundation.TComptimeValue, field: String) -> String {
-    if fact_struct_field(row, field) == .Val(value) {
-        if value == .String(text) { return text.copy() }
+// The derivation part of a rule's landed answer, None when it holds none.
+rule_record_made: fn(landed: foundation.TComptimeValue) -> foundation.TComptimeValue? {
+    if landed == .Present(answer) {
+        part: fact_struct_field(answer, "derivation") ?? return None
+        if part.move() == .Present(made) { return Val(made.move()) }
     }
+    None
+}
+
+rule_record_text: fn(value: ^^foundation.TComptimeValue) -> String {
+    if value.move() == .String(text) { return text.move() }
     ""
 }
 
-rule_record_texts: fn(row: foundation.TComptimeValue, field: String) -> [String] {
+rule_record_texts: fn(value: ^^foundation.TComptimeValue) -> [String] {
     ^texts: [String]{}
-    if fact_struct_field(row, field) == .Val(value) {
-        if value == .List(items) {
-            loop item in items {
-                if item == .String(text) { texts.push(text.copy()) }
-            }
-        }
+    if value.move() == .List(items) {
+        loop item in items.move() { texts.push(rule_record_text(^^item)) }
     }
     texts
 }
 
 // A number a compile-time run's Dyn holds by its spelling.
-rule_payload_number: fn(lexeme: String) -> Dyn {
-    #Raw("the compile-time run's Dyn already holds this as a validated numeric lexeme") { return Dyn.Number(lexeme.copy()) }
+rule_payload_number: fn(lexeme: ^^String) -> Dyn {
+    #Raw("the compile-time run's Dyn already holds this as a validated numeric lexeme") { return Dyn.Number(lexeme) }
 }
 
-// The Dyn a compile-time run's Dyn value `value` is.
-rule_payload_dyn: fn(value: foundation.TComptimeValue) -> Dyn {
-    if value == .Enum(_, variant, args) {
-        if args.len() == 0 { return Dyn.Null }
-        if args[0].value == {
+// The entries of a compile-time run's Dyn object, `items`.
+rule_payload_object: fn(items: ^^[foundation.TComptimeValue]) -> Dyn {
+    ^entries: [{key: String, value: Dyn}]{}
+    loop item in items.move() {
+        ^key: ""
+        ^held: Dyn.Null
+        if item.move() == .Struct(_, fields) {
+            loop field in fields.move() {
+                if field.name == "key" { key = rule_record_text(^^field.value) } else if field.name == "value" { held = rule_payload_dyn(^^field.value) }
+            }
+        }
+        entries.push({key: key, value: held})
+    }
+    Dyn.Object(entries)
+}
+
+// The Dyn a compile-time run's Dyn value `value` is. It takes the value: a
+// payload may hold megabytes, and no part of it is copied on the way.
+rule_payload_dyn: fn(value: ^^foundation.TComptimeValue) -> Dyn {
+    if value.move() == .Enum(_, variant, args) {
+        ^parts: args.move()
+        part: parts.pop() ?? return Dyn.Null
+        if part.value.move() == {
             .Bool(flag) -> return Dyn.Bool(flag)
             .Int(number) -> return Dyn.Int(number)
-            .BigInt(decimal) -> return rule_payload_number(decimal)
+            .BigInt(decimal) -> return rule_payload_number(^^decimal)
             .Float(number, _) -> return Dyn.Float(number)
-            .String(text) -> return if variant == "Number" { rule_payload_number(text) } else { Dyn.Text(text.copy()) }
-            .Bytes(bytes) -> return Dyn.Bytes(bytes.copy())
-            .List(items) -> {
-                if variant != "Object" { return Dyn.Array([loop item in items { rule_payload_dyn(item) }]) }
-                ^entries: [{key: String, value: Dyn}]{}
-                loop item in items { entries.push({key: rule_record_text(item, "key"), value: rule_payload_dyn(fact_struct_field(item, "value") ?? foundation.TComptimeValue.Unit)}) }
-                return Dyn.Object(entries)
-            }
+            .String(text) -> return if variant == "Number" { rule_payload_number(^^text) } else { Dyn.Text(text.move()) }
+            .Bytes(bytes) -> return Dyn.Bytes(bytes.move())
+            .List(items) -> return if variant == "Object" { rule_payload_object(^^items) } else { Dyn.Array([loop item in items.move() { rule_payload_dyn(^^item) }]) }
             .Char(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> {}
         }
     }
