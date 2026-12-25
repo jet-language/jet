@@ -195,7 +195,7 @@ base for an enum case's payload, which is always written whole.
 `groups["fruit"].push("apple")` starts an empty list; text, maps and sets start
 empty too. Only a read of a missing entry stops, and `m.get(key) ?? start`
 names a read's fallback. This replaces D-MAP-SLOT1=A, whose form
-`counts[key, or: 0]` is no longer Jet (E0003, which `jet fix` rewrites), and
+`counts[key, or: 0]` is no longer Jet (E0003, which `jet fix --all` rewrites), and
 the clause of D-SCRIPT-SLOTADD1=A that refused `m[key] += value`. That
 decision's list part stays: a list index out of range stops before any write.
 A type with no natural empty value, such as a struct, still stops.
