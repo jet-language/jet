@@ -21,19 +21,12 @@
 // after IR_RANGE_WIDEN rounds widens to unbounded, then IR_RANGE_NARROW
 // descending rounds win back the bounds the loop tests imply.
 //
-// A bound is an inline Int (only a word constant past them is not), so
-// ranging allocates no big integers. The sentinels IR_RANGE_LOW and
-// IR_RANGE_HIGH are the ends of the inline Ints [-2^62, 2^62 - 1]. A low
-// bound at IR_RANGE_LOW, or a high bound at IR_RANGE_HIGH, means unbounded,
-// unless the range is marked inline (IRRange.inline); then every bound is
-// taken as written. A range is inline when it is marked or lies strictly
-// between the sentinels. An inline word range is exact for its bits (word
-// arithmetic on it cannot wrap). The mark comes from a failed IntBig guard,
-// a constant, a copy, a phi of inline arguments, a bit operation of inline
-// operands and a division of an inline dividend by an inline positive
-// divisor. A computed bound past a sentinel stops at it, which keeps it a
-// bound on that side. An unsigned word's comparison or division is read
-// through the ranges only when its operands are nonnegative.
+// A finite bound must fit an inline Int. Compute endpoints exactly, then
+// admit the interval as a whole: clipping even one end can invent a sign
+// after word wraparound. An open interval may still carry a proven bound
+// from a branch, predicate, mask or remainder. The parallel arrays encode
+// missing bounds at the inline limits; only the range accessors interpret
+// this encoding. Unsigned order and division need nonnegative signed bits.
 //
 // An inline Int (bits 63 and 62 agree, X64Select) is the i64 itself and owns
 // nothing. For an Int whose range is inline: its
@@ -146,9 +139,27 @@ range_top: fn() -> Range2 {
 
 range_none: fn() -> Range2 { Range2{known: false, lo: 0, hi: 0, inline: false} }
 
-range_make: fn(lo: Int, hi: Int) -> Range2 {
-    Range2{known: true, lo: if lo <= RANGE_LOW { RANGE_LOW } else { lo }, hi: if hi >= shared3.RANGE_HIGH { shared3.RANGE_HIGH } else { hi }, inline: false}
+range_finite: fn(x: Int) -> Bool { x >= RANGE_LOW && x <= shared3.RANGE_HIGH }
+
+// Unknown is top, not the empty set: a phi must include this input.
+// Store a real limit only with both ends present. Otherwise the compact
+// representation could mistake an open interval for a singleton.
+range_bounds: fn(lo: Int, hi: Int, has_lo: Bool, has_hi: Bool) -> Range2 {
+    if (has_lo && !range_finite(lo)) || (has_hi && !range_finite(hi)) { return range_top() }
+    if has_lo && has_hi {
+        if lo > hi { return range_top() }
+        return Range2{known: true, lo: lo, hi: hi, inline: true}
+    }
+    if has_lo && lo > RANGE_LOW && lo < shared3.RANGE_HIGH {
+        return Range2{known: true, lo: lo, hi: shared3.RANGE_HIGH, inline: false}
+    }
+    if has_hi && hi > RANGE_LOW && hi < shared3.RANGE_HIGH {
+        return Range2{known: true, lo: RANGE_LOW, hi: hi, inline: false}
+    }
+    range_top()
 }
+
+range_make: fn(lo: Int, hi: Int) -> Range2 { range_bounds(lo, hi, true, true) }
 
 // Value `value`'s range so far.
 range_so_far: fn(r: Ranges, value: Int) -> Range2 {
@@ -156,7 +167,7 @@ range_so_far: fn(r: Ranges, value: Int) -> Range2 {
 }
 
 range_inline: fn(r: Range2) -> Bool {
-    r.known && r.lo <= r.hi && (r.inline || (r.lo > RANGE_LOW && r.hi < shared3.RANGE_HIGH))
+    r.known && r.lo <= r.hi && range_has_lo(r) && range_has_hi(r)
 }
 
 // Whether every value of `r` is an inline Int of `bits` signed bits (an
@@ -166,51 +177,13 @@ range_within: fn(r: Range2, bits: Int) -> Bool {
     r.known && r.lo <= r.hi && r.lo >= 0 - (1 << (bits - 1)) && r.hi <= (1 << (bits - 1)) - 1
 }
 
-range_bounded: fn(r: Range2) -> Bool {
-    r.inline || (r.lo > RANGE_LOW && r.hi < shared3.RANGE_HIGH)
-}
+range_has_lo: fn(r: Range2) -> Bool { r.known && (r.inline || r.lo > RANGE_LOW) }
 
-range_has_lo: fn(r: Range2) -> Bool { r.inline || r.lo > RANGE_LOW }
+range_has_hi: fn(r: Range2) -> Bool { r.known && (r.inline || r.hi < shared3.RANGE_HIGH) }
 
-range_has_hi: fn(r: Range2) -> Bool { r.inline || r.hi < shared3.RANGE_HIGH }
+range_nonnegative: fn(r: Range2) -> Bool { range_has_lo(r) && r.lo >= 0 }
 
-// x + y for bounds x and y, stopped at the sentinels.
-range_add: fn(x: Int, y: Int) -> Int {
-    if x > 0 && y > 0 && x > shared3.RANGE_HIGH - y { return shared3.RANGE_HIGH }
-    if x < 0 && y < 0 && x < RANGE_LOW - y { return RANGE_LOW }
-    x + y
-}
-
-// x * y for bounds x and y, stopped at the sentinels.
-range_mul: fn(x: Int, y: Int) -> Int {
-    if x == 0 || y == 0 { return 0 }
-    over: if (x < 0) == (y < 0) { shared3.RANGE_HIGH } else { RANGE_LOW }
-    if x == RANGE_LOW || y == RANGE_LOW { return over }
-    x_size: if x < 0 { 0 - x } else { x }
-    y_size: if y < 0 { 0 - y } else { y }
-    if x_size > shared3.RANGE_HIGH /% y_size { return over }
-    x * y
-}
-
-// -x for a bound x, stopped at IR_RANGE_HIGH (-IR_RANGE_LOW is past it).
-range_neg: fn(x: Int) -> Int { if x <= RANGE_LOW { shared3.RANGE_HIGH } else { 0 - x } }
-
-// Whether x + y for inline bounds x and y is itself inline (ir_range_add
-// stops nothing).
-range_fits: fn(x: Int, y: Int) -> Bool {
-    if x > 0 && y > 0 { return x <= shared3.RANGE_HIGH - y }
-    if x < 0 && y < 0 { return x >= RANGE_LOW - y }
-    true
-}
-
-// Whether a + b (or a - b) of inline operands has inline bounds on both
-// ends: ir_range_binary then gives them as they are, so the sum is inline.
-range_sum_inline: fn(op: shared3.Op2, a: Range2, b: Range2) -> Bool {
-    if !range_inline(a) || !range_inline(b) { return false }
-    if op == .Add { return range_fits(a.lo, b.lo) && range_fits(a.hi, b.hi) }
-    if op != .Sub || b.lo <= RANGE_LOW { return false }
-    range_fits(a.lo, 0 - b.hi) && range_fits(a.hi, 0 - b.lo)
-}
+range_positive: fn(r: Range2) -> Bool { range_has_lo(r) && r.lo > 0 }
 
 // Whether value `used` (-1: none) has a range.
 range_has: fn(s: shared3.Ssa, r: Ranges, used: Int) -> Bool {
@@ -221,23 +194,26 @@ range_is_compare: fn(op: shared3.Op2) -> Bool {
     op == .Lt || op == .Le || op == .Gt || op == .Ge || op == .Eq || op == .Ne
 }
 
-// Converts integer bounds into an `IRRange` clamped to the inline sentinels,
-// marking it `inline` only when both ends are finite and inside
-// `[IR_RANGE_LOW, IR_RANGE_HIGH]`. None when unbounded on both sides or empty.
+// Empty or unrepresentable predicate bounds add no fact.
 range_from_bounds: fn(lo_raw: Int, hi_raw: Int, has_lo: Bool, has_hi: Bool) -> Range2? {
-    if !has_lo && !has_hi { return None }
-    if has_lo && has_hi && lo_raw > hi_raw { return None }
-    fits_lo: has_lo && lo_raw >= RANGE_LOW && lo_raw <= shared3.RANGE_HIGH
-    fits_hi: has_hi && hi_raw >= RANGE_LOW && hi_raw <= shared3.RANGE_HIGH
-    lo: if !has_lo || lo_raw < RANGE_LOW { RANGE_LOW } else if lo_raw > shared3.RANGE_HIGH { shared3.RANGE_HIGH } else { lo_raw }
-    hi: if !has_hi || hi_raw > shared3.RANGE_HIGH { shared3.RANGE_HIGH } else if hi_raw < RANGE_LOW { RANGE_LOW } else { hi_raw }
-    inline: fits_lo && fits_hi
-    if !inline && lo <= RANGE_LOW && hi >= shared3.RANGE_HIGH { return None }
-    Val(Range2{known: true, lo: lo, hi: hi, inline: inline})
+    bounds: range_bounds(lo_raw, hi_raw, has_lo, has_hi)
+    if !range_has_lo(bounds) && !range_has_hi(bounds) { return None }
+    Val(bounds)
 }
 
 range_seed: fn(r: Ranges, value: Int) -> Range2 {
     Range2{known: true, lo: r.seed_lo[value], hi: r.seed_hi[value], inline: r.seed_inline[value]}
+}
+
+// Widening discards a growing end even if both inputs were finite.
+range_union: fn(a: Range2, b: Range2, widen: Bool) -> Range2 {
+    if !a.known { return b }
+    if !b.known { return a }
+    lo: if b.lo < a.lo { b.lo } else { a.lo }
+    hi: if b.hi > a.hi { b.hi } else { a.hi }
+    has_lo: range_has_lo(a) && range_has_lo(b) && !(widen && lo < a.lo)
+    has_hi: range_has_hi(a) && range_has_hi(b) && !(widen && hi > a.hi)
+    range_bounds(lo, hi, has_lo, has_hi)
 }
 
 // The tighter intersection of `a` and seeded bound `b` (leaving `a` unchanged
@@ -249,7 +225,7 @@ range_intersect: fn(a: Range2, b: Range2) -> Range2 {
     if lo > hi { return a }
     real_lo: range_has_lo(a) || range_has_lo(b)
     real_hi: range_has_hi(a) || range_has_hi(b)
-    Range2{known: true, lo: lo, hi: hi, inline: real_lo && real_hi}
+    range_bounds(lo, hi, real_lo, real_hi)
 }
 
 // The integer range `rules` (`TTypeDef.predicates`: `#Check` and `Range`)
@@ -466,18 +442,12 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
                 range_changed(r, readers, ^stale, value, got)
                 skip
             }
-            // The union: inline when both sides are.
-            mark: range_inline(range_so_far(r, value)) && range_inline(got)
-            ^lo: if got.lo < r.lo[value] { got.lo } else { r.lo[value] }
-            ^hi: if got.hi > r.hi[value] { got.hi } else { r.hi[value] }
-            if lo == r.lo[value] && hi == r.hi[value] && mark == r.inline[value] { skip }
-            if s.val_kind[value] == .Phi && round >= RANGE_WIDEN {
-                if lo < r.lo[value] { lo = RANGE_LOW }
-                if hi > r.hi[value] { hi = shared3.RANGE_HIGH }
-            }
-            r.lo[value] = lo
-            r.hi[value] = hi
-            r.inline[value] = mark
+            old: range_so_far(r, value)
+            joined: range_union(old, got, s.val_kind[value] == .Phi && round >= RANGE_WIDEN)
+            if joined.lo == old.lo && joined.hi == old.hi && joined.inline == old.inline { skip }
+            r.lo[value] = joined.lo
+            r.hi[value] = joined.hi
+            r.inline[value] = joined.inline
             changed = true
             range_changed(r, readers, ^stale, value, got)
         }
@@ -620,15 +590,13 @@ range_descend: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges, count: Int, r
             }
             if !found.known[value] || found.lo[value] > found.hi[value] { skip }
             got: Range2{known: true, lo: found.lo[value], hi: found.hi[value], inline: found.inline[value]}
-            // The intersection: inline when either side is.
-            mark: range_inline(range_so_far(r, value)) || range_inline(got)
-            lo: if got.lo > r.lo[value] { got.lo } else { r.lo[value] }
-            hi: if got.hi < r.hi[value] { got.hi } else { r.hi[value] }
-            if lo == r.lo[value] && hi == r.hi[value] && mark == r.inline[value] { skip }
+            old: range_so_far(r, value)
+            narrowed: range_intersect(old, got)
+            if narrowed.lo == old.lo && narrowed.hi == old.hi && narrowed.inline == old.inline { skip }
             changed = true
-            r.lo[value] = lo
-            r.hi[value] = hi
-            r.inline[value] = mark
+            r.lo[value] = narrowed.lo
+            r.hi[value] = narrowed.hi
+            r.inline[value] = narrowed.inline
             loop k in readers.start[value]..<readers.start[value + 1] {
                 stale[readers.rows[k]] = true
             }
@@ -649,28 +617,24 @@ range_descend: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges, count: Int, r
 range_counted: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges) -> Bool {
     ^found: false
     loop value in s.phi_val {
-        if !range_counted_phi(s, r, value) || range_bounded(range_so_far(r, value)) { skip }
+        if !range_counted_phi(s, r, value) || range_inline(range_so_far(r, value)) { skip }
         phi: s.val_at[value]
         join: s.phi_join[phi]
         if s.join_edges[join].len() != 2 { skip }
         loop back in 0..<2 {
             d: range_accum_delta(f, s, r, join, value, shared3.phi_arg(s, phi, back), 0)
-            if !d.known || !range_bounded(d) || (d.lo == 0 && d.hi == 0) { skip }
+            if !range_inline(d) || (d.lo == 0 && d.hi == 0) { skip }
             entry: 1 - back
             start: range_at(f, s, r, shared3.phi_arg(s, phi, entry), s.edge_block[s.join_edges[join][entry]])
-            if !start.known || !range_bounded(start) { skip }
+            if !range_inline(start) { skip }
             passes: range_passes(f, s, r, join, back)
-            if passes < 0 || passes >= shared3.RANGE_HIGH { skip }
-            step_lo: if d.lo < 0 { range_mul(passes, d.lo) } else { 0 }
-            step_hi: if d.hi > 0 { range_mul(passes, d.hi) } else { 0 }
-            if step_lo <= RANGE_LOW || step_hi >= shared3.RANGE_HIGH { skip }
-            lo: range_add(start.lo, step_lo)
-            hi: range_add(start.hi, step_hi)
-            if lo > r.lo[value] { r.lo[value] = lo }
-            if hi < r.hi[value] { r.hi[value] = hi }
-            if (r.lo[value] > RANGE_LOW && r.hi[value] < shared3.RANGE_HIGH) || (range_inline(start) && range_fits(start.lo, step_lo) && range_fits(start.hi, step_hi)) {
-                r.inline[value] = true
-            }
+            if passes < 0 { skip }
+            span: range_binary(.Mul, range_make(0, passes), d)
+            bounds: range_binary(.Add, start, span)
+            if !range_inline(bounds) { skip }
+            if bounds.lo > r.lo[value] { r.lo[value] = bounds.lo }
+            if bounds.hi < r.hi[value] { r.hi[value] = bounds.hi }
+            r.inline[value] = true
             found = true
         }
     }
@@ -690,33 +654,23 @@ range_passes: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int, back
     // SSA already indexes the counters in value order. Avoid a whole
     // function scan per candidate accumulator.
     loop value in s.join_phis[join] {
-        if !range_counted_phi(s, r, value) || !range_bounded(range_so_far(r, value)) {
+        if !range_counted_phi(s, r, value) || !range_inline(range_so_far(r, value)) {
             skip
         }
         phi: s.val_at[value]
         c: range_counter_step(f, s, r, value, shared3.phi_arg(s, phi, back))
-        if !c.known || !range_has_lo(c) || !range_has_hi(c) { skip }
+        if !range_inline(c) { skip }
         start: range_at(f, s, r, shared3.phi_arg(s, phi, entry), s.edge_block[s.join_edges[join][entry]])
-        if !start.known || !range_bounded(start) { skip }
+        if !range_inline(start) { skip }
         ^passes: -1
         if c.lo >= 1 {
-            passes = if {
-                r.hi[value] < start.lo -> 0
-                start.lo <= RANGE_LOW -> shared3.RANGE_HIGH
-                else -> {
-                    diff: range_add(r.hi[value], 0 - start.lo)
-                    if diff >= shared3.RANGE_HIGH { shared3.RANGE_HIGH } else { diff /% c.lo }
-                }
-            }
+            diff: r.hi[value] - start.lo
+            if !range_finite(diff) { skip }
+            passes = if diff < 0 { 0 } else { diff /% c.lo }
         } else if c.hi <= -1 {
-            passes = if {
-                r.lo[value] > start.hi -> 0
-                r.lo[value] <= RANGE_LOW -> shared3.RANGE_HIGH
-                else -> {
-                    diff: range_add(start.hi, 0 - r.lo[value])
-                    if diff >= shared3.RANGE_HIGH { shared3.RANGE_HIGH } else { diff /% (0 - c.hi) }
-                }
-            }
+            diff: start.hi - r.lo[value]
+            if !range_finite(diff) || !range_finite(0 - c.hi) { skip }
+            passes = if diff < 0 { 0 } else { diff /% (0 - c.hi) }
         }
         if passes < 0 { skip }
         if best < 0 || passes < best { best = passes }
@@ -746,7 +700,7 @@ range_counter_step: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: In
         return range_none()
     }
     b: range_at(f, s, r, s.use_b[at], s.block[at])
-    if !b.known || !range_bounded(b) || b.lo <= RANGE_LOW { return range_none() }
+    if !range_inline(b) { return range_none() }
     range_make(0 - b.hi, 0 - b.lo)
 }
 
@@ -764,12 +718,8 @@ range_accum_delta: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int,
         ^out: range_none()
         loop k in 0..<s.join_edges[inner_join].len() {
             arm: range_accum_delta(f, s, r, join, value, shared3.phi_arg(s, inner_phi, k), depth + 1)
-            if !arm.known || !range_bounded(arm) { return range_none() }
-            if !out.known { out = arm } else {
-                if arm.lo < out.lo { out.lo = arm.lo }
-                if arm.hi > out.hi { out.hi = arm.hi }
-                out.inline = range_inline(out) && range_inline(arm)
-            }
+            if !range_inline(arm) { return range_none() }
+            out = range_union(out, arm, false)
         }
         return out
     }
@@ -786,27 +736,27 @@ range_accum_delta: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, join: Int,
         }
         if range_has(s, r, s.use_b[at]) {
             step: range_at(f, s, r, s.use_b[at], s.block[at])
-            if step.known && range_bounded(step) {
+            if step.known && range_inline(step) {
                 prev: range_accum_delta(f, s, r, join, value, s.use_a[at], depth + 1)
-                if prev.known && range_bounded(prev) { return range_binary(.Add, prev, step) }
+                if prev.known && range_inline(prev) { return range_binary(.Add, prev, step) }
             }
         }
         if range_has(s, r, s.use_a[at]) {
             step: range_at(f, s, r, s.use_a[at], s.block[at])
-            if step.known && range_bounded(step) {
+            if step.known && range_inline(step) {
                 prev: range_accum_delta(f, s, r, join, value, s.use_b[at], depth + 1)
-                if prev.known && range_bounded(prev) { return range_binary(.Add, prev, step) }
+                if prev.known && range_inline(prev) { return range_binary(.Add, prev, step) }
             }
         }
         return range_none()
     }
     if !range_has(s, r, s.use_b[at]) { return range_none() }
     b: range_at(f, s, r, s.use_b[at], s.block[at])
-    if !b.known || !range_bounded(b) || b.lo <= RANGE_LOW { return range_none() }
+    if !range_inline(b) { return range_none() }
     neg_b: range_make(0 - b.hi, 0 - b.lo)
     if range_held(f, s, r, shared3.find2(s, s.use_a[at])) == value { return neg_b }
     prev: range_accum_delta(f, s, r, join, value, s.use_a[at], depth + 1)
-    if prev.known && range_bounded(prev) { return range_binary(.Add, prev, neg_b) }
+    if prev.known && range_inline(prev) { return range_binary(.Add, prev, neg_b) }
     range_none()
 }
 
@@ -943,17 +893,16 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
     // value `rel` other.
     ^rel: if left == value { op } else { range_swap(op) }
     if !holds { rel = range_negate(rel) }
-    // A side holds as written when its range is inline or it is not at its
-    // sentinel; the narrowed range is inline when both its sides do.
-    other_lo: r.inline[other] || r.lo[other] > RANGE_LOW
-    other_hi: r.inline[other] || r.hi[other] < shared3.RANGE_HIGH
+    peer: range_so_far(r, other)
+    other_lo: range_has_lo(peer)
+    other_hi: range_has_hi(peer)
     ^lo: lo_in
     ^hi: hi_in
-    ^real_lo: inline_in || lo_in > RANGE_LOW
-    ^real_hi: inline_in || hi_in < shared3.RANGE_HIGH
+    ^real_lo: range_has_lo(same)
+    ^real_hi: range_has_hi(same)
     if rel == {
         .Lt -> {
-            if other_hi && r.hi[other] > RANGE_LOW && r.hi[other] - 1 <= hi {
+            if other_hi && range_finite(r.hi[other] - 1) && r.hi[other] - 1 <= hi {
                 hi = r.hi[other] - 1
                 real_hi = true
             }
@@ -965,7 +914,7 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
             }
         }
         .Gt -> {
-            if other_lo && r.lo[other] < shared3.RANGE_HIGH && r.lo[other] + 1 >= lo {
+            if other_lo && range_finite(r.lo[other] + 1) && r.lo[other] + 1 >= lo {
                 lo = r.lo[other] + 1
                 real_lo = true
             }
@@ -989,7 +938,7 @@ range_narrow: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, lo_in: Int, hi_
         .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ne | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {}
     }
     if lo > hi { return range_none() }
-    Range2{known: true, lo: lo, hi: hi, inline: real_lo && real_hi}
+    range_bounds(lo, hi, real_lo, real_hi)
 }
 
 // `a op b` as `b op' a`.
@@ -1053,13 +1002,7 @@ range_write: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> R
     block: s.block[at]
     op: f.op[at]
     if op == {
-        // A constant inside the inline Ints (an Int constant always is) is
-        // an inline one.
-        .Const -> {
-            c: f.a[at]
-            if c < RANGE_LOW || c > shared3.RANGE_HIGH { return range_make(c, c) }
-            Range2{known: true, lo: c, hi: c, inline: true}
-        }
+        .Const -> range_make(f.a[at], f.a[at])
         .Copy | .Move -> {
             if !range_has(s, r, s.use_a[at]) { return range_top() }
             a: range_at(f, s, r, s.use_a[at], block)
@@ -1073,7 +1016,8 @@ range_write: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> R
             if !range_has(s, r, s.use_a[at]) { return range_top() }
             a: range_at(f, s, r, s.use_a[at], block)
             if !a.known { return a }
-            range_make(if !range_has_hi(a) { RANGE_LOW } else { range_neg(a.hi) }, if !range_has_lo(a) || a.lo <= RANGE_LOW { shared3.RANGE_HIGH } else { 0 - a.lo })
+            if !range_inline(a) { return range_top() }
+            range_make(0 - a.hi, 0 - a.lo)
         }
         .Add | .Sub | .Mul | .FloorDiv | .Div | .Mod | .Rem | .BitAnd -> {
             if !range_has(s, r, s.use_a[at]) || !range_has(s, r, s.use_b[at]) {
@@ -1082,25 +1026,10 @@ range_write: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> R
             a: range_at(f, s, r, s.use_a[at], block)
             b: range_at(f, s, r, s.use_b[at], block)
             if !a.known || !b.known { return range_none() }
-            // A bit operation of inline operands is inline; so is a division
-            // of an inline dividend by an inline positive divisor, which is no
-            // larger than the dividend (a remainder, than the divisor), and a
-            // sum or difference whose bounds are inline.
-            mark: range_inline(a) && range_inline(b)
-            if op == .BitAnd {
-                masked: range_mask(a, b)
-                return Range2{known: masked.known, lo: masked.lo, hi: masked.hi, inline: masked.known && mark}
-            }
-            // An unsigned word divides its bits as unsigned.
+            if op == .BitAnd { return range_mask(a, b) }
             division: op == .FloorDiv || op == .Div || op == .Mod || op == .Rem
-            if division && r.unsigned[value] && a.lo < 0 { return range_top() }
-            ^got: range_binary(op, a, b)
-            // Two nonnegative Int factors, not both bounded: at least the
-            // product of their low bounds.
-            if op == .Mul && r.exact[value] && !(range_bounded(a) && range_bounded(b)) && range_has_lo(a) && range_has_lo(b) && a.lo >= 0 && b.lo >= 0 {
-                got = range_make(range_mul(a.lo, b.lo), shared3.RANGE_HIGH)
-            }
-            Range2{known: got.known, lo: got.lo, hi: got.hi, inline: got.known && ((division && mark && b.lo > 0) || range_sum_inline(op, a, b))}
+            if division && r.unsigned[value] && !range_nonnegative(a) { return range_top() }
+            range_binary(op, a, b)
         }
         .BitOr | .BitXor | .Shl | .Shr -> {
             if !range_has(s, r, s.use_a[at]) || !range_has(s, r, s.use_b[at]) {
@@ -1121,11 +1050,11 @@ range_write: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> R
 // [lo + c + 1, hi], and for c = -2^j, which rounds down to a multiple of
 // 2^j, within [lo & c, hi & c].
 range_mask: fn(a: Range2, b: Range2) -> Range2 {
-    if b.lo == b.hi && b.lo >= 0 { return range_make(0, b.lo) }
-    if a.lo == a.hi && a.lo >= 0 { return range_make(0, a.lo) }
-    if a.lo >= 0 && b.lo >= 0 { return range_make(0, if a.hi < b.hi { a.hi } else { b.hi }) }
-    if b.lo == b.hi && b.lo < 0 && b.lo > RANGE_LOW { return range_cleared(a, b.lo) }
-    if a.lo == a.hi && a.lo < 0 && a.lo > RANGE_LOW { return range_cleared(b, a.lo) }
+    if range_inline(b) && b.lo == b.hi && b.lo >= 0 { return range_make(0, b.lo) }
+    if range_inline(a) && a.lo == a.hi && a.lo >= 0 { return range_make(0, a.lo) }
+    if range_nonnegative(a) && range_nonnegative(b) { return range_bounds(0, if a.hi < b.hi { a.hi } else { b.hi }, true, range_has_hi(a) || range_has_hi(b)) }
+    if range_inline(b) && b.lo == b.hi && b.lo < 0 { return range_cleared(a, b.lo) }
+    if range_inline(a) && a.lo == a.hi && a.lo < 0 { return range_cleared(b, a.lo) }
     range_top()
 }
 
@@ -1134,10 +1063,10 @@ range_cleared: fn(a: Range2, c: Int) -> Range2 {
     power: 0 - c
     rounds: power & power - 1 == 0
     ^lo: RANGE_LOW
-    if range_has_lo(a) { lo = if rounds { a.lo & c } else { range_add(a.lo, c + 1) } }
+    if range_has_lo(a) { lo = if rounds { a.lo & c } else { a.lo + c + 1 } }
     ^hi: shared3.RANGE_HIGH
     if range_has_hi(a) { hi = if rounds { a.hi & c } else { a.hi } }
-    range_make(lo, hi)
+    range_bounds(lo, hi, range_has_lo(a), range_has_hi(a))
 }
 
 // `a | b` and `a ^ b` of nonnegative sides with high bounds: within
@@ -1163,14 +1092,44 @@ range_bits: fn(op: shared3.Op2, a: Range2, b: Range2) -> Range2 {
 // bit leaves even a wrapping word's 64 and the shift is exact; to the right
 // a nonnegative word shifts alike signed or not.
 range_shift: fn(op: shared3.Op2, a: Range2, n: Range2) -> Range2 {
-    if !range_has_lo(a) || a.lo < 0 || !range_bounded(n) || n.lo < 0 || n.hi > 62 {
+    if !range_has_lo(a) || a.lo < 0 || !range_inline(n) || n.lo < 0 || n.hi > 62 {
         return range_top()
     }
     if op == .Shr {
-        return range_make(a.lo >> n.hi, if range_has_hi(a) { a.hi >> n.lo } else { shared3.RANGE_HIGH })
+        return range_bounds(a.lo >> n.hi, if range_has_hi(a) { a.hi >> n.lo } else { 0 }, true, range_has_hi(a))
     }
     if !range_has_hi(a) || a.hi > (shared3.RANGE_HIGH >> n.hi) { return range_top() }
     range_make(a.lo << n.lo, a.hi << n.hi)
+}
+
+#Test("Range ends never turn a wrapped word into a sign or shift proof") {
+    x: range_make(4000000000000000000, 4000000000000000001)
+    twice: range_binary(.Add, x, x)
+    z: range_binary(.Add, twice, x)
+    three: range_make(3, 3)
+    widened: range_union(three, range_make(3, 4), true)
+    assert(range_has_lo(widened) && !range_has_hi(widened))
+    assert(!range_inline(range_binary(.Add, widened, three)))
+    assert(range_inline(range_intersect(widened, range_make(0, 9))))
+    limit: range_make(shared3.RANGE_HIGH, shared3.RANGE_HIGH)
+    assert(range_inline(limit))
+    assert_eq(range_decided(shared3.Op2.Le, widened, limit), -1)
+    assert_eq(range_decided(shared3.Op2.Ge, widened, three), 1)
+    assert(!range_has_lo(twice))
+    assert(!range_has_hi(twice))
+    assert(!range_has_lo(z))
+    assert(!range_has_hi(z))
+    assert(!range_has_hi(range_binary(.Sub, range_make(-4000000000000000000, -4000000000000000000), x)))
+    assert(!range_has_lo(range_binary(.Mul, x, three)))
+    assert(!range_has_lo(range_make(shared3.RANGE_HIGH + 1, shared3.RANGE_HIGH + 1)))
+    assert(!range_has_hi(range_make(RANGE_LOW - 1, RANGE_LOW - 1)))
+    rem: range_binary(.Rem, z, three)
+    assert(range_has_lo(rem) && rem.lo < 0)
+    assert(!range_has_hi(range_binary(.Mod, three, z)))
+    assert(!range_has_lo(range_shift(shared3.Op2.Shr, twice, range_make(60, 60))))
+    assert(range_inline(range_binary(.Add, range_make(1, 2), three)))
+    assert(range_inline(range_binary(.Sub, range_make(3, 9), three)))
+    assert(range_inline(range_binary(.Mul, range_make(0, 99), three)))
 }
 
 // A pixel's lanes: a byte or'd with a byte shifted into the second, a
@@ -1198,16 +1157,17 @@ range_shift: fn(op: shared3.Op2, a: Range2, n: Range2) -> Range2 {
 }
 
 range_binary: fn(op: shared3.Op2, a: Range2, b: Range2) -> Range2 {
+    if op == .Add || op == .Sub || op == .Mul {
+        if !range_inline(a) || !range_inline(b) { return range_top() }
+    }
     if op == {
-        .Add -> range_make(if !(range_has_lo(a) && range_has_lo(b)) { RANGE_LOW } else { range_add(a.lo, b.lo) }, if !(range_has_hi(a) && range_has_hi(b)) { shared3.RANGE_HIGH } else { range_add(a.hi, b.hi) })
-        // -b.hi stops at IR_RANGE_HIGH, below it: still a low bound.
-        .Sub -> range_make(if !(range_has_lo(a) && range_has_hi(b)) { RANGE_LOW } else { range_add(a.lo, range_neg(b.hi)) }, if !(range_has_hi(a) && range_has_lo(b)) || b.lo <= RANGE_LOW { shared3.RANGE_HIGH } else { range_add(a.hi, 0 - b.lo) })
+        .Add -> range_make(a.lo + b.lo, a.hi + b.hi)
+        .Sub -> range_make(a.lo - b.hi, a.hi - b.lo)
         .Mul -> {
-            if !range_bounded(a) || !range_bounded(b) { return range_top() }
-            p1: range_mul(a.lo, b.lo)
-            p2: range_mul(a.lo, b.hi)
-            p3: range_mul(a.hi, b.lo)
-            p4: range_mul(a.hi, b.hi)
+            p1: a.lo * b.lo
+            p2: a.lo * b.hi
+            p3: a.hi * b.lo
+            p4: a.hi * b.hi
             ^lo: p1
             ^hi: p1
             corners: [Int]{p2, p3, p4}
@@ -1219,15 +1179,15 @@ range_binary: fn(op: shared3.Op2, a: Range2, b: Range2) -> Range2 {
         }
         .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
             // By a positive divisor only.
-            if b.lo <= 0 { return range_top() }
+            if !range_positive(b) { return range_top() }
             if op == .Mod || op == .Rem {
                 // A floored remainder takes the divisor's sign.
                 if !range_has_hi(b) {
-                    if a.lo >= 0 { return range_make(0, a.hi) }
-                    return if op == .Mod { range_make(0, shared3.RANGE_HIGH) } else { range_top() }
+                    if range_nonnegative(a) { return range_bounds(0, a.hi, true, range_has_hi(a)) }
+                    return if op == .Mod { range_bounds(0, 0, true, false) } else { range_top() }
                 }
                 c: b.hi
-                if a.lo >= 0 { return range_make(0, if a.hi < c - 1 { a.hi } else { c - 1 }) }
+                if range_nonnegative(a) { return range_make(0, if range_has_hi(a) && a.hi < c - 1 { a.hi } else { c - 1 }) }
                 if op == .Mod { return range_make(0, c - 1) }
                 return range_make(1 - c, c - 1)
             }
@@ -1238,7 +1198,7 @@ range_binary: fn(op: shared3.Op2, a: Range2, b: Range2) -> Range2 {
                 else -> a.lo /% least
             }
             hi: if !range_has_hi(a) { shared3.RANGE_HIGH } else if a.hi >= 0 { a.hi /% least } else { 0 }
-            range_make(lo, hi)
+            range_bounds(lo, hi, range_has_lo(a), range_has_hi(a))
         }
     }
 }
@@ -1252,15 +1212,7 @@ range_phi: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, phi: Int) -> Range
         arg: shared3.phi_arg(s, phi, k)
         if !range_has(s, r, arg) { return range_top() }
         got: range_at(f, s, r, arg, s.edge_block[edge])
-        if !got.known { skip }
-        if !out.known {
-            out = got
-            skip
-        }
-        mark: range_inline(out) && range_inline(got)
-        if got.lo < out.lo { out.lo = got.lo }
-        if got.hi > out.hi { out.hi = got.hi }
-        out.inline = mark
+        out = range_union(out, got, false)
     }
     out
 }
@@ -1268,30 +1220,32 @@ range_phi: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, phi: Int) -> Range
 // Whether comparison `op` of `a` and `b` is decided: 1 true, 0 false, -1
 // not decided.
 range_decided: fn(op: shared3.Op2, a: Range2, b: Range2) -> Int {
+    ab: range_has_hi(a) && range_has_lo(b)
+    ba: range_has_hi(b) && range_has_lo(a)
     if op == {
         .Lt -> {
-            if a.hi < b.lo { return 1 }
-            if a.lo >= b.hi { return 0 }
+            if ab && a.hi < b.lo { return 1 }
+            if ba && a.lo >= b.hi { return 0 }
         }
         .Le -> {
-            if a.hi <= b.lo { return 1 }
-            if a.lo > b.hi { return 0 }
+            if ab && a.hi <= b.lo { return 1 }
+            if ba && a.lo > b.hi { return 0 }
         }
         .Gt -> {
-            if a.lo > b.hi { return 1 }
-            if a.hi <= b.lo { return 0 }
+            if ba && a.lo > b.hi { return 1 }
+            if ab && a.hi <= b.lo { return 0 }
         }
         .Ge -> {
-            if a.lo >= b.hi { return 1 }
-            if a.hi < b.lo { return 0 }
+            if ba && a.lo >= b.hi { return 1 }
+            if ab && a.hi < b.lo { return 0 }
         }
         .Eq -> {
-            if a.lo == a.hi && b.lo == b.hi && a.lo == b.lo { return 1 }
-            if a.hi < b.lo || b.hi < a.lo { return 0 }
+            if ab && ba && a.lo == a.hi && b.lo == b.hi && a.lo == b.lo { return 1 }
+            if (ab && a.hi < b.lo) || (ba && b.hi < a.lo) { return 0 }
         }
         .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .DropList | .Close | .Add | .Sub | .Mul | .Div | .Rem | .FloorDiv | .Mod | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Ne | .Neg | .Not | .Convert | .Call | .CallRuntime | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> {
-            if a.lo == a.hi && b.lo == b.hi && a.lo == b.lo { return 0 }
-            if a.hi < b.lo || b.hi < a.lo { return 1 }
+            if ab && ba && a.lo == a.hi && b.lo == b.hi && a.lo == b.lo { return 0 }
+            if (ab && a.hi < b.lo) || (ba && b.hi < a.lo) { return 1 }
         }
     }
     -1
@@ -1309,12 +1263,7 @@ range_settled: fn(op: shared3.Op2, a: Range2, b: Range2, exact: Bool, unsigned: 
     if unsigned && !(range_has_lo(a) && a.lo >= 0 && range_has_lo(b) && b.lo >= 0) {
         return -1
     }
-    range_decided(op, range_open(a), range_open(b))
-}
-
-// Range `a` with each end it lacks moved past the sentinels.
-range_open: fn(a: Range2) -> Range2 {
-    Range2{known: true, lo: if range_has_lo(a) { a.lo } else { RANGE_LOW - 1 }, hi: if range_has_hi(a) { a.hi } else { shared3.RANGE_HIGH + 1 }, inline: false}
+    range_decided(op, a, b)
 }
 
 // The rewrites the ranges prove (the header comment).
@@ -1374,7 +1323,7 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
                 }
                 skip
             }
-            if !range_inline(result) && !range_sum_inline(op, a, b) {
+            if !range_inline(result) {
                 if r.exact[left] && f.c[at] != shared3.OVERFLOW_OPERANDS {
                     f.c[at] = shared3.OVERFLOW_OPERANDS
                     rewritten += 1
@@ -1398,7 +1347,7 @@ range_rewrite: fn(m: shared3.Module, f: ^shared3.Function, s: ^shared3.Ssa, r: R
             // not. By a constant 2^k the floored ones stay: a shift and a
             // mask, where the truncated ones of a signed word adjust for a
             // negative dividend (X64Select ir_x64_power_division).
-            truncates: a.known && b.known && a.lo >= 0 && b.lo > 0 && !(b.lo == b.hi && b.lo & b.lo - 1 == 0)
+            truncates: range_nonnegative(a) && range_positive(b) && !(range_inline(b) && b.lo == b.hi && b.lo & b.lo - 1 == 0)
             if truncates && op == .FloorDiv { f.op[at] = .Div }
             if truncates && op == .Mod { f.op[at] = .Rem }
             if f.op[at] != op { rewritten += 1 }
@@ -1758,8 +1707,8 @@ range_implied_by: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int
         rel = if near == l { through } else { range_swap(through) }
     }
     if unsigned && rel != .Eq && rel != .Ne {
-        low_l: r.known[l] && r.lo[l] >= 0
-        low_r: r.known[rr] && r.lo[rr] >= 0
+        low_l: range_nonnegative(range_so_far(r, l))
+        low_r: range_nonnegative(range_so_far(r, rr))
         smaller_low: if rel == .Lt || rel == .Le { low_l } else { low_r }
         if !(low_l && low_r) && !smaller_low { return -1 }
     }
@@ -1786,7 +1735,7 @@ range_covers: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, loads: [Int], t
         // An edge nothing reaches (ir_range_phi leaves it out too).
         if !got.known { skip }
         top: range_edge_top(f, s, r, loads, to_i64, y, edge)
-        if !range_has_lo(got) || top > shared3.RANGE_HIGH || got.lo < top { return false }
+        if !range_has_lo(got) || !range_finite(top) || got.lo < top { return false }
     }
     true
 }
@@ -1892,7 +1841,7 @@ range_fixed_kind: fn(f: shared3.Function, s: shared3.Ssa, used: Int) -> Range2 {
         4 -> range_make(0, 255)
         5 -> range_make(0, 65535)
         6 -> range_make(0, 4294967295)
-        7 -> range_make(0, shared3.RANGE_HIGH)
+        7 -> range_bounds(0, 0, true, false)
         else -> range_none()
     }
 }
