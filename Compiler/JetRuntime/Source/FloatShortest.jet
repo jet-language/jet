@@ -1,6 +1,272 @@
-// Reuses Core/Text/Runtime/float_format/{decoded,big,dragon}.jet at
-// e3ba3ff85, the pinned Dragon shortest algorithm.
-// Runtime storage is raw scratch, not exact Int or a boxed collection.
+// Shortest decimal digits of a binary float: Raffaello Giulietti's Schubfach
+// ("The Schubfach way to render doubles", 2021). One 128-bit power of ten &
+// three products decide every value, so no exact arithmetic stands behind it.
+// `value * 10&&exponent` is the shortest decimal that reads back as the same
+// float, the nearest of those, the upper one of two equally near.
+FloatDigits: struct {
+    value: I64,
+    exponent: I64,
+}
+
+// 10&&e as `floor(10&&e / 2&&s) + 1` with 128 bits, for e from -292 to 324:
+// high & low word of every 27th power, the powers of five up to 5&&26 that
+// reach the ones between, & two bits for each e, by how much base times five
+// comes out too large there.
+FLOAT_POWER_BASES: #run { [U64]{
+    U64{18408377700990114895},
+    U64{2731688931043774331},
+    U64{14870169084777830627},
+    U64{18089338065998320272},
+    U64{12012026926087520367},
+    U64{17595469498610763807},
+    U64{9703238076879430844},
+    U64{12564479580947296664},
+    U64{15676426594103495798},
+    U64{4300328673033783640},
+    U64{12663316555422952143},
+    U64{16560178516298602747},
+    U64{10229345649675443343},
+    U64{14595392310871352258},
+    U64{16526399219756214973},
+    U64{14718337982853350678},
+    U64{13349918974505688014},
+    U64{17872785872372055658},
+    U64{10783978666860255917},
+    U64{15989749085647424169},
+    U64{17422457186352049329},
+    U64{5991131704928854841},
+    U64{14073748835532800000},
+    U64{1},
+    U64{11368683772161602973},
+    U64{17302829768357445633},
+    U64{18367099231598242312},
+    U64{212292400617608629},
+    U64{14836824602749685542},
+    U64{17099044250493808519},
+    U64{11985091468012027717},
+    U64{9573389772656088349},
+    U64{9681479787123295682},
+    U64{831516194300602803},
+    U64{15641274181117975972},
+    U64{1957835834444274181},
+    U64{12634920662350609083},
+    U64{4069786015789754291},
+    U64{10206407629923909156},
+    U64{6695424375237764563},
+    U64{16489340850168661269},
+    U64{1129188820640936779},
+    U64{13319983461951343127},
+    U64{4425478360848884292},
+    U64{10759796952395615435},
+    U64{1096485900831157193},
+} }
+
+FLOAT_FIVES: #run { [U64]{
+    U64{1},
+    U64{5},
+    U64{25},
+    U64{125},
+    U64{625},
+    U64{3125},
+    U64{15625},
+    U64{78125},
+    U64{390625},
+    U64{1953125},
+    U64{9765625},
+    U64{48828125},
+    U64{244140625},
+    U64{1220703125},
+    U64{6103515625},
+    U64{30517578125},
+    U64{152587890625},
+    U64{762939453125},
+    U64{3814697265625},
+    U64{19073486328125},
+    U64{95367431640625},
+    U64{476837158203125},
+    U64{2384185791015625},
+    U64{11920928955078125},
+    U64{59604644775390625},
+    U64{298023223876953125},
+    U64{1490116119384765625},
+} }
+
+FLOAT_POWER_EXCESS: #run { [U64]{
+    U64{76561262406074448},
+    U64{1374394778624},
+    U64{6514836879781920772},
+    U64{5856105925837154710},
+    U64{5788556346581587281},
+    U64{5928652663423233},
+    U64{4611686087151144960},
+    U64{6077142603734712320},
+    U64{6072331415802167637},
+    U64{4684887383799234641},
+    U64{1464027307437266000},
+    U64{1152943792283713537},
+    U64{365090641274733568},
+    U64{10760600430154437696},
+    U64{4575067901347157},
+    U64{6153435883046715396},
+    U64{4635330002387473666},
+    U64{18301647018000452},
+    U64{4629776558117093376},
+    U64{1},
+} }
+
+// The high word of the unsigned 128-bit product. No step can overflow.
+float_mul_high: fn(a: U64, b: U64) -> U64 {
+    a_low: a & U64{4294967295}
+    a_high: a >> U64{32}
+    b_low: b & U64{4294967295}
+    b_high: b >> U64{32}
+    middle: wrapping(wrapping(a_high * b_low) + (wrapping(a_low * b_low) >> U64{32}))
+    other: wrapping(wrapping(a_low * b_high) + (middle & U64{4294967295}))
+    wrapping(wrapping(wrapping(a_high * b_high) + (middle >> U64{32})) + (other >> U64{32}))
+}
+
+// floor(log2(10&&e))
+float_log2_pow10: fn(e: I64) -> I64 { wrapping(e * I64{1741647}) >> I64{19} }
+
+// The carry out of `left + right`, whose wrapped sum is `sum`: 0 or 1, with
+// no branch, since a random carry is a branch no processor predicts.
+#Inline(Always) priv float_carry: fn(left: U64, right: U64, sum: U64) -> U64 {
+    ((left & right) | ((left | right) &~ sum)) >> U64{63}
+}
+
+// The borrow out of `left - right`, whose wrapped difference is `rest`.
+#Inline(Always) priv float_borrow: fn(left: U64, right: U64, rest: U64) -> U64 {
+    ((right &~ left) | ((right | (left ~ U64{18446744073709551615})) & rest)) >> U64{63}
+}
+
+// A product's top word, its last bit set when the word below holds more than
+// the table's error (at most 1).
+#Inline(Always) priv float_rounded: fn(top: U64, middle: U64) -> I64 {
+    I64{if (middle > U64{1}) { top | U64{1} } else { top }}
+}
+
+
+// Nonzero finite positive binary64 bits.
+float_shortest: fn(bits: I64) -> FloatDigits {
+    fraction: bits & I64{4503599627370495}
+    exponent: (bits >> I64{52}) & I64{2047}
+    if (exponent == I64{0}) { return float_shortest_decoded(fraction << I64{2}, I64{-1074}, false) }
+    float_shortest_decoded((fraction | I64{4503599627370496}) << I64{2}, wrapping(exponent - I64{1075}), fraction == I64{0} && exponent > I64{1})
+}
+
+// Nonzero finite positive binary32 bits, never widened to binary64.
+float32_shortest: fn(bits: I64) -> FloatDigits {
+    fraction: bits & I64{8388607}
+    exponent: (bits >> I64{23}) & I64{255}
+    if (exponent == I64{0}) { return float_shortest_decoded(fraction << I64{2}, I64{-149}, false) }
+    float_shortest_decoded((fraction | I64{8388608}) << I64{2}, wrapping(exponent - I64{150}), fraction == I64{0} && exponent > I64{1})
+}
+
+// The rounded top word (float_rounded) of the three words top, middle,
+// bottom plus the power high, low times 2^shift (shift 1 to 63).
+#Inline(Always) priv float_end_above: fn(top: U64, middle: U64, bottom: U64, high: U64, low: U64, shift: U64) -> I64 {
+    back: wrapping(U64{64} - shift)
+    first: low << shift
+    second: (high << shift) | (low >> back)
+    lowest: wrapping(bottom + first)
+    partial: wrapping(middle + second)
+    carry: float_carry(bottom, first, lowest)
+    next: wrapping(partial + carry)
+    float_rounded(wrapping(wrapping(wrapping(top + (high >> back)) + float_carry(middle, second, partial)) + float_carry(partial, carry, next)), next)
+}
+
+// float_end_above with the power taken away.
+#Inline(Always) priv float_end_below: fn(top: U64, middle: U64, bottom: U64, high: U64, low: U64, shift: U64) -> I64 {
+    back: wrapping(U64{64} - shift)
+    first: low << shift
+    second: (high << shift) | (low >> back)
+    lowest: wrapping(bottom - first)
+    partial: wrapping(middle - second)
+    borrow: float_borrow(bottom, first, lowest)
+    next: wrapping(partial - borrow)
+    float_rounded(wrapping(wrapping(wrapping(top - (high >> back)) - float_borrow(middle, second, partial)) - float_borrow(partial, borrow, next)), next)
+}
+
+// The value `center / 4 * 2&&q`. Its lower neighbor is half as far when
+// `narrow` (the significand is a power of two); a value halfway to a neighbor
+// reads back as this one when the significand is even. Every sum & product
+// stays inside its word (center is below 2&&55, shift at most 5), so the
+// arithmetic wraps & needs no overflow checks.
+float_shortest_decoded: fn(center: I64, q: I64, narrow: Bool) -> FloatDigits {
+    k: wrapping(wrapping(q * I64{1262611}) - (if narrow { I64{524031} } else { I64{0} })) >> I64{22}
+    // The power 10&&-k.
+    row: wrapping(I64{292} - k)
+    base: row /% I64{27}
+    five: wrapping(row - wrapping(base * I64{27}))
+    ^high: FLOAT_POWER_BASES[Int{wrapping(base * I64{2})}]
+    ^low: FLOAT_POWER_BASES[Int{wrapping(wrapping(base * I64{2}) + I64{1})}]
+    if (five != I64{0}) {
+        factor: FLOAT_FIVES[Int{five}]
+        used: wrapping(U64{wrapping(wrapping(float_log2_pow10(-k) - float_log2_pow10(wrapping(wrapping(base * I64{27}) - I64{292}))) - five)})
+        excess: (FLOAT_POWER_EXCESS[Int{row >> I64{5}}] >> wrapping(U64{wrapping((row & I64{31}) * I64{2})})) & U64{3}
+        carried: float_mul_high(low, factor)
+        bottom: wrapping(low * factor)
+        middle: wrapping(wrapping(high * factor) + carried)
+        top: wrapping(float_mul_high(high, factor) + float_carry(wrapping(high * factor), carried, middle))
+        up: wrapping(U64{64} - used)
+        high = if (used == U64{0}) { middle } else { (top << up) | (middle >> used) }
+        shifted: if (used == U64{0}) { bottom } else { (middle << up) | (bottom >> used) }
+        low = wrapping(wrapping(shifted + U64{1}) - excess)
+        // The one added carried over, or the excess borrowed.
+        if (shifted == U64{18446744073709551615} && excess == U64{0}) { high = wrapping(high + U64{1}) }
+        if (excess == U64{2} && shifted == U64{0}) { high = wrapping(high - U64{1}) }
+    }
+    shift: wrapping(U64{wrapping(wrapping(q + float_log2_pow10(-k)) + I64{1})})
+    inside: (center >> I64{2}) & I64{1}
+    // `center` times the power, three words; the ends of the interval lie two
+    // quarters above and two (or one, below a power of two) under it, so they
+    // are that product plus and minus the power, shifted.
+    scaled: wrapping(U64{center}) << shift
+    carried: float_mul_high(low, scaled)
+    bottom: wrapping(low * scaled)
+    middle: wrapping(wrapping(high * scaled) + carried)
+    top: wrapping(float_mul_high(high, scaled) + float_carry(wrapping(high * scaled), carried, middle))
+    at: float_rounded(top, middle)
+    wide: wrapping(shift + U64{1})
+    to: float_end_above(top, middle, bottom, high, low, wide)
+    from: float_end_below(top, middle, bottom, high, low, if narrow { shift } else { wide })
+    least: wrapping(from + inside)
+    most: wrapping(to - inside)
+    whole: at >> I64{2}
+    // One digit fewer, when exactly one such number reads back.
+    if (whole >= I64{10}) {
+        tens: wrapping((whole /% I64{10}) * I64{10})
+        below: least <= wrapping(tens * I64{4})
+        above: wrapping(wrapping(tens + I64{10}) * I64{4}) <= most
+        if (below != above) { return float_digits_trimmed(if above { wrapping(tens + I64{10}) } else { tens }, k) }
+    }
+    below: least <= wrapping(whole * I64{4})
+    above: wrapping(wrapping(whole + I64{1}) * I64{4}) <= most
+    upper: if (below != above) { above } else { at >= wrapping(wrapping(whole * I64{4}) + I64{2}) }
+    float_digits_trimmed(if upper { wrapping(whole + I64{1}) } else { whole }, k)
+}
+
+// Moves the zeros at the end of `value` into the exponent.
+float_digits_trimmed: fn(value: I64, exponent: I64) -> FloatDigits {
+    ^rest: value
+    ^power: exponent
+    loop {
+        eight: rest /% I64{100000000}
+        if (wrapping(eight * I64{100000000}) != rest) { break }
+        rest = eight
+        power = wrapping(power + I64{8})
+    }
+    loop {
+        one: rest /% I64{10}
+        if (wrapping(one * I64{10}) != rest) { break }
+        rest = one
+        power = wrapping(power + I64{1})
+    }
+    FloatDigits{value: rest, exponent: power}
+}
+
+// Exact arithmetic for a Float at a fixed precision (TextFmt.jet) and a frame
+// count (Realtime.jet), in raw scratch, not exact Int or a boxed collection.
 // Each Big32x40 slot has size@0 and forty zero-extended u32 limbs@8.
 // Products by <=1e9 fit signed I64, so digit generation needs no U128,
 // unsigned casts, allocator recursion or additional temporary allocations.
@@ -45,11 +311,6 @@ float_big_compare: fn(a: I64, b: I64) -> I64 {
         if av > bv { return I64{1} }
     }
     I64{0}
-}
-
-float_big_less: fn(a: I64, b: I64, inclusive: Bool) -> Bool {
-    order: float_big_compare(a, b)
-    order < I64{0} || (inclusive && order == I64{0})
 }
 
 float_big_add: fn(a: I64, b: I64) {
@@ -135,216 +396,4 @@ float_big_shift: fn(value: I64, bits: I64) {
         float_big_put(value, words, (float_big_limb(value, words) << rest) & I64{4294967295})
     }
     display_store(value, size)
-}
-
-float_big_pow10: fn(value: I64, power: I64) {
-    ^n: power
-    // Batching nine decimal powers keeps every product below 2^63, and
-    // avoids general big multiplication and copied cached-power owners.
-    loop n >= (I64{9}) {
-        float_big_mul(value, I64{1000000000})
-        n -= I64{9}
-    }
-    ^factor: I64{1}
-    loop n > (I64{0}) {
-        factor *= I64{10}
-        n -= I64{1}
-    }
-    if (factor != I64{1}) { float_big_mul(value, factor) }
-}
-
-float_leading_zeros: fn(word: I64) -> I64 {
-    ^n: I64{0}
-    ^value: word
-    if (value == I64{0}) { return I64{64} }
-    // Normalize to bit62 rather than bit63 so comparisons remain signed.
-    if (value < I64{2147483648}) {
-        value <<= I64{32}
-        n += I64{32}
-    }
-    if (value < I64{140737488355328}) {
-        value <<= I64{16}
-        n += I64{16}
-    }
-    if (value < I64{36028797018963968}) {
-        value <<= I64{8}
-        n += I64{8}
-    }
-    if (value < I64{576460752303423488}) {
-        value <<= I64{4}
-        n += I64{4}
-    }
-    if (value < I64{2305843009213693952}) {
-        value <<= I64{2}
-        n += I64{2}
-    }
-    if (value < I64{4611686018427387904}) { n += I64{1} }
-    n + I64{1}
-}
-
-float_digit: fn(mant: I64, scale: I64, s2: I64, s4: I64, s8: I64) -> I64 {
-    ^digit: I64{48}
-    if (float_big_compare(mant, s8) >= I64{0}) {
-        float_big_sub(mant, s8)
-        digit += I64{8}
-    }
-    if (float_big_compare(mant, s4) >= I64{0}) {
-        float_big_sub(mant, s4)
-        digit += I64{4}
-    }
-    if (float_big_compare(mant, s2) >= I64{0}) {
-        float_big_sub(mant, s2)
-        digit += I64{2}
-    }
-    if (float_big_compare(mant, scale) >= I64{0}) {
-        float_big_sub(mant, scale)
-        digit += I64{1}
-    }
-    digit
-}
-
-float_round_up: fn(digits: I64, length: I64) -> Bool {
-    ^i: length
-    loop i > (I64{0}) {
-        i -= I64{1}
-        digit: display_byte(wrapping(digits + i))
-        if (digit != I64{57}) {
-            display_put(wrapping(digits + i), digit + I64{1})
-            i += I64{1}
-            loop i < length {
-                display_put(wrapping(digits + i), I64{48})
-                i += I64{1}
-            }
-            return false
-        }
-    }
-    display_put(digits, I64{49})
-    i = I64{1}
-    loop i <= length {
-        display_put(wrapping(digits + i), I64{48})
-        i += I64{1}
-    }
-    true
-}
-
-// Nonzero finite positive binary64 input. Output count@2656, exponent@2664
-// means the digit sequence represents digits * 10&&(exponent-count).
-float_shortest: fn(scratch: I64, bits: I64) {
-    fraction: bits & I64{4503599627370495}
-    exponent: (bits >> I64{52}) & I64{2047}
-    ^mantissa: fraction << I64{1}
-    ^exp: I64{-1075}
-    ^upper: I64{1}
-    ^inclusive: true
-    if (exponent != I64{0}) {
-        full: fraction | I64{4503599627370496}
-        inclusive = (full & I64{1}) == I64{0}
-        if {
-            (fraction == I64{0}) -> {
-                mantissa = full << I64{2}
-                upper = I64{2}
-                exp = exponent - I64{1077}
-            }
-            else -> {
-                mantissa = full << I64{1}
-                exp = exponent - I64{1076}
-            }
-        }
-    }
-    float_shortest_decoded(scratch, mantissa, exp, upper, inclusive)
-}
-
-// Binary32 decoder: 24-bit significand, bias 127, subnormal unit 2^-149.
-// Raw positive low32 input, never widened to binary64 before rounding.
-float32_shortest: fn(scratch: I64, bits: I64) {
-    fraction: bits & I64{8388607}
-    exponent: (bits >> I64{23}) & I64{255}
-    ^mantissa: fraction << I64{1}
-    ^exp: I64{-150}
-    ^upper: I64{1}
-    ^inclusive: true
-    if (exponent != I64{0}) {
-        full: fraction | I64{8388608}
-        inclusive = (full & I64{1}) == I64{0}
-        if {
-            (fraction == I64{0}) -> {
-                mantissa = full << I64{2}
-                upper = I64{2}
-                exp = exponent - I64{152}
-            }
-            else -> {
-                mantissa = full << I64{1}
-                exp = exponent - I64{151}
-            }
-        }
-    }
-    float_shortest_decoded(scratch, mantissa, exp, upper, inclusive)
-}
-
-// The bounded Dragon arithmetic and tie rounding are shared by both widths.
-float_shortest_decoded: fn(scratch: I64, mantissa: I64, exp: I64, upper: I64, inclusive: Bool) {
-    nbits: I64{64} - float_leading_zeros(mantissa + upper - I64{1})
-    ^k: ((nbits + exp) * I64{1292913986}) >> I64{32}
-    mant: scratch
-    minus: wrapping(scratch + I64{328})
-    plus: wrapping(scratch + I64{656})
-    scale: wrapping(scratch + I64{984})
-    sum: wrapping(scratch + I64{1312})
-    s2: wrapping(scratch + I64{1640})
-    s4: wrapping(scratch + I64{1968})
-    s8: wrapping(scratch + I64{2296})
-    digits: wrapping(scratch + I64{2624})
-    float_big_init(mant, mantissa)
-    float_big_init(minus, I64{1})
-    float_big_init(plus, upper)
-    float_big_init(scale, I64{1})
-    if (exp < I64{0}) { float_big_shift(scale, -exp) } else {
-        float_big_shift(mant, exp)
-        float_big_shift(minus, exp)
-        float_big_shift(plus, exp)
-    }
-    if (k >= I64{0}) { float_big_pow10(scale, k) } else {
-        float_big_pow10(mant, -k)
-        float_big_pow10(minus, -k)
-        float_big_pow10(plus, -k)
-    }
-    float_big_copy(sum, mant)
-    float_big_add(sum, plus)
-    if float_big_less(scale, sum, inclusive) { k += I64{1} } else {
-        float_big_mul(mant, I64{10})
-        float_big_mul(minus, I64{10})
-        float_big_mul(plus, I64{10})
-    }
-    float_big_copy(s2, scale)
-    float_big_shift(s2, I64{1})
-    float_big_copy(s4, scale)
-    float_big_shift(s4, I64{2})
-    float_big_copy(s8, scale)
-    float_big_shift(s8, I64{3})
-    ^length: I64{0}
-    loop {
-        display_put(wrapping(digits + length), float_digit(mant, scale, s2, s4, s8))
-        length += I64{1}
-        down: float_big_less(mant, minus, inclusive)
-        float_big_copy(sum, mant)
-        float_big_add(sum, plus)
-        up: float_big_less(scale, sum, inclusive)
-        if down || up {
-            if up {
-                float_big_shift(mant, I64{1})
-                if (!down || float_big_compare(mant, scale) >= I64{0}) {
-                    if float_round_up(digits, length) {
-                        length += I64{1}
-                        k += I64{1}
-                    }
-                }
-            }
-            display_store(wrapping(scratch + I64{2656}), length)
-            display_store(wrapping(scratch + I64{2664}), k)
-            return
-        }
-        float_big_mul(mant, I64{10})
-        float_big_mul(minus, I64{10})
-        float_big_mul(plus, I64{10})
-    }
 }

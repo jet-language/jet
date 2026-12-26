@@ -44,9 +44,18 @@ display_sink_literal: fn(sink: I64, word: I64, length: I64) {
 // the digits are written in pairs from a 00..99 table, one division a pair.
 display_integer_length: fn(value: I64) -> I64 {
     n: if (value > I64{0}) { -value } else { value }
-    ^length: I64{1}
-    ^bound: I64{-10}
-    // i64 has at most 19 digits; the bound stops at -10^18.
+    if (n > I64{-10000}) {
+        if (n > I64{-100}) { return if (n > I64{-10}) { I64{1} } else { I64{2} } }
+        return if (n > I64{-1000}) { I64{3} } else { I64{4} }
+    }
+    if (n > I64{-100000000}) {
+        if (n > I64{-1000000}) { return if (n > I64{-100000}) { I64{5} } else { I64{6} } }
+        return if (n > I64{-10000000}) { I64{7} } else { I64{8} }
+    }
+    // i64 has at most 19 digits; the bound stops at -10^18. A Float's
+    // significand has mostly 15 to 17.
+    ^length: if (n > I64{-100000000000000}) { I64{9} } else { I64{15} }
+    ^bound: if (n > I64{-100000000000000}) { I64{-1000000000} } else { I64{-1000000000000000} }
     loop n <= bound && length < (I64{19}) {
         length += I64{1}
         if (length < I64{19}) { bound = wrapping(bound * I64{10}) }
@@ -55,26 +64,45 @@ display_integer_length: fn(value: I64) -> I64 {
 }
 
 // The `width` low digits of |value| end at offset `end` of `data`; digits
-// past the value's own are zeros. Every step stays in range (n is at most 0
-// and at least i64.MIN, a pair index below 200, an address inside the
-// reserved digits), so its arithmetic wraps and needs no overflow checks.
+// past the value's own are zeros, and `width` is never below their count. Eight
+// digits go at a time (display_eight). Every step stays in range (n is at
+// most 0 and at least i64.MIN, an address inside the reserved digits), so its
+// arithmetic wraps and needs no overflow checks.
 display_integer_digits: fn(data_value: I64, end: I64, value: I64, width: I64) {
-    pairs: display_word(rt_static_text("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"))
     ^n: if (value > I64{0}) { -value } else { value }
-    first: wrapping(data_value + wrapping(end - width))
     ^at: wrapping(data_value + end)
-    loop wrapping(at - first) >= (I64{2}) {
-        quotient: n /% I64{-100}
-        pair: wrapping(-wrapping(n + wrapping(quotient * I64{100})) * I64{2})
-        at = wrapping(at - I64{2})
-        display_put(at, display_byte(wrapping(pairs + pair)))
-        display_put(wrapping(at + I64{1}), display_byte(wrapping(wrapping(pairs + pair) + I64{1})))
-        n = -quotient
+    ^left: width
+    loop left >= I64{8} {
+        quotient: n /% I64{-100000000}
+        at = wrapping(at - I64{8})
+        display_store(at, display_eight(wrapping(I64{0} - wrapping(n + wrapping(quotient * I64{100000000})))))
+        n = wrapping(I64{0} - quotient)
+        left = wrapping(left - I64{8})
     }
-    if (at > first) {
-        quotient: n /% I64{-10}
-        display_put(first, wrapping(I64{48} - wrapping(n + wrapping(quotient * I64{10}))))
+    if (left == I64{0}) { return }
+    // The last 1 to 7 digits: the first bytes past the leading zeros. `width`
+    // digits hold the value, so it is below 10^7 here.
+    word: display_eight(wrapping(I64{0} - n)) >> wrapping(I64{64} - wrapping(left * I64{8}))
+    first: wrapping(at - left)
+    ^offset: I64{0}
+    loop offset < left {
+        display_put(wrapping(first + offset), (word >> wrapping(offset * I64{8})) & I64{255})
+        offset = wrapping(offset + I64{1})
     }
+}
+
+// The eight decimal digits of `value` (0..10^8 - 1), leading zeros included,
+// as text: the first digit in the lowest byte. The word splits into two
+// halves of four digits, each half into two pairs, each pair into two digits;
+// 10486 / 2^20 and 103 / 2^10 are the quotients by 100 (below 10^4) and by 10
+// (below 100).
+display_eight: fn(value: I64) -> I64 {
+    high: value /% I64{10000}
+    halves: wrapping(high + (wrapping(value - wrapping(high * I64{10000})) << I64{32}))
+    hundreds: (wrapping(halves * I64{10486}) >> I64{20}) & I64{545460846719}
+    pairs: wrapping(hundreds + (wrapping(halves - wrapping(hundreds * I64{100})) << I64{16}))
+    tens: (wrapping(pairs * I64{103}) >> I64{10}) & I64{4222189076152335}
+    wrapping(wrapping(tens + (wrapping(pairs - wrapping(tens * I64{10})) << I64{8})) + I64{3472328296227680304})
 }
 
 rt_i64_to_string: fn(value: I64) -> I64 {
@@ -86,7 +114,7 @@ rt_i64_to_string: fn(value: I64) -> I64 {
 // The digits of `value` straight into `sink` (Text.jet rt_sink_reserve).
 display_sink_i64: fn(sink: I64, value: I64) {
     digits: display_integer_length(value)
-    length: digits + (if (value < I64{0}) { I64{1} } else { I64{0} })
+    length: wrapping(digits - (value >> I64{63}))
     data_value: rt_sink_reserve(sink, length)
     if (data_value == I64{0}) {
         return
@@ -158,10 +186,16 @@ rt_int_to_string: fn(value: I64) -> I64 {
 // A boxed Int goes into `sink` a limb at a time, most significant first, so
 // a sink of bounded room (the stdout buffer) takes any length.
 display_sink_int: fn(sink: I64, value: I64) {
-    if ((value >> I64{62}) == I64{0} || (value >> I64{62}) == I64{-1}) {
+    // The two top bits are equal in a small Int and differ in a boxed one.
+    if ((value ~ wrapping(value + value)) >= I64{0}) {
         display_sink_i64(sink, value)
         return
     }
+    display_sink_box(sink, value)
+}
+
+// display_sink_int for a boxed Int.
+display_sink_box: fn(sink: I64, value: I64) {
     node: value & I64{4611686018427387903}
     negative: display_word(wrapping(node + I64{16})) != I64{0}
     limbs: display_word(wrapping(node + I64{24}))
@@ -189,75 +223,68 @@ display_sink_int: fn(sink: I64, value: I64) {
     }
 }
 
-display_float_decimal: fn(sink: I64, raw: I64, digits: I64, count: I64, exponent: I64, debug_value: Bool) {
-    negative: raw < I64{0}
-    ^fraction: if exponent < count { count - exponent } else { I64{0} }
-    if (debug_value && fraction < I64{1}) { fraction = I64{1} }
-    integer: if (exponent > I64{0}) { exponent } else { I64{1} }
-    length: integer + fraction + (if (fraction > I64{0}) { I64{1} } else { I64{0} }) + (if negative { I64{1} } else { I64{0} })
+// `parts` in plain decimal. Debug keeps a `.0` after a whole number.
+display_float_decimal: fn(sink: I64, negative: Bool, parts: FloatDigits, debug_value: Bool) {
+    count: display_integer_length(parts.value)
+    // The digits before the point: none below 1, zeros appended past the last.
+    before: count + parts.exponent
+    fraction: if {
+        parts.exponent < I64{0} -> -parts.exponent
+        debug_value -> I64{1}
+        else -> I64{0}
+    }
+    integer: if (before > I64{0}) { before } else { I64{1} }
+    sign: if negative { I64{1} } else { I64{0} }
+    length: sign + integer + fraction + (if (fraction > I64{0}) { I64{1} } else { I64{0} })
     data_value: rt_sink_reserve(sink, length)
     if (data_value == I64{0}) {
         return
     }
-    ^at: I64{0}
-    if negative {
-        display_put(data_value, I64{45})
-        at += I64{1}
-    }
-    ^i: I64{0}
-    loop i < integer {
-        ^digit: I64{48}
-        if (exponent > I64{0} && i < count) { digit = display_byte(wrapping(digits + i)) }
-        display_put(wrapping(data_value + at), digit)
-        at += I64{1}
-        i += I64{1}
-    }
-    if (fraction > I64{0}) {
-        display_put(wrapping(data_value + at), I64{46})
-        at += I64{1}
-        i = I64{0}
-        loop i < fraction {
-            source: exponent + i
-            ^digit: I64{48}
-            if (source >= I64{0} && source < count) {
-                digit = display_byte(wrapping(digits + source))
-            }
-            display_put(wrapping(data_value + at), digit)
+    if negative { display_put(data_value, I64{45}) }
+    point: sign + integer
+    if (parts.exponent < I64{0}) {
+        // The digits end at `length`; those before the point move one left.
+        display_integer_digits(data_value, length, parts.value, if (count > fraction) { count } else { fraction })
+        ^at: sign
+        if (before <= I64{0}) { display_put(wrapping(data_value + at), I64{48}) }
+        loop at < point && before > I64{0} {
+            display_put(wrapping(data_value + at), display_byte(wrapping(wrapping(data_value + at) + I64{1})))
             at += I64{1}
-            i += I64{1}
+        }
+    } else {
+        ^at: sign + count
+        display_integer_digits(data_value, at, parts.value, count)
+        loop at < length {
+            display_put(wrapping(data_value + at), I64{48})
+            at += I64{1}
         }
     }
+    if (fraction > I64{0}) { display_put(wrapping(data_value + point), I64{46}) }
     rt_sink_commit(sink, length)
 }
 
-display_float_exponential: fn(sink: I64, raw: I64, digits: I64, count: I64, exponent: I64) {
-    power: exponent - I64{1}
+// `parts` as one digit, the rest after a point, and the power of ten.
+display_float_exponential: fn(sink: I64, negative: Bool, parts: FloatDigits) {
+    count: display_integer_length(parts.value)
+    power: count + parts.exponent - I64{1}
     width: display_integer_length(power)
-    length: count + (if (count > I64{1}) { I64{1} } else { I64{0} }) + I64{1} + width + (if (power < I64{0}) { I64{1} } else { I64{0} }) + (if (raw < I64{0}) { I64{1} } else { I64{0} })
+    sign: if negative { I64{1} } else { I64{0} }
+    // Where the digits end: a point follows the first when there are more.
+    end: sign + count + (if (count > I64{1}) { I64{1} } else { I64{0} })
+    mark: end + I64{1} + (if (power < I64{0}) { I64{1} } else { I64{0} })
+    length: mark + width
     data_value: rt_sink_reserve(sink, length)
     if (data_value == I64{0}) {
         return
     }
-    ^at: I64{0}
-    if (raw < I64{0}) {
-        display_put(data_value, I64{45})
-        at += I64{1}
-    }
-    display_put(wrapping(data_value + at), display_byte(digits))
-    at += I64{1}
+    display_integer_digits(data_value, end, parts.value, count)
     if (count > I64{1}) {
-        display_put(wrapping(data_value + at), I64{46})
-        at += I64{1}
-        ^i: I64{1}
-        loop i < count {
-            display_put(wrapping(data_value + at), display_byte(wrapping(digits + i)))
-            at += I64{1}
-            i += I64{1}
-        }
+        display_put(wrapping(data_value + sign), display_byte(wrapping(wrapping(data_value + sign) + I64{1})))
+        display_put(wrapping(wrapping(data_value + sign) + I64{1}), I64{46})
     }
-    display_put(wrapping(data_value + at), I64{101})
-    at += I64{1}
-    if (power < I64{0}) { display_put(wrapping(data_value + at), I64{45}) }
+    if negative { display_put(data_value, I64{45}) }
+    display_put(wrapping(data_value + end), I64{101})
+    if (power < I64{0}) { display_put(wrapping(wrapping(data_value + end) + I64{1}), I64{45}) }
     display_integer_digits(data_value, length, power, width)
     rt_sink_commit(sink, length)
 }
@@ -286,21 +313,6 @@ display_sink_float_special: fn(sink: I64, raw: I64, magnitude: I64, exponent_all
     true
 }
 
-// The shortest digits' workspace: eight bounded Big32x40 slots, 24 digit
-// bytes, and two result words. A print holding the output lock uses the
-// host root's (Host.jet HOST_FORMAT_SCRATCH); any other sink allocates it
-// and display_scratch_free releases it on every rendering path.
-DISPLAY_SCRATCH_BYTES: I64{2688}
-
-display_scratch: fn(sink: I64) -> I64 {
-    if (sink == HOST_STDOUT_SINK) { return host_format_scratch() }
-    jet_rt_alloc(DISPLAY_SCRATCH_BYTES, I64{8})
-}
-
-display_scratch_free: fn(sink: I64, scratch: I64) {
-    if (sink != HOST_STDOUT_SINK) { jet_rt_free(scratch, DISPLAY_SCRATCH_BYTES, I64{8}) }
-}
-
 display_float: fn(value: Float, debug_value: Bool) -> I64 {
     text: display_text()
     display_sink_float(text, value, debug_value)
@@ -313,18 +325,13 @@ display_sink_float: fn(sink: I64, value: Float, debug_value: Bool) {
     if display_sink_float_special(sink, raw, magnitude, I64{9218868437227405312}, I64{4503599627370495}, debug_value) {
         return
     }
-    scratch: display_scratch(sink)
-    float_shortest(scratch, magnitude)
-    count: display_word(wrapping(scratch + I64{2656}))
-    exponent: display_word(wrapping(scratch + I64{2664}))
-    digits: wrapping(scratch + I64{2624})
+    parts: float_shortest(magnitude)
     if {
         debug_value && (magnitude < I64{4547007122018943789} || magnitude >= I64{4846369599423283200}) -> {
-            display_float_exponential(sink, raw, digits, count, exponent)
+            display_float_exponential(sink, raw < I64{0}, parts)
         }
-        else -> display_float_decimal(sink, raw, digits, count, exponent, debug_value)
+        else -> display_float_decimal(sink, raw < I64{0}, parts, debug_value)
     }
-    display_scratch_free(sink, scratch)
 }
 
 rt_float_debug: fn(value: Float) -> I64 { display_float(value, true) }
@@ -338,18 +345,13 @@ display_sink_float32: fn(sink: I64, bits: I64, debug_value: Bool) {
     if display_sink_float_special(sink, raw, magnitude, I64{2139095040}, I64{8388607}, debug_value) {
         return
     }
-    scratch: display_scratch(sink)
-    float32_shortest(scratch, magnitude)
-    count: display_word(wrapping(scratch + I64{2656}))
-    exponent: display_word(wrapping(scratch + I64{2664}))
-    digits: wrapping(scratch + I64{2624})
+    parts: float32_shortest(magnitude)
     if {
         debug_value && (magnitude < I64{953267991} || magnitude >= I64{1510874058}) -> {
-            display_float_exponential(sink, raw, digits, count, exponent)
+            display_float_exponential(sink, raw < I64{0}, parts)
         }
-        else -> display_float_decimal(sink, raw, digits, count, exponent, debug_value)
+        else -> display_float_decimal(sink, raw < I64{0}, parts, debug_value)
     }
-    display_scratch_free(sink, scratch)
 }
 
 // The text of a scalar written straight into `target`, a text sink

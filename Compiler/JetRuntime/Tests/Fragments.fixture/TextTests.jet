@@ -908,6 +908,106 @@ text_test_truncate_bytes: fn() {
     text_test_require(text_test_hello_truncated(I64{99}) == I64{6})
 }
 
+// A Float's text against exact arithmetic (digits by Steele and White's
+// algorithm outside this runtime): the ends of the range, both sides of the
+// exponent form, whole numbers halfway between two texts, then the digest of
+// 120000 texts over all magnitudes.
+text_test_float_is: fn(bits: I64, expected: I64) -> Bool {
+    text: rt_float_debug(rt_f64_from_bits(bits))
+    same: jet_rt_string_eq(text, expected)
+    jet_rt_string_drop(text)
+    same
+}
+
+text_test_float32_is: fn(bits: I64, expected: I64) -> Bool {
+    text: display_text()
+    display_sink_float32(text, bits, true)
+    same: jet_rt_string_eq(text, expected)
+    jet_rt_string_drop(text)
+    same
+}
+
+text_test_float_digest: fn(digest: U64, text: I64) -> U64 {
+    ^sum: digest
+    ^at: I64{0}
+    loop at < rt_text_len(text) {
+        sum = wrapping(wrapping(sum * U64{31}) + wrapping(U64{rt_text_byte(wrapping(rt_text_data(text) + at))}))
+        at += I64{1}
+    }
+    jet_rt_string_drop(text)
+    sum
+}
+
+text_test_floats: fn() {
+    text_test_require(text_test_float_is(I64{1}, rt_static_text("5e-324")))
+    text_test_require(text_test_float_is(I64{4503599627370496}, rt_static_text("2.2250738585072014e-308")))
+    text_test_require(text_test_float_is(I64{9218868437227405311}, rt_static_text("1.7976931348623157e308")))
+    text_test_require(text_test_float_is(I64{4547007122018943789}, rt_static_text("0.0001")))
+    text_test_require(text_test_float_is(I64{4547007122018943788}, rt_static_text("9.999999999999999e-5")))
+    text_test_require(text_test_float_is(I64{4846369599423283200}, rt_static_text("1e16")))
+    text_test_require(text_test_float_is(I64{4846369599423283199}, rt_static_text("9999999999999998.0")))
+    text_test_require(text_test_float_is(I64{4845873199050653697}, rt_static_text("9007199254740994.0")))
+    text_test_require(text_test_float_is(I64{4591870180066957722}, rt_static_text("0.1")))
+    text_test_require(text_test_float_is(I64{4607182418800017408}, rt_static_text("1.0")))
+    text_test_require(text_test_float_is(I64{4636737291354636288}, rt_static_text("100.0")))
+    text_test_require(text_test_float_is(I64{-4610560118520545280}, rt_static_text("-2.5")))
+    text_test_require(text_test_float_is(I64{4683220299150161609}, rt_static_text("123456.789")))
+    text_test_require(text_test_float_is(I64{4950912855330343670}, rt_static_text("1e23")))
+    text_test_require(text_test_float_is(I64{4517110426252607488}, rt_static_text("9.5367431640625e-7")))
+    text_test_require(text_test_float_is(I64{4877398396442247168}, rt_static_text("1.152921504606847e18")))
+    text_test_require(text_test_float_is(I64{-4748547651585556001}, rt_static_text("-1.5e-9")))
+    text_test_require(text_test_float32_is(I64{1}, rt_static_text("1e-45")))
+    text_test_require(text_test_float32_is(I64{8388608}, rt_static_text("1.1754944e-38")))
+    text_test_require(text_test_float32_is(I64{2139095039}, rt_static_text("3.4028235e38")))
+    text_test_require(text_test_float32_is(I64{1036831949}, rt_static_text("0.1")))
+    text_test_require(text_test_float32_is(I64{1065353216}, rt_static_text("1.0")))
+    text_test_require(text_test_float32_is(I64{1266679808}, rt_static_text("16777216.0")))
+    text_test_require(text_test_float32_is(I64{3197737370}, rt_static_text("-0.3")))
+    text_test_require(text_test_float32_is(I64{1510874058}, rt_static_text("1e16")))
+    text_test_require(text_test_float32_is(I64{953267991}, rt_static_text("0.0001")))
+    text_test_require(text_test_float32_is(I64{1342001626}, rt_static_text("8500000000.0")))
+    ^state: U64{88172645463325252}
+    ^digest: U64{14695981039346656037}
+    ^i: I64{0}
+    loop i < I64{60000} {
+        state = state ~ (state << U64{13})
+        state = state ~ (state >> U64{7})
+        state = state ~ (state << U64{17})
+        ^bits: wrapping(I64{state})
+        // Every second value lies between 2&&-23 and 2&&56.
+        if (i % I64{2} == I64{1}) {
+            exponent: U64{1000} + (state >> U64{52}) % U64{80}
+            bits = wrapping(I64{(state & U64{9227875636482146303}) | (exponent << U64{52})})
+        }
+        magnitude: bits & I64{9223372036854775807}
+        if (magnitude >= I64{9218868437227405312} || magnitude == I64{0}) { bits = I64{4607182418800017408} }
+        digest = text_test_float_digest(digest, rt_float_debug(rt_f64_from_bits(bits)))
+        ^word: bits & I64{4294967295}
+        if ((word & I64{2147483647}) >= I64{2139095040} || (word & I64{2147483647}) == I64{0}) { word = I64{1065353216} }
+        text: display_text()
+        display_sink_float32(text, word, i % I64{4} < I64{2})
+        digest = text_test_float_digest(digest, text)
+        i += I64{1}
+    }
+    text_test_require(digest == U64{12133834050420896661})
+}
+
+// Both sides of every power of ten, where a number's length changes, and the
+// least I64.
+text_test_integer_lengths: fn() {
+    ^power: I64{1}
+    ^digits: I64{1}
+    loop digits <= (I64{19}) {
+        text_test_require(display_integer_length(power) == digits)
+        text_test_require(display_integer_length(-power) == digits)
+        if (digits > I64{1}) { text_test_require(display_integer_length(power - I64{1}) == digits - I64{1}) }
+        if (digits < I64{19}) { power *= I64{10} }
+        digits += I64{1}
+    }
+    text_test_require(display_integer_length(I64{0}) == I64{1})
+    text_test_require(display_integer_length(I64{-9223372036854775808}) == I64{19})
+}
+
 text_tests: fn() {
     jet_rt_alloc_init()
     text_test_concat()
@@ -923,6 +1023,8 @@ text_tests: fn() {
     text_test_compact()
     text_test_push_byte()
     text_test_truncate_bytes()
+    text_test_floats()
+    text_test_integer_lengths()
     empty: jet_rt_string_builder_new()
     text_test_require(rt_text_inline(empty, rt_text_data(empty)) && rt_text_word(empty + I64{16}) == RT_TEXT_INLINE)
     text_test_require(jet_string_is_empty(empty) && jet_char_len(empty) == I64{0})
