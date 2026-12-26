@@ -1,0 +1,48 @@
+use tasks: core.tasks
+
+Gate: struct {
+    entered: tasks.Semaphore,
+    go: tasks.Semaphore,
+    effect: tasks.Semaphore,
+
+    finish: fn(self) -> Bool {
+        self.entered.release()
+        if !self.go.acquire() { return false }
+        self.effect.release()
+        true
+    }
+}
+
+invoke: fn(callback: fn() -> Bool) -> Bool { callback() }
+protected: fn(gate: Gate) -> Bool { #Shield { gate.finish() } }
+
+work: fn(gate: Gate, form: String) -> String {
+    closure: fn() -> Bool { gate.finish() }
+    if form == {
+        "direct" -> {
+            done: #Shield { gate.finish() }
+            "{done}"
+        }
+        "method" -> "{#Shield { gate.finish() }}"
+        "closure" -> "{#Shield { closure() }}"
+        "bound" -> "{#Shield { invoke(gate.finish) }}"
+        "literal" -> "{#Shield { (fn() { gate.finish() })() }}"
+        "nested" -> "{#Shield { #Shield { gate.finish() } }}"
+        "returned" -> "{protected(gate)}"
+        else -> panic("unknown form")
+    }
+}
+
+run: fn() {
+    loop form in [String]{"direct", "method", "closure", "bound", "literal", "nested", "returned"} {
+        gate: Gate{entered: tasks.Semaphore.new(0), go: tasks.Semaphore.new(0), effect: tasks.Semaphore.new(0)}
+        // Cancel only after entry. A shield must finish the effect before
+        // the cancellation reaches the join.
+        worker: #Task work(gate.copy(), form.copy())
+        assert(gate.entered.acquire())
+        worker.cancel()
+        gate.go.release()
+        canceled: if worker.join() == .Err(.Canceled) { true } else { false }
+        print("{form} canceled {canceled} finished {gate.effect.value()}")
+    }
+}
