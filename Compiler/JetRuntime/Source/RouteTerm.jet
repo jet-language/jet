@@ -70,18 +70,20 @@ term_read_line: fn(value: I64) -> I64 {
     }
 }
 
-// One line of stdin for jet.runtime.term's stdin_line and the stdin line loop: its
-// text with every trailing LF and CR removed, 0 at end of input, or -1 with
+// One line of stdin for jet.runtime.term's stdin_line and the stdin line loop:
+// 1 with its text, every trailing LF and CR removed, moved into the String
+// value at `output`; 0 at end of input; or -1 with
 // jet_std.io_error_at(Read, "stdin") in `error`: errno through its IOError
 // arm, invalid UTF-8 (InvalidData) as Other. A line already whole in the
 // stdin buffer is found and checked for ASCII in one pass (stdin_line_scan),
-// validated as UTF-8 only when it is not ASCII, and copied out once at its
-// final length, under the stdin lock (elided while one thread runs, Sync.jet
+// validated as UTF-8 only when it is not ASCII, and copied straight into the
+// value, under the stdin lock (elided while one thread runs, Sync.jet
 // sync_sole_enter); one that spans a refill is built a run at a time
 // (term_read_line). The lock is released between the two before any byte of
 // the line is taken.
-stdin_line_take: fn(error: I64) -> I64 {
-    sole: sync_sole_enter(terminal_input_root)
+stdin_line_take: fn(output: I64, error: I64) -> I64 {
+    root: terminal_input_root
+    sole: sync_sole_enter(root)
     buffered: term_input_buffered()
     if (buffered > I64{0}) {
         start: term_input_next()
@@ -90,17 +92,19 @@ stdin_line_take: fn(error: I64) -> I64 {
         if (rt_text_byte(wrapping(wrapping(start + run) - I64{1})) == I64{10}) {
             end: stdin_line_end(start, run)
             invalid: if (scan < I64{0}) { text_bytes_utf8_error(start, end) } else { I64{0} }
-            line: if (invalid == I64{0}) { rt_text_copy(start, end) } else { I64{0} }
+            if (invalid == I64{0}) { rt_text_copy_into(output, start, end) }
             term_input_consume(run)
-            sync_sole_exit(terminal_input_root, sole)
-            if (invalid != I64{0}) {
-                jet_rt_string_drop(invalid)
-                return stdin_utf8_error(error)
-            }
-            return line
+            sync_sole_exit(root, sole)
+            if (invalid != I64{0}) { return stdin_utf8_error(invalid, error) }
+            return I64{1}
         }
     }
-    sync_sole_exit(terminal_input_root, sole)
+    sync_sole_exit(root, sole)
+    stdin_line_refill(output, error)
+}
+
+// stdin_line_take for a line that is not whole in the buffer.
+stdin_line_refill: fn(output: I64, error: I64) -> I64 {
     value: jet_rt_string_builder_new()
     code: term_read_line(value)
     if (code != I64{0}) {
@@ -110,24 +114,23 @@ stdin_line_take: fn(error: I64) -> I64 {
     }
     invalid: text_bytes_utf8_error(rt_text_data(value), rt_text_len(value))
     if (invalid != I64{0}) {
-        jet_rt_string_drop(invalid)
         jet_rt_string_drop(value)
-        return stdin_utf8_error(error)
+        return stdin_utf8_error(invalid, error)
     }
     if (rt_text_len(value) == I64{0}) {
         jet_rt_string_drop(value)
         return I64{0}
     }
     rt_text_store(wrapping(value + I64{8}), stdin_line_end(rt_text_data(value), rt_text_len(value)))
-    value
+    rt_text_settle(output, value)
+    I64{1}
 }
 
 // The length of the `count` bytes at `data` without their trailing LFs and CRs.
 stdin_line_end: fn(data_value: I64, count: I64) -> I64 {
     ^end: count
-    loop {
-        if (end == I64{0}) { break }
-        last: rt_text_byte(wrapping(data_value + end - I64{1}))
+    loop end > I64{0} {
+        last: rt_text_byte(wrapping(wrapping(data_value + end) - I64{1}))
         if (last != I64{10} && last != I64{13}) { break }
         end = wrapping(end - I64{1})
     }
@@ -137,17 +140,23 @@ stdin_line_end: fn(data_value: I64, count: I64) -> I64 {
 // The length of the `count` (> 0) bytes at `start` through their first LF, or
 // `count` when they hold none (rt_line_run), negated when a byte before that
 // LF has its high bit set (the line is not ASCII). Eight bytes a step: the
-// SWAR zero-byte test of the word xor 0x0A..0A finds an LF, and the words
-// before it are or-ed together for their high bits.
+// SWAR zero-byte test of the word xor 0x0A..0A finds an LF, the lowest bit
+// it sets is the high bit of the first one, and the bytes up to it are or-ed
+// together for their high bits.
 stdin_line_scan: fn(start: I64, count: I64) -> I64 {
     ^at: I64{0}
     ^seen: I64{0}
-    words: count - count % I64{8}
+    words: wrapping(count - (count & I64{7}))
     loop at < words {
         raw: rt_text_word(wrapping(start + at))
         word: raw ~ I64{723401728380766730}
-        if (wrapping(word - I64{72340172838076673}) & (word ~ I64{-1}) & I64{-9187201950435737472} != I64{0}) {
-            break
+        found: wrapping(word - I64{72340172838076673}) & (word ~ I64{-1}) & I64{-9187201950435737472}
+        if (found != I64{0}) {
+            // The bits below the LF's high bit: one lowest bit for each byte
+            // through the LF, which the product counts in its top byte.
+            below: wrapping((found & wrapping(I64{0} - found)) - I64{1})
+            run: wrapping(at + ((wrapping((below & I64{72340172838076673}) * I64{72340172838076673}) >> I64{56}) & I64{15}))
+            return stdin_line_run(run, seen | (raw & below))
         }
         seen |= raw
         at = wrapping(at + I64{8})
@@ -158,11 +167,17 @@ stdin_line_scan: fn(start: I64, count: I64) -> I64 {
         if (byte == I64{10}) { break }
         seen |= byte
     }
-    if (seen & I64{-9187201950435737472} != I64{0}) { return wrapping(I64{0} - at) }
-    at
+    stdin_line_run(at, seen)
 }
 
-stdin_utf8_error: fn(error: I64) -> I64 {
+#Inline(Always) priv stdin_line_run: fn(run: I64, seen: I64) -> I64 {
+    if (seen & I64{-9187201950435737472} != I64{0}) { return wrapping(I64{0} - run) }
+    run
+}
+
+// Drops the UTF-8 error `invalid` and gives its IOError in `error`: -1.
+stdin_utf8_error: fn(invalid: I64, error: I64) -> I64 {
+    jet_rt_string_drop(invalid)
     ^_: compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_READ, rt_static_text("stdin"), I64{0}, rt_static_text("stream did not contain valid UTF-8"), error)
     I64{-1}
 }
@@ -170,14 +185,9 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 // jet.runtime.term stdin_line: Ok(None) at end of input, Ok(Some(line)), or the
 // stdin IOError (stdin_line_take).
 #Export(c) jet_stdin_line_raw: fn(some: I64, line: I64, error: I64) -> I64 {
-    value: stdin_line_take(error)
-    if (value < I64{0}) { return I64{0} }
-    if (value == I64{0}) {
-        rt_text_store(some, I64{0})
-        return I64{1}
-    }
-    rt_text_store(some, I64{1})
-    rt_text_settle(line, value)
+    taken: stdin_line_take(line, error)
+    if (taken < I64{0}) { return I64{0} }
+    rt_text_store(some, taken)
     I64{1}
 }
 
@@ -187,11 +197,8 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 // String value at `output`, 0 at end of input, 2 with the IOError read_line
 // would return in `error`.
 #Export(c) jet_stdin_lines_next: fn(output: I64, error: I64) -> I64 {
-    value: stdin_line_take(error)
-    if (value < I64{0}) { return I64{2} }
-    if (value == I64{0}) { return I64{0} }
-    rt_text_settle(output, value)
-    I64{1}
+    taken: stdin_line_take(output, error)
+    if (taken < I64{0}) { I64{2} } else { taken }
 }
 
 // Bytes until the trailing window equals the delimiter (removed) or end of

@@ -411,42 +411,65 @@ rt_text_lent_done: fn(out: I64, value: I64, lent: RtTextLent, result: I64) -> Bo
     rt_text_store(wrapping(out + I64{16}), tag)
 }
 
-// Four machine words a step, then single words (x86 permits unaligned word
-// access), then the byte tail: a string copy is one load/store pair per 8
-// bytes, not per byte, and the loop's own count and branch are paid once per
-// 32 bytes. A copy of 8 bytes or more ends with the word ending at `len`,
-// which rewrites bytes already copied with the same values. The ranges never
-// overlap (callers copy into a fresh or grown buffer).
+// Copies `len` bytes, two ranges that do not overlap (callers copy into a
+// fresh or grown buffer): from 8 bytes on two words a step, then the word
+// ending at `len`, which rewrites bytes already copied with the same values
+// (x86 permits unaligned word access). Long and short texts have their own
+// functions, so this one needs few registers. No length nears the word's
+// range, so the arithmetic wraps and needs no overflow checks.
 rt_text_bytes_copy: fn(target: I64, source: I64, len: I64) {
-    ^at: I64{0}
-    blocks: len - len % I64{32}
-    loop at < blocks {
-        from: wrapping(source + at)
-        to: wrapping(target + at)
-        first: rt_text_word(from)
-        second: rt_text_word(wrapping(from + I64{8}))
-        third: rt_text_word(wrapping(from + I64{16}))
-        fourth: rt_text_word(wrapping(from + I64{24}))
-        rt_text_store(to, first)
-        rt_text_store(wrapping(to + I64{8}), second)
-        rt_text_store(wrapping(to + I64{16}), third)
-        rt_text_store(wrapping(to + I64{24}), fourth)
-        at = wrapping(at + I64{32})
-    }
-    words: len - len % I64{8}
-    loop at < words {
-        rt_text_store(wrapping(target + at), rt_text_word(wrapping(source + at)))
-        at = wrapping(at + I64{8})
-    }
-    if (at < len && words > I64{0}) {
-        last: wrapping(len - I64{8})
-        rt_text_store(wrapping(target + last), rt_text_word(wrapping(source + last)))
+    if (len < I64{8}) {
+        rt_text_copy_short(target, source, len)
         return
     }
+    if (len >= I64{64}) {
+        rt_text_copy_long(target, source, len)
+        return
+    }
+    ^to: target
+    ^from: source
+    last: wrapping(wrapping(source + len) - I64{16})
+    loop from < last {
+        rt_text_copy_pair(to, from)
+        to = wrapping(to + I64{16})
+        from = wrapping(from + I64{16})
+    }
+    // 1 to 16 bytes are left; the last word may reach back.
+    rest: wrapping(last - from)
+    if (rest > I64{-8}) { rt_text_store(to, rt_text_word(from)) }
+    rt_text_store(wrapping(wrapping(to + rest) + I64{8}), rt_text_word(wrapping(last + I64{8})))
+}
+
+// rt_text_bytes_copy of 64 bytes or more, four words a step.
+rt_text_copy_long: fn(target: I64, source: I64, len: I64) {
+    ^at: I64{0}
+    last: wrapping(len - I64{32})
+    loop at < last {
+        from: wrapping(source + at)
+        to: wrapping(target + at)
+        rt_text_copy_pair(to, from)
+        rt_text_copy_pair(wrapping(to + I64{16}), wrapping(from + I64{16}))
+        at = wrapping(at + I64{32})
+    }
+    rt_text_copy_pair(wrapping(target + last), wrapping(source + last))
+    rt_text_copy_pair(wrapping(wrapping(target + last) + I64{16}), wrapping(wrapping(source + last) + I64{16}))
+}
+
+// No full word is available in a short copy.
+rt_text_copy_short: fn(target: I64, source: I64, len: I64) {
+    ^at: I64{0}
     loop at < len {
         rt_text_put(wrapping(target + at), rt_text_byte(wrapping(source + at)))
         at = wrapping(at + I64{1})
     }
+}
+
+// Two words from `source` to `target`.
+#Inline(Always) priv rt_text_copy_pair: fn(target: I64, source: I64) {
+    first: rt_text_word(source)
+    second: rt_text_word(wrapping(source + I64{8}))
+    rt_text_store(target, first)
+    rt_text_store(wrapping(target + I64{8}), second)
 }
 
 // A heap text block is [data, len, cap][cache][hi][lo][buffer]; its one
