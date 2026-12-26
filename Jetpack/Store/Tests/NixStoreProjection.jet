@@ -36,7 +36,7 @@ store_test_canonicalize_admitted_records: fn(verification: StoreVerification, ro
         ^producer: ProducerRecord.decode(entry.producer_record) !! panic("producer")
         store_path: producer.facts.get("nix.store-path") ?? skip
         if !admitted.objects.has_key(store_path) { skip }
-        loop fact in provider_nix_build_facts_record() { producer.facts[fact.key] = fact.value }
+        loop fact in provider_nix_build_facts_record() { producer.facts[fact.key] = fact.value.copy() }
         producer.facts["nix.output.out"] = store_path
         entry.producer_record = producer.encode()
         entry.receipt = ""
@@ -155,11 +155,11 @@ store_test_admit_signed_closure: fn(verification: StoreVerification, roots: Hang
     loop item in
         store_nix_store_projection_for_entry(verification, roots, entry, lease.snapshot_root) !! panic("projection") {
         assert(!store_path_starts_with(item.source, "/nix/store"))
-        projected[item.logical] = item.source
+        projected[item.logical] = item.source.copy()
     }
     // The lease hands the child exactly those objects, by held descriptor.
     ^leased: [String]{}
-    loop pair in lease.nix_store_projection() { leased.push(pair.logical) }
+    loop pair in lease.nix_store_projection() { leased.push(pair.logical.copy()) }
     assert_eq(store_sorted_unique(leased), store_sorted_unique(projected.keys().to_list()))
     ^expected: [String]{}
     loop object in admitted.objects { expected.push(object.key.removeprefix("/nix/store/")) }
@@ -183,7 +183,7 @@ store_test_admit_signed_closure: fn(verification: StoreVerification, roots: Hang
     entry: store_test_find_entry(entries, root_path)
     ^leaf: ""
     loop object in admitted.objects {
-        if object.value.store_path != root_path { leaf = object.value.hangar_path }
+        if object.value.store_path != root_path { leaf = object.value.hangar_path.copy() }
     }
     info: files.stat(leaf) !! panic("the admitted leaf object must exist")
     assert(info.is_dir)
@@ -205,7 +205,7 @@ store_test_admit_signed_closure: fn(verification: StoreVerification, roots: Hang
     root_entry: store_test_find_entry(entries, root_path)
     ^leaf_path: ""
     loop object in admitted.objects {
-        if object.key != root_path { leaf_path = object.key }
+        if object.key != root_path { leaf_path = object.key.copy() }
     }
     ^conflict: store_test_find_entry(entries, leaf_path)
     conflict.name = "nix-projection-conflict"
@@ -244,7 +244,7 @@ store_test_register_conflict: fn(verification: StoreVerification, roots: HangarR
     entry: store_test_find_entry(entries, root_path)
     ^leaf: ""
     loop object in admitted.objects {
-        if object.value.store_path != root_path { leaf = object.value.hangar_path }
+        if object.value.store_path != root_path { leaf = object.value.hangar_path.copy() }
     }
     // Replace the leaf with a symlink escaping the Hangar. The closure
     // verification is the gate that must reject the swapped object.
@@ -253,7 +253,7 @@ store_test_register_conflict: fn(verification: StoreVerification, roots: HangarR
     store_make_tree_writable_for_removal(leaf) !! panic("chmod leaf")
     files.remove_all(leaf) !! panic("remove leaf")
     files.symlink(target, leaf) !! panic("leaf link")
-    expectation: CacheExpectation{identity: entry.cache_identity, owned_output: None, allow_unsigned_local: true}
+    expectation: CacheExpectation{identity: entry.cache_identity.copy(), owned_output: None, allow_unsigned_local: true}
     proof: store_verify_cache_entry(verification, roots, entry, entry.reference, expectation)
     assert(!proof.closure)
     assert(!proof.trusted())

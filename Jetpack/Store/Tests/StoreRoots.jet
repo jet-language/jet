@@ -17,7 +17,7 @@ store_test_abi_fixture: fn(roots: HangarRoots, name: String, provider: String, r
     ^facts: [String:String]{}
     if nix {
         facts["nix.output.out"] = out.copy()
-        loop fact in provider_nix_build_facts_record() { facts[fact.key] = fact.value }
+        loop fact in provider_nix_build_facts_record() { facts[fact.key] = fact.value.copy() }
     }
     store_seal_node(out) !! panic("seal fixture")
     encoded: store_canonical_producer(provider, "abi:{name}", "source:{name}", store_test_identity(), facts) !! panic("producer")
@@ -75,7 +75,7 @@ store_test_nul_join: fn(left: String, right: String) -> String {
     // A native runtime closure may contain a Hangar-native dependency and a
     // native library artifact, but no compat-root object.
     native_dependency: store_test_ingest_fixture(verification, roots, "abi-native-dependency", [String:String]{"out": "native dependency"}, [String]{}).entry
-    native: store_record_realized_mode(verification, roots, store_test_abi_fixture(roots, "native", "core", [String]{native_dependency.envelope.output_hash}, true)) !! panic("native record")
+    native: store_record_realized_mode(verification, roots, store_test_abi_fixture(roots, "native", "core", [String]{native_dependency.envelope.output_hash.copy()}, true)) !! panic("native record")
     assert(store_path_starts_with(native.rlib, files.join(roots.hangar_dir(), "objects")))
 
     graph: store_closure_graph(verification, roots) !! panic("graph")
@@ -92,7 +92,7 @@ store_test_nul_join: fn(left: String, right: String) -> String {
         .Err(error) -> assert(error.message().contains("ABI universe"))
     }
     assert(!files.exists(files.join(files.join(roots.hangar_dir(), "objects"), native_leak.envelope.output_hash)))
-    compat_leak: store_test_abi_fixture(roots, "compat-leak", "nix", [String]{native.envelope.output_hash}, false)
+    compat_leak: store_test_abi_fixture(roots, "compat-leak", "nix", [String]{native.envelope.output_hash.copy()}, false)
     if store_record_realized_mode(verification, roots, compat_leak) == {
         .Ok(_) -> { panic("compat leak must be refused") }
         .Err(error) -> assert(error.message().contains("ABI universe"))
@@ -176,13 +176,13 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
     verification: StoreVerification.new()
     roots: store_test_temp_roots()
     base: store_test_ingest_fixture(verification, roots, "receipt-base", [String:String]{"out": "base"}, [String]{})
-    middle: store_test_ingest_fixture(verification, roots, "receipt-middle", [String:String]{"out": "middle"}, [String]{base.entry.envelope.output_hash})
-    consumer: store_test_ingest_fixture(verification, roots, "receipt-consumer", [String:String]{"out": "consumer"}, [String]{middle.entry.envelope.output_hash})
+    middle: store_test_ingest_fixture(verification, roots, "receipt-middle", [String:String]{"out": "middle"}, [String]{base.entry.envelope.output_hash.copy()})
+    consumer: store_test_ingest_fixture(verification, roots, "receipt-consumer", [String:String]{"out": "consumer"}, [String]{middle.entry.envelope.output_hash.copy()})
     project: files.join(roots.root, "receipt-closure-project")
     store_test_write_lock(project, store_test_receipt_lock("receipt-consumer", "1", consumer.entry.reference, consumer.entry.receipt))
     graph: store_closure_graph(verification, roots) !! panic("graph")
     live: store_live_roots_from_graph(roots, project, graph) !! panic("live roots")
-    entries: [StoreEntry]{base.entry, middle.entry, consumer.entry}
+    entries: [StoreEntry]{base.entry.copy(), middle.entry.copy(), consumer.entry.copy()}
     loop entry in entries {
         meta: pkg_parse_meta(entry.meta_json()) ?? panic("meta")
         assert(store_is_live(entry.id, meta, live))
@@ -320,7 +320,7 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
     files.write(files.join(out, "bin/tool"), "profile bytes") !! panic("fixture file")
     envelope: Envelope.for_output(out, "path:profile-tool", "path")
     ^entry: store_record_verified(verification, roots, "profile-tool", "1", "path:profile-tool", out, files.join(out, "bin"), "", envelope, store_test_identity()) !! panic("record")
-    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 1, "sha256-{store_test_repeat("f", 64)}", [String]{entry.envelope.output_hash}, 1) !! panic("prepare")
+    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 1, "sha256-{store_test_repeat("f", 64)}", [String]{entry.envelope.output_hash.copy()}, 1) !! panic("prepare")
     store_commit_profile_generation_root(verification, roots, prepared, 2) !! panic("commit")
     entry.last_used_at = 1
     record: files.join(files.join(roots.hangar_dir(), entry.id), "meta.json")
@@ -341,11 +341,11 @@ store_test_register_locked: fn(verification: StoreVerification, roots: HangarRoo
     verification: StoreVerification.new()
     roots: store_test_temp_roots()
     base: store_test_ingest_fixture(verification, roots, "profile-base", [String:String]{"out": "base"}, [String]{})
-    middle: store_test_ingest_fixture(verification, roots, "profile-middle", [String:String]{"out": "middle"}, [String]{base.entry.envelope.output_hash})
-    consumer: store_test_ingest_fixture(verification, roots, "profile-consumer", [String:String]{"out": "consumer"}, [String]{middle.entry.envelope.output_hash})
-    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 8, "sha256-{store_test_repeat("8", 64)}", [String]{consumer.entry.envelope.output_hash}, 1) !! panic("prepare")
+    middle: store_test_ingest_fixture(verification, roots, "profile-middle", [String:String]{"out": "middle"}, [String]{base.entry.envelope.output_hash.copy()})
+    consumer: store_test_ingest_fixture(verification, roots, "profile-consumer", [String:String]{"out": "consumer"}, [String]{middle.entry.envelope.output_hash.copy()})
+    prepared: store_prepare_profile_generation_root(verification, roots, "user", "tools", 8, "sha256-{store_test_repeat("8", 64)}", [String]{consumer.entry.envelope.output_hash.copy()}, 1) !! panic("prepare")
     store_commit_profile_generation_root(verification, roots, prepared, 2) !! panic("commit")
-    entries: [StoreEntry]{base.entry, middle.entry, consumer.entry}
+    entries: [StoreEntry]{base.entry.copy(), middle.entry.copy(), consumer.entry.copy()}
     loop original in entries {
         ^entry: original
         entry.last_used_at = 1

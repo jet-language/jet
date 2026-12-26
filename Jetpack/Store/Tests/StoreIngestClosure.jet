@@ -100,10 +100,10 @@ store_test_count_transactions: fn(journal: String) -> Int {
     left_hash: left.entry.envelope.output_hash
     right_hash: right.entry.envelope.output_hash
     consumer: store_test_ingest_fixture(verification, roots, "refresh", [String:String]{"out": "same"}, [String]{left_hash.copy()})
-    assert_eq(store_referrers_of(verification, roots, left_hash) !! panic("q"), [String]{consumer.entry.envelope.output_hash})
+    assert_eq(store_referrers_of(verification, roots, left_hash) !! panic("q"), [String]{consumer.entry.envelope.output_hash.copy()})
     refreshed: store_test_ingest_fixture(verification, roots, "refresh", [String:String]{"out": "same"}, [String]{right_hash.copy()})
     assert_eq((store_closure_graph(verification, roots) !! panic("graph")).referrers(left_hash).len(), 0)
-    assert_eq((store_closure_graph(verification, roots) !! panic("graph")).referrers(right_hash), [String]{refreshed.entry.envelope.output_hash})
+    assert_eq((store_closure_graph(verification, roots) !! panic("graph")).referrers(right_hash), [String]{refreshed.entry.envelope.output_hash.copy()})
     assert(store_remove_closure_record(verification, roots, refreshed.entry.id) !! panic("remove"))
     stale_meta: files.join(files.join(roots.hangar_dir(), refreshed.entry.id), "meta.json")
     files.write(stale_meta, refreshed.entry.meta_json()) !! panic("stale meta")
@@ -138,18 +138,18 @@ store_test_record_action: fn(verification: StoreVerification, roots: HangarRoots
     roots: store_test_temp_roots()
     first: store_test_ingest_fixture(verification, roots, "key-first", [String:String]{"out": "first"}, [String]{})
     second: store_test_ingest_fixture(verification, roots, "key-second", [String:String]{"out": "second"}, [String]{})
-    ^entry: first.entry
-    entry.references = [String]{second.entry.envelope.output_hash, first.entry.envelope.output_hash}
+    ^entry: first.entry.copy()
+    entry.references = [String]{second.entry.envelope.output_hash.copy(), first.entry.envelope.output_hash.copy()}
     ordered: store_entry_action_key(entry)
-    entry.references = [String]{first.entry.envelope.output_hash, second.entry.envelope.output_hash}
+    entry.references = [String]{first.entry.envelope.output_hash.copy(), second.entry.envelope.output_hash.copy()}
     assert_eq(store_entry_action_key(entry), ordered)
-    entry.references = [String]{first.entry.envelope.output_hash}
+    entry.references = [String]{first.entry.envelope.output_hash.copy()}
     assert(store_entry_action_key(entry) != ordered)
 
-    ^left: first.entry
+    ^left: first.entry.copy()
     left.reference = "a\nsource=b"
     left.cache_identity.source_fingerprint = "c"
-    ^right: first.entry
+    ^right: first.entry.copy()
     right.reference = "a"
     right.cache_identity.source_fingerprint = "b\nsource=c"
     assert(store_entry_action_key(left) != store_entry_action_key(right))
@@ -209,8 +209,8 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     entry.name = "multi-projection"
     entry.reference = "alias:{output_name}"
     // The alias may be `out` itself, which a map literal holding both keys refuses.
-    ^outputs: [String:String]{"out": entry.envelope.output_hash}
-    outputs[output_name] = entry.envelope.output_hash
+    ^outputs: [String:String]{"out": entry.envelope.output_hash.copy()}
+    outputs[output_name] = entry.envelope.output_hash.copy()
     entry.named_outputs = outputs
     entry.producer_record = store_test_nix_producer("/nix/store/multi-projection.drv", output_name, path, entry.reference)
     entry
@@ -262,8 +262,8 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     roots: store_test_temp_roots()
     primary: store_test_ingest_fixture(verification, roots, "named-out-primary", [String:String]{"out": "primary"}, [String]{})
     other: store_test_ingest_fixture(verification, roots, "named-out-other", [String:String]{"out": "other"}, [String]{})
-    ^conflicting: primary.entry
-    conflicting.named_outputs["out"] = other.entry.envelope.output_hash
+    ^conflicting: primary.entry.copy()
+    conflicting.named_outputs["out"] = other.entry.envelope.output_hash.copy()
     if store_test_try_register(verification, roots, conflicting) == {
         .Ok(_) -> { panic("a disagreeing named out must be refused") }
         .Err(error) -> assert(error.message().contains("names `out`"))
@@ -277,11 +277,11 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     primary: store_test_ingest_fixture(verification, roots, "same-record", [String:String]{"out": "primary"}, [String]{})
     named: store_test_ingest_fixture(verification, roots, "named-source", [String:String]{"out": "named"}, [String]{})
     action: store_entry_action_key(primary.entry)
-    ^conflicting: primary.entry
+    ^conflicting: primary.entry.copy()
     conflicting.id = "conflicting-projection"
-    conflicting.out = named.entry.out
-    conflicting.envelope.output_hash = named.entry.envelope.output_hash
-    conflicting.named_outputs = [String:String]{"out": named.entry.envelope.output_hash}
+    conflicting.out = named.entry.out.copy()
+    conflicting.envelope.output_hash = named.entry.envelope.output_hash.copy()
+    conflicting.named_outputs = [String:String]{"out": named.entry.envelope.output_hash.copy()}
     if store_test_try_register(verification, roots, conflicting) == {
         .Ok(_) -> { panic("conflicting bytes must be refused") }
         .Err(error) -> assert(error.message().contains("conflicting bytes"))
@@ -405,8 +405,8 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     roots: store_test_temp_roots()
     ^first: store_test_ingest_fixture(verification, roots, "legacy-first", [String:String]{"out": "first"}, [String]{}).entry
     ^second: store_test_ingest_fixture(verification, roots, "legacy-second", [String:String]{"out": "second"}, [String]{}).entry
-    first.references = [String]{second.envelope.output_hash}
-    second.references = [String]{first.envelope.output_hash}
+    first.references = [String]{second.envelope.output_hash.copy()}
+    second.references = [String]{first.envelope.output_hash.copy()}
     files.write(files.join(files.join(roots.hangar_dir(), first.id), "meta.json"), first.meta_json()) !! panic("meta")
     files.write(files.join(files.join(roots.hangar_dir(), second.id), "meta.json"), second.meta_json()) !! panic("meta")
     files.remove_all(files.join(roots.hangar_dir(), "closure-db")) !! panic("remove db")
@@ -472,14 +472,14 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     verification: StoreVerification.new()
     roots: store_test_temp_roots()
     dep: store_test_ingest_fixture(verification, roots, "tx-dep", [String:String]{"out": "dep-bytes"}, [String]{})
-    main: store_test_ingest_fixture(verification, roots, "tx-main", [String:String]{"out": "main-bin", "dev": "main-headers"}, [String]{dep.entry.envelope.output_hash})
+    main: store_test_ingest_fixture(verification, roots, "tx-main", [String:String]{"out": "main-bin", "dev": "main-headers"}, [String]{dep.entry.envelope.output_hash.copy()})
     graph: store_closure_graph(verification, roots) !! panic("graph")
     record: graph.records.get(main.entry.id) ?? panic("committed record")
     assert_eq(record.outputs.len(), 2)
     assert(graph.objects.has_key(main.entry.envelope.output_hash))
     dev_digest: main.entry.named_outputs.get("dev") ?? panic("dev digest")
     assert(graph.objects.has_key(dev_digest))
-    assert_eq(record.references, [String]{dep.entry.envelope.output_hash})
+    assert_eq(record.references, [String]{dep.entry.envelope.output_hash.copy()})
     outputs: store_action_outputs_of(verification, roots, record.action_key) !! panic("action outputs")
     assert_eq(outputs.get("out"), Val(main.entry.envelope.output_hash))
     assert_eq(outputs.get("dev"), Val(dev_digest))
@@ -524,8 +524,8 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     verification: StoreVerification.new()
     roots: store_test_temp_roots()
     alpha: store_test_ingest_fixture(verification, roots, "q-alpha", [String:String]{"out": "alpha"}, [String]{})
-    beta: store_test_ingest_fixture(verification, roots, "q-beta", [String:String]{"out": "beta"}, [String]{alpha.entry.envelope.output_hash})
-    gamma: store_test_ingest_fixture(verification, roots, "q-gamma", [String:String]{"out": "gamma", "dev": "gamma-dev"}, [String]{beta.entry.envelope.output_hash})
+    beta: store_test_ingest_fixture(verification, roots, "q-beta", [String:String]{"out": "beta"}, [String]{alpha.entry.envelope.output_hash.copy()})
+    gamma: store_test_ingest_fixture(verification, roots, "q-gamma", [String:String]{"out": "gamma", "dev": "gamma-dev"}, [String]{beta.entry.envelope.output_hash.copy()})
 
     a: alpha.entry.envelope.output_hash
     b: beta.entry.envelope.output_hash
@@ -533,7 +533,7 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     g_dev: gamma.entry.named_outputs.get("dev") ?? panic("dev")
 
     // Introduce a deterministic cycle (alpha -> gamma.out) and self-reference via legacy migration.
-    ^alpha_cyclic: alpha.entry
+    ^alpha_cyclic: alpha.entry.copy()
     alpha_cyclic.references = store_sorted_unique([String]{a.copy(), g_out.copy()})
     files.write(files.join(files.join(roots.hangar_dir(), alpha_cyclic.id), "meta.json"), alpha_cyclic.meta_json()) !! panic("write cyclic alpha")
     files.remove_all(files.join(roots.hangar_dir(), "closure-db")) !! panic("drop closure-db")
@@ -552,12 +552,12 @@ store_test_project_multi: fn(original: StoreEntry, id: String, output_name: Stri
     gamma_record: graph.records.get(gamma.entry.id) ?? panic("gamma record")
     assert_eq(graph.action_outputs(gamma_record.action_key).get("out"), Val(g_out))
     assert_eq(graph.action_outputs(gamma_record.action_key).get("dev"), Val(g_dev))
-    assert_eq(graph.actions_for_output(g_dev), [String]{gamma_record.action_key})
+    assert_eq(graph.actions_for_output(g_dev), [String]{gamma_record.action_key.copy()})
 
     // Conflicting action -> output bytes must be refused without mutating committed graph.
-    ^conflicting: gamma.entry
+    ^conflicting: gamma.entry.copy()
     conflicting.id = "q-gamma-conflict"
-    conflicting.out = alpha.entry.out
+    conflicting.out = alpha.entry.out.copy()
     conflicting.envelope.output_hash = a.copy()
     conflicting.named_outputs = [String:String]{"out": a.copy()}
     assert(store_test_try_register(verification, roots, conflicting) == .Err(_))

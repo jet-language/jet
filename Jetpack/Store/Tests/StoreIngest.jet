@@ -57,10 +57,10 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     second: store_ingest_tree(verification, roots, store_test_ingest_request("beta", "path:b", files.join(roots.root, "src-b"), [String]{}, "test via hangar-ingest")) !! panic("second ingest")
     assert(second.deduplicated)
     assert_eq(first.entry.envelope.output_hash, second.entry.envelope.output_hash)
-    third: store_ingest_tree(verification, roots, store_test_ingest_request("gamma", "path:c", files.join(roots.root, "src-c"), [String]{first.entry.envelope.output_hash}, "test via hangar-ingest")) !! panic("third ingest")
+    third: store_ingest_tree(verification, roots, store_test_ingest_request("gamma", "path:c", files.join(roots.root, "src-c"), [String]{first.entry.envelope.output_hash.copy()}, "test via hangar-ingest")) !! panic("third ingest")
     assert(!third.deduplicated)
     assert(first.entry.envelope.output_hash != third.entry.envelope.output_hash)
-    assert_eq(store_referrers_of(verification, roots, first.entry.envelope.output_hash) !! panic("referrers"), [String]{third.entry.envelope.output_hash})
+    assert_eq(store_referrers_of(verification, roots, first.entry.envelope.output_hash) !! panic("referrers"), [String]{third.entry.envelope.output_hash.copy()})
     assert_eq(store_recover_hangar_staging(roots) !! panic("recover staging"), 0)
     store_test_drop_roots(roots)
 }
@@ -203,7 +203,7 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     store_test_assert_nothing_published(verification, roots, "path:child-race", source)
     files.write(replaced, "first") !! panic("restore first")
     ingested: store_ingest_tree(verification, roots, request) !! panic("retry ingest")
-    assert_eq(store_list_checked(verification, roots) !! panic("listing"), [StoreEntry]{ingested.entry})
+    assert_eq(store_list_checked(verification, roots) !! panic("listing"), [StoreEntry]{ingested.entry.copy()})
     hit: if store_find_verified_by_reference(verification, roots, "path:child-race", store_test_expectation(ingested.entry.out)) == {
         .Ok(found) -> found
         .Err(error) -> panic("lookup")
@@ -297,14 +297,14 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     ^producer: ProducerRecord.decode(source.producer_record) !! panic("producer")
     producer.provider = "nix"
     producer.immutable_source = "nix-source-locked-nix"
-    producer.source_digest = source.envelope.output_hash
+    producer.source_digest = source.envelope.output_hash.copy()
     extra: [String:String]{
         "nix.index.channel": "nixpkgs-unstable",
         "nix.index.revision": revision,
         "nix.index.system": system,
         "nix.index.manifest.sha256": signed_manifest,
         "nix.derivation.sha256": derivation,
-        "nix.output.out": source.out,
+        "nix.output.out": source.out.copy(),
         "nix.store-path": "/nix/store/locked-nix",
         "nix.proof": upstream_proof,
         "nix.nar-hash": nar_hash,
@@ -312,7 +312,7 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
         "nix.compression": "none",
         "nix.cache.key": cache_key,
     }
-    loop fact in extra { producer.facts[fact.key] = fact.value }
+    loop fact in extra { producer.facts[fact.key] = fact.value.copy() }
     source.producer_record = producer.encode()
     store_test_register_admitted(verification, source_roots, source)
 
@@ -327,7 +327,7 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
         system: system,
         index_authority: signed_manifest,
         derivation: derivation,
-        output: source.envelope.output_hash,
+        output: source.envelope.output_hash.copy(),
         nar_hash: nar_hash,
         size: 1,
         compression: "none",
@@ -336,7 +336,7 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
         cache_key: cache_key,
         project_cas_bundle: bundle,
     }
-    envelope: LockEnvelope{output_hash: closure.output, platform: closure.system, signature: "", provenance: "locked-nix", catalog_tier: "local-unofficial", catalog_trust: "unverified"}
+    envelope: LockEnvelope{output_hash: closure.output.copy(), platform: closure.system.copy(), signature: "", provenance: "locked-nix", catalog_tier: "local-unofficial", catalog_trust: "unverified"}
     first: store_record_locked_nix(verification, imported_roots, "locked-nix", "1", "locked-nix@nixpkgs", envelope, closure, imported.digests, "lock-digest") !! panic("first replay")
     second: store_record_locked_nix(verification, imported_roots, "locked-nix", "1", "locked-nix@nixpkgs", envelope, closure, imported.digests, "lock-digest") !! panic("second replay")
     assert_eq(first.id, second.id)
@@ -376,9 +376,9 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     ^raw_producer: ProducerRecord.decode(base.producer_record) !! panic("raw producer")
     raw_producer.provider = "nix"
     raw_producer.immutable_source = "nix-cache-raw"
-    raw_producer.source_digest = raw.envelope.output_hash
+    raw_producer.source_digest = raw.envelope.output_hash.copy()
     raw_producer.facts["nix.store-path"] = "/nix/store/00000000000000000000000000000000-shared"
-    raw_producer.facts["nix.output.out"] = raw.out
+    raw_producer.facts["nix.output.out"] = raw.out.copy()
     raw.producer_record = raw_producer.encode()
 
     // Index-backed Nix realization entry: same output digest, later id, with
@@ -391,14 +391,14 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     ^realized_producer: ProducerRecord.decode(base.producer_record) !! panic("realized producer")
     realized_producer.provider = "nix"
     realized_producer.immutable_source = "nix-source-locked"
-    realized_producer.source_digest = realized.envelope.output_hash
+    realized_producer.source_digest = realized.envelope.output_hash.copy()
     extra: [String:String]{
         "nix.index.channel": "nixpkgs-unstable",
         "nix.index.revision": revision,
         "nix.index.system": system,
         "nix.index.manifest.sha256": signed_manifest,
         "nix.derivation.sha256": derivation,
-        "nix.output.out": realized.out,
+        "nix.output.out": realized.out.copy(),
         "nix.store-path": "/nix/store/00000000000000000000000000000000-shared",
         "nix.proof": upstream_proof,
         "nix.nar-hash": nar_hash,
@@ -406,7 +406,7 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
         "nix.compression": "none",
         "nix.cache.key": cache_key,
     }
-    loop fact in extra { realized_producer.facts[fact.key] = fact.value }
+    loop fact in extra { realized_producer.facts[fact.key] = fact.value.copy() }
     realized.producer_record = realized_producer.encode()
 
     assert(raw.id < realized.id)
@@ -436,7 +436,7 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     project: files.join(roots.root, "project")
     files.create_dir_all(project) !! panic("project dir")
     dep_base: store_test_ingest_fixture(verification, roots, "multi-dep", [String:String]{"out": "dep-bytes"}, [String]{}).entry
-    multi: store_test_ingest_fixture(verification, roots, "multi-curl", [String:String]{"bin": "bin-bytes", "out": "out-bytes"}, [String]{dep_base.envelope.output_hash}).entry
+    multi: store_test_ingest_fixture(verification, roots, "multi-curl", [String:String]{"bin": "bin-bytes", "out": "out-bytes"}, [String]{dep_base.envelope.output_hash.copy()}).entry
     bin_digest: multi.named_outputs.get("bin") ?? panic("missing bin output digest")
     assert(store_remove_closure_record(verification, roots, multi.id) !! panic("remove multi base record"))
     assert(store_remove_closure_record(verification, roots, dep_base.id) !! panic("remove dep base record"))
@@ -454,13 +454,13 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     dep.version = "1.0.0"
     dep.reference = "curl-dep@nixpkgs"
     dep.id = store_entry_id(dep.name, dep.version, dep.reference, dep.out)
-    dep.cache_identity.source_fingerprint = dep.envelope.output_hash
+    dep.cache_identity.source_fingerprint = dep.envelope.output_hash.copy()
     ^dep_producer: ProducerRecord.decode(dep_base.producer_record) !! panic("dep producer")
     dep_producer.provider = "nix"
     dep_producer.immutable_source = "nix-source-dep"
-    dep_producer.source_digest = dep.envelope.output_hash
+    dep_producer.source_digest = dep.envelope.output_hash.copy()
     dep_producer.facts["nix.store-path"] = "/nix/store/00000000000000000000000000000000-curl-dep"
-    dep_producer.facts["nix.output.out"] = dep.out
+    dep_producer.facts["nix.output.out"] = dep.out.copy()
     dep.producer_record = dep_producer.encode()
     store_test_register_admitted(verification, roots, dep)
 
@@ -469,18 +469,18 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
     realized.version = "8.17.0"
     realized.reference = "curl@nixpkgs"
     realized.id = store_entry_id(realized.name, realized.version, realized.reference, realized.out)
-    realized.cache_identity.source_fingerprint = realized.envelope.output_hash
+    realized.cache_identity.source_fingerprint = realized.envelope.output_hash.copy()
     ^producer: ProducerRecord.decode(multi.producer_record) !! panic("realized producer")
     producer.provider = "nix"
     producer.immutable_source = "nix-source-multi"
-    producer.source_digest = realized.envelope.output_hash
+    producer.source_digest = realized.envelope.output_hash.copy()
     extra: [String:String]{
         "nix.index.channel": "nixpkgs-unstable",
         "nix.index.revision": revision,
         "nix.index.system": system,
         "nix.index.manifest.sha256": signed_manifest,
         "nix.derivation.sha256": derivation,
-        "nix.output.out": realized.out,
+        "nix.output.out": realized.out.copy(),
         "nix.output.bin": files.join(files.join(roots.hangar_dir(), STORE_OBJECTS_DIR), bin_digest),
         "nix.store-path": "/nix/store/11111111111111111111111111111111-curl",
         "nix.proof": upstream_proof,
@@ -489,7 +489,7 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
         "nix.compression": "none",
         "nix.cache.key": cache_key,
     }
-    loop fact in extra { producer.facts[fact.key] = fact.value }
+    loop fact in extra { producer.facts[fact.key] = fact.value.copy() }
     realized.producer_record = producer.encode()
     store_test_register_admitted(verification, roots, realized)
 
