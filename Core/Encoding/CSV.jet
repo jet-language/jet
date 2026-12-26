@@ -199,7 +199,7 @@ priv TYPED_CSV_RECORD: -2
 // The typed scanner over a String's bytes. `next` reads one record as the
 // byte spans of its fields in `raw`: an unquoted field is the bytes up to its
 // comma or line ending, a quoted one the bytes between its quotes, in which
-// every `""` pair stands for one quote when the field is in `escapes`. A
+// every `""` pair stands for one quote when the field is quoted. A
 // record ends at LF or CRLF (a bare CR is malformed), or at the end of the
 // input.
 //
@@ -209,6 +209,7 @@ priv TYPED_CSV_RECORD: -2
 // read, and an Int, Float or Bool cell in plain decimal form is parsed in
 // place, to what the cell's text-cell decode gives.
 priv TypedCSV: struct {
+    source: String,
     raw: [U8],
     // The next byte to scan, and the line it is on and that line's first byte.
     at: Int,
@@ -216,9 +217,8 @@ priv TypedCSV: struct {
     line_start: Int,
     // The one-based number of the record being scanned.
     record: Int,
-    // Each field's start and end in `raw`, and the fields with `""` escapes.
+    // Each field's byte span in the validated source.
     spans: [Int],
-    escapes: [Int],
     // The syntax error that ended the scan.
     failure: TypedCSVError?,
     header: [String],
@@ -229,7 +229,7 @@ priv TypedCSV: struct {
     cursor: Int,
 
     new: fn(text: String) -> TypedCSV {
-        TypedCSV{raw: text.bytes(), at: 0, line: 1, line_start: 0, record: 1, spans: [Int]{}, escapes: [Int]{}, failure: None, header: [String]{}, words: false, cursor: TYPED_CSV_RECORD}
+        TypedCSV{source: text.copy(), raw: text.bytes(), at: 0, line: 1, line_start: 0, record: 1, spans: [Int]{}, failure: None, header: [String]{}, words: false, cursor: TYPED_CSV_RECORD}
     }
 
     // Fails the scan at byte `at` of the current line: the column counts
@@ -272,7 +272,6 @@ priv TypedCSV: struct {
     // the input or on a syntax error, which `failure` keeps.
     next: fn(^self) -> Bool {
         self.spans.clear()
-        self.escapes.clear()
         length: self.raw.len()
         if self.failure != None || self.at >= length { return false }
         loop {
@@ -280,7 +279,6 @@ priv TypedCSV: struct {
             if quoted {
                 self.at += 1
                 start: self.at
-                ^escaped: false
                 loop {
                     if self.at >= length {
                         self.fail(length, "quoted field ended before its closing quote")
@@ -289,7 +287,6 @@ priv TypedCSV: struct {
                     byte: Int{self.raw[self.at]}
                     if byte == 34 {
                         if self.at + 1 >= length || self.raw[self.at + 1] != (U8{34}) { break }
-                        escaped = true
                         self.at += 2
                         skip
                     }
@@ -299,7 +296,6 @@ priv TypedCSV: struct {
                         self.line_start = self.at
                     }
                 }
-                if escaped { self.escapes.push(self.spans.len() /% 2) }
                 self.spans.push(start)
                 self.spans.push(self.at)
                 self.at += 1
@@ -330,18 +326,9 @@ priv TypedCSV: struct {
     text: fn(self, column: Int) -> String {
         start: self.spans[2 * column]
         end: self.spans[2 * column + 1]
-        ^escaped: false
-        loop index in self.escapes {
-            if index == column { escaped = true }
-        }
-        if !escaped { return field_text(self.raw.slice(start, end)) }
-        ^bytes: [U8]{}
-        ^at: start
-        loop at < end {
-            bytes.push(self.raw[at])
-            at += if self.raw[at] == (U8{34}) { 2 } else { 1 }
-        }
-        field_text(bytes)
+        // The scanner cuts at ASCII boundaries. An unquoted span cannot
+        // contain a quote, and a quoted span has no outer quotes here.
+        csv_syntax.csv_unquote(self.source.byte_slice(start..<end))
     }
 
     fields: fn(self) -> [String] {
@@ -719,18 +706,6 @@ priv delimiter_at: fn(raw: [U8], i: Int, delimiter: [U8]) -> Bool {
         if raw[i + k] != delimiter[k] { return false }
     }
     true
-}
-
-// A field's bytes as text. They are a String's bytes, cut only at an ASCII
-// quote, CR or LF, or around a whole match of the delimiter's complete UTF-8
-// encoding (plus `""` escapes as ASCII quotes). UTF-8 is self-synchronizing,
-// as a lead byte never equals a continuation byte, so every cut is a scalar
-// boundary and the bytes are complete UTF-8. They are still checked rather
-// than taken under `#Raw`: a field is short, and the check (a word of
-// ASCII at a time) costs less than entering and leaving an unsafe scope for
-// every field.
-priv field_text: fn(bytes: [U8]) -> String {
-    String.from_bytes(bytes) !! panic("internal: a CSV field was cut inside a UTF-8 scalar")
 }
 
 // The grammar emits comma-separated rows directly. The scanner handles a
@@ -1278,6 +1253,7 @@ CSVReader: struct<R: Reader> {
     priv plain_start: Int,
     priv plain_end: Int,
     priv plain_checked: Bool,
+    priv buffer_utf8: Bool?,
 
     priv path: fn(self) -> String { "$[{self.record - 1}][{self.fields.len()}]" }
 
@@ -1298,6 +1274,7 @@ CSVReader: struct<R: Reader> {
             self.buffer.clear()
             self.buffered = 0
             self.plain_checked = false
+            self.buffer_utf8 = None
             // A Reader may grow the buffer past its reserve (FileReader keeps
             // its error words there); the growth is charged like any other.
             capacity: mem.__list_capacity<U8>(self.buffer)
@@ -1581,27 +1558,73 @@ CSVReader: struct<R: Reader> {
                     }
                 }
             }
-            count: min(room, min(mem.__list_capacity<U8>(self.field), self.limits.max_item_bytes) - self.field.len())
-            ^taken: 0
-            loop taken < count {
-                c: self.buffer[self.buffered + taken]
-                if self.stops[Int{c}] != 0 { break }
-                self.field.push(c)
-                taken += 1
-            }
-            if taken == 0 { return Ok(None) }
-            self.buffered += taken
-            self.total += taken
-            self.offset += taken
-            self.column += taken
-            self.parser_column += taken
-            self.saw_input = true
-            self.ended_record = false
-            self.record_has_content = true
-            self.char0 = self.buffer[self.buffered - 1]
-            self.char_width = 1
+            break
         }
         Ok(None)
+    }
+
+    // Validate a mixed buffer at most once. A split scalar or bad byte
+    // falls back to character() for its precise offset and error order.
+    priv valid_buffer: fn(^self) -> Bool {
+        if self.buffer_utf8 == .Val(valid) { return valid }
+        self.buffer_utf8 = Val(false)
+        rt.utf8_validate(self.buffer) !! return false
+        self.buffer_utf8 = Val(true)
+        true
+    }
+
+    // Between grammar boundaries the bytes are already the field. Move
+    // each run together, leaving quotes, line endings and boundary
+    // scalars to the state machine. Only the parser counts scalars;
+    // the input column counts bytes.
+    priv take_run: fn(^self) -> Bool EncodingError! {
+        if self.pending_cr || self.after_quote { return Ok(false) }
+        start: self.buffered
+        ^room: min(self.buffer.len() - start, self.limits.max_item_bytes - self.field.len())
+        if self.limits.max_total_bytes == .Val(limit) { room = min(room, limit - self.total) }
+        if room <= 0 { return Ok(false) }
+        ^end: start
+        ^columns: 0
+        ^validated: false
+        loop end < start + room {
+            byte: Int{self.buffer[end]}
+            if byte == 34 || byte == 10 || byte == 13 || (!self.quoted && byte == self.delimiter) { break }
+            if byte >= 128 {
+                if !self.quoted && self.delimiter >= 128 { break }
+                if !validated {
+                    if !self.valid_buffer() { break }
+                    validated = true
+                }
+                width: if byte < 224 { 2 } else if byte < 240 { 3 } else { 4 }
+                if end + width > start + room { break }
+                end += width
+            } else { end += 1 }
+            columns += 1
+        }
+        taken: end - start
+        if taken == 0 { return Ok(false) }
+        capacity: mem.__list_capacity<U8>(self.field)
+        needed: self.field.len() + taken
+        if needed > capacity {
+            ^grown: max(8, capacity)
+            loop grown < needed { grown = grown * 2 }
+            // At a budget boundary let the scalar path report the same
+            // byte, line and column as a one-byte input buffer.
+            if grown - capacity > self.allocation.limit - self.allocation.used { return Ok(false) }
+            if !stream.reserve<U8>(^self.allocation, ^self.field, grown - self.field.len()) {
+                return Err(self.capacity_error())
+            }
+        }
+        self.field.extend(self.buffer[start..<end])
+        self.buffered = end
+        self.total += taken
+        self.offset += taken
+        self.column += taken
+        self.parser_column += columns
+        self.saw_input = true
+        self.ended_record = false
+        self.record_has_content = true
+        Ok(true)
     }
 
     __finish_plain_chunk: fn(^self) {
@@ -1712,6 +1735,8 @@ CSVReader: struct<R: Reader> {
                 }
             }
             if plain != None { return Ok(Val(plain)) }
+            moved: self.take_run() !! return Err(err)
+            if moved { skip }
             character: if self.character() == {
                 .Ok(value) -> value
                 .Err(error) -> {
@@ -1842,7 +1867,7 @@ reader: fn<R: Reader>(source: ^^R, limits: EncodingLimits{EncodingLimits.safe()}
     loop b in 0..<256 {
         stops.push(if b >= 128 || b == 34 || b == 13 || b == 10 || b == code { U8{1} } else { U8{0} })
     }
-    Ok(CSVReader<R>{input: source.move(), limits: limits.copy(), delimiter: code, stops: stops, header: header, skip_blank: skip_blank, field: [U8]{}, fields: [String]{}, fields_heap: 0, record_width: 0, allocation: stream.budget(limits), quoted: false, after_quote: false, pending_cr: false, pending_cr_line: 1, pending_cr_column: 1, record: 1, parser_line: 1, parser_column: 0, record_line: 1, record_has_content: false, ended_record: false, saw_input: false, total: 0, offset: 0, line: 1, column: 1, eof: false, terminal: None, char0: U8{0}, char1: U8{0}, char2: U8{0}, char3: U8{0}, char_width: 0, buffer: [U8]{}, buffered: 0, plain_chunk: "", plain_start: 0, plain_end: 0, plain_checked: false})
+    Ok(CSVReader<R>{input: source.move(), limits: limits.copy(), delimiter: code, stops: stops, header: header, skip_blank: skip_blank, field: [U8]{}, fields: [String]{}, fields_heap: 0, record_width: 0, allocation: stream.budget(limits), quoted: false, after_quote: false, pending_cr: false, pending_cr_line: 1, pending_cr_column: 1, record: 1, parser_line: 1, parser_column: 0, record_line: 1, record_has_content: false, ended_record: false, saw_input: false, total: 0, offset: 0, line: 1, column: 1, eof: false, terminal: None, char0: U8{0}, char1: U8{0}, char2: U8{0}, char3: U8{0}, char_width: 0, buffer: [U8]{}, buffered: 0, plain_chunk: "", plain_start: 0, plain_end: 0, plain_checked: false, buffer_utf8: None})
 }
 
 #Test("typed CSV whole records preserve blank rows, doubled quotes and Unicode columns") {
