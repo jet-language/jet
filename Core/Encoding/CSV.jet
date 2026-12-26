@@ -733,27 +733,24 @@ priv field_text: fn(bytes: [U8]) -> String {
     String.from_bytes(bytes) !! panic("internal: a CSV field was cut inside a UTF-8 scalar")
 }
 
-// An unquoted field is the bytes from its start to its delimiter or line
-// break, taken as one slice; a quoted field collects its unescaped bytes.
+// The grammar emits comma-separated rows directly. The scanner handles a
+// runtime delimiter and gives exact error positions for invalid input.
 // It keeps the streaming reader's contract: a record ends at LF or CRLF (a bare
 // CR is malformed); errors carry the reader's kind, reason, path and one-based
 // line and column (counted in scalars); `header` drops the first record and
 // `skip_blank` drops each record whose fields are all empty.
 priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank: Bool) -> [CSVRow] EncodingError! {
-    raw: text.bytes()
     first: delimiter[0]
     width: delimiter.len()
     if width == 1 && first == 44 {
         if csv_syntax.csv_parse_rows(text, header, skip_blank) == .Val(parsed) {
-            ^out: [CSVRow]{}
-            loop row in parsed { out.push(CSVRow{line: row.line, fields: row.fields.copy()}) }
-            return Ok(out)
+            return Ok(parsed.move())
         }
     }
+    raw: text.bytes()
     name: if width == 1 && first == 44 { "comma" } else { "delimiter" }
     ^records: [CSVRow]{}
     ^fields: [String]{}
-    ^field: [U8]{}
     ^start: 0
     ^line: 1
     ^row_line: 1
@@ -769,7 +766,6 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
         if quoted {
             if n == 34 {
                 if i + 1 < raw.len() && raw[i + 1] == (U8{34}) {
-                    field.push(U8{34})
                     i += 2
                     column += 2
                     skip
@@ -780,7 +776,6 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
                 column += 1
                 skip
             }
-            field.push(b)
             i += 1
             if n == 10 {
                 line += 1
@@ -795,8 +790,7 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
         }
         if closed {
             if n == first && (width == 1 || delimiter_at(raw, i, delimiter)) {
-                fields.push(field_text(field))
-                field = [U8]{}
+                fields.push(csv_syntax.csv_unquote(text.byte_slice((start + 1)..<(i - 1))))
                 closed = false
                 i += width
                 start = i
@@ -806,8 +800,7 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
             if n != 10 && n != 13 {
                 return Err(syntax_error(EncodingFormat.CSV, i, line, column, "$[{record}][{fields.len()}]", "only quote, {name}, CRLF, LF, or EOF may follow a closing quote"))
             }
-            fields.push(field_text(field))
-            field = [U8]{}
+            fields.push(csv_syntax.csv_unquote(text.byte_slice((start + 1)..<(i - 1))))
             closed = false
         } else if n == 34 {
             if i != start {
@@ -818,12 +811,12 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
             column += 1
             skip
         } else if n == first && (width == 1 || delimiter_at(raw, i, delimiter)) {
-            fields.push(field_text(raw.slice(start, i)))
+            fields.push(text.byte_slice(start..<i))
             i += width
             start = i
             column += 1
             skip
-        } else if n == 10 || n == 13 { fields.push(field_text(raw.slice(start, i))) } else {
+        } else if n == 10 || n == 13 { fields.push(text.byte_slice(start..<i)) } else {
             // The rest of the unquoted field, up to its next quote, delimiter
             // byte or line break.
             i += 1
@@ -852,8 +845,8 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
         return Err(codec_error(.Truncated, raw.len() - 1, line, column, "$[{record}][{fields.len()}]", "quoted field ended before its closing quote"))
     }
     if closed || i > start || fields.len() > 0 {
-        if closed { fields.push(field_text(field)) } else {
-            fields.push(field_text(raw.slice(start, i)))
+        if closed { fields.push(csv_syntax.csv_unquote(text.byte_slice((start + 1)..<(i - 1)))) } else {
+            fields.push(text.byte_slice(start..<i))
         }
         if kept_record(fields, record, header, skip_blank) {
             records.push(CSVRow{line: row_line, fields: fields.move()})
@@ -1959,3 +1952,19 @@ priv rows_error: fn(text: String) -> EncodingError {
     }
 }
 
+
+#Test("CSV grammar and runtime delimiters keep the same cells and physical lines") {
+    loop delimiter in [String]{",", "•"} {
+        text: "header\r\n\"a\"\"é\r\nb\"{delimiter}{delimiter}z\r\n{delimiter}\n\"\"\nx{delimiter}"
+        kept: rows(text, delimiter: delimiter, header: true) !! panic("rows: {err.reason}")
+        assert_eq(kept.len(), 2)
+        assert_eq(kept[0].line, 2)
+        assert_eq(kept[0].fields, [String]{"a\"é\r\nb", "", "z"})
+        assert_eq(kept[1].line, 6)
+        assert_eq(kept[1].fields, [String]{"x", ""})
+        all: rows(text, delimiter: delimiter, skip_blank: false) !! panic("rows: {err.reason}")
+        assert_eq(all.len(), 5)
+        assert_eq(all[2].fields, [String]{"", ""})
+        assert_eq(all[3].fields, [String]{""})
+    }
+}

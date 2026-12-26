@@ -1,6 +1,9 @@
 // Compiler-private part of core.encoding.csv: RFC 4180 CSV grammar.
 use {
+    core.encoding.csv.[CSVRow]
     core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+    mem: core.mem
 }
 
 priv Sheet: Grammar{
@@ -17,96 +20,77 @@ priv Sheet: Grammar{
         EOL         : '\r'? '\n' ;
 }
 
-CSVParsedRow: struct {
+// The grammar or delimiter scanner has already matched both outer quotes.
+// Only a doubled quote changes the bytes between them.
+csv_unquote: fn(body: String) -> String {
+    if body.contains("\"") { return body.replace("\"\"", "\"") }
+    body.copy()
+}
+
+// A comma closes one field and a line ending closes the last. Grammar
+// tokens already have UTF-8 boundaries. No sheet tree or second row list
+// is needed, and the empty record after a final line ending is not data.
+priv CSVRowSink: struct {
+    text: String,
+    header: Bool,
+    skip_blank: Bool,
     line: Int,
+    row_line: Int,
+    start: Int,
     fields: [String],
-}
+    rows: [CSVRow],
+    content: Bool,
 
-priv csv_unquote: fn(raw: String) -> String {
-    bytes: raw.bytes()
-    if bytes.len() < 2 { return raw.copy() }
-    ^out: [U8]{}
-    ^i: 1
-    end: bytes.len() - 1
-    loop i < end {
-        if bytes[i] == (U8{34}) && i + 1 < end && bytes[i + 1] == (U8{34}) {
-            out.push(U8{34})
-            i += 2
-        } else {
-            out.push(bytes[i])
-            i += 1
+    finish: fn(^self, end: Int) {
+        if !self.header && (!self.skip_blank || self.content) {
+            fields: mem.replace(^self.fields, [String]{})
+            self.rows.push(CSVRow{line: self.row_line, fields: fields.move()})
+        } else { self.fields.clear() }
+        self.header = false
+        self.content = false
+        self.line += 1
+        self.row_line = self.line
+        self.start = end
+    }
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            token: SheetToken.from_int(kind) !! return
+            if token == .Eof { return }
+            if token == .Comma || token == .Eol {
+                if start == self.start { self.fields.push("") }
+                self.start = end
+                if token == .Eol { self.finish(end) }
+                return
+            }
+            if token == .Quoted {
+                body: self.text.byte_slice((start + 1)..<(end - 1))
+                loop b in body.bytes() {
+                    if b == 10 { self.line += 1 }
+                }
+                if end > start + 2 { self.content = true }
+                self.fields.push(csv_unquote(body))
+            } else {
+                self.content = true
+                self.fields.push(self.text.byte_slice(start..<end))
+            }
         }
     }
-    String.from_bytes(out) !! panic("core.encoding.syntax.csv.csv_unquote: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv csv_count_newlines: fn(raw: String) -> Int {
-    ^count: 0
-    loop b in raw.bytes() {
-        if b == (U8{10}) { count += 1 }
+csv_parse_rows: fn(text: String, header: Bool, skip_blank: Bool) -> [CSVRow]? {
+    ^sink: CSVRowSink{
+        text: text.copy(), header: header, skip_blank: skip_blank,
+        line: 1, row_line: 1, start: 0, fields: [String]{}, rows: [CSVRow]{}, content: false,
     }
-    count
-}
-
-priv csv_cell_text: fn(item: Field) -> String {
-    if item == {
-        .Quoted(raw) -> csv_unquote(raw)
-        .Plain(raw) -> raw.copy()
-        .Empty -> ""
+    Sheet.parse_into(text, ^sink) !! return None
+    end: text.count_bytes()
+    if sink.start < end || sink.fields.len() > 0 {
+        if sink.start == end { sink.fields.push("") }
+        sink.finish(end)
     }
-}
-
-priv csv_cell_newlines: fn(item: Field) -> Int {
-    if item == {
-        .Quoted(raw) -> csv_count_newlines(raw)
-        .Plain(_) | .Empty -> 0
-    }
-}
-
-priv csv_record_is_empty_sentinel: fn(rec: Record) -> Bool {
-    rec.rest.len() == 0 && rec.first == .Empty
-}
-
-priv csv_is_blank_fields: fn(fields: [String]) -> Bool {
-    loop f in fields {
-        if f.bytes().len() > 0 { return false }
-    }
-    true
-}
-
-csv_parse_rows: fn(text: String, header: Bool, skip_blank: Bool) -> [CSVParsedRow]? {
-    if text.bytes().len() == 0 { return Val([CSVParsedRow]{}) }
-    parsed: Sheet.parse(text) !! return None
-    ^rows: [CSVParsedRow]{}
-    ^line: 1
-    ^record_index: 0
-    // Collect `first` record (never empty sentinel since text is non-empty,
-    // except if text is empty which returned early above).
-    ^first_fields: [String]{csv_cell_text(parsed.first.first)}
-    ^first_nl: csv_cell_newlines(parsed.first.first)
-    loop cell_item in parsed.first.rest {
-        first_fields.push(csv_cell_text(cell_item.item))
-        first_nl += csv_cell_newlines(cell_item.item)
-    }
-    keep_first: (!header || record_index > 0) && (!skip_blank || !csv_is_blank_fields(first_fields))
-    if keep_first { rows.push(CSVParsedRow{line: line, fields: first_fields.move()}) }
-    line += first_nl + 1
-    record_index += 1
-    total_rest: parsed.rest.len()
-    loop (idx, next_rec) in parsed.rest {
-        is_last: idx + 1 == total_rest
-        if is_last && csv_record_is_empty_sentinel(next_rec.row) { break }
-        row_line: line
-        ^fields: [String]{csv_cell_text(next_rec.row.first)}
-        ^nl: csv_cell_newlines(next_rec.row.first)
-        loop cell_item in next_rec.row.rest {
-            fields.push(csv_cell_text(cell_item.item))
-            nl += csv_cell_newlines(cell_item.item)
-        }
-        retain: (!header || record_index > 0) && (!skip_blank || !csv_is_blank_fields(fields))
-        if retain { rows.push(CSVParsedRow{line: row_line, fields: fields.move()}) }
-        line += nl + 1
-        record_index += 1
-    }
-    Val(rows)
+    Val(sink.rows.move())
 }
