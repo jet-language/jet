@@ -1,0 +1,37 @@
+use process: core.process
+
+// The leader waits for its descendant to leave the group, then exits 0.
+// Both streams remain open. Only the descendant supplies the final bytes.
+writer: fn(tail: String) -> String {
+    "import os,time\nr,w=os.pipe()\nif os.fork():\n os.close(w)\n assert os.read(r,1)==b'x'\n os._exit(0)\nos.setsid()\nos.write(1,b'prefix')\nos.write(2,b'err')\nos.write(w,b'x')\ntry:\n {tail}\nexcept BrokenPipeError: pass\nos._exit(0)"
+}
+
+run: fn() {
+    // Final bytes from a descendant are part of the capture.
+    early: writer("time.sleep(.10); os.write(1,b'-end'); os.write(2,b'-end')")
+    complete: process.cmd(["python3", "-c", early]).stdout(.Capture).stderr(.Capture).timeout(2s).run() !! panic("early")
+    if !complete.success || complete.timed_out || complete.output != "prefix-end" || complete.errors != "err-end" {
+        panic("lost bytes before the deadline")
+    }
+
+    // EOF in the last poll interval must not override the deadline.
+    closing: writer("time.sleep(.13)")
+    closed: process.cmd(["python3", "-c", closing]).stdout(.Capture).stderr(.Capture).timeout(120ms).run() !! panic("close")
+    if closed.success || !closed.timed_out { panic("late EOF erased timeout") }
+
+    // Neither stream may append the descendant's late write.
+    late: writer("time.sleep(.51); os.write(1,b'-late'); os.write(2,b'-late')")
+    partial: process.cmd(["python3", "-c", late]).stdout(.Capture).stderr(.Capture).timeout(500ms).run() !! panic("late")
+    if partial.success || !partial.timed_out || partial.output != "prefix" || partial.errors != "err" {
+        panic("late bytes or success past the deadline")
+    }
+
+    // An untimed run waits for the final write from either stream.
+    trickle: writer("for i in range(30): time.sleep(.01); os.write(1,b'x')")
+    full: process.cmd(["python3", "-c", trickle]).stdout(.Capture).stderr(.Capture).run() !! panic("trickle")
+    suffix: "x".repeat(30)
+    if !full.success || full.timed_out || full.output != "prefix{suffix}" || full.errors != "err" {
+        panic("lost untimed output")
+    }
+    print("early EOF complete, late EOF timed out with prefix, untimed stream complete")
+}

@@ -5,8 +5,8 @@
 // receipt48 error56 waiter64 startNs72 output80 errors88 captured96 timeout104
 // limit112 stop120 stdoutPipe128 stderrPipe136 stdoutAt144 stderrAt152
 // reader160.
-// Worker owns one ref; every public alias owns one ref. waiter is the park
-// slot (one reference) of the first explicit waiter, woken when done is set.
+// Worker owns one ref and every public alias owns one ref. waiter heads
+// the list of waiting aliases (next0, park8), protected by the child mutex.
 // Each pipe is the Pipe40 cell the child lends as `child.stdout` /
 // `child.stderr`, made on first use; each At is how far its readers have
 // consumed that capture. reader is the park slot (one reference) of the first
@@ -105,10 +105,27 @@ process_execution_launch: fn(spec: I64, collect: Bool, failure: I64) -> I64 {
     I64{1}
 }
 
+process_execution_can_poll: fn(control: I64) -> Bool {
+    // A plain root thread can poll the pipes and pidfd itself. Fibers must
+    // release their carrier, and scheduled waits own task cancellation,
+    // ambient deadlines, virtual time and profiler wait samples.
+    fiber_current() == I64{0} && (control == I64{0} || scheduler_control_is_root(control)) && !jet_ctx_deadline_present() && world_current() == I64{0} && perf_samples_fd < I64{0}
+}
+
 #Export(c) jet_process_spec_run: fn(spec: I64, ok: I64, failure: I64) -> I64 {
-    child: process_execution_launch(spec, true, failure)
+    control: scheduler_control_current()
+    direct: process_execution_can_poll(control)
+    child: process_execution_launch(spec, !direct, failure)
     if (child == I64{0}) { return I64{0} }
-    result: process_execution_wait(child, ok, failure)
+    result: if direct {
+        seen: process_execution_sigint_enter(child)
+        if (control != I64{0}) { scheduler_observe_update(I64{2}, rt_static_text("process wait")) }
+        canceled: process_execution_collect(child, true)
+        if (control != I64{0}) { scheduler_observe_update(I64{1}, I64{0}) }
+        process_execution_finish_wait(child, seen, false, canceled, ok, failure)
+    } else {
+        process_execution_wait(child, ok, failure)
+    }
     jet_rt_handle_drop_process_child(child)
     result
 }

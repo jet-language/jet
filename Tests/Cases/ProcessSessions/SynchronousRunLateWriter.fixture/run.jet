@@ -1,0 +1,14 @@
+use process: core.process
+
+run: fn() {
+    // A background process in the same group holds the pipe until the
+    // sweep reaches it. The shell has already succeeded.
+    swept: process.cmd(["sh", "-c", "sleep 3 & printf hi"]).run() !! panic("group sweep")
+    if !swept.success || swept.output != "hi" { panic("lost shell output") }
+    // The descendant leaves the group before its parent exits, then
+    // waits another 200 ms after the parent was reaped to finish both pipes.
+    script: "import os,time\np=os.getpid()\nr,w=os.pipe()\nif os.fork():\n os.close(w)\n assert os.read(r,1)==b'x'\n os._exit(0)\nos.setsid()\nos.write(w,b'x')\nwhile os.path.exists('/proc/'+str(p)): time.sleep(.002)\ntime.sleep(.2)\nos.write(1,b'out')\nos.write(2,b'err')"
+    late: process.cmd(["python3", "-c", script]).stdout(.Capture).stderr(.Capture).run() !! panic("late writer")
+    if !late.success || late.timed_out || late.output != "out" || late.errors != "err" { panic("lost final bytes") }
+    print("group swept, late writer complete")
+}

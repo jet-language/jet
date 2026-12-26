@@ -228,12 +228,52 @@ pipeline_open: fn(top: I64, rows: I64) -> Bool {
     false
 }
 
-// Drain to EOF: the joins. `idle` is a zero word the pump sleeps on for 1ms
-// when no pipe moved.
-pipeline_finish_io: fn(top: I64, rows: I64, idle: I64) {
+// One pollfd per open capture, one per active relay and one for the
+// stage being reaped. Reuse the pump's idle read buffer when it fits.
+pipeline_poll: fn(top: I64, rows: I64, pidfd: I64, timeout: I64) {
+    stages: fd_word(top, I64{48})
+    size: (stages + I64{1}) * I64{16}
+    fds: if (size <= PIPELINE_CHUNK_BYTES) { fd_word(top, I64{56}) } else { jet_rt_alloc(size, I64{8}) }
+    ^n: I64{0}
+    if (pidfd >= I64{0}) {
+        fd_put(fds, n * I64{8}, pidfd | I64{4294967296})
+        n += I64{1}
+    }
+    output: fd_word(top, I64{0})
+    if (output >= I64{0}) {
+        fd_put(fds, n * I64{8}, output | I64{4294967296})
+        n += I64{1}
+    }
+    ^at: I64{0}
+    loop at < stages {
+        row: pipeline_row(rows, at)
+        errors: fd_word(row, I64{24})
+        if (errors >= I64{0}) {
+            fd_put(fds, n * I64{8}, errors | I64{4294967296})
+            n += I64{1}
+        }
+        if (fd_word(row, I64{112}) != I64{0}) {
+            // A buffered prefix must be written before reading more.
+            event: if (fd_word(row, I64{80}) < fd_word(row, I64{88})) {
+                fd_word(row, I64{64}) | I64{17179869184}
+            } else {
+                fd_word(row, I64{56}) | I64{4294967296}
+            }
+            fd_put(fds, n * I64{8}, event)
+            n += I64{1}
+        }
+        at += I64{1}
+    }
+    ^_: host_sys_call_poll(HostSysArray{address: fds, count: n}, timeout)
+    if (size > PIPELINE_CHUNK_BYTES) { jet_rt_free(fds, size, I64{8}) }
+}
+
+pipeline_finish_io: fn(top: I64, rows: I64, idle: I64, polling: Bool) {
     fd_put(idle, I64{0}, I64{0})
     loop pipeline_open(top, rows) {
-        if !pipeline_pump(top, rows) { ^_: sync_wait(idle, I64{0}, sync_deadline(I64{1000000})) }
+        if !pipeline_pump(top, rows) {
+            if polling { pipeline_poll(top, rows, I64{-1}, I64{-1}) } else { ^_: sync_wait(idle, I64{0}, sync_deadline(I64{1000000})) }
+        }
     }
 }
 
@@ -416,6 +456,8 @@ pipeline_text: fn(builder: I64) -> I64 { rt_text_copy(rt_text_data(builder), rt_
     ^resource_limit: I64{-1}
     ^wait_error: I64{0}
     ^canceled: false
+    control: scheduler_control_current()
+    polling: direct && process_execution_can_poll(control)
     park: sync_park_new()
     wait: wrapping(scratch + I64{16384})
     ^index: I64{0}
@@ -424,6 +466,8 @@ pipeline_text: fn(builder: I64) -> I64 { rt_text_copy(rt_text_data(builder), rt_
             index += I64{1}
             skip
         }
+        ^pidfd: I64{-1}
+        if polling { pidfd = host_sys_pidfd_open(pipeline_pid(pipeline_row(rows, index)), I64{0}) }
         ^stop: false
         loop {
             ^moved: pipeline_pump(top, rows)
@@ -508,18 +552,25 @@ pipeline_text: fn(builder: I64) -> I64 { rt_text_copy(rt_text_data(builder), rt_
                 }
             }
             if !moved {
-                if (scheduler_yield(rt_static_text("process wait"), park, I64{10000000}) != I64{0}) {
+                // Wake on pipe readiness or exit. Keep the cancellation
+                // checkpoint, with a bounded fallback on hosts without pidfds.
+                if polling {
+                    if (control != I64{0}) { scheduler_observe_update(I64{2}, rt_static_text("process wait")) }
+                    pipeline_poll(top, rows, pidfd, if (pidfd < I64{0}) { I64{1} } else { I64{10} })
+                }
+                if (scheduler_yield(rt_static_text("process wait"), park, if polling { I64{0} } else { I64{10000000} }) != I64{0}) {
                     canceled = true
                     stop = true
                     break
                 }
             }
         }
+        spawn_close(pidfd)
         if stop { break }
         index += I64{1}
     }
     if (canceled || fd_word(top, I64{32}) != I64{0}) { pipeline_cleanup(rows, count, wait) }
-    pipeline_finish_io(top, rows, wrapping(scratch + I64{16440}))
+    pipeline_finish_io(top, rows, wrapping(scratch + I64{16440}), polling)
     sync_park_drop(park)
     if canceled {
         jet_rt_handle_drop_io_error(wait_error)

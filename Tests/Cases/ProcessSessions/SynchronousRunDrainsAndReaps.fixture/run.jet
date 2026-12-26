@@ -1,0 +1,25 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+descriptor_count: fn() -> Int {
+    entries: files.list_dir("/proc/self/fd") !! panic("list descriptors")
+    entries.len()
+}
+
+run: fn() {
+    // Write more than a pipe holds before touching stdout. A collector
+    // reading stdout to EOF first would hang until the timeout.
+    script: "import os,sys; sys.stderr.write('e'*524288); sys.stderr.flush(); print(os.getpid()); sys.exit(37)"
+    before: descriptor_count()
+    loop _ in 0..<8 {
+        child: process.cmd(["python3", "-c", script.copy()]).timeout(5s).run() !! panic("run")
+        if child.timed_out || child.success || child.code != 37 { panic("exit status") }
+        if child.errors.bytes().len() != 524288 { panic("short stderr") }
+        pid: child.output.trim()
+        if pid == "" || files.exists("/proc/{pid}") { panic("unreaped child") }
+    }
+    if descriptor_count() != before { panic("descriptor leak") }
+    print("stderr 524288 exit 37 reaped 8 descriptors stable")
+}

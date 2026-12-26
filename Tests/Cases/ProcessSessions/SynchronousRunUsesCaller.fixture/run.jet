@@ -1,0 +1,16 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+run: fn() {
+    // Only count after the parent has drained more than a pipe capacity.
+    // The child is still alive, so a separate collector cannot have left.
+    threads: files.list_dir("/proc/self/task") !! panic("parent threads")
+    script: "import os,sys; sys.stderr.write('e'*2097152); sys.stderr.flush(); print(len(os.listdir('/proc/%d/task' % os.getppid())))"
+    result: process.cmd(["python3", "-c", script]).timeout(5s).run() !! panic("run")
+    if !result.success || result.errors.bytes().len() != 2097152 { panic("incomplete child") }
+    during: result.output.trim()
+    if during != "{threads.len()}" { panic("parent threads before {threads.len()} during {during}") }
+    print("no collector thread")
+}

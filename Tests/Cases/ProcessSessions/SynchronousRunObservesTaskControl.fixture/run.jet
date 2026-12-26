@@ -1,0 +1,54 @@
+use {
+    files: core.files
+    process: core.process
+    time: core.time
+}
+
+wait_ready: fn(path: String) {
+    loop _ in 0..<500 {
+        if (files.read(path) !! "").trim() != "" { return }
+        time.sleep(10ms)
+    }
+    panic("child did not start")
+}
+
+reaped: fn(path: String) {
+    text: files.read(path) !! panic("read pid")
+    pid: text.trim()
+    if pid == "" || files.exists("/proc/{pid}") { panic("child still present") }
+    files.remove(path) !! panic("remove pid")
+}
+
+run: fn() {
+    // One carrier. Only a second task can release the first task's child.
+    waiting: #Task {
+        result: process.cmd(["sh", "-c", "echo $$ > waiting; while ! test -e release; do sleep 0.01; done"]).timeout(5s).run() !! panic("wait")
+        result.success
+    }
+    wait_ready("waiting")
+    quick: #Task { files.write("release", "go") !! panic("release") }
+    quick.join() !! panic("quick task")
+    if !(waiting.join() !! false) { panic("carrier blocked") }
+    reaped("waiting")
+    files.remove("release") !! panic("remove release")
+    print("peer task ran")
+
+    worker: #Task {
+        _child: process.cmd(["sh", "-c", "echo $$ > canceled; exec sleep 10"]).run() !! panic("cancel")
+    }
+    wait_ready("canceled")
+    worker.cancel()
+    if worker.join() == {
+        .Err(.Canceled) -> print("canceled")
+        .Err(.DeadlineBlown) | .Err(.Panicked(_)) | .Ok(_) -> panic("missed cancellation")
+    }
+    reaped("canceled")
+
+    finished: (#Deadline(500ms) {
+        _child: process.cmd(["sh", "-c", "echo $$ > late; exec sleep 10"]).run() !! panic("deadline")
+        true
+    }) !! false
+    if finished { panic("missed deadline") }
+    reaped("late")
+    print("deadline")
+}

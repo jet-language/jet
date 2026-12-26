@@ -1,6 +1,6 @@
 // Plain ProcessSpec collector/lifecycle on the existing Child128 syscall seam.
 // ExecutionChild168 and launch/receipt metadata are owned by ProcessExecutionRoutes.
-// stop120 bits: requested=1, closed=2, explicit wait=4, group swept=8, sigint armed=16.
+// stop120 bits: requested=1, closed=2, completed wait=4, group swept=8, sigint armed=16.
 process_execution_flags_add: fn(child: I64, flag: I64) {
     loop {
         before: sync_load(wrapping(child + I64{120}))
@@ -153,9 +153,9 @@ process_execution_await_cleanup: fn(child: I64) {
 
 process_execution_stop: fn(child: I64) {
     process_execution_flags_add(child, I64{1})
-    // Cleanup runs even after scheduler stop delivery, without re-entering the
-    // public authority/cancellation boundary.
-    process_execution_sweep(child)
+    // Last-owner cleanup can arrive well after the group was swept.
+    // In that case stop just interrupts the remaining pipe wait.
+    if (sync_load(wrapping(child + I64{120})) & I64{8} == I64{0}) { process_execution_sweep(child) }
 }
 
 process_execution_release: fn(child: I64) {
@@ -204,6 +204,13 @@ process_execution_wake_reader: fn(child: I64) {
     last: fd_word(child, I64{8}) == (if worker { I64{2} } else { I64{1} })
     detached: fd_word(fd_word(child, I64{24}), PROCESS_SPEC_DETACHED) & I64{255} != I64{0}
     unfinished: sync_load(wrapping(child + I64{40})) == I64{0}
+    // Serialize the last-owner decision with other drops. Otherwise two
+    // canceled aliases could each leave cleanup to the other.
+    if (unfinished && !last) {
+        ^_: sync_add(wrapping(child + I64{8}), I64{-1})
+        sync_mutex_unlock(child)
+        return
+    }
     sync_mutex_unlock(child)
     // Never hold the child mutex while joining: the collector publishes its
     // receipt under that lock before releasing its independent reference.
@@ -239,8 +246,7 @@ process_execution_collect_start: fn(child: I64, failure: I64) -> Bool {
     true
 }
 
-// Closes the captured streams the collector still reads: a run past its
-// timeout stops waiting for an EOF a lingering descendant would never send.
+// Close only after a bounded attempt to reach EOF following the reap.
 process_execution_drain_stop: fn(native: I64) {
     sync_mutex_lock(native)
     ^stream: I64{1}
@@ -253,14 +259,48 @@ process_execution_drain_stop: fn(native: I64) {
     sync_mutex_unlock(native)
 }
 
-process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64) -> Bool {
+// One absolute monotonic deadline covers the child and both captures.
+process_execution_deadline: fn(child: I64, timeout: I64) -> I64 {
+    if (timeout == I64{0} || fd_word(timeout, I64{0}) < I64{0}) { return I64{-1} }
+    start: fd_word(child, I64{72})
+    ms: fd_word(timeout, I64{0})
+    if (ms > (I64{9223372036854775807} - start) /% I64{1000000}) { return I64{9223372036854775807} }
+    start + ms * I64{1000000}
+}
+
+PROCESS_COLLECT_PENDING: I64{0}
+PROCESS_COLLECT_COMPLETE: I64{1}
+PROCESS_COLLECT_TIMEOUT: I64{2}
+PROCESS_COLLECT_CANCELED: I64{3}
+PROCESS_COLLECT_STOPPED: I64{4}
+
+// Only the direct caller owns an unpublished child. A worker observes a
+// shared stop (last owner, close or failure), never one alias unwinding.
+// A requested timeout covers the whole capture. Without one, a pipe
+// can still deliver bytes after the child exits. Wait for its EOF.
+process_execution_wait_end: fn(child: I64, on_caller: Bool, deadline: I64, complete: Bool) -> I64 {
+    if (sync_load(wrapping(child + I64{120})) & I64{1} != I64{0}) { return PROCESS_COLLECT_STOPPED }
+    if (on_caller && scheduler_root_cancel_observed()) { return PROCESS_COLLECT_CANCELED }
+    if (deadline >= I64{0} && process_execution_now() >= deadline) { return PROCESS_COLLECT_TIMEOUT }
+    if complete { return PROCESS_COLLECT_COMPLETE }
+    PROCESS_COLLECT_PENDING
+}
+
+process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64, on_caller: Bool, deadline: I64, last: Bool, outcome: ^I64) -> Bool {
     offset: spawn_stream_offset(native, stream)
     number: fd_word(native, offset)
     if (number < I64{0}) { return true }
     spec: fd_word(child, I64{24})
     limit: fd_word(spec, PROCESS_SPEC_OUTPUT_LIMIT)
     loop {
+        // Observe each read separately, including EINTR retries. Commit a
+        // final EOF here so later cleanup cannot change the winning event.
+        outcome = process_execution_wait_end(child, on_caller, deadline, false)
+        if (outcome != PROCESS_COLLECT_PENDING) { return false }
         count: host_sys_call_read(HostSysFd{number: number}, HostSysBuffer{address: scratch, length: I64{8192}}, HOST_SYS_PROGRAM)
+        eof: count == I64{0} || (offset == I64{56} && count == I64{-5})
+        outcome = process_execution_wait_end(child, on_caller, deadline, last && eof)
+        if (outcome != PROCESS_COLLECT_PENDING && outcome != PROCESS_COLLECT_COMPLETE) { return false }
         if (count == I64{-4}) { skip }
         if (count == I64{-11}) { return false }
         if (count < I64{0} && !(offset == I64{56} && count == I64{-5})) {
@@ -301,6 +341,15 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
 }
 
 #Export(c) jet_rt_process_execution_worker: fn(child: I64) -> I64 {
+    ^_: process_execution_collect(child, false)
+    process_execution_release(child)
+    I64{0}
+}
+
+// Both callers own the child throughout collection. Only the worker owns
+// an extra reference. Return whether the caller's own cancellation ended
+// collection, without re-sampling it after the winning event.
+process_execution_collect: fn(child: I64, on_caller: Bool) -> Bool {
     native: process_execution_native(child)
     spec: fd_word(child, I64{24})
     scratch: jet_rt_alloc(I64{8280}, I64{8})
@@ -332,9 +381,23 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     ^status: I64{0}
     ^resource_limit: I64{-1}
     ^sigint_seen: I64{-1}
+    deadline: process_execution_deadline(child, fd_word(spec, PROCESS_SPEC_TIMEOUT))
+    detached: fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} != I64{0}
+    ^outcome: PROCESS_COLLECT_PENDING
     loop {
-        if !output_done { output_done = process_execution_capture(child, native, I64{1}, scratch) }
-        if !errors_done { errors_done = process_execution_capture(child, native, I64{2}, scratch) }
+        // Also check after wakes with no remaining read descriptors.
+        outcome = process_execution_wait_end(child, on_caller, deadline, exited && output_done && errors_done)
+        if (outcome != PROCESS_COLLECT_PENDING) { break }
+        already_exited: exited
+        before: fd_word(child, I64{96})
+        if !output_done {
+            output_done = process_execution_capture(child, native, I64{1}, scratch, on_caller, deadline, exited && errors_done, ^outcome)
+            if (outcome != PROCESS_COLLECT_PENDING) { break }
+        }
+        if !errors_done {
+            errors_done = process_execution_capture(child, native, I64{2}, scratch, on_caller, deadline, exited && output_done, ^outcome)
+            if (outcome != PROCESS_COLLECT_PENDING) { break }
+        }
         if !exited {
             if (sync_load(wrapping(child + I64{120})) & I64{16} != I64{0}) {
                 sigint_state: process_signal_state
@@ -362,30 +425,40 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
                 process_execution_stop(child)
                 exited = true
             }
+            if exited {
+                // When EOF came first, wait4 was the last outstanding event.
+                outcome = process_execution_wait_end(child, on_caller, deadline, output_done && errors_done)
+            }
         }
-        // The timeout bounds the whole run, output included: a descendant that
-        // left the child's process group can hold a captured pipe (or the
-        // terminal) open long after the child exits, and its EOF never comes.
-        // Past the limit the collector stops the child and then stops reading.
-        timeout: fd_word(spec, PROCESS_SPEC_TIMEOUT)
-        expired: timeout != I64{0} && fd_word(timeout, I64{0}) >= I64{0} && (process_execution_now() - fd_word(child, I64{72})) /% I64{1000000} >= fd_word(timeout, I64{0})
-        if (expired && !exited) {
-            fd_put(child, I64{104}, I64{1})
-            process_execution_stop(child)
+        if exited {
+            // A detached child can gain its first waiter after the reap.
+            if (sync_load(wrapping(child + I64{120})) & I64{8} == I64{0}) {
+                ^contained: !detached || on_caller
+                if !contained {
+                    sync_mutex_lock(child)
+                    contained = fd_word(child, I64{64}) != I64{0}
+                    sync_mutex_unlock(child)
+                }
+                if contained { process_execution_sweep(child) }
+            }
+            if (outcome != PROCESS_COLLECT_PENDING) { break }
+            // EAGAIN before wait4 says nothing about the final write.
+            if (!already_exited || fd_word(child, I64{96}) != before) { skip }
         }
-        if (expired && exited && !(output_done && errors_done)) {
-            fd_put(child, I64{104}, I64{1})
-            process_execution_drain_stop(native)
-            output_done = true
-            errors_done = true
+        process_execution_idle(child, native, pidfd, exited, output_done, errors_done, scratch, deadline)
+    }
+    if (outcome != PROCESS_COLLECT_COMPLETE) {
+        if (outcome == PROCESS_COLLECT_TIMEOUT) { fd_put(child, I64{104}, I64{1}) }
+        // Stop ends pipe collection immediately. At most one 50 ms poll
+        // can be outstanding when the final owner requests cleanup.
+        if (!exited && outcome != PROCESS_COLLECT_STOPPED) { process_execution_stop(child) }
+        process_execution_drain_stop(native)
+        if !exited {
+            result: jet_process_wait_raw(native, false, wrapping(scratch + I64{8192}), wrapping(scratch + I64{8200}))
+            if (result > I64{0}) { status = fd_word(scratch, I64{8192}) } else {
+                process_execution_first_error(child, HOST_IO_OP_CLOSE, rt_static_text("process"), host_errno_cause(fd_word(scratch, I64{8208})))
+            }
         }
-        detached: fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} != I64{0}
-        contained: !detached || sync_load(wrapping(child + I64{120})) & I64{4} != I64{0}
-        if (exited && contained && sync_load(wrapping(child + I64{120})) & I64{8} == I64{0}) {
-            process_execution_sweep(child)
-        }
-        if (exited && output_done && errors_done) { break }
-        process_execution_idle(child, native, pidfd, exited, output_done, errors_done, wrapping(scratch + I64{8256}))
     }
     spawn_close(pidfd)
     sync_mutex_lock(native)
@@ -396,8 +469,12 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     fd_put(native, I64{56}, I64{-1})
     sync_mutex_unlock(native)
     sync_mutex_lock(child)
-    if !process_execution_validate_output(child, wrapping(scratch + I64{8232})) {
-        jet_rt_handle_drop_io_error(fd_word(child, I64{56}))
+    // A concurrent explicit close may wake a waiter that still has an
+    // alias. It must not receive a successful receipt with partial bytes.
+    if (outcome == PROCESS_COLLECT_STOPPED && sync_load(wrapping(child + I64{120})) & I64{2} != I64{0} && fd_word(child, I64{56}) == I64{0}) {
+        ^_: compiler_fs_error(HOST_IO_KIND_CLOSED, HOST_IO_OP_CLOSE, rt_static_text("process"), I64{0}, rt_static_text("process child wait result is unavailable"), wrapping(child + I64{56}))
+    }
+    if (fd_word(child, I64{56}) == I64{0} && !process_execution_validate_output(child, wrapping(scratch + I64{8232}))) {
         fd_put(child, I64{56}, fd_word(scratch, I64{8232}))
     }
     if (fd_word(child, I64{112}) != I64{0} && fd_word(child, I64{56}) == I64{0}) {
@@ -413,28 +490,24 @@ process_execution_capture: fn(child: I64, native: I64, stream: I64, scratch: I64
     if (fd_word(child, I64{56}) == I64{0}) {
         fd_put(child, I64{48}, process_execution_receipt(child, status))
     }
-    waiter: fd_word(child, I64{64})
-    fd_put(child, I64{64}, I64{0})
     sync_store(wrapping(child + I64{40}), I64{1})
     sync_wake(child + I64{40}, I64{2147483647})
-    sync_mutex_unlock(child)
-    if (waiter != I64{0}) {
-        sync_park_wake(waiter)
-        sync_park_drop(waiter)
+    // Each waiter owns its node and park until it unlinks under this lock.
+    ^waiter: fd_word(child, I64{64})
+    loop waiter != (I64{0}) {
+        sync_park_wake(fd_word(waiter, I64{8}))
+        waiter = fd_word(waiter, I64{0})
     }
+    sync_mutex_unlock(child)
     jet_rt_free(scratch, I64{8280}, I64{8})
     process_execution_wake_reader(child)
-    process_execution_release(child)
-    I64{0}
+    outcome == PROCESS_COLLECT_CANCELED
 }
 
-// Sleeps until the child exits or a captured stream has bytes or EOF: poll(2)
-// on the pidfd and the open pipes, as PollFd8 rows at `fds` (fd I32, events
-// I16 = POLLIN, revents I16). The exit of a child with no pidfd, a spec
-// timeout and a live resource limit still need their 1 ms check; an active
-// wait forwarding SIGINT polls every 10 ms; otherwise the 50 ms timeout only
-// bounds an event that never comes.
-process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, output_done: Bool, errors_done: Bool, fds: I64) {
+// Poll the pidfd and open captures. Only a missing pidfd and live resource
+// limits need a 1 ms check. Bound the last poll to the remaining budget.
+process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, output_done: Bool, errors_done: Bool, scratch: I64, deadline: I64) {
+    fds: wrapping(scratch + I64{8256})
     ^count: I64{0}
     if (!exited && pidfd >= I64{0}) {
         fd_put(fds, I64{0}, pidfd | I64{4294967296})
@@ -451,12 +524,24 @@ process_execution_idle: fn(child: I64, native: I64, pidfd: I64, exited: Bool, ou
         stream += I64{1}
     }
     spec: fd_word(child, I64{24})
-    periodic: !exited && (pidfd < I64{0} || fd_word(spec, PROCESS_SPEC_TIMEOUT) != I64{0} || fd_word(spec, PROCESS_SPEC_MEMORY_LIMIT) != I64{0} || fd_word(spec, PROCESS_SPEC_OPEN_FILE_LIMIT) != I64{0})
+    periodic: !exited && (pidfd < I64{0} || fd_word(spec, PROCESS_SPEC_MEMORY_LIMIT) != I64{0} || fd_word(spec, PROCESS_SPEC_OPEN_FILE_LIMIT) != I64{0})
     watching_sigint: !exited && sync_load(wrapping(child + I64{120})) & I64{16} != I64{0}
     wait_ms: if {
         periodic -> I64{1}
         watching_sigint -> I64{10}
         else -> I64{50}
+    }
+    if (deadline >= I64{0}) {
+        remaining: deadline - process_execution_now()
+        if (remaining <= I64{0}) { return }
+        if (remaining < wait_ms * I64{1000000}) {
+            // ppoll borrows a timespec from the idle read buffer. Its
+            // sub-millisecond tail needs neither rounding nor a busy loop.
+            fd_put(scratch, I64{0}, I64{0})
+            fd_put(scratch, I64{8}, remaining)
+            ^_: host_sys_ppoll(HostSysArray{address: fds, count: count}, HostSysInOut{address: scratch}, HostSysBytes{address: I64{0}, length: I64{8}})
+            return
+        }
     }
     ^_: host_sys_call_poll(HostSysArray{address: fds, count: count}, wait_ms)
 }
@@ -466,44 +551,44 @@ process_execution_wait: fn(child: I64, ok: I64, failure: I64) -> I64 {
     if (flags & I64{2} != I64{0} && flags & I64{4} == I64{0}) {
         return compiler_fs_error(HOST_IO_KIND_CLOSED, HOST_IO_OP_CLOSE, rt_static_text("process"), I64{0}, rt_static_text("process child wait result is unavailable"), failure)
     }
-    process_execution_flags_add(child, I64{4})
     if !process_execution_collect_start(child, failure) { return I64{0} }
     sigint_seen: process_execution_sigint_enter(child)
-    // Wait drops the public readers before joining the collector: a stream
-    // read after an explicit wait is at EOF.
+    // Same next/park layout and unlink protocol as scheduler cancellation.
+    // Every alias parks independently, without polling behind the first.
     park: sync_park_new()
+    node: jet_rt_alloc(I64{16}, I64{8})
+    fd_put(node, I64{8}, park)
+    sync_mutex_lock(child)
+    fd_put(node, I64{0}, fd_word(child, I64{64}))
+    fd_put(child, I64{64}, node)
+    sync_mutex_unlock(child)
+    ^stopped: false
+    loop sync_load(wrapping(child + I64{40})) == (I64{0}) {
+        stopped = scheduler_yield(rt_static_text("process wait"), park, I64{-1}) != I64{0}
+        if (stopped || scheduler_root_cancel_observed()) { break }
+    }
+    sync_mutex_lock(child)
+    scheduler_node_unlink(wrapping(child + I64{64}), node)
+    sync_mutex_unlock(child)
+    jet_rt_free(node, I64{16}, I64{8})
+    sync_park_drop(park)
+    process_execution_finish_wait(child, sigint_seen, stopped, scheduler_root_cancel_observed(), ok, failure)
+}
+
+process_execution_finish_wait: fn(child: I64, sigint_seen: I64, stopped: Bool, root_canceled: Bool, ok: I64, failure: I64) -> I64 {
+    reraise: process_execution_sigint_leave(sigint_seen)
+    if reraise { ^_: host_sys_tgkill(host_sys_getpid(HOST_SYS_PROGRAM), host_sys_gettid(HOST_SYS_PROGRAM), I64{2}, HOST_SYS_PROGRAM) }
+    // Scoped stops unwind. A root has no unwind frame. Neither consumes
+    // the shared receipt or its readers. Last-owner drop handles cleanup.
+    if stopped { return I64{0} }
+    if root_canceled {
+        return compiler_fs_error(HOST_IO_KIND_CANCELED, HOST_IO_OP_CLOSE, rt_static_text("process"), I64{0}, rt_static_text("process wait canceled"), failure)
+    }
+    process_execution_flags_add(child, I64{4})
+    if (sync_load(wrapping(child + I64{120})) & I64{8} == I64{0}) { process_execution_sweep(child) }
     sync_mutex_lock(child)
     pipe_detach(fd_word(child, PROCESS_EXECUTION_STDOUT))
     pipe_detach(fd_word(child, PROCESS_EXECUTION_STDERR))
-    // The first waiter lends the collector a reference to its park slot,
-    // which the collector wakes as it sets done, so it parks until then
-    // (or its cancellation or deadline). An aliased waiter behind it keeps
-    // the seed's 10ms scheduler poll on its own slot: under `jet perf run`
-    // each of its polls is a `process wait` its timeout ended.
-    ^lent: false
-    if (fd_word(child, I64{64}) == I64{0} && sync_load(wrapping(child + I64{40})) == I64{0}) {
-        sync_park_retain(park)
-        fd_put(child, I64{64}, park)
-        lent = true
-    }
-    sync_mutex_unlock(child)
-    timeout: if lent { I64{-1} } else { I64{10000000} }
-    loop sync_load(wrapping(child + I64{40})) == (I64{0}) {
-        if (scheduler_yield(rt_static_text("process wait"), park, timeout) != I64{0}) {
-            process_execution_park_return(child, I64{64}, park)
-            process_execution_stop(child)
-            process_execution_await_cleanup(child)
-            reraise: process_execution_sigint_leave(sigint_seen)
-            if reraise { ^_: host_sys_tgkill(host_sys_getpid(HOST_SYS_PROGRAM), host_sys_gettid(HOST_SYS_PROGRAM), I64{2}, HOST_SYS_PROGRAM) }
-            return I64{0}
-        }
-    }
-    process_execution_park_return(child, I64{64}, park)
-    // Detached spawn/drop does not sweep descendants. Explicit wait does.
-    if (sync_load(wrapping(child + I64{120})) & I64{8} == I64{0}) { process_execution_sweep(child) }
-    reraise: process_execution_sigint_leave(sigint_seen)
-    if reraise { ^_: host_sys_tgkill(host_sys_getpid(HOST_SYS_PROGRAM), host_sys_gettid(HOST_SYS_PROGRAM), I64{2}, HOST_SYS_PROGRAM) }
-    sync_mutex_lock(child)
     error: fd_word(child, I64{56})
     if (error != I64{0}) {
         fd_put(failure, I64{0}, jet_rt_handle_clone_io_error(error))
@@ -639,7 +724,10 @@ process_stdin_failure: fn(errno: I64, failure: I64) -> I64 {
 process_execution_pipe: fn(child: I64, stream: I64) -> I64 {
     slot: if (stream == I64{1}) { PROCESS_EXECUTION_STDOUT } else { PROCESS_EXECUTION_STDERR }
     sync_mutex_lock(child)
-    if (fd_word(child, slot) == I64{0}) { fd_put(child, slot, pipe_shared(child, stream)) }
+    if (fd_word(child, slot) == I64{0}) {
+        pipe_stream: if (sync_load(wrapping(child + I64{120})) & I64{4} == I64{0}) { stream } else { I64{0} }
+        fd_put(child, slot, pipe_shared(child, pipe_stream))
+    }
     pipe: fd_word(child, slot)
     sync_mutex_unlock(child)
     pipe

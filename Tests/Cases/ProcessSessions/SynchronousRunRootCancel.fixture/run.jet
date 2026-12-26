@@ -1,0 +1,19 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+run: fn() {
+    process.on_signal(.Usr1)
+    // Signal only this parent, after recording the PID to check after run.
+    script: "echo $$ > pid; kill -USR1 {process.current_pid()}; exec sleep 10"
+    canceled: process.cmd(["sh", "-c", script]).timeout(3s).run() == .Err(.Canceled(_))
+    if !canceled { panic("root wait ignored cancellation") }
+    #Shield {
+        text: files.read("pid") !! panic("read pid")
+        pid: text.trim()
+        if pid == "" || files.exists("/proc/{pid}") { panic("canceled child not reaped") }
+        files.remove("pid") !! panic("remove pid")
+        print("root canceled and child reaped")
+    }
+}

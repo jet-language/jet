@@ -1,0 +1,57 @@
+use {
+    files: core.files
+    process: core.process
+    time: core.time
+}
+
+ready: fn(name: String) {
+    loop _ in 0..<500 {
+        if files.exists(name) { return }
+        time.sleep(5ms)
+    }
+    panic("missing {name}")
+}
+
+check_wait: fn(size: Int) {
+    // Block the child until one of two concurrent waiters has canceled.
+    // Send stderr first so success requires draining both pipes concurrently.
+    script: "import os,time\nos.write(1,b'!')\nwhile not os.path.exists('resume'): time.sleep(.005)\nos.write(1,b'?')\nwhile not os.path.exists('release'): time.sleep(.005)\nos.write(2,b'e'*{size})\nos.write(1,b'o'*{size})"
+    child: process.cmd(["python3", "-c", script]).stdout(.Capture).stderr(.Capture).timeout(8s).spawn() !! panic("spawn")
+    marker: child.stdout.read_bytes(1) !! panic("start")
+    if marker != "!".bytes() { panic("child did not start") }
+    first: child.copy()
+    second: child.copy()
+    canceled: #Task {
+        files.write("waiting", "yes") !! panic("first marker")
+        result: first.wait() !! panic("first wait")
+        result.success
+    }
+    ready("waiting")
+    survivor: #Task {
+        files.write("remaining", "yes") !! panic("second marker")
+        second.wait() !! panic("second wait")
+    }
+    ready("remaining")
+    time.sleep(30ms)
+    canceled.cancel()
+    if canceled.join() == {
+        .Err(.Canceled) -> {}
+        .Err(.DeadlineBlown) | .Err(.Panicked(_)) | .Ok(_) -> panic("missed cancellation")
+    }
+    files.write("resume", "yes") !! panic("resume")
+    live: child.stdout.read_bytes(1) !! panic("read live pipe")
+    if live != "?".bytes() { panic("cancellation closed the shared pipe") }
+    files.write("release", "yes") !! panic("release")
+    receipt: survivor.join() !! panic("survivor")
+    if !receipt.success || receipt.timed_out || receipt.code != 0 { panic("canceled shared child") }
+    if receipt.output != "!?{"o".repeat(size)}" || receipt.errors != "e".repeat(size) { panic("incomplete receipt") }
+    again: child.wait() !! panic("repeat wait")
+    if again.output != receipt.output || again.errors != receipt.errors { panic("receipt changed") }
+    loop name in ["waiting", "remaining", "resume", "release"] { files.remove(name) !! panic("remove marker") }
+}
+
+run: fn() {
+    check_wait(4)
+    check_wait(1048576)
+    print("canceled one waiter, preserved both streams at 4 and 1048576 bytes")
+}

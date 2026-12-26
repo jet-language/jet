@@ -1,0 +1,98 @@
+use {
+    files: core.files
+    process: core.process
+    time: core.time
+}
+
+// Each invocation owns a fresh root. A signal in one cell cannot affect
+// another. The driver reaps every escaped writer after the handshake.
+ready: fn() {
+    loop _ in 0..<500 {
+        if files.exists("ready") { return }
+        time.sleep(2ms)
+    }
+    panic("writer did not reach the requested state")
+}
+
+describe: fn(result: ProcessReceipt IOError!) -> String {
+    receipt: result.copy() !! {
+        if err == .Canceled(_) { return "canceled" }
+        return "unexpected error"
+    }
+    kind: if {
+        receipt.timed_out && !receipt.success -> "timeout"
+        receipt.success && !receipt.timed_out && receipt.code == 0 -> "complete"
+        else -> "failed"
+    }
+    "{kind} {receipt.output} {receipt.errors}"
+}
+
+wait_one: fn(spec: ProcessSpec, ending: String) -> String {
+    if ending == "scope" {
+        return (#Deadline(350ms) { describe(spec.run()) }) !! "deadline"
+    }
+    task: #Task { describe(spec.run()) }
+    if ending == "cancel" {
+        ready()
+        task.cancel()
+    }
+    task.join() !! {
+        if err == .Canceled { return "canceled" }
+        return "unexpected task failure"
+    }
+}
+
+wait_two: fn(spec: ProcessSpec, ending: String) -> String {
+    child: spec.spawn() !! panic("spawn")
+    first: child.copy()
+    second: child.copy()
+    a: #Task {
+        files.write("first", "waiting") !! panic("first")
+        if {
+            ending == "scope" -> (#Deadline(350ms) { describe(first.wait()) }) !! "deadline"
+            else -> describe(first.wait())
+        }
+    }
+    b: #Task {
+        files.write("second", "waiting") !! panic("second")
+        describe(second.wait())
+    }
+    if ending == "cancel" {
+        ready()
+        a.cancel()
+    }
+    left: a.join() !! {
+        if err == .Canceled { "canceled" } else { "unexpected task failure" }
+    }
+    if ending == "cancel" || ending == "scope" {
+        // The other wait still owns the capture, including the last bytes
+        // which arrive more than 50 ms after cancellation of this alias.
+        files.write("continue", "go") !! panic("continue")
+    }
+    right: b.join() !! panic("surviving alias")
+    if describe(child.wait()) != right { panic("repeated wait changed the result") }
+    "{left} / {right}"
+}
+
+run: fn() {
+    args: process.args()
+    state: args[0]
+    who: args[1]
+    ending: args[2]
+    command: process.cmd(["python3", args[3].copy(), state.copy(), who.copy(), ending.copy()]).stdout(.Capture).stderr(.Capture)
+    spec: if {
+        ending == "untimed" -> command
+        ending == "timeout" -> command.timeout(350ms)
+        else -> command.timeout(8s)
+    }
+    if who == "root" && ending == "cancel" { process.on_signal(.Usr1) }
+    result: if {
+        who == "one" -> wait_one(spec, ending)
+        who == "two" -> wait_two(spec, ending)
+        else -> describe(spec.run())
+    }
+    #Shield {
+        files.write("release", "done") !! panic("release")
+        print(result)
+    }
+}
