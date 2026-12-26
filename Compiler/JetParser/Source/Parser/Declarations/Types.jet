@@ -101,7 +101,7 @@ type_declaration_error: fn(state: ^shared.State, code: String, span: foundation.
 }
 
 TypeLimitBound: struct {
-    value: Float,
+    decimal: Float?,
     text: String,
     expr: foundation.ExprNode,
     span: foundation.Span,
@@ -123,13 +123,13 @@ type_limit_bound: fn(state: ^shared.State, characters: Bool) -> TypeLimitBound {
         if token.kind != lexer.TOKEN_EOF && token.kind != lexer.TOKEN_RPAREN && token.kind != lexer.TOKEN_DOT_DOT { shared.bump(^state) }
         zero: shared.intern(^state, "0")
         id: shared.node_id(^state)
-        return TypeLimitBound{value: 0.0, text: "0", expr: views.ast_add_expr_int(^state.ast[0], 0, token.span, None, zero, id), span: token.span.copy()}
+        return TypeLimitBound{decimal: None, text: "0", expr: views.ast_add_expr_int(^state.ast[0], 0, token.span, None, zero, id), span: token.span.copy()}
     }
     shared.bump(^state)
     if characters {
         count: shared.integer(state, token) ?? 0
         id: shared.node_id(^state)
-        return TypeLimitBound{value: 0.0, text: "{count}", expr: views.ast_add_expr_int(^state.ast[0], count, token.span, None, token.decoded, id), span: token.span.copy()}
+        return TypeLimitBound{decimal: None, text: "{count}", expr: views.ast_add_expr_int(^state.ast[0], count, token.span, None, token.decoded, id), span: token.span.copy()}
     }
     size: if whole { Float.from_int(shared.integer(state, token) ?? 0) } else { shared.decimal(state, token) ?? 0.0 }
     written: shared.text2(state, token)
@@ -137,10 +137,10 @@ type_limit_bound: fn(state: ^shared.State, characters: Bool) -> TypeLimitBound {
     raw: shared.intern(^state, digits)
     id: shared.node_id(^state)
     number: views.ast_add_expr_float(^state.ast[0], size, token.span, false, raw, id)
-    if !minus { return TypeLimitBound{value: size, text: digits.copy(), expr: number, span: token.span.copy()} }
+    if !minus { return TypeLimitBound{decimal: Val(size), text: digits.copy(), expr: number, span: token.span.copy()} }
     span: shared.cover(first.span, token.span)
     minus_id: shared.node_id(^state)
-    TypeLimitBound{value: -size, text: "-{digits}", expr: views.ast_add_expr_unary(^state.ast[0], foundation.UnOp.Neg, number, span, minus_id), span: span}
+    TypeLimitBound{decimal: Val(-size), text: "-{digits}", expr: views.ast_add_expr_unary(^state.ast[0], foundation.UnOp.Neg, number, span, minus_id), span: span}
 }
 
 // `self.<field> <op> <bound>`, `self.raw() <op> <bound>` for a distinct
@@ -483,7 +483,11 @@ parse_type_limit: fn(state: ^State, ty: foundation.Type, field: names_mod.Name?)
     upper: type_limit_bound(^state, text)
     close: expect(^state, lexer.TOKEN_RPAREN, "to close the limit")
     // Comparing character counts as Float loses adjacent large integers.
-    reversed: if text { foundation.ast_expr_int(state.ast[0], lower.expr).value > foundation.ast_expr_int(state.ast[0], upper.expr).value } else { lower.value > upper.value }
+    reversed: if text {
+        foundation.ast_expr_int(state.ast[0], lower.expr).value > foundation.ast_expr_int(state.ast[0], upper.expr).value
+    } else {
+        (lower.decimal ?? 0.0) > (upper.decimal ?? 0.0)
+    }
     if reversed {
         type_declaration_error(^state, "E0137", cover(lower.span, upper.span), "this limit leaves no value: {lower.text} is after {upper.text}", "a limit runs from its lowest to its highest value", "write `{upper.text}..{lower.text}` (swap the two), or fix the values")
     }
