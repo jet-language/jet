@@ -149,11 +149,15 @@ services_stop_process_with: fn(pid: Int, shutdown: ShutdownPolicy?, grace_ms: In
     deadline: services_now_ms() + wait_ms
     loop services_now_ms() < deadline && alive()! { time.sleep(time.duration_ms(100)) }
     if alive()! {
-        if run_value(StopAction.Kill) == .Err(kill_error) {
-            if request_error == .Val(first) {
-                return Err(ServicesError.new("{first}; {kill_error.message}"))
+        // An explicit KILL already started this wait. A second signal can
+        // race the first one reaping the process group.
+        if action != StopAction.Kill {
+            if run_value(StopAction.Kill) == .Err(kill_error) {
+                if request_error == .Val(first) {
+                    return Err(ServicesError.new("{first}; {kill_error.message}"))
+                }
+                return Err(kill_error)
             }
-            return Err(kill_error)
         }
         kill_wait: if grace_ms < 1000 { grace_ms } else { 1000 }
         kill_deadline: services_now_ms() + kill_wait

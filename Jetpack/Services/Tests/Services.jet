@@ -61,7 +61,7 @@ services_test_up: fn(dir: String, plan: DevServicePlan) {
 }
 
 services_test_down: fn(dir: String, plan: DevServicePlan) {
-    services_down_one(services_test_host(), dir, plan) !! panic("service down")
+    if services_down_one(services_test_host(), dir, plan) == .Err(error) { panic("service down: {error.message}") }
 }
 
 services_test_error_of: fn(result: ServicesError!) -> String {
@@ -422,6 +422,21 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
 }
 
 #Test("typed shutdown policy kills verified process group") {
+    // A KILL may still be in flight at the first liveness check.
+    ^actions: [StopAction]{}
+    ^checks: 0
+    services_stop_process_with(
+        42,
+        Val(ShutdownPolicy.Kill),
+        0,
+        fn(^actions, action) { actions.push(action.copy()) },
+        fn(^checks) {
+            checks += 1
+            Ok(checks == 1)
+        },
+    ) !! panic("kill during shutdown")
+    assert_eq(actions, [StopAction]{StopAction.Kill})
+
     dir: services_test_scratch("down-shutdown-kill")
     ^plan: services_test_plan("fixture", "sleep 30")
     services_test_up(dir, plan)
