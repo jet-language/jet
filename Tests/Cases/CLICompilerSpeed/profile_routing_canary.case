@@ -1,0 +1,106 @@
+# Profile-routing canary: runs jet run, jet dev, jet build and jet build --release
+# on a canonical source and records the expected O0 or O2 level, output,
+# diagnostics and phase identity, failing if the default level silently changes,
+# bypasses its route or changes meaning.
+write: main.jet = "sum_squares: fn(n: Int) -> Int {\n    ^total: 0\n    loop i in 1..n {\n        total += i * i\n    }\n    total\n}\n\nrun: fn() {\n    print(\"sum={sum_squares(5)}\")\n}\n"
+write: bad.jet = "bad: fn() -> Int {\n    \"wrong\"\n}\n\nrun: fn() {\n    print(bad())\n}\n"
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+
+step run_default: jet run main.jet
+env: NO_COLOR=1
+env: JET_TRACE_FILE={work}/run.trace.json
+exit: 0 # default jet run succeeds
+stdout: = "sum=55\n" # canonical output on jet run
+stderr: = "" # clean diagnostics on jet run
+file: run.trace.json ~ "{\"name\":\"ir.build\",\"cat\":\"ir.build\",\"ph\":\"B\"" # IR build phase recorded
+file: run.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # jet run defaults to O0
+file: run.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"E\"" # O0 phase completes
+file: run.trace.json !~ "{\"name\":\"O1\",\"cat\":\"ir.opt\"" # jet run does not silently route to O1
+file: run.trace.json !~ "{\"name\":\"O2\",\"cat\":\"ir.opt\"" # jet run does not silently route to O2
+file: run.trace.json !~ "{\"name\":\"ir.opt.reduce\",\"cat\":\"ir.opt.reduce\"" # O0 route does not run O1/O2 passes
+file: run.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # native x64 backend selected
+file: run.trace.json ~ "{\"name\":\"ir.x64.select\",\"cat\":\"ir.x64.select\",\"ph\":\"B\"" # selection phase runs
+file: run.trace.json ~ "{\"name\":\"native.link\",\"cat\":\"native.link\",\"ph\":\"B\"" # native link phase runs
+
+step dev_default: jet dev --no-watch main.jet
+env: NO_COLOR=1
+env: JET_TRACE_FILE={work}/dev.trace.json
+exit: 0 # default jet dev succeeds
+stdout: == run_default # jet dev output matches jet run
+stderr: == run_default # jet dev diagnostics match jet run
+file: dev.trace.json ~ "{\"name\":\"ir.build\",\"cat\":\"ir.build\",\"ph\":\"B\"" # IR build phase recorded
+file: dev.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # jet dev defaults to O0
+file: dev.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"E\"" # O0 phase completes
+file: dev.trace.json !~ "{\"name\":\"O1\",\"cat\":\"ir.opt\"" # jet dev does not silently route to O1
+file: dev.trace.json !~ "{\"name\":\"O2\",\"cat\":\"ir.opt\"" # jet dev does not silently route to O2
+file: dev.trace.json !~ "{\"name\":\"ir.opt.reduce\",\"cat\":\"ir.opt.reduce\"" # O0 route does not run O1/O2 passes
+file: dev.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # native x64 backend selected
+file: dev.trace.json ~ "{\"name\":\"ir.x64.select\",\"cat\":\"ir.x64.select\",\"ph\":\"B\"" # selection phase runs
+file: dev.trace.json ~ "{\"name\":\"native.link\",\"cat\":\"native.link\",\"ph\":\"B\"" # native link phase runs
+
+step build_default: jet build main.jet
+env: NO_COLOR=1
+env: JET_TRACE_FILE={work}/build.trace.json
+exit: 0 # default jet build succeeds
+stdout: = "" # build emits no stdout
+stderr: = "required effects: IO; granted effects: Context, Exec.Args, IO, Mem.Alloc, State; denied effects: none; authority: application default\n" # expected build effect summary and zero diagnostics
+file: .jet/build/options.json ~ "\"profile\":\"\"" # default build uses stock profile
+file: .jet/build/options.json ~ "{\"name\":\"optimize\",\"value\":\"O2\",\"layer\":\"stock\",\"written\":\"\",\"site\":\"\",\"pinned\":false}" # default build resolves optimize to stock O2
+file: build.trace.json ~ "{\"name\":\"ir.build\",\"cat\":\"ir.build\",\"ph\":\"B\"" # IR build phase recorded
+file: build.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # jet build defaults to O2
+file: build.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"E\"" # O2 phase completes
+file: build.trace.json !~ "{\"name\":\"O0\",\"cat\":\"ir.opt\"" # jet build does not silently drop to O0
+file: build.trace.json !~ "{\"name\":\"O1\",\"cat\":\"ir.opt\"" # jet build does not silently drop to O1
+file: build.trace.json ~ "{\"name\":\"ir.opt.reduce\",\"cat\":\"ir.opt.reduce\",\"ph\":\"B\"" # O2 optimizer route executes
+file: build.trace.json ~ "{\"name\":\"ir.lint\",\"cat\":\"ir.lint\",\"ph\":\"B\"" # post-opt IR lint executes
+file: build.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # native x64 backend selected
+file: build.trace.json ~ "{\"name\":\"direct\",\"cat\":\"native.link.image\",\"ph\":\"B\"" # direct native link route executes
+
+step build_default_bin: .jet/build/main
+exit: 0 # built binary succeeds
+stdout: == run_default # default build binary output matches jet run
+stderr: = "" # built binary emits clean stderr
+
+step build_release: jet build --release main.jet
+env: NO_COLOR=1
+env: JET_TRACE_FILE={work}/release.trace.json
+exit: 0 # release build succeeds
+stdout: == build_default # release build stdout matches default build
+stderr: == build_default # release build diagnostics match default build
+file: .jet/build/options.json ~ "\"profile\":\"release\"" # release build records release profile
+file: .jet/build/options.json ~ "{\"name\":\"optimize\",\"value\":\"O2\",\"layer\":\"profile\",\"written\":\"optimize: O2\"" # release profile resolves optimize to O2
+file: release.trace.json ~ "{\"name\":\"ir.build\",\"cat\":\"ir.build\",\"ph\":\"B\"" # IR build phase recorded
+file: release.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # release build runs O2
+file: release.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"E\"" # O2 phase completes
+file: release.trace.json !~ "{\"name\":\"O0\",\"cat\":\"ir.opt\"" # release build does not silently drop to O0
+file: release.trace.json !~ "{\"name\":\"O1\",\"cat\":\"ir.opt\"" # release build does not silently drop to O1
+file: release.trace.json ~ "{\"name\":\"ir.opt.reduce\",\"cat\":\"ir.opt.reduce\",\"ph\":\"B\"" # O2 optimizer route executes
+file: release.trace.json ~ "{\"name\":\"ir.lint\",\"cat\":\"ir.lint\",\"ph\":\"B\"" # post-opt IR lint executes
+file: release.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # native x64 backend selected
+file: release.trace.json ~ "{\"name\":\"direct\",\"cat\":\"native.link.image\",\"ph\":\"B\"" # direct native link route executes
+
+step build_release_bin: .jet/build/main
+exit: 0 # release binary succeeds
+stdout: == run_default # release binary output matches jet run
+stderr: = "" # release binary emits clean stderr
+
+step diag_run: jet run bad.jet
+env: NO_COLOR=1
+exit: 1 # type error fails on jet run
+stderr: ~ "Jet.ReturnTypeMismatch" # jet run emits expected diagnostic
+
+step diag_dev: jet dev --no-watch bad.jet
+env: NO_COLOR=1
+exit: 1 # type error fails on jet dev
+stderr: == diag_run # jet dev diagnostic matches jet run
+
+step diag_build: jet build bad.jet
+env: NO_COLOR=1
+exit: 1 # type error fails on jet build
+stderr: ~ "Jet.ReturnTypeMismatch" # jet build emits expected diagnostic
+
+step diag_release: jet build --release bad.jet
+env: NO_COLOR=1
+exit: 1 # type error fails on jet build --release
+stderr: == diag_build # release build diagnostic matches default build

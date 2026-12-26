@@ -1,0 +1,77 @@
+# Coverage misses are never reported clean, and every project check validator
+# runs side-effect-free without mutating the project tree or writing build output.
+env: NO_COLOR=1
+env: TERM=dumb
+env: JETPACK_ROOT={work}/jetpack
+
+# Miss 1: web target construct not supported on wasm.browser.
+write: web_miss/package.jet = "name: \"web-tier-miss\"\nversion: \"0.1.0\"\nauthority: {\n    allow: [IO]\n}\n"
+write: web_miss/run.jet = "#Target(Web)\n\nrun: fn() {\n    workers: #Task(.Group) {\n        child: #Task { 7 }\n        value: child.join() !! 0\n        print(\"{value}\")\n    }\n}\n"
+
+# Miss 2: declared output entry does not exist.
+write: missing_entry/package.jet = "name: \"missing-entry\"\nversion: \"0.1.0\"\noutputs: {\n    app: .Executable{\n        entry: main.missing_entry\n    }\n}\n"
+write: missing_entry/main.jet = "run: fn() { print(\"hi\") }\n"
+
+# Miss 3: missing imported module.
+write: missing_module/package.jet = "name: \"missing-module\"\nversion: \"0.1.0\"\noutputs: {\n    app: .Executable{\n        entry: main.run\n    }\n}\n"
+write: missing_module/main.jet = "use absent_helper\nrun: fn() { print(\"hi\") }\n"
+
+# Miss 4: type error in secondary reachable module.
+write: secondary_error/package.jet = "name: \"secondary-error\"\nversion: \"0.1.0\"\noutputs: {\n    app: .Executable{\n        entry: main.run\n    }\n}\n"
+write: secondary_error/helper.jet = "broken: fn() -> Int { \"oops\" }\n"
+write: secondary_error/main.jet = "use helper\nrun: fn() { print(helper.broken()) }\n"
+
+# Miss 5: ambiguous multi-output package without output selector.
+write: multi_output/package.jet = "name: \"multi-output\"\nversion: \"0.1.0\"\noutputs: {\n    good: .Executable{ entry: good.run }\n    bad: .Executable{ entry: bad.run }\n}\ndefaults: {\n    run: good\n}\n"
+write: multi_output/good.jet = "run: fn() { print(\"good\") }\n"
+write: multi_output/bad.jet = "broken: fn() -> Int { \"bad\" }\nrun: fn() { print(broken()) }\n"
+
+# --- Miss 1: web tier lowering refusal ---
+inventory before_web: web_miss
+step check_web: jet check . --target web
+cwd: {work}/web_miss
+exit: 1 # unsupported web tier construct must not report clean
+stderr: !~ "has no problems" # never reports clean on stderr
+stdout: !~ "OK:" # never reports OK on stdout
+stderr: ~ "Error: Jet.WebConstructNotSupported" # exact web tier refusal diagnostic
+inventory: web_miss == before_web
+
+# --- Miss 2: missing entry ---
+inventory before_entry: missing_entry
+step check_entry: jet check .
+cwd: {work}/missing_entry
+exit: 1 # missing declared entry must not report clean
+stderr: !~ "has no problems" # never reports clean on stderr
+stdout: !~ "OK:" # never reports OK on missing entry
+stderr: ~ "Error: Jet.DriverOperationFailed" # exact entry resolution refusal
+inventory: missing_entry == before_entry
+
+# --- Miss 3: missing module ---
+inventory before_mod: missing_module
+step check_mod: jet check .
+cwd: {work}/missing_module
+exit: 1 # missing imported module must not report clean
+stderr: !~ "has no problems" # never reports clean on stderr
+stdout: !~ "OK:" # never reports OK on missing module
+stderr: ~ "Error: Jet.UseTargetNotFound" # exact missing module refusal
+inventory: missing_module == before_mod
+
+# --- Miss 4: secondary module error ---
+inventory before_sec: secondary_error
+step check_sec: jet check .
+cwd: {work}/secondary_error
+exit: 1 # secondary module error must not report clean
+stderr: !~ "has no problems" # never reports clean on stderr
+stdout: !~ "OK:" # never reports OK on secondary module failure
+stderr: ~ "Error: Jet.ReturnTypeMismatch" # exact secondary module error diagnostic
+inventory: secondary_error == before_sec
+
+# --- Miss 5: multi-output selector conflict ---
+inventory before_multi: multi_output
+step check_multi: jet check .
+cwd: {work}/multi_output
+exit: 1 # ambiguous multi-output package must not report clean
+stderr: !~ "has no problems" # never reports clean on stderr
+stdout: !~ "OK:" # never reports OK on multi-output conflict
+stderr: ~ "Error: Jet.DuplicateDefinition" # exact multi-output conflict diagnostic
+inventory: multi_output == before_multi

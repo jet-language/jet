@@ -1,0 +1,103 @@
+# O1 route canary: records the selected native backend and absence of any
+# unreceipted fallback, verifies O1 optimizer phases execute rather than being
+# bypassed, and checks output and diagnostics across O0, O1 and O2.
+write: main.jet = "sum_squares: fn(n: Int) -> Int {\n    ^total: 0\n    loop i in 1..n {\n        total += i * i\n    }\n    total\n}\n\nrun: fn() {\n    print(\"sum={sum_squares(5)}\")\n}\n"
+write: bad.jet = "bad: fn() -> Int {\n    \"wrong\"\n}\n\nrun: fn() {\n    print(bad())\n}\n"
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+
+step build_o0: jet build -O0 --trace-file o0.trace.json main.jet
+env: NO_COLOR=1
+exit: 0 # O0 build succeeds
+stdout: = "" # O0 build emits no stdout
+stderr: = "required effects: IO; granted effects: Context, Exec.Args, IO, Mem.Alloc, State; denied effects: none; authority: application default\n" # clean O0 build diagnostics
+file: .jet/build/options.json ~ "{\"name\":\"optimize\",\"value\":\"O0\",\"layer\":\"flag\",\"written\":\"-O0\"" # O0 flag recorded in options
+file: o0.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O0 level entered
+file: o0.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"E\"" # O0 level completed
+file: o0.trace.json !~ "{\"name\":\"O1\",\"cat\":\"ir.opt\"" # O0 build does not run O1
+file: o0.trace.json !~ "{\"name\":\"O2\",\"cat\":\"ir.opt\"" # O0 build does not run O2
+file: o0.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # native x64 backend selected
+file: o0.trace.json ~ "{\"name\":\"direct\",\"cat\":\"native.link.image\",\"ph\":\"B\"" # direct native link selected
+
+step out_o0: .jet/build/main
+exit: 0 # O0 binary succeeds
+stdout: = "sum=55\n" # O0 canonical output
+stderr: = "" # O0 binary emits clean stderr
+
+step build_o1: jet build -O1 --trace-file o1.trace.json main.jet
+env: NO_COLOR=1
+exit: 0 # O1 build succeeds
+stdout: == build_o0 # O1 build stdout matches O0
+stderr: == build_o0 # O1 build diagnostics match O0
+file: .jet/build/options.json ~ "{\"name\":\"optimize\",\"value\":\"O1\",\"layer\":\"flag\",\"written\":\"-O1\"" # O1 flag recorded in options
+file: o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O1 level entered
+file: o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"E\"" # O1 level completed
+file: o1.trace.json !~ "{\"name\":\"O0\",\"cat\":\"ir.opt\"" # O1 did not silently fall back to O0
+file: o1.trace.json !~ "{\"name\":\"O2\",\"cat\":\"ir.opt\"" # O1 was not silently replaced by O2
+file: o1.trace.json ~ "{\"name\":\"ir.opt.start\",\"cat\":\"ir.opt.start\",\"ph\":\"B\"" # O1 start pass ran
+file: o1.trace.json ~ "{\"name\":\"ir.opt.prepare\",\"cat\":\"ir.opt.prepare\",\"ph\":\"B\"" # O1 prepare pass ran
+file: o1.trace.json ~ "{\"name\":\"ir.opt.reduce\",\"cat\":\"ir.opt.reduce\",\"ph\":\"B\"" # O1 reduce pass ran
+file: o1.trace.json ~ "{\"name\":\"ir.opt.stops\",\"cat\":\"ir.opt.stops\",\"ph\":\"B\"" # O1 stops pass ran
+file: o1.trace.json ~ "{\"name\":\"ir.opt.fold\",\"cat\":\"ir.opt.fold\",\"ph\":\"B\"" # O1 fold pass ran
+file: o1.trace.json ~ "{\"name\":\"ir.lint\",\"cat\":\"ir.lint\",\"ph\":\"B\"" # post-O1 IR lint ran
+file: o1.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # selected backend is native x64
+file: o1.trace.json ~ "{\"name\":\"ir.x64.select\",\"cat\":\"ir.x64.select\",\"ph\":\"B\"" # x64 instruction selection ran
+file: o1.trace.json ~ "{\"name\":\"native.link\",\"cat\":\"native.link\",\"ph\":\"B\"" # native link ran
+file: o1.trace.json ~ "{\"name\":\"direct\",\"cat\":\"native.link.image\",\"ph\":\"B\"" # direct link image route recorded
+file: o1.trace.json !~ "fallback" # no unreceipted fallback in O1 trace
+
+step out_o1: .jet/build/main
+exit: 0 # O1 binary succeeds
+stdout: == out_o0 # O1 output matches O0
+stderr: == out_o0 # O1 runtime diagnostics match O0
+
+step o1_decisions: jet inspect decisions -O1 main.jet --json
+env: NO_COLOR=1
+exit: 0 # inspect decisions succeeds at O1
+json: machine doc $.ok = true
+json: machine doc $.level = 1
+json: machine doc $.unbuilt = []
+
+step build_o2: jet build -O2 --trace-file o2.trace.json main.jet
+env: NO_COLOR=1
+exit: 0 # O2 build succeeds
+stdout: == build_o0 # O2 build stdout matches O0 and O1
+stderr: == build_o0 # O2 build diagnostics match O0 and O1
+file: .jet/build/options.json ~ "{\"name\":\"optimize\",\"value\":\"O2\",\"layer\":\"flag\",\"written\":\"-O2\"" # O2 flag recorded in options
+file: o2.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O2 level entered
+file: o2.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"E\"" # O2 level completed
+file: o2.trace.json !~ "{\"name\":\"O0\",\"cat\":\"ir.opt\"" # O2 did not fall back to O0
+file: o2.trace.json !~ "{\"name\":\"O1\",\"cat\":\"ir.opt\"" # O2 did not route to O1
+file: o2.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # native x64 backend selected
+file: o2.trace.json ~ "{\"name\":\"direct\",\"cat\":\"native.link.image\",\"ph\":\"B\"" # direct native link selected
+
+step out_o2: .jet/build/main
+exit: 0 # O2 binary succeeds
+stdout: == out_o0 # O2 output matches O0 and O1
+stderr: == out_o0 # O2 runtime diagnostics match O0 and O1
+
+step run_o1: jet run -O1 main.jet
+env: NO_COLOR=1
+env: JET_TRACE_FILE={work}/run-o1.trace.json
+exit: 0 # jet run -O1 succeeds
+stdout: == out_o0 # jet run -O1 output matches O0/O1/O2
+stderr: == out_o0 # jet run -O1 diagnostics match O0/O1/O2
+file: run-o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # jet run -O1 optimizes at O1
+file: run-o1.trace.json !~ "{\"name\":\"O0\",\"cat\":\"ir.opt\"" # jet run -O1 does not drop to O0
+file: run-o1.trace.json ~ "{\"name\":\"ir.x64\",\"cat\":\"ir.x64\",\"ph\":\"B\"" # jet run -O1 selects native x64 backend
+file: run-o1.trace.json !~ "fallback" # no unreceipted fallback on jet run -O1
+
+step diag_o0: jet build -O0 bad.jet
+env: NO_COLOR=1
+exit: 1 # O0 rejects type mismatch
+stderr: ~ "Jet.ReturnTypeMismatch" # O0 emits expected diagnostic
+
+step diag_o1: jet build -O1 bad.jet
+env: NO_COLOR=1
+exit: 1 # O1 rejects type mismatch
+stderr: == diag_o0 # O1 diagnostic matches O0 byte-for-byte
+
+step diag_o2: jet build -O2 bad.jet
+env: NO_COLOR=1
+exit: 1 # O2 rejects type mismatch
+stderr: == diag_o0 # O2 diagnostic matches O0 and O1 byte-for-byte

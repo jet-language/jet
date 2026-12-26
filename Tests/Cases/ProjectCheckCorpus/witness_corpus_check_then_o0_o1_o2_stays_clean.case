@@ -1,0 +1,213 @@
+# Witness corpus check-then-run-and-build parity: a clean, side-effect-free
+# `jet check` followed at once by `jet run` (O0) and `jet build` (O1, O2)
+# produces zero compiler-side failures and identical outputs across tiers.
+env: NO_COLOR=1
+env: TERM=dumb
+env: JETPACK_ROOT={work}/jetpack
+
+# Witness 1: nested application entry with manifest defaults and authority.
+write: frozen_dogfood/package.jet = "name: \"jetpack-dogfood\"\nversion: \"0.1.0\"\noutputs: {\n    dogfood: .Executable{\n        entry: main.run\n    }\n}\ndefaults: {\n    run: dogfood\n}\nauthority: {\n    allow: [IO]\n}\n"
+write: frozen_dogfood/src/cli/main.jet = "run: fn() { print(\"project-check dogfood\") }\n"
+
+# Witness 2: custom non-run entry binding resolved via package.jet.
+write: entry_resolution/package.jet = "name: \"project-check-entry\"\nversion: \"0.1.0\"\noutputs: {\n    release: .Executable{\n        entry: main.launch\n    }\n}\ndefaults: {\n    run: release\n}\nauthority: {\n    allow: [IO]\n}\n"
+write: entry_resolution/app/main.jet = "launch: fn() { print(\"named entry\") }\n"
+
+# Witness 3: multi-file module graph.
+write: module_graph/package.jet = "name: \"project-check-graph\"\nversion: \"0.1.0\"\nauthority: {\n    allow: [IO]\n}\n"
+write: module_graph/leaf.jet = "emit: fn() { print(\"module graph\") }\n"
+write: module_graph/middle.jet = "use leaf\nrelay: fn() { leaf.emit() }\n"
+write: module_graph/run.jet = "use {\n    leaf_file: \"leaf.jet\"\n    middle\n    middle_mod_file: \"middle.jet\"\n}\n\nleaf: leaf_file\nmiddle_mod: middle_mod_file\n\nrun: fn() { middle.relay() }\n"
+
+# Witness 4: Core library closure (core.math).
+write: core_closure/package.jet = "name: \"project-check-core\"\nversion: \"0.1.0\"\nauthority: {\n    allow: [IO]\n}\n"
+write: core_closure/run.jet = "use math: core.math\n\nrun: fn() { print(math.sqrt(Float{4.0})) }\n"
+
+# Witness 5: compute, structs, loops, and typed error propagation.
+write: compute_errors/package.jet = "name: \"project-check-compute\"\nversion: \"0.1.0\"\nauthority: {\n    allow: [IO]\n}\n"
+write: compute_errors/run.jet = "Pair: struct {\n    label: String,\n    value: Int,\n}\n\nparse_positive: fn(x: Int) -> Int Err! {\n    if x <= 0 { return Err(\"non-positive\") }\n    Ok(x * x)\n}\n\nrun: fn() {\n    ^sum: 0\n    loop i in 1..4 {\n        sum += parse_positive(i) !! 0\n    }\n    fallback: parse_positive(-1) !! -1\n    item: Pair{label: \"ok\", value: sum + fallback}\n    print(\"{item.label}:{item.value}\")\n}\n"
+
+# --- Witness 1: frozen_dogfood ---
+inventory before_fd: frozen_dogfood
+step check_fd: jet check
+cwd: {work}/frozen_dogfood
+exit: 0 # clean check on frozen_dogfood
+stdout: = "" # clean check emits no stdout
+stderr: ~ "has no problems" # clean check reports zero problems
+stderr: !~ "Error:" # no compiler error on check
+inventory: frozen_dogfood == before_fd
+step run_fd: jet run
+cwd: {work}/frozen_dogfood
+env: JET_TRACE_FILE={work}/fd.o0.trace.json
+exit: 0 # O0 run succeeds on frozen_dogfood
+stdout: = "project-check dogfood\n" # exact O0 output
+stderr: = "" # clean O0 run stderr
+file: fd.o0.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O0 tier traced
+step build_o1_fd: jet build -O1
+cwd: {work}/frozen_dogfood
+env: JET_TRACE_FILE={work}/fd.o1.trace.json
+exit: 0 # O1 build succeeds on frozen_dogfood
+file: fd.o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O1 tier traced
+step bin_o1_fd: .jet/build/main
+cwd: {work}/frozen_dogfood
+exit: 0 # O1 binary succeeds
+stdout: == run_fd # O1 output matches O0
+stderr: = "" # clean O1 binary stderr
+step build_o2_fd: jet build -O2
+cwd: {work}/frozen_dogfood
+env: JET_TRACE_FILE={work}/fd.o2.trace.json
+exit: 0 # O2 build succeeds on frozen_dogfood
+file: fd.o2.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O2 tier traced
+step bin_o2_fd: .jet/build/main
+cwd: {work}/frozen_dogfood
+exit: 0 # O2 binary succeeds
+stdout: == run_fd # O2 output matches O0 and O1
+stderr: = "" # clean O2 binary stderr
+
+# --- Witness 2: entry_resolution ---
+inventory before_er: entry_resolution
+step check_er: jet check
+cwd: {work}/entry_resolution
+exit: 0 # clean check on entry_resolution
+stdout: = "" # clean check emits no stdout
+stderr: ~ "has no problems" # clean check reports zero problems
+stderr: !~ "Error:" # no compiler error on check
+inventory: entry_resolution == before_er
+step run_er: jet run
+cwd: {work}/entry_resolution
+env: JET_TRACE_FILE={work}/er.o0.trace.json
+exit: 0 # O0 run succeeds on entry_resolution
+stdout: = "named entry\n" # exact O0 output
+stderr: = "" # clean O0 run stderr
+file: er.o0.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O0 tier traced
+step build_o1_er: jet build -O1
+cwd: {work}/entry_resolution
+env: JET_TRACE_FILE={work}/er.o1.trace.json
+exit: 0 # O1 build succeeds on entry_resolution
+file: er.o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O1 tier traced
+step bin_o1_er: .jet/build/main
+cwd: {work}/entry_resolution
+exit: 0 # O1 binary succeeds
+stdout: == run_er # O1 output matches O0
+stderr: = "" # clean O1 binary stderr
+step build_o2_er: jet build -O2
+cwd: {work}/entry_resolution
+env: JET_TRACE_FILE={work}/er.o2.trace.json
+exit: 0 # O2 build succeeds on entry_resolution
+file: er.o2.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O2 tier traced
+step bin_o2_er: .jet/build/main
+cwd: {work}/entry_resolution
+exit: 0 # O2 binary succeeds
+stdout: == run_er # O2 output matches O0 and O1
+stderr: = "" # clean O2 binary stderr
+
+# --- Witness 3: module_graph ---
+inventory before_mg: module_graph
+step check_mg: jet check
+cwd: {work}/module_graph
+exit: 0 # clean check on module_graph
+stdout: = "" # clean check emits no stdout
+stderr: ~ "has no problems" # clean check reports zero problems
+stderr: !~ "Error:" # no compiler error on check
+inventory: module_graph == before_mg
+step run_mg: jet run
+cwd: {work}/module_graph
+env: JET_TRACE_FILE={work}/mg.o0.trace.json
+exit: 0 # O0 run succeeds on module_graph
+stdout: = "module graph\n" # exact O0 output
+stderr: = "" # clean O0 run stderr
+file: mg.o0.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O0 tier traced
+step build_o1_mg: jet build -O1
+cwd: {work}/module_graph
+env: JET_TRACE_FILE={work}/mg.o1.trace.json
+exit: 0 # O1 build succeeds on module_graph
+file: mg.o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O1 tier traced
+step bin_o1_mg: .jet/build/run
+cwd: {work}/module_graph
+exit: 0 # O1 binary succeeds
+stdout: == run_mg # O1 output matches O0
+stderr: = "" # clean O1 binary stderr
+step build_o2_mg: jet build -O2
+cwd: {work}/module_graph
+env: JET_TRACE_FILE={work}/mg.o2.trace.json
+exit: 0 # O2 build succeeds on module_graph
+file: mg.o2.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O2 tier traced
+step bin_o2_mg: .jet/build/run
+cwd: {work}/module_graph
+exit: 0 # O2 binary succeeds
+stdout: == run_mg # O2 output matches O0 and O1
+stderr: = "" # clean O2 binary stderr
+
+# --- Witness 4: core_closure ---
+inventory before_cc: core_closure
+step check_cc: jet check
+cwd: {work}/core_closure
+exit: 0 # clean check on core_closure
+stdout: = "" # clean check emits no stdout
+stderr: ~ "has no problems" # clean check reports zero problems
+stderr: !~ "Error:" # no compiler error on check
+inventory: core_closure == before_cc
+step run_cc: jet run
+cwd: {work}/core_closure
+env: JET_TRACE_FILE={work}/cc.o0.trace.json
+exit: 0 # O0 run succeeds on core_closure
+stdout: = "2.0\n" # exact O0 output
+stderr: = "" # clean O0 run stderr
+file: cc.o0.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O0 tier traced
+step build_o1_cc: jet build -O1
+cwd: {work}/core_closure
+env: JET_TRACE_FILE={work}/cc.o1.trace.json
+exit: 0 # O1 build succeeds on core_closure
+file: cc.o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O1 tier traced
+step bin_o1_cc: .jet/build/run
+cwd: {work}/core_closure
+exit: 0 # O1 binary succeeds
+stdout: == run_cc # O1 output matches O0
+stderr: = "" # clean O1 binary stderr
+step build_o2_cc: jet build -O2
+cwd: {work}/core_closure
+env: JET_TRACE_FILE={work}/cc.o2.trace.json
+exit: 0 # O2 build succeeds on core_closure
+file: cc.o2.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O2 tier traced
+step bin_o2_cc: .jet/build/run
+cwd: {work}/core_closure
+exit: 0 # O2 binary succeeds
+stdout: == run_cc # O2 output matches O0 and O1
+stderr: = "" # clean O2 binary stderr
+
+# --- Witness 5: compute_errors ---
+inventory before_ce: compute_errors
+step check_ce: jet check
+cwd: {work}/compute_errors
+exit: 0 # clean check on compute_errors
+stdout: = "" # clean check emits no stdout
+stderr: ~ "has no problems" # clean check reports zero problems
+stderr: !~ "Error:" # no compiler error on check
+inventory: compute_errors == before_ce
+step run_ce: jet run
+cwd: {work}/compute_errors
+env: JET_TRACE_FILE={work}/ce.o0.trace.json
+exit: 0 # O0 run succeeds on compute_errors
+stdout: = "ok:29\n" # exact O0 output
+stderr: = "" # clean O0 run stderr
+file: ce.o0.trace.json ~ "{\"name\":\"O0\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O0 tier traced
+step build_o1_ce: jet build -O1
+cwd: {work}/compute_errors
+env: JET_TRACE_FILE={work}/ce.o1.trace.json
+exit: 0 # O1 build succeeds on compute_errors
+file: ce.o1.trace.json ~ "{\"name\":\"O1\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O1 tier traced
+step bin_o1_ce: .jet/build/run
+cwd: {work}/compute_errors
+exit: 0 # O1 binary succeeds
+stdout: == run_ce # O1 output matches O0
+stderr: = "" # clean O1 binary stderr
+step build_o2_ce: jet build -O2
+cwd: {work}/compute_errors
+env: JET_TRACE_FILE={work}/ce.o2.trace.json
+exit: 0 # O2 build succeeds on compute_errors
+file: ce.o2.trace.json ~ "{\"name\":\"O2\",\"cat\":\"ir.opt\",\"ph\":\"B\"" # O2 tier traced
+step bin_o2_ce: .jet/build/run
+cwd: {work}/compute_errors
+exit: 0 # O2 binary succeeds
+stdout: == run_ce # O2 output matches O0 and O1
+stderr: = "" # clean O2 binary stderr
