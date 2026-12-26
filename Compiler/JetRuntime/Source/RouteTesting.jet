@@ -285,10 +285,51 @@ testing_remove_new: fn(ok: I64, missing: I64) -> I64 {
     rt_text_word(left) == rt_text_word(right) && rt_text_word(wrapping(left + I64{8})) == rt_text_word(wrapping(right + I64{8})) && jet_rt_string_eq(wrapping(left + I64{16}), wrapping(right + I64{16}))
 }
 
-// std.fs.remove_dir_all over the opaque path bytes.
+// The temporary folders this process made for its tests, by name: a list in the
+// exit handlers' root (Task.jet jet_rt_task_exit_init) and under its lock, the
+// newest first, each a Temp72 whose first word is the one before it.
+testing_named_lock: fn() -> I64 {
+    jet_rt_task_exit_init()
+    sync_mutex_lock(task_exit_root)
+    task_exit_root
+}
+
+// Makes the folder `path`, which nothing may have the name of, and keeps what it
+// is for testing_named_take. 0 or -errno.
+testing_named_make: fn(path: I64, mode: I64) -> I64 {
+    owner: files_temp_new(path)
+    result: files_made_folder(path, mode, wrapping(owner + FILES_TEMP_MADE))
+    if (result < I64{0}) { files_temp_free(owner) } else {
+        root: testing_named_lock()
+        sync_store(owner, sync_load(wrapping(root + I64{40})))
+        sync_store(wrapping(root + I64{40}), owner)
+        sync_mutex_unlock(root)
+    }
+    result
+}
+
+// The newest folder this process made at the name `path`, no longer kept: the
+// caller frees it. 0 when there is none.
+testing_named_take: fn(path: I64) -> I64 {
+    root: testing_named_lock()
+    ^link: wrapping(root + I64{40})
+    ^owner: sync_load(link)
+    loop owner != (I64{0}) && !jet_rt_string_eq(wrapping(owner + I64{8}), path) {
+        link = owner
+        owner = sync_load(link)
+    }
+    if (owner != I64{0}) { sync_store(link, sync_load(owner)) }
+    sync_mutex_unlock(root)
+    owner
+}
+
+// Removes the folder that jet_testing_temp_create_raw made at this name before,
+// and no other: `missing` when nothing has the name, a failure when something
+// does that this process didn't make there. What it made and can't remove is
+// said on standard error.
 #Export(c) jet_testing_temp_remove_raw: fn(data_value: I64, length: I64) -> I64 {
     path: rt_text_copy(data_value, length)
-    result: if testing_has_nul(path) { I64{-2147483648} } else { files_remove_dir_all(path) }
+    result: if testing_has_nul(path) { I64{-2147483648} } else { testing_temp_end(path) }
     jet_rt_string_drop(path)
     value: testing_remove_new(if (result < I64{0}) { I64{0} } else { I64{1} }, if (result == I64{-2}) { I64{1} } else { I64{0} })
     cause: wrapping(value + I64{16})
@@ -300,6 +341,23 @@ testing_remove_new: fn(ok: I64, missing: I64) -> I64 {
         rt_text_put_inline(cause, I64{0}, I64{0})
     }
     value
+}
+
+// 0 when the folder this process made at `path` is gone, ENOENT when nothing has
+// the name, EEXIST when something else has it, or -errno.
+testing_temp_end: fn(path: I64) -> I64 {
+    owner: testing_named_take(path)
+    if (owner != I64{0}) {
+        result: files_temp_remove(owner, true)
+        files_temp_free(owner)
+        if (result < I64{0} && result != I64{-2}) { files_temp_say(path, result) }
+        return if (result == I64{-116}) { I64{-17} } else { result }
+    }
+    name: fd_c_fs_path(path)
+    there: files_open_in(FILES_AT_FDCWD, name, I64{2752512}, I64{0})
+    fd_c_fs_path_drop(name)
+    fs_held_release(there)
+    if (there < I64{0}) { there } else { I64{-17} }
 }
 
 // TempCreate32: ok@0, String cause@8. The caller fills the cause.
@@ -399,10 +457,20 @@ testing_create_dir_all: fn(path: I64, length: I64) -> I64 {
     second
 }
 
-// std.fs.create_dir_all over the opaque path bytes.
+// Makes the folder at the opaque path bytes, which nothing may have the name
+// of, and those above it that are missing.
+testing_temp_make: fn(path: I64) -> I64 {
+    first: testing_named_make(path, I64{511})
+    parent: testing_parent_length(rt_text_data(path), rt_text_len(path))
+    if (first != I64{-2} || parent <= I64{0}) { return first }
+    upper: testing_create_dir_all(rt_text_data(path), parent)
+    if (upper < I64{0}) { upper } else { testing_named_make(path, I64{511}) }
+}
+
 #Export(c) jet_testing_temp_create_raw: fn(data_value: I64, length: I64) -> I64 {
     owned: rt_text_copy(data_value, length)
     nul: testing_has_nul(owned)
+    result: if nul { I64{0} } else { testing_temp_make(owned) }
     jet_rt_string_drop(owned)
     value: testing_create_new(if nul { I64{0} } else { I64{1} })
     cause: wrapping(value + I64{8})
@@ -410,7 +478,6 @@ testing_create_dir_all: fn(path: I64, length: I64) -> I64 {
         jet_rt_string_clone_into(cause, rt_static_text("file name contained an unexpected NUL byte"))
         return value
     }
-    result: testing_create_dir_all(data_value, length)
     if (result == I64{-2147483647}) {
         rt_text_store(value, I64{0})
         jet_rt_string_clone_into(cause, rt_static_text("failed to create whole tree"))

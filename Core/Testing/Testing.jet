@@ -257,7 +257,7 @@ fixture: fn(name: String) -[FS]> String {
 /// ```
 skip: fn(reason: String) { world_rt.skip("skipped: {reason}") }
 
-/// A fresh, empty directory for this test thread, named after `prefix`; an earlier one of the same name is removed first.
+/// A fresh, empty directory for this test thread, named after `prefix`; the one an earlier call made at the same name is removed first. Anything else that has the name stays, and the directory gets the next free one.
 ///
 /// ```jet
 /// dir: temp_dir("docs")
@@ -270,15 +270,20 @@ temp_dir: fn(prefix: String) -[FS]> String {
     thread: testing_ascii_name(facts.thread, true)
     // TempPath.path is opaque platform encoding produced by the host.
     // Never construct, slice, decode, or edit it; only pass it back unchanged.
-    location: world_rt.temp_join("jet_test_{safe}_{facts.pid}_{thread}")
-    path: location.text
-    removed: world_rt.temp_remove(location.path)
-    if !removed.ok && !removed.missing {
-        panic(testing_temp_error("remove_temp_dir", path, removed.cause))
+    name: "jet_test_{safe}_{facts.pid}_{thread}"
+    ^turn: 1
+    loop {
+        location: world_rt.temp_join(if turn == 1 { name.copy() } else { "{name}_{turn}" })
+        path: location.text
+        removed: world_rt.temp_remove(location.path)
+        if removed.ok || removed.missing {
+            created: world_rt.temp_create(location.path)
+            if !created.ok { panic(testing_temp_error("create_temp_dir", path, created.cause)) }
+            return path.copy()
+        }
+        if turn == 100 { panic(testing_temp_error("remove_temp_dir", path, removed.cause)) }
+        turn += 1
     }
-    created: world_rt.temp_create(location.path)
-    if !created.ok { panic(testing_temp_error("create_temp_dir", path, created.cause)) }
-    path.copy()
 }
 
 /// Read each readable regular file in a directory, ordered by its full path.

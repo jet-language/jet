@@ -4404,7 +4404,9 @@ priv files_temp_name: fn(prefix: String) -[FS]> String {
 // made owner-only on the first `temp_dir`
 // or `temp_file` of the process. The exit-handler queue (Task.jet) removes it
 // with everything in it on every exit a Jet process takes: a return from
-// `run`, an error `run` returns, `process.exit`, a panic, and SIGINT. A
+// `run`, an error `run` returns, `process.exit`, a panic, and SIGINT. Only the
+// folder made here goes: when another one, a file or a link has its name by
+// then, or nothing has, the exit leaves everything as it is and says so. A
 // process that goes on after a SIGINT gets the folder made again at its next
 // temp path. Only this process's own temp paths live there; `mkdtemp` and
 // `tmpdir` keep naming the host's temp directory, since their caller owns the
@@ -4428,15 +4430,6 @@ priv files_run_temp_root: fn() -[FS, State]> String IOError! {
     nanos: if clock.clock_available { clock.nanos.copy() } else { "0" }
     root: rt.host_path_join(files_run_temp_base(), "jet-run-{pid}-{nanos}")
     files_run_temp_make(root)!
-    removed: root.copy()
-    // The exit queue owns the handler and its captured path for the
-    // process's life. A forked child that never ran exec holds its parent's
-    // queue, so only the process that made the folder removes it.
-    rt.temp_root_exit(fn() {
-        if rt.process_id_raw() == pid {
-            remove_all(removed).drop("an exiting process can't report a temp folder it couldn't remove")
-        }
-    })
     held.value.path = root.copy()
     held.value.pid = pid
     Ok(root)
@@ -4453,12 +4446,17 @@ priv files_run_temp_base: fn() -[FS]> String {
 }
 
 // Makes the run temp folder `root`, readable and writable by its owner only.
+// The exit queue owns the handler and with it the folder: letting go of the
+// handler removes it, as the last owner of any `TempDir` does. A forked child
+// that never ran exec holds its parent's queue and removes nothing.
 priv files_run_temp_make: fn(root: String) -[FS]> IOError! {
     file_fault_add(.Write, root)!
-    ^_: rt.mkdtemp_raw(root)!
-    if sys.family() == "unix" { set_mode(root, 448)! }
+    folder: rt.temp_dir_raw(root)!
+    rt.temp_root_exit(fn() { files_run_temp_hold(folder) })
     Ok()
 }
+
+priv files_run_temp_hold: fn(folder: TempDir) {}
 
 priv files_run_temp_path: fn(prefix: String) -[FS, State]> String IOError! {
     Ok(rt.host_path_join(files_run_temp_root()!, files_temp_name(prefix)))

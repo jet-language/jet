@@ -712,7 +712,7 @@ files_remove_folder: fn(parent: I64, part: I64, where: I64, made: I64) -> I64 {
     root: wrapping(how + FILES_HOW_ROOT)
     held: files_enter(parent, part, FILES_FOLDER, I64{0}, how)
     ^result: if (held < I64{0}) { held } else { fs_fd_facts(held, facts) }
-    if (result >= I64{0} && made != I64{0} && !fs_same_facts(facts, made)) { result = I64{-116} }
+    if (result >= I64{0} && made != I64{0}) { result = files_made_still(held, made) }
     if (result >= I64{0}) { result = files_root_facts(root) }
     if (result >= I64{0} && fs_same_facts(facts, root)) { result = I64{-22} }
     if (result >= I64{0}) { result = files_empty_held(held, where, how) }
@@ -750,8 +750,9 @@ files_root_facts: fn(facts: I64) -> I64 {
 // goes with everything below it when `directory`. A name that ends in no entry
 // of its own (empty, `.`, `..`, `/`) is refused before anything is opened.
 // `path` is NUL-free. Returns 0 or -errno; EINVAL, EXDEV and EBUSY are the
-// refusals of files_remove_folder, `where` its cell. With `made`, the device and
-// number of what the caller made there, only that goes, else ESTALE.
+// refusals of files_remove_folder, `where` its cell. With `made`, what
+// files_made_look noted of the thing the caller made there, only that goes, else
+// ESTALE.
 files_remove_entry: fn(path: I64, directory: Bool, where: I64, made: I64) -> I64 {
     name: fd_c_fs_path(path)
     end: fd_word(name, I64{-8}) - I64{9}
@@ -783,9 +784,9 @@ files_remove_named: fn(name: I64, start: I64, slashed: Bool, directory: Bool, wh
     facts: jet_rt_alloc(I64{128}, I64{8})
     asked: fs_entry_facts(parent, part, facts)
     kind: fd_word(facts, I64{16}) & I64{61440}
-    other: made != I64{0} && !fs_same_facts(facts, made)
+    still: if (made == I64{0} || asked < I64{0}) { I64{0} } else { files_made_there(parent, part, made) }
     jet_rt_free(facts, I64{128}, I64{8})
-    result: if (asked < I64{0}) { asked } else if other { I64{-116} } else if (directory && kind == I64{16384}) { files_remove_folder(parent, part, where, made) } else if ((slashed || directory) && kind != I64{40960} && kind != I64{16384}) { I64{-20} } else { files_unlink_at(parent, part, I64{0}) }
+    result: if (asked < I64{0}) { asked } else if (still < I64{0}) { still } else if (directory && kind == I64{16384}) { files_remove_folder(parent, part, where, made) } else if ((slashed || directory) && kind != I64{40960} && kind != I64{16384}) { I64{-20} } else { files_unlink_at(parent, part, I64{0}) }
     fs_held_release(parent)
     result
 }
@@ -1060,40 +1061,127 @@ files_entries_sort: fn(data_value: I64, count: I64) {
     I64{1}
 }
 
-// JetTempDirOwner and JetTempFileOwner: Temp48 = shared refs @0, owned String
-// value path @8, device @32 and number @40 of what was made there, both -1 when
-// they couldn't be asked. Clones share the Rc-like owner; the last owner's drop
-// removes that folder with all in it, or that file, and ignores the result.
+// What was made at a name is known again by Made32: device @0, number @8 and the
+// birth time's seconds @16 and nanoseconds @24, both 0 where the file system
+// keeps none. The number alone may be given to another folder once this one is
+// gone. All -1, which nothing has, when it can't be asked.
+files_made_look: fn(fd: I64, made: I64) -> I64 {
+    facts: jet_rt_alloc(I64{152}, I64{8})
+    birth: wrapping(facts + I64{128})
+    asked: if (fd < I64{0}) { fd } else { fs_fd_facts(fd, facts) }
+    // The zeroed first word is statx's empty path.
+    fd_put(birth, I64{0}, I64{0})
+    born: asked >= I64{0} && fd_statx_created(fd, birth, I64{4096}, birth) == I64{0} && (fd_word(birth, I64{0}) & I64{2048}) != I64{0}
+    fd_put(made, I64{0}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{0}) })
+    fd_put(made, I64{8}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{8}) })
+    fd_put(made, I64{16}, if born { fd_word(birth, I64{8}) } else { I64{0} })
+    fd_put(made, I64{24}, if born { fd_word(birth, I64{16}) & I64{4294967295} } else { I64{0} })
+    jet_rt_free(facts, I64{152}, I64{8})
+    if (asked < I64{0}) { asked } else { I64{0} }
+}
+
+// 0 when the open `fd` is what `made` notes, ESTALE when not, or -errno.
+files_made_still: fn(fd: I64, made: I64) -> I64 {
+    now: jet_rt_alloc(I64{32}, I64{8})
+    asked: files_made_look(fd, now)
+    same: fs_same_facts(now, made) && fs_same_facts(wrapping(now + I64{16}), wrapping(made + I64{16}))
+    jet_rt_free(now, I64{32}, I64{8})
+    if (asked < I64{0}) { asked } else if same { I64{0} } else { I64{-116} }
+}
+
+// files_made_still for the entry `name` of `folder`, a link itself.
+files_made_there: fn(folder: I64, name: I64, made: I64) -> I64 {
+    fd: files_open_in(folder, name, I64{2752512}, I64{0})
+    still: files_made_still(fd, made)
+    fs_held_release(fd)
+    still
+}
+
+// Makes the folder `path` and notes it in `made`. 0 or mkdir's -errno.
+files_made_folder: fn(path: I64, mode: I64, made: I64) -> I64 {
+    name: fd_c_fs_path(path)
+    ^result: I64{-4}
+    loop result == (I64{-4}) { result = host_sys_call_mkdir(HostSysPath{address: name}, mode, HOST_SYS_PROGRAM) }
+    if (result >= I64{0}) {
+        fd: files_open_in(FILES_AT_FDCWD, name, I64{2752512}, I64{0})
+        ^_: files_made_look(fd, made)
+        fs_held_release(fd)
+        result = I64{0}
+    }
+    fd_c_fs_path_drop(name)
+    result
+}
+
+// JetTempDirOwner and JetTempFileOwner: Temp72 = shared refs @0, owned String
+// value path @8, Made32 @32 of what was made there and the process that made it
+// @64. Clones share the Rc-like owner; the last owner's drop removes that folder
+// with all in it, or that file, and ignores the result, but for one that an exit
+// handler owned: nobody can look after that any more, so what stays is said.
 // Anything else that has the name by then stays.
-files_temp_new: fn(path: I64, facts: I64, asked: I64) -> I64 {
-    owner: jet_rt_alloc(I64{48}, I64{8})
+FILES_TEMP_BYTES: I64{72}
+
+FILES_TEMP_PID: I64{64}
+
+FILES_TEMP_MADE: I64{32}
+
+// An owner of `path`; the caller fills its Made32.
+files_temp_new: fn(path: I64) -> I64 {
+    owner: jet_rt_alloc(FILES_TEMP_BYTES, I64{8})
     sync_store(owner, I64{1})
     jet_rt_string_clone_into(wrapping(owner + I64{8}), path)
-    fd_put(owner, I64{32}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{0}) })
-    fd_put(owner, I64{40}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{8}) })
+    fd_put(owner, FILES_TEMP_PID, host_pid())
     owner
+}
+
+files_temp_free: fn(owner: I64) {
+    jet_rt_string_drop(wrapping(owner + I64{8}))
+    jet_rt_free(owner, FILES_TEMP_BYTES, I64{8})
+}
+
+// Removes what `owner` made, unless something else has its name. 0 or -errno.
+files_temp_remove: fn(owner: I64, directory: Bool) -> I64 {
+    path: wrapping(owner + I64{8})
+    if walk_has_nul(rt_text_data(path), rt_text_len(path)) { return I64{-22} }
+    files_remove_entry(path, directory, I64{0}, wrapping(owner + FILES_TEMP_MADE))
 }
 
 files_temp_drop: fn(owner: I64, directory: Bool) {
     if (owner == I64{0}) { return }
     if (sync_add(owner, I64{-1}) != I64{1}) { return }
-    path: wrapping(owner + I64{8})
-    if !walk_has_nul(rt_text_data(path), rt_text_len(path)) { ^_: files_remove_entry(path, directory, I64{0}, wrapping(owner + I64{32})) }
-    jet_rt_string_drop(path)
-    jet_rt_free(owner, I64{48}, I64{8})
+    // The copy a forked child holds is not its to end.
+    if (fd_word(owner, FILES_TEMP_PID) == host_pid()) {
+        result: files_temp_remove(owner, directory)
+        if (result < I64{0} && task_exit_running()) { files_temp_say(wrapping(owner + I64{8}), result) }
+    }
+    files_temp_free(owner)
 }
 
+// For its owner alone (0700).
 #Export(c) jet_std_fs_temp_dir_raw: fn(path: I64, output: I64, error: I64) -> I64 {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
-    name: fd_c_fs_path(path)
-    result: host_sys_call_mkdir(HostSysPath{address: name}, I64{511}, HOST_SYS_PROGRAM)
-    facts: jet_rt_alloc(I64{128}, I64{8})
-    asked: if (result < I64{0}) { result } else { fs_entry_facts(FILES_AT_FDCWD, name, facts) }
-    fd_c_fs_path_drop(name)
-    if (result >= I64{0}) { rt_text_store(output, files_temp_new(path, facts, asked)) }
-    jet_rt_free(facts, I64{128}, I64{8})
-    if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
+    owner: files_temp_new(path)
+    result: files_made_folder(path, I64{448}, wrapping(owner + FILES_TEMP_MADE))
+    if (result < I64{0}) {
+        files_temp_free(owner)
+        return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error)
+    }
+    rt_text_store(output, owner)
     I64{1}
+}
+
+// Says on standard error why the temporary folder `path` was not removed.
+files_temp_say: fn(path: I64, failure: I64) {
+    text: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(text, rt_static_text("jet: the temporary folder "))
+    jet_rt_string_builder_push(text, path)
+    jet_rt_string_builder_push(text, rt_static_text(" was not removed: "))
+    if (failure == I64{-2}) { jet_rt_string_builder_push(text, rt_static_text("it is no longer there; if it was renamed, it stays under its new name")) } else if (failure == I64{-116}) { jet_rt_string_builder_push(text, rt_static_text("something else has its name now, which stays as it is")) } else {
+        cause: host_errno_cause(-failure)
+        jet_rt_string_builder_push(text, cause)
+        jet_rt_string_drop(cause)
+    }
+    ^_: host_stderr_line(rt_text_data(text), rt_text_len(text))
+    jet_rt_string_drop(text)
 }
 
 #Export(c) jet_rt_handle_clone_jet_temp_dir_owner: fn(owner: I64) -> I64 {

@@ -1006,8 +1006,10 @@ scheduler_task_completion_end: fn(frame: I64) {
     }
     sync_thread_lock(thread_tls_registry)
     if (task_exit_root == I64{0}) {
-        root: jet_rt_alloc(I64{32}, I64{8})
-        thread_zero(root, I64{32})
+        // Lock @0, count @8, capacity @16, closures @24, running @32, a test's
+        // folders @40 (RouteTesting.jet testing_named_lock).
+        root: jet_rt_alloc(I64{48}, I64{8})
+        thread_zero(root, I64{48})
         main_exit_handlers_install(rt_task_exit_run_address())
         #Raw("written once, zeroed first, under the TLS registry mutex") {
             task_exit_root = root
@@ -1057,12 +1059,20 @@ rt_task_exit_run_address: fn() -> I64 {
             return
         }
         ^at: I64{0}
+        sync_store(wrapping(root + I64{32}), I64{1})
         loop at < count {
             scheduler_cleanup_closure_run(sync_load(wrapping(data_value + at * I64{8})))
             at += I64{1}
         }
+        sync_store(wrapping(root + I64{32}), I64{0})
         jet_rt_free(data_value, capacity * I64{8}, I64{8})
     }
+}
+
+// Whether the process's exit handlers run right now.
+task_exit_running: fn() -> Bool {
+    root: task_exit_root
+    root != I64{0} && sync_load(wrapping(root + I64{32})) != I64{0}
 }
 
 // jet_rt_task_exit_handlers as main_exit_handlers_code calls it.
