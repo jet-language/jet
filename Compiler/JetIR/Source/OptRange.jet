@@ -1029,7 +1029,7 @@ range_write: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> R
             if op == .BitAnd { return range_mask(a, b) }
             division: op == .FloorDiv || op == .Div || op == .Mod || op == .Rem
             if division && r.unsigned[value] && !range_nonnegative(a) { return range_top() }
-            range_binary(op, a, b)
+            range_binary(op, a, b, r.exact[value])
         }
         .BitOr | .BitXor | .Shl | .Shr -> {
             if !range_has(s, r, s.use_a[at]) || !range_has(s, r, s.use_b[at]) {
@@ -1100,6 +1100,28 @@ range_shift: fn(op: shared3.Op2, a: Range2, n: Range2) -> Range2 {
     }
     if !range_has_hi(a) || a.hi > (shared3.RANGE_HIGH >> n.hi) { return range_top() }
     range_make(a.lo << n.lo, a.hi << n.hi)
+}
+
+#Test("Range ends of exact steps survive widening independently") {
+    start: range_make(3, 3)
+    up: range_union(start, range_make(3, 6), true)
+    down: range_union(start, range_make(0, 3), true)
+    rise: range_binary(.Add, up, range_make(1, 9), true)
+    assert(range_has_lo(rise) && rise.lo == 4 && !range_has_hi(rise))
+    fall: range_binary(.Add, down, range_make(-9, -1), true)
+    assert(!range_has_lo(fall) && range_has_hi(fall) && fall.hi == 2)
+    reverse: range_binary(.Sub, start, up, true)
+    assert(!range_has_lo(reverse) && range_has_hi(reverse) && reverse.hi == 0)
+    assert(!range_has_lo(range_binary(.Add, up, start, false)))
+    assert(!range_has_hi(range_binary(.Sub, down, start, false)))
+    limit: 1 << 61
+    last: range_intersect(up, range_bounds(0, limit - 1, false, true))
+    exit: range_binary(.Add, last, range_make(1, limit), true)
+    assert(range_inline(exit) && exit.hi == shared3.RANGE_HIGH)
+    past: range_binary(.Add, last, range_make(1, limit + 1), true)
+    assert(range_has_lo(past) && past.lo == 4 && !range_has_hi(past))
+    below: range_binary(.Sub, range_make(0 - limit, 0), range_make(1, limit + 1), true)
+    assert(!range_has_lo(below) && range_has_hi(below) && below.hi == -1)
 }
 
 #Test("Range ends survive a change of type only when every value fits") {
@@ -1177,14 +1199,22 @@ range_shift: fn(op: shared3.Op2, a: Range2, n: Range2) -> Range2 {
     assert(!range_has_hi(range_shift(shared3.Op2.Shl, range_make(0, shared3.RANGE_HIGH - 1), eight)))
 }
 
-range_binary: fn(op: shared3.Op2, a: Range2, b: Range2) -> Range2 {
-    if op == .Add || op == .Sub || op == .Mul {
-        if !range_inline(a) || !range_inline(b) { return range_top() }
-    }
+range_binary: fn(op: shared3.Op2, a: Range2, b: Range2, exact: Bool{false}) -> Range2 {
     if op == {
-        .Add -> range_make(a.lo + b.lo, a.hi + b.hi)
-        .Sub -> range_make(a.lo - b.hi, a.hi - b.lo)
+        .Add | .Sub -> {
+            // An exact step can keep a lower bound while its upper bound
+            // widens, or vice versa. A word can wrap across the other end.
+            if !exact && (!range_inline(a) || !range_inline(b)) { return range_top() }
+            add: op == .Add
+            lo: if add { a.lo + b.lo } else { a.lo - b.hi }
+            hi: if add { a.hi + b.hi } else { a.hi - b.lo }
+            if !exact { return range_make(lo, hi) }
+            lower: range_has_lo(a) && (if add { range_has_lo(b) } else { range_has_hi(b) })
+            upper: range_has_hi(a) && (if add { range_has_hi(b) } else { range_has_lo(b) })
+            range_bounds(lo, hi, lower && range_finite(lo), upper && range_finite(hi))
+        }
         .Mul -> {
+            if !range_inline(a) || !range_inline(b) { return range_top() }
             p1: a.lo * b.lo
             p2: a.lo * b.hi
             p3: a.hi * b.lo
