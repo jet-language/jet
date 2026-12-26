@@ -2,6 +2,8 @@
 // the busy time other work holds on its CPUs over a window of /proc/stat.
 use {
     request: jet_cli.request
+    threads: jet_foundation.threads
+    time: core.time
     cli: jet_cli.shared5
     driver: jet_driver.shared4
 }
@@ -118,4 +120,26 @@ priv thread_snapshot: fn(size: Int) -> driver.AuthorizedSourceSnapshot {
     assert_eq(request.threads_left(8, 24, 2), 8)
     // A saturated mask still gets one thread.
     assert_eq(request.threads_left(24, 24, 40), 1)
+}
+
+#Test("live_sampler_replaces_the_startup_reading") {
+    // A sentinel outside the host's CPU count also distinguishes a missing
+    // reading (the full limit), including on a one-CPU test machine.
+    auto: threads.compiler_threads_request(None, None, 10000, None)
+    threads.compiler_threads_observe(Val(9999))
+    ^width: threads.compiler_threads_limit(auto)
+    assert_eq(width, 9999)
+    group: #Task(.Group) {
+        sampler: #Task cli.load_start()
+        loop _ in 0..<100 {
+            time.sleep(20ms)
+            width = threads.compiler_threads_limit(auto)
+            if width < 9999 { break }
+        }
+        sampler.cancel()
+        sampler.join().drop("the sampler ends with this test")
+    }
+    threads.compiler_threads_observe(None)
+    assert(width > 0 && width < 9999)
+    assert_eq(threads.compiler_threads_limit(auto), 10000)
 }
