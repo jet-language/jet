@@ -252,10 +252,6 @@ ownership_loan_snapshot: fn(source: shared3.OwnershipLoan) -> shared3.OwnershipL
         carrier_fact_seq: source.carrier_fact_seq,
         carrier_id: source.carrier_id,
         statement_window: source.statement_window,
-        walk_loops: source.walk_loops,
-        walk_bodies: source.walk_bodies,
-        walk_source_id: source.walk_source_id.copy(),
-        walk_copyable: source.walk_copyable,
     }
 }
 
@@ -275,7 +271,6 @@ ownership_view_snapshot: fn(source: shared3.OwnershipViewFact) -> shared3.Owners
         lexical: source.lexical,
         contested: source.contested,
         pattern: source.pattern,
-        loop_item: source.loop_item,
         holder_id: source.holder_id,
         active: source.active,
         invalidated: source.invalidated,
@@ -318,9 +313,6 @@ ownership_state_restore: fn(state: ^shared3.OwnershipState, saved: ^^shared3.Own
     state.group_loans = saved.group_loans.move()
     state.defer_reads = saved.defer_reads.move()
     state.exit_moves = saved.exit_moves.move()
-    state.walk_pause_after_loop = saved.walk_pause_after_loop
-    state.walk_pause_loop_floor = saved.walk_pause_loop_floor
-    state.walk_pause_return_floor = saved.walk_pause_return_floor
 }
 
 // The per-path part of a restore: everything except the receiver frames and
@@ -357,9 +349,6 @@ ownership_state_restore_path: fn(state: ^shared3.OwnershipState, saved: shared3.
     // copy: the restored path takes its own trail, while `saved` is the caller's saved state (a
     // read parameter), restored again on every remaining path.
     state.trail = saved.trail.copy()
-    state.walk_pause_after_loop = saved.walk_pause_after_loop
-    state.walk_pause_loop_floor = saved.walk_pause_loop_floor
-    state.walk_pause_return_floor = saved.walk_pause_return_floor
     ownership_drop_defer_reads_from(^state, saved.scope_depth + 1)
 }
 
@@ -1359,19 +1348,13 @@ ownership_record_view_return: fn(type_table: foundation.Interner, type_delta: [f
 
 // A loan a named view carries is that view's fact; an anonymous statement
 // window has no view to name.
-ownership_diag_loan_change: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: shared3.OwnershipState, loan: shared3.OwnershipLoan, changed: shared3.OwnershipPlace, action: String, span: foundation.Span, scopes: shared3.ScopeTable) -> foundation.Diagnostic {
+ownership_diag_loan_change: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], state: shared3.OwnershipState, loan: shared3.OwnershipLoan, changed: shared3.OwnershipPlace, action: String, span: foundation.Span, scopes: shared3.ScopeTable) -> foundation.Diagnostic {
     if loan.carrier_fact_seq >= 0 {
         loop fact in state.views {
             if fact.seq == loan.carrier_fact_seq && fact.carrier_id == loan.carrier_id {
                 return shared3.ownership_diag_view_change(type_table, ^type_delta, fact, changed, action, span, scopes)
             }
         }
-    }
-    if loan.walk_loops > 0 {
-        walked: shared3.ownership_place_name(loan.place)
-        written: shared3.ownership_written_place_name(changed)
-        fix: shared3.stmt_for_in_walk_loan_fix(ast_names, tables, own, loan, walked, false)
-        return shared3.error2("E0212", span, "`{written}` cannot {action} while the loop is reading `{walked}`", "changing `{written}` can move or free the storage of `{walked}` while the loop still walks it", fix)
     }
     shared3.ownership_diag_live_reference(shared3.ownership_written_place_name(changed), span)
 }
@@ -1873,7 +1856,7 @@ ownership_place_moved_ancestor: fn(state: shared3.OwnershipState, place: shared3
 
 ownership_active_loan_conflict: fn(state: shared3.OwnershipState, place: shared3.OwnershipPlace, access: foundation.AccessConvention) -> shared3.OwnershipLoan? {
     loop loan in state.loans {
-        if !shared3.ownership_loan_paused(state, loan) && shared3.ownership_places_overlap(loan.place, place) {
+        if shared3.ownership_places_overlap(loan.place, place) {
             if access == foundation.AccessConvention.Move || loan.access == foundation.AccessConvention.Write || access == foundation.AccessConvention.Write {
                 return Val(loan.copy())
             }
@@ -1986,14 +1969,13 @@ ownership_write_capability: fn(type_table: foundation.Interner, type_delta: ^[fo
             shared3.ownership_report_static_write(place, overlay.ast_over_expr_span(tables, own, expr), ^diagnostics)
             return false
         }
-        if shared3.ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, foundation.AccessConvention.Write, expr, scopes) == .Val(fact) && !(fact.loop_item && shared3.loop_change_told(diagnostics, overlay.ast_over_expr_span(tables, own, expr), None)) {
+        if shared3.ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, foundation.AccessConvention.Write, expr, scopes) == .Val(fact) {
             diagnostics.push(shared3.ownership_diag_view_change(type_table, ^type_delta, fact, place, action, overlay.ast_over_expr_span(tables, own, expr), scopes))
             return false
         }
         conflict: shared3.ownership_active_loan_conflict_for_expr(ast_names, tables, own, ^state, place, foundation.AccessConvention.Write, expr, scopes)
         if conflict == .Val(loan) {
-            if loan.walk_loops > 0 && shared3.loop_change_told(diagnostics, overlay.ast_over_expr_span(tables, own, expr), None) { skip }
-            diagnostics.push(ownership_diag_loan_change(type_table, ^type_delta, ast_names, tables, own, state, loan, place, action, overlay.ast_over_expr_span(tables, own, expr), scopes))
+            diagnostics.push(ownership_diag_loan_change(type_table, ^type_delta, state, loan, place, action, overlay.ast_over_expr_span(tables, own, expr), scopes))
             return false
         }
     }
@@ -2306,10 +2288,9 @@ ownership_mark_move_with_gap: fn(type_delta: ^[foundation.InternerDelta], tables
             diagnostics.push(shared3.ownership_diag_view_change(program.registration_graph.interner, ^type_delta, fact, place, "be moved", overlay.ast_over_expr_span(tables, own, expr), scopes))
             return false
         }
-        taken: if unmarked { shared3.ownership_handed_on_access(tables, own, place, foundation.AccessConvention.Move, expr) } else { foundation.AccessConvention.Move }
-        conflict: ownership_active_loan_conflict(state, place, taken)
+        conflict: ownership_active_loan_conflict(state, place, foundation.AccessConvention.Move)
         if conflict == .Val(loan) {
-            diagnostics.push(ownership_diag_loan_change(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, state, loan, place, "be moved", overlay.ast_over_expr_span(tables, own, expr), scopes))
+            diagnostics.push(ownership_diag_loan_change(program.registration_graph.interner, ^type_delta, state, loan, place, "be moved", overlay.ast_over_expr_span(tables, own, expr), scopes))
             return false
         }
     }
@@ -2874,18 +2855,18 @@ priv ownership_unwrap_paren_expr: fn(tables: foundation.ASTTables, own: foundati
 // A call of a lambda that writes the captured `written` name changes it as a
 // direct write would: not while a live view or window looks into it, since a
 // push or clear through the capture can move or free the storage under the
-// view. What a loop holds is left to the loop's own words (`loop_told`).
-priv ownership_check_closure_write_views_into: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: ^foundation.ASTTables, context: ^shared3.CheckContext, state: ^shared3.OwnershipState, scopes: shared3.ScopeTable, written: String, callee_name: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic], loop_told: Bool) {
+// view.
+priv ownership_check_closure_write_views_into: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: ^foundation.ASTTables, context: ^shared3.CheckContext, state: ^shared3.OwnershipState, scopes: shared3.ScopeTable, written: String, callee_name: String, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) {
     owner: foundation.ast_add_expr_ident(^own, shared3.check_intern_name(ast_names, ^context, written), span, foundation.AST_NODE_GENERATED)
     shared3.sync_own_names_from_context(^own, context)
     action: "be changed by calling `{callee_name}`"
     loop place in shared3.ownership_places_from_expr_in_state(ast_names, tables, own, owner, scopes, state) {
-        if shared3.ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, foundation.AccessConvention.Write, owner, scopes) == .Val(fact) && !(loop_told && fact.loop_item) {
+        if shared3.ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, foundation.AccessConvention.Write, owner, scopes) == .Val(fact) {
             diagnostics.push(shared3.ownership_diag_view_change(type_table, ^type_delta, fact, place, action, span, scopes))
             return
         }
-        if shared3.ownership_active_loan_conflict_for_expr(ast_names, tables, own, ^state, place, foundation.AccessConvention.Write, owner, scopes) == .Val(loan) && !(loop_told && loan.walk_loops > 0) {
-            diagnostics.push(ownership_diag_loan_change(type_table, ^type_delta, ast_names, tables, own, state, loan, place, action, span, scopes))
+        if shared3.ownership_active_loan_conflict_for_expr(ast_names, tables, own, ^state, place, foundation.AccessConvention.Write, owner, scopes) == .Val(loan) {
+            diagnostics.push(ownership_diag_loan_change(type_table, ^type_delta, state, loan, place, action, span, scopes))
             return
         }
     }
@@ -3165,7 +3146,7 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
             shared3.ownership_report_static_write(place, overlay.ast_over_expr_span(tables, check.tables_own, receiver), ^check.diagnostics)
             return false
         }
-        if shared3.ownership_conflicting_view_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, foundation.AccessConvention.Write, receiver, check.scopes) == .Val(fact) && !(fact.loop_item && shared3.loop_change_told(check.diagnostics, overlay.ast_over_expr_span(tables, check.tables_own, receiver), None)) {
+        if shared3.ownership_conflicting_view_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, foundation.AccessConvention.Write, receiver, check.scopes) == .Val(fact) {
             ^changed: shared3.ownership_place_snapshot(place)
             if holder {
                 // The call changes the cursor, not the owner its view looks into.
@@ -3177,9 +3158,7 @@ ownership_check_call_receiver_with_footprint: fn(type_delta: ^[foundation.Intern
         }
         conflict: shared3.ownership_active_loan_conflict_for_expr(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, place, foundation.AccessConvention.Write, receiver, check.scopes)
         if conflict == .Val(loan) {
-            // The loop that holds this loan has refused the change itself.
-            if loan.walk_loops > 0 && shared3.loop_change_told(check.diagnostics, overlay.ast_over_expr_span(tables, check.tables_own, receiver), None) { skip }
-            check.diagnostics.push(ownership_diag_loan_change(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, check.state, loan, place, action, overlay.ast_over_expr_span(tables, check.tables_own, receiver), check.scopes))
+            check.diagnostics.push(ownership_diag_loan_change(program.registration_graph.interner, ^type_delta, check.state, loan, place, action, overlay.ast_over_expr_span(tables, check.tables_own, receiver), check.scopes))
             return false
         }
     }
@@ -5181,8 +5160,8 @@ ownership_collect_argument_requirements: fn(type_delta: ^[foundation.InternerDel
 ownership_walk_inline_loop: fn(tables: foundation.ASTTables, own: foundation.ASTTables, callee: foundation.ExprNode) -> foundation.Lambda? {
     if foundation.ast_over_expr_kind(tables, own, callee) == .Lambda {
         lambda_view: foundation.ast_over_expr_lambda(tables, own, callee)
-        lambda: lambda_view.lambda.move()
-        if lambda.meta.collecting_loop || lambda.meta.result_loop { return Val(lambda) }
+        lambda: lambda_view.lambda
+        if lambda.meta.collecting_loop || lambda.meta.result_loop { return Val(lambda.copy()) }
     }
     None
 }
@@ -6745,9 +6724,6 @@ OwnershipViewFact: struct {
     // (sema_ownership_record_pattern_view): a refused write through it blames
     // the binding, not the owner it reads.
     pattern: Bool{false},
-    // The item a loop hands out of the list it walks: a change
-    // the loop refuses is not refused a second time in this name.
-    loop_item: Bool{false},
     // The binding that reads `source` when the fact is a loan alone: the owner
     // cannot be changed or moved while the binding is read, and the binding is
     // an ordinary name to every other rule, so `carrier_id` names none.
@@ -6779,13 +6755,6 @@ OwnershipLoan: struct {
     // name carries it unless its own statement binds it (`w: xs.in_place()`); an
     // unbound one ends before the next statement (sema_ownership_release_dead_views).
     statement_window: Bool{false},
-    // The place a reading `loop x in place` walks where it stands: how many
-    // loops and how many bodies were open inside it (0: not a walk), plus the
-    // source expression and whether its type supports `.copy()` for fixes.
-    walk_loops: Int{0},
-    walk_bodies: Int{0},
-    walk_source_id: U32?{None},
-    walk_copyable: Bool{true},
 }
 
 // A place a running `#Task(.Group)` child holds through a captured window
@@ -6904,11 +6873,6 @@ OwnershipState: struct {
     fixed_length_write_params: Shared<[WindowParam]>,
     // True when the enclosing function forbids `Panic` (`-[!Panic]>`).
     denies_panic: Bool{false},
-    // O(1) pause thresholds for active loop-walk loans whose enclosing loop is
-    // guaranteed to exit after the current statement (`check_statements2`).
-    walk_pause_after_loop: Int{0},
-    walk_pause_loop_floor: Int{0},
-    walk_pause_return_floor: Int{-1},
     // E0420: `Type{ uninit }` bindings not yet
     // definitely written on every path reaching this point.
     uninit: [OwnershipUninitFact],
@@ -7261,9 +7225,6 @@ ownership_state_snapshot: fn(source: OwnershipState) -> OwnershipState {
     snapshot.copy_generics = source.copy_generics.copy()
     loop read in source.defer_reads { snapshot.defer_reads.push(OwnershipDeferRead{id: read.id, span: read.span, depth: read.depth, via: read.via.copy()}) }
     loop moved in source.exit_moves { snapshot.exit_moves.push(ownership_moved_snapshot(moved)) }
-    snapshot.walk_pause_after_loop = source.walk_pause_after_loop
-    snapshot.walk_pause_loop_floor = source.walk_pause_loop_floor
-    snapshot.walk_pause_return_floor = source.walk_pause_return_floor
     snapshot
 }
 
@@ -8146,7 +8107,7 @@ ownership_append_held_owners: fn(state: OwnershipState, holder: foundation.Symbo
 }
 
 // Lends each of `places` to the binding `carrier` for as long as it is read.
-ownership_record_owner_loans: fn(check: ^BodyCheck, carrier: String, span: foundation.Span, places: [OwnershipPlace], pattern: Bool, loop_item: Bool{false}) {
+ownership_record_owner_loans: fn(check: ^BodyCheck, carrier: String, span: foundation.Span, places: [OwnershipPlace], pattern: Bool) {
     holder: ownership_carrier_id(check.scopes, carrier, span) ?? return
     loop place in places {
         if place.root_id == holder { skip }
@@ -8155,7 +8116,6 @@ ownership_record_owner_loans: fn(check: ^BodyCheck, carrier: String, span: found
         check.state.views[index].carrier_id = foundation.symbol_none()
         check.state.views[index].holder_id = holder
         check.state.views[index].pattern = pattern
-        check.state.views[index].loop_item = loop_item
     }
 }
 
@@ -8494,8 +8454,7 @@ ownership_open_reference_for_expr: fn(ast_names: names_mod.NameTable, tables: fo
             return false
         }
         conflict: ownership_active_loan_conflict_for_expr(ast_names, tables, own, ^state, place, access, expr, scopes)
-        if conflict == .Val(loan) {
-            if loan.walk_loops > 0 && loop_change_told(diagnostics, span, None) { skip }
+        if conflict != None {
             diagnostics.push(ownership_diag_live_reference(ownership_place_name(place), span))
             return false
         }
@@ -9196,25 +9155,6 @@ ownership_mark_views_contested: fn(state: ^OwnershipState, first: Int) {
     loop index in first..<state.views.len() { state.views[index].contested = true }
 }
 
-// The access a move of `expr` really makes on `place`: a plain name that stands
-// for a part of a place owns nothing, so handing it on copies the part, which
-// every reader of the place allows.
-ownership_handed_on_access: fn(tables: foundation.ASTTables, own: foundation.ASTTables, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode) -> foundation.AccessConvention {
-    if access == foundation.AccessConvention.Move && place.projections.len() > 0 && foundation.ast_over_expr_kind(tables, own, expr) == .Ident { return foundation.AccessConvention.Read }
-    access
-}
-
-// Whether `expr` writes through a write view that the list a loop walks only
-// holds (`loop edit in edits { edit[0] = 1 }`): the write lands in the view's
-// owner and leaves the list's elements, order and end alone.
-ownership_writes_walked_view: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: OwnershipState, loan: OwnershipLoan, expr: foundation.ExprNode, scopes: ScopeTable) -> Bool {
-    if loan.walk_loops == 0 { return false }
-    loop fact in state.views {
-        if fact.active && !fact.invalidated && fact.access == foundation.AccessConvention.Write && fact.source.projections.len() > loan.place.projections.len() && ownership_places_overlap(loan.place, fact.source) && ownership_view_fact_matches_expr(ast_names, tables, own, fact, expr, scopes) { return true }
-    }
-    false
-}
-
 ownership_conflicting_view_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode, scopes: ScopeTable) -> OwnershipViewFact? {
     loop carrier in state.views {
         if carrier.active && carrier.contested && ownership_view_fact_matches_expr(ast_names, tables, own, carrier, expr, scopes) {
@@ -9232,10 +9172,7 @@ ownership_conflicting_view_for_expr: fn(ast_names: names_mod.NameTable, tables: 
             }
         }
     }
-    // A loop's item comes last: the loop may have told the change itself, and
-    // any other view of the place still has to be told.
-    ^found: -1
-    loop (idx, fact) in state.views {
+    loop fact in state.views {
         if !fact.active || fact.invalidated || fact.contested || !ownership_places_overlap(fact.source, place) || !ownership_view_access_conflicts(fact.access, effective) {
             skip
         }
@@ -9246,25 +9183,13 @@ ownership_conflicting_view_for_expr: fn(ast_names: names_mod.NameTable, tables: 
                 break
             }
         }
-        if !through_ancestor {
-            if !fact.loop_item {
-                found = idx
-                break
-            }
-            if found < 0 { found = idx }
-        }
+        if !through_ancestor { return Val(fact.copy()) }
     }
-    if found >= 0 { Val(state.views[found].copy()) } else { None }
+    None
 }
 
 ownership_active_view_conflict_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode, scopes: ScopeTable) -> Bool {
-    ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, ownership_handed_on_access(tables, own, place, access, expr), expr, scopes) != None
-}
-
-ownership_loan_paused: fn(state: OwnershipState, loan: OwnershipLoan) -> Bool {
-    if loan.walk_loops == 0 { return false }
-    if state.walk_pause_after_loop > 0 && loan.walk_loops >= state.walk_pause_after_loop && loan.walk_bodies > state.walk_pause_loop_floor { return true }
-    state.walk_pause_return_floor >= 0 && loan.walk_bodies > state.walk_pause_return_floor
+    ownership_conflicting_view_for_expr(ast_names, tables, own, ^state, place, access, expr, scopes) != None
 }
 
 ownership_active_loan_conflict_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, place: OwnershipPlace, access: foundation.AccessConvention, expr: foundation.ExprNode, scopes: ScopeTable) -> OwnershipLoan? {
@@ -9273,25 +9198,18 @@ ownership_active_loan_conflict_for_expr: fn(ast_names: names_mod.NameTable, tabl
             return None
         }
     }
-    effective: ownership_handed_on_access(tables, own, place, access, expr)
-    // A loop's own loan comes last, as its item does above.
-    ^found: -1
-    loop (idx, loan) in state.loans {
-        if !ownership_loan_paused(state, loan) && ownership_places_overlap(loan.place, place) {
-            conflicts: effective == foundation.AccessConvention.Move || loan.access == foundation.AccessConvention.Write || access == foundation.AccessConvention.Write
+    loop loan in state.loans {
+        if ownership_places_overlap(loan.place, place) {
+            conflicts: access == foundation.AccessConvention.Move || loan.access == foundation.AccessConvention.Write || access == foundation.AccessConvention.Write
             if conflicts {
-                if ownership_carrier_loan_exempt(ast_names, tables, own, state, expr, place, loan, scopes) || ownership_loan_contested(state, loan) || ownership_writes_walked_view(ast_names, tables, own, state, loan, expr, scopes) {
+                if ownership_carrier_loan_exempt(ast_names, tables, own, state, expr, place, loan, scopes) || ownership_loan_contested(state, loan) {
                     skip
                 }
-                if loan.walk_loops == 0 {
-                    found = idx
-                    break
-                }
-                if found < 0 { found = idx }
+                return Val(loan.copy())
             }
         }
     }
-    if found >= 0 { Val(state.loans[found].copy()) } else { None }
+    None
 }
 
 ownership_binding_for_expr: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: ^OwnershipState, expr: foundation.ExprNode, scopes: ScopeTable) -> ScopeBinding? {
@@ -9918,14 +9836,11 @@ ownership_closure_write_names: fn(state: OwnershipState, id: foundation.SymbolID
 ownership_check_closure_write_names: fn(type_table: foundation.Interner, type_delta: ^[foundation.InternerDelta], ast_names: names_mod.NameTable, tables: foundation.ASTTables, check: ^BodyCheck, write_names: [String], callee_name: String, callee_span: foundation.Span) {
     loop written in write_names {
         reported: check.diagnostics.len()
-        direct_active: check.context.iter_borrowed.contains(written) && !stmt_for_in_walk_paused(check, written)
-        part_active: check.context.iter_borrowed.contains(held_part_row(written)) && !stmt_for_in_root_walk_paused(check, written)
-        if direct_active {
-            fix: stmt_for_in_walk_fix_for(ast_names, tables, check.tables_own, check.state, written, true)
-            check.diagnostics.push(collection_changed_in_loop_fix(written, "calling `{callee_name}`, which writes `{written}` through its capture,", callee_span, fix))
+        if check.context.iter_borrowed.contains(written) {
+            check.diagnostics.push(collection_changed_in_loop(written, "calling `{callee_name}`, which writes `{written}` through its capture,", callee_span))
         }
-        ownership_check_closure_write_views_into(type_table, ^type_delta, ast_names, tables, ^check.tables_own, ^check.context, ^check.state, check.scopes, written, callee_name, callee_span, ^check.diagnostics, direct_active || part_active)
-        if check.diagnostics.len() == reported && part_active {
+        ownership_check_closure_write_views_into(type_table, ^type_delta, ast_names, tables, ^check.tables_own, ^check.context, ^check.state, check.scopes, written, callee_name, callee_span, ^check.diagnostics)
+        if check.diagnostics.len() == reported && check.context.iter_borrowed.contains(held_part_row(written)) {
             check.diagnostics.push(ownership_diag_closure_write_part(written, callee_name, callee_span))
         }
     }
@@ -9935,7 +9850,7 @@ ownership_check_closure_write_names: fn(type_table: foundation.Interner, type_de
 // any active loop walking part of one of its written captures.
 ownership_check_closure_write_part: fn(check: ^BodyCheck, write_names: [String], callee_name: String, callee_span: foundation.Span) {
     loop written in write_names {
-        if check.context.iter_borrowed.contains(held_part_row(written)) && !stmt_for_in_root_walk_paused(check, written) {
+        if check.context.iter_borrowed.contains(held_part_row(written)) {
             check.diagnostics.push(ownership_diag_closure_write_part(written, callee_name, callee_span))
         }
     }

@@ -4773,19 +4773,14 @@ priv db_looked: fn(state: Shared<DBState>, table: String, key: String) -> {rows:
     if guard.value.judging == 0 { return None }
     call: app.transactions.current() ?? 0
     if !db_free(guard.value, call) { return Val({rows: None, writes: guard.value.writes}) }
-    ^found_rows: [[String:DBValue]]?{None}
     loop looked in guard.value.looked {
         if looked.table == table && looked.key == key {
-            found_rows = Val(looked.rows.copy())
-            break
+            if reactive.live_reads.running() {
+                reactive.live_reads.record(live_source(table))
+                db_live_watch(^guard.value, state, table)
+            }
+            return Val({rows: Val(looked.rows.copy()), writes: guard.value.writes})
         }
-    }
-    if found_rows.move() == .Val(rows) {
-        if reactive.live_reads.running() {
-            reactive.live_reads.record(live_source(table))
-            db_live_watch(^guard.value, state, table)
-        }
-        return Val({rows: Val(rows), writes: guard.value.writes})
     }
     Val({rows: None, writes: guard.value.writes})
 }
@@ -5536,12 +5531,12 @@ priv db_commit: fn(state: Shared<DBState>) DBError! {
     // The engine's cause is read before the rollback resets it.
     failure: if committed { DBError?{None} } else { Val(control_error(guard.value.driver, "could not commit, so the transaction was rolled back")) }
     if !committed { _: __driver_rollback(^guard.value.driver) }
-    written_rows: replace(^guard.value.written, [DBWritten]{})
-    loop written in written_rows {
+    loop written in guard.value.written {
         db_live_wrote(^guard.value.driver, written.table, written.rows)
         if committed { db_live_bump(^guard.value, written.table) }
     }
-    if committed && written_rows.len() > 0 { db_kept_written(^guard.value) }
+    if committed && guard.value.written.len() > 0 { db_kept_written(^guard.value) }
+    guard.value.written = [DBWritten]{}
     guard.value.looked = [DBLooked]{}
     if failure.move() == .Val(cause) { return Err(cause) }
     Ok()

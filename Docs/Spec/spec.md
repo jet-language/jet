@@ -3174,13 +3174,6 @@ A write loop over one field locks only that field in the same way. The body of
 `loop ^body in world.bodies` may change another field (`world.hits += body`)
 and call methods whose footprint leaves `bodies` out. Using `world.bodies`, the
 whole `world`, or a method whose footprint reaches `bodies` there is E0507.
-A read loop (`loop item in world.bodies`) holds a read loan on the walked
-collection until the loop finishes or leaves (`break`/`return`): changing the
-walked collection or lending a whole owning value (`^world`) while the loop
-continues is E0507 or E0212, while writing through a view, `Shared`, or handle
-the collection merely holds stays allowed. To change the walked collection,
-loop over a copy (`world.bodies.copy()`) or collect the changes and assign
-after the loop.
 
 ### Block footprints
 
