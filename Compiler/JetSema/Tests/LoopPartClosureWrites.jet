@@ -92,3 +92,63 @@ loop_part_errors: fn(body: String) -> [String] {
     loop x in w.cells { peek_w(); seen += x.len() }`
     assert_eq(loop_part_errors(accepted).join("; "), "")
 }
+loop_change_codes: fn(source: String) -> String {
+    [loop diagnostic in core_failure_record_fixtures.core_failure_record_diagnostics(source, "user/fixture") if diagnostic.code == "E0507" || diagnostic.code.starts_with("E02") { "{diagnostic.code}" }].join(" ")
+}
+
+// The loop tells a change to its own list once; its loan and its item don't
+// refuse the same change again. What else is wrong there is still told.
+#Test("a_loop_tells_a_refused_change_once_and_hides_no_other_mistake") {
+    assert_eq(loop_change_codes(`clear_all: fn(xs: ^[String]) { xs.clear() }
+
+run: fn() {
+    ^names: ["alpha", "beta"]
+    loop name in names {
+        clear_all(^names)
+        print(name)
+    }
+}
+`), "E0507")
+    assert_eq(loop_change_codes(`run: fn() {
+    ^nums: [1, 2, 3]
+    loop x in nums {
+        nums.each(fn(^nums, n: Int) {
+            nums.push(0)
+        })
+        print(x)
+    }
+}
+`), "E0507 E0204")
+    // A view of the list that isn't the loop's item keeps its own message.
+    assert_eq(loop_change_codes(`clear_all: fn(xs: ^[String]) { xs.clear() }
+
+run: fn() {
+    ^names: ["alpha", "beta"]
+    loop name in names {
+        first: names[0..<1]
+        clear_all(^names)
+        print(name, first.len())
+    }
+}
+`), "E0507 E0212")
+    // A branch keeps what the loop holds: refused after an `if` too.
+    assert_eq(loop_change_codes(`run: fn() {
+    ^nums: [1, 2, 3]
+    loop x in nums {
+        if x == 1 { print("one") }
+        nums.push(x)
+    }
+}
+`), "E0507")
+}
+
+#Test("a_write_view_in_a_walked_list_is_written_through_and_the_list_stays_held") {
+    errors: fn(body: String) -> [String] {
+        source: "run: fn() {{\n    ^xs: [5, 6, 7, 8]\n    ^edits: xs.get_disjoint_write([0, 3]) !! panic(\"disjoint\")\n{body}\n    print(xs)\n}}\n"
+        [loop diagnostic in core_failure_record_fixtures.core_failure_record_diagnostics(source, "user/fixture") if diagnostic.code.starts_with("E") { "{diagnostic.code}" }]
+    }
+    accepted: [`loop edit in edits { edit[0] = edit[0] + 45 }`, `loop edit in edits { edit.sort(); edit[0] *= 2 }`, `loop (at, edit) in edits { edit[0] += at }`, `loop edit in edits { loop i in 0..<edit.len() { edit[i] += i } }`]
+    loop form in accepted { assert_eq(errors(form), [String]{}) }
+    refused: [`loop edit in edits { edits = []; edit[0] += 1 }`, `loop edit in edits { edits.clear(); edit[0] += 1 }`, `loop edit in edits { xs.push(9); edit[0] += 1 }`, `loop edit in edits { edits[1][0] = 1; edit[0] += 1 }`]
+    loop form in refused { assert(errors(form).len() > 0, form) }
+}

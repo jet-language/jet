@@ -454,6 +454,44 @@ failure_domain_dedupe: fn(diagnostics: ^[foundation.Diagnostic], seen: ^names_mo
     loop repeats.pop() == .Val(index) { ^_: diagnostics.remove(index, .Slot) }
 }
 
+// E0507 names the change a loop refuses to what it walks. The loop also holds
+// a loan on that place, so the same change reports a loan conflict (E0212)
+// there: one mistake, which the loop's own words tell alone. A conflict with a
+// named view, and a loan conflict anywhere else, stay.
+loop_change_dedupe: fn(diagnostics: ^[foundation.Diagnostic]) {
+    ^told: [String:Bool]{}
+    loop diagnostic in diagnostics {
+        if diagnostic.code != "E0507" { skip }
+        span: diagnostic.span ?? skip
+        path: if diagnostic.source_path == .Val(s) { "{s}" } else { "" }
+        told["{path}:{span.start}:{span.end}"] = true
+    }
+    if told.len() == 0 { return }
+    live_why: ownership_diag_live_reference("", foundation.Span{start: 0, end: 0}).why
+    ^kept: [foundation.Diagnostic]{}
+    kept.try_reserve(diagnostics.len()) !! ()
+    ^old: replace(^diagnostics, [foundation.Diagnostic]{})
+    old.reverse()
+    loop old.pop() == .Val(diag) {
+        drop_it: if diag.code == "E0212" {
+            if diag.span == .Val(span) {
+                path: if diag.source_path == .Val(s) { "{s}" } else { "" }
+                diag.why == live_why && (told.get("{path}:{span.start}:{span.end}") ?? false)
+            } else { false }
+        } else { false }
+        if !drop_it { kept.push(diag) }
+    }
+    diagnostics = kept
+}
+
+// Whether a loop already refused the change at `span` (E0507).
+loop_change_told: fn(diagnostics: [foundation.Diagnostic], span: foundation.Span?, source_path: String?) -> Bool {
+    loop diagnostic in diagnostics {
+        if diagnostic.code == "E0507" && diagnostic.span == span && diagnostic.source_path == source_path { return true }
+    }
+    false
+}
+
 diagnostics_have_pending_obligations: fn(diagnostics: [foundation.Diagnostic], start: Int) -> Bool {
     mark: failure_obligation_mark()
     stale: stale_mark2()

@@ -1539,6 +1539,155 @@ stmt_for_in_borrow_map: fn(ast_names: names_mod.NameTable, tables: foundation.AS
     true
 }
 
+// Holds each of `places`, what a reading loop walks where it stands, until the
+// loop's scope closes: a write of the place or of an owner of it would free or
+// move the elements the walk still reads.
+stmt_for_in_hold_walk: fn(places: [OwnershipPlace], source: foundation.ExprNode, copyable: Bool, span: foundation.Span, check: ^BodyCheck) {
+    loop place in places {
+        check.context.iter_borrowed.push(ownership_place_name(place))
+        seq: ownership_next_sequence(^check.state)
+        check.state.loans.push(
+            OwnershipLoan{
+                place: ownership_place_snapshot(place),
+                access: foundation.AccessConvention.Read,
+                span: span,
+                scope_depth: check.state.scope_depth,
+                seq: seq,
+                carrier_fact_seq: -1,
+                carrier_id: foundation.symbol_none(),
+                walk_loops: check.context.defers.loops.len() + 1,
+                walk_bodies: check.context.lambda_statement_tails.len(),
+                walk_source_id: source.id,
+                walk_copyable: copyable,
+            },
+        )
+    }
+}
+
+// True when every active walk loan matching `name` is currently paused because
+// the current statement leads straight out of its loop (`break` or `return`).
+stmt_for_in_walk_paused: fn(check: BodyCheck, name: String) -> Bool {
+    ^matched: false
+    loop loan in check.state.loans {
+        if loan.walk_loops == 0 { skip }
+        if ownership_place_name(loan.place) != name { skip }
+        if !ownership_loan_paused(check.state, loan) { return false }
+        matched = true
+    }
+    matched
+}
+
+// True when every active walk loan whose root is `root` is currently paused.
+stmt_for_in_root_walk_paused: fn(check: BodyCheck, root: String) -> Bool {
+    ^matched: false
+    loop loan in check.state.loans {
+        if loan.walk_loops == 0 { skip }
+        if loan.place.root != root { skip }
+        if !ownership_loan_paused(check.state, loan) { return false }
+        matched = true
+    }
+    matched
+}
+
+// Whether a walked source's type supports `.copy()` (collections and strings,
+// not one-pass lazy iterators).
+stmt_for_in_type_supports_copy: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(collection_type) { return false }
+    if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, collection_type)) == {
+        .List(_) | .FixedList(_, _) | .Map(_, _, _) | .String -> true
+        .Int | .Float | .Bool | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
+// Exact source spelling for simple walked places (`xs`, `bag.items`, `rows[0]`,
+// `rows[i]`), never erasing indices to `[…]`.
+stmt_for_in_source_expr_text: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
+        .Place -> stmt_for_in_source_expr_text(ast_names, tables, own, foundation.ast_over_expr_place(tables, own, expr).value)
+        .Paren -> stmt_for_in_source_expr_text(ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value)
+        .Ident -> Val(foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, expr).name))
+        .Field -> {
+            fv: foundation.ast_over_expr_field(tables, own, expr)
+            base: stmt_for_in_source_expr_text(ast_names, tables, own, fv.base) ?? return None
+            Val("{base}.{foundation.ast_over_name_text(ast_names, own, fv.member)}")
+        }
+        .Index -> {
+            iv: foundation.ast_over_expr_index(tables, own, expr)
+            base: stmt_for_in_source_expr_text(ast_names, tables, own, iv.base) ?? return None
+            idx: if foundation.ast_over_expr_kind(tables, own, iv.index) == {
+                .Int -> foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_int(tables, own, iv.index).raw)
+                .Ident -> foundation.ast_over_name_text(ast_names, own, foundation.ast_over_expr_ident(tables, own, iv.index).name)
+                .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> return None
+            }
+            Val("{base}[{idx}]")
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> None
+    }
+}
+
+stmt_for_in_exact_copy_code: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, expr: foundation.ExprNode) -> String? {
+    if foundation.ast_over_expr_kind(tables, own, expr) == {
+        .Place -> return stmt_for_in_exact_copy_code(ast_names, tables, own, foundation.ast_over_expr_place(tables, own, expr).value)
+        .Paren -> return stmt_for_in_exact_copy_code(ast_names, tables, own, foundation.ast_over_expr_paren(tables, own, expr).value)
+        .MethodCall -> {
+            mc: foundation.ast_over_expr_method_call(tables, own, expr)
+            if overlay.ast_over_name_is(ast_names, own, mc.method, "chars") && mc.args.len() == 0 {
+                recv: stmt_for_in_source_expr_text(ast_names, tables, own, mc.receiver) ?? return None
+                return Val("{recv}.copy().chars()")
+            }
+            return None
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Pipe -> {}
+    }
+    text: stmt_for_in_source_expr_text(ast_names, tables, own, expr) ?? return None
+    Val("{text}.copy()")
+}
+
+stmt_for_in_format_fix: fn(copy_code: String?, copyable: Bool, name: String, capitalize: Bool) -> String {
+    if !copyable {
+        return if capitalize { "Drive `{name}` in one traversal, or collect its items before changing it." } else { "drive `{name}` in one traversal, or collect its items before changing it" }
+    }
+    if copy_code == .Val(code) {
+        return if capitalize { "Loop over a copy with `{code}`, or collect the changes and assign after the loop." } else { "loop over a copy with `{code}`, or collect the changes and assign after the loop" }
+    }
+    if capitalize { "Loop over a copy of the collection, or collect the changes and assign after the loop." } else { "loop over a copy of the collection, or collect the changes and assign after the loop" }
+}
+
+stmt_for_in_walk_loan_fix: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, loan: OwnershipLoan, fallback_name: String, capitalize: Bool) -> String {
+    if !loan.walk_copyable {
+        return stmt_for_in_format_fix(None, false, fallback_name, capitalize)
+    }
+    if loan.walk_source_id >= 0 {
+        src: foundation.ExprNode{id: loan.walk_source_id}
+        if stmt_for_in_exact_copy_code(ast_names, tables, own, src) == .Val(code) {
+            return stmt_for_in_format_fix(Val(code), true, fallback_name, capitalize)
+        }
+        return stmt_for_in_format_fix(None, true, fallback_name, capitalize)
+    }
+    if !fallback_name.contains("…") {
+        return stmt_for_in_format_fix(Val("{fallback_name}.copy()"), true, fallback_name, capitalize)
+    }
+    stmt_for_in_format_fix(None, true, fallback_name, capitalize)
+}
+
+stmt_for_in_walk_fix_for: fn(ast_names: names_mod.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, state: OwnershipState, name: String, copyable: Bool) -> String {
+    if !copyable {
+        return stmt_for_in_format_fix(None, false, name, true)
+    }
+    ^index: state.loans.len() - 1
+    loop index >= 0 {
+        loan: state.loans[index]
+        if loan.walk_loops > 0 && !ownership_loan_paused(state, loan) && ownership_place_name(loan.place) == name {
+            return stmt_for_in_walk_loan_fix(ast_names, tables, own, loan, name, true)
+        }
+        index -= 1
+    }
+    if !name.contains("…") {
+        return stmt_for_in_format_fix(Val("{name}.copy()"), true, name, true)
+    }
+    stmt_for_in_format_fix(None, true, name, true)
+}
+
 // Use the loop diagnostic for assignments to a held place or an enclosing
 // owner. The overlap test uses symbol identity and typed projections, not
 // the display name used by the collection diagnostics.
@@ -1546,10 +1695,12 @@ stmt_for_in_reject_assignment: fn(ast_names: names_mod.NameTable, tables: founda
     if check.context.iter_borrowed.len() == 0 || check.state.loans.len() == 0 { return false }
     loop changed in ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, target, check.scopes, check.state) {
         loop loan in check.state.loans {
-            if loan.access != foundation.AccessConvention.Read || !ownership_places_overlap(loan.place, changed) { skip }
+            if ownership_loan_paused(check.state, loan) || loan.access != foundation.AccessConvention.Read || !ownership_places_overlap(loan.place, changed) { skip }
+            if ownership_writes_walked_view(ast_names, tables, check.tables_own, check.state, loan, target, check.scopes) { skip }
             source: ownership_place_name(loan.place)
             if check.context.iter_borrowed.contains(source) {
-                check.diagnostics.push(collection_changed_in_loop(source, "an assignment to `{ownership_place_name(changed)}`", overlay.ast_over_expr_span(tables, check.tables_own, target)))
+                fix: stmt_for_in_walk_loan_fix(ast_names, tables, check.tables_own, loan, source, true)
+                check.diagnostics.push(collection_changed_in_loop_fix(source, "an assignment to `{ownership_place_name(changed)}`", overlay.ast_over_expr_span(tables, check.tables_own, target), fix))
                 return true
             }
         }
@@ -1749,6 +1900,13 @@ stmt_for_in_body_keeps: fn(state: OwnershipState, references_before: Int, root: 
     !stmt_for_in_tree_assigns(statements, root) && stmt_for_in_tree_stays(statements, root, arena)
 }
 
+// Whether each item of a loop is a write view, which owns nothing of the list
+// that holds it.
+stmt_for_in_write_view: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], item_type: foundation.TypeID) -> Bool {
+    if foundation.type_is_none(item_type) { return false }
+    foundation.types_kind(type_table, type_delta, item_type) == foundation.TypeKind.Apply && ownership_head_is(type_table, type_delta, item_type, "ViewMut")
+}
+
 stmt_for_in_stable_list: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], collection_type: foundation.TypeID) -> Bool {
     if foundation.types_view(type_table, type_delta, expr_unwrap_tag(type_table, type_delta, collection_type)) == {
         .List(_) | .FixedList(_, _) -> true
@@ -1758,8 +1916,13 @@ stmt_for_in_stable_list: fn(type_table: foundation.Interner, type_delta: [founda
 
 // E0507: a change to a collection an active loop is reading. `operation` is
 // `` `name.method()` `` or `a mutation of `name``.
+collection_changed_in_loop_fix: fn(name: String, operation: String, span: foundation.Span, fix: String) -> foundation.Diagnostic {
+    error2("E0507", span, "While the loop is reading `{name}`, nothing may change it", "The loop reads `{name}` across its body, so {operation} can change the visited domain, element order, or termination.", fix)
+}
+
 collection_changed_in_loop: fn(name: String, operation: String, span: foundation.Span) -> foundation.Diagnostic {
-    error2("E0507", span, "While the loop is reading `{name}`, nothing may change it", "The loop reads `{name}` across its body, so {operation} can change the visited domain, element order, or termination.", "Choose the collection intent explicitly: use a separate result when the original traversal should stay unchanged; snapshot `{name}` and iterate the fixed original set when only the original values belong in the traversal; or use an explicit work queue when newly added values should be visited. Do not use index traversal unless its fixed domain and result meaning are intended.")
+    fix: if name.contains("…") { "Loop over a copy of the collection, or collect the changes and assign after the loop." } else { "Loop over a copy with `{name}.copy()`, or collect the changes and assign after the loop." }
+    collection_changed_in_loop_fix(name, operation, span, fix)
 }
 
 // The root local of a written place such as `xs`, `^xs`, or `a.b[i]`.
