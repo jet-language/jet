@@ -654,12 +654,13 @@ entries_make_folder: fn(context: I64, slot: I64, index: I64) -> I64 {
 // The IOError for an entry of the target that can't be used. Returns 0.
 entries_target_failed: fn(slot: I64, code: I64, error: I64) -> I64 {
     linked: code == I64{-40}
-    if (!linked && code != I64{-18} && code != FILES_SEEN) { return compiler_fs_errno(HOST_IO_OP_WRITE, rt_static_text(""), -code, error) }
+    leased: code == I64{-11}
+    if (!linked && !leased && code != I64{-18} && code != FILES_SEEN) { return compiler_fs_errno(HOST_IO_OP_WRITE, rt_static_text(""), -code, error) }
     shown: jet_rt_string_builder_new()
     jet_rt_string_builder_push(shown, rt_static_text("the copy stopped at `"))
     rt_text_append(shown, fd_word(slot, I64{24}), fd_word(slot, I64{32}))
-    jet_rt_string_builder_push(shown, if linked { rt_static_text("` in the target: a symbolic link stands there, and a copy never writes through one; remove it first") } else if (code == I64{-18}) { rt_static_text("` in the target: something is mounted there, which could be a part of the source; unmount it first") } else { rt_static_text("` in the target: it is a part of the source; copy to a place outside") })
-    compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, rt_static_text(""), I64{0}, shown, error)
+    jet_rt_string_builder_push(shown, if linked { rt_static_text("` in the target: a symbolic link stands there, and a copy never writes through one; remove it first") } else if leased { rt_static_text("` in the target: another program holds the file with a lease and did not let go of it for 50 seconds; close it there first") } else if (code == I64{-18}) { rt_static_text("` in the target: something is mounted there, which could be a part of the source; unmount it first") } else { rt_static_text("` in the target: it is a part of the source; copy to a place outside") })
+    compiler_fs_error(if leased { HOST_IO_KIND_TIMED_OUT } else { HOST_IO_KIND_INVALID_INPUT }, HOST_IO_OP_WRITE, rt_static_text(""), I64{0}, shown, error)
 }
 
 // 1 when the source folder just opened as `fd` is the copy's own target, which a
@@ -1053,8 +1054,12 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
     owner: files_temp_new(path)
-    ^_: files_made_look(fd, wrapping(owner + FILES_TEMP_MADE))
+    looked: files_made_look(fd, wrapping(owner + FILES_TEMP_MADE))
     ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
+    if (looked < I64{0}) {
+        files_temp_free(owner)
+        return compiler_fs_errno(HOST_IO_OP_WRITE, path, -looked, error)
+    }
     rt_text_store(ok, owner)
     I64{1}
 }
@@ -1115,8 +1120,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    ^fd: I64{-4}
-    loop fd == (I64{-4}) { fd = host_sys_call_open(HostSysPath{address: name}, I64{524353}, I64{438}, HOST_SYS_PROGRAM) }
+    fd: files_open_in(FILES_AT_FDCWD, name, I64{526401}, I64{438})
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
     sought: host_sys_call_lseek(HostSysFd{number: fd}, position, I64{0}, HOST_SYS_PROGRAM)

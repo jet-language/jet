@@ -81,16 +81,12 @@ files_c_len: fn(name: I64) -> I64 {
     I64{1}
 }
 
-// OpenOptions.read (open O_RDONLY|O_CLOEXEC, EINTR retried) then sync_all
-// (fsync, EINTR retried). Both fail as Flush.
+// OpenOptions.read (open O_RDONLY|O_NONBLOCK|O_CLOEXEC, EINTR retried; a pipe is
+// not waited for) then sync_all (fsync, EINTR retried). Both fail as Flush.
 #Export(c) jet_std_fs_fsync_raw: fn(path: I64, error: I64) -> I64 {
     if !compiler_fs_path(path, HOST_IO_OP_FLUSH, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    ^fd: I64{-4}
-    loop {
-        fd = host_sys_call_open(HostSysPath{address: name}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
-        if (fd != I64{-4}) { break }
-    }
+    fd: files_open_in(FILES_AT_FDCWD, name, I64{526336}, I64{0})
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_FLUSH, path, -fd, error) }
     ^result: I64{-4}
@@ -103,18 +99,14 @@ files_c_len: fn(name: I64) -> I64 {
     I64{1}
 }
 
-// open (O_RDONLY|O_CLOEXEC, EINTR retried; a directory opens too) then
+// open (O_RDONLY|O_NONBLOCK|O_CLOEXEC, EINTR retried; a directory opens too) then
 // syncfs (EINTR retried): every dirty file and directory on the filesystem
 // holding `path` reaches stable storage. A kernel without syncfs (ENOSYS)
 // flushes every filesystem with sync instead. Both fail as Flush.
 #Export(c) jet_std_fs_syncfs_raw: fn(path: I64, error: I64) -> I64 {
     if !compiler_fs_path(path, HOST_IO_OP_FLUSH, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    ^fd: I64{-4}
-    loop {
-        fd = host_sys_call_open(HostSysPath{address: name}, I64{524288}, I64{0}, HOST_SYS_PROGRAM)
-        if (fd != I64{-4}) { break }
-    }
+    fd: files_open_in(FILES_AT_FDCWD, name, I64{526336}, I64{0})
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_FLUSH, path, -fd, error) }
     ^result: I64{-4}
@@ -180,7 +172,8 @@ files_c_len: fn(name: I64) -> I64 {
     I64{1}
 }
 
-// open (O_WRONLY|O_CLOEXEC, without O_CREAT or O_TRUNC, EINTR retried) then
+// open (O_WRONLY|O_NONBLOCK|O_CLOEXEC, without O_CREAT or O_TRUNC, EINTR retried;
+// a pipe is not waited for) then
 // ftruncate (EINTR retried). Failures are Write. The size is a lent exact-Int
 // carrier, read saturated (Int.jet int_saturated).
 #Export(c) jet_std_fs_truncate_raw: fn(path: I64, size_int: I64, error: I64) -> I64 {
@@ -190,12 +183,7 @@ files_c_len: fn(name: I64) -> I64 {
     }
     if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    ^fd: I64{-4}
-    // O_WRONLY | O_CLOEXEC
-    loop {
-        fd = host_sys_call_open(HostSysPath{address: name}, I64{524289}, I64{0}, HOST_SYS_PROGRAM)
-        if (fd != I64{-4}) { break }
-    }
+    fd: files_open_in(FILES_AT_FDCWD, name, I64{526337}, I64{0})
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
     ^result: I64{-4}
@@ -242,8 +230,11 @@ files_mount: fn(fd: I64) -> I64 {
 // compared, and a mount that can't be asked is an error. `how` is 32 writable
 // bytes, the last word 0 at first: 1 once openat2 was found missing.
 files_enter: fn(parent: I64, name: I64, flags: I64, mode: I64, how: I64) -> I64 {
-    if (fd_word(how, I64{24}) == I64{0}) {
+    ^until: I64{0}
+    loop fd_word(how, I64{24}) == I64{0} {
         opened: fs_held_open_resolved(parent, name, flags, mode, FS_HELD_RESOLVE_BENEATH | FS_HELD_RESOLVE_NO_SYMLINKS | FILES_RESOLVE_NO_XDEV, how)
+        until = files_lease_wait(opened, flags, until)
+        if (until > I64{0}) { skip }
         if (opened != -FS_HELD_ERRNO_ENOSYS && opened != I64{-1}) { return opened }
         fd_put(how, I64{24}, I64{1})
     }
@@ -256,12 +247,35 @@ files_enter: fn(parent: I64, name: I64, flags: I64, mode: I64, how: I64) -> I64 
     if (above < I64{0}) { above } else if (here < I64{0}) { here } else { I64{-18} }
 }
 
-// openat, EINTR retried.
+// openat, EINTR retried. With O_NONBLOCK a pipe is never waited for, a file that
+// somebody holds a lease on for a time (files_lease_wait).
 files_open_in: fn(parent: I64, name: I64, flags: I64, mode: I64) -> I64 {
-    ^fd: I64{-4}
-    loop fd == (I64{-4}) { fd = host_sys_call_openat(HostSysFd{number: parent}, HostSysPath{address: name}, flags, mode, HOST_SYS_PROGRAM) }
-    fd
+    ^until: I64{0}
+    loop {
+        fd: host_sys_call_openat(HostSysFd{number: parent}, HostSysPath{address: name}, flags, mode, HOST_SYS_PROGRAM)
+        if (fd == I64{-4}) { skip }
+        until = files_lease_wait(fd, flags, until)
+        if (until <= I64{0}) { return fd }
+    }
 }
+
+// Whether to ask again after an open with `flags` answered `opened`: EAGAIN with
+// O_NONBLOCK is a file that another program holds a lease on. The first such
+// open tells that program, and the system ends the lease itself after
+// lease-break-time, 45 seconds. Each new open keeps O_NONBLOCK, for by then the
+// name can lead to a pipe. Sleeps and returns the end of the wait, given as
+// `until` the next time and 0 at first; 0 when the answer stands: it is another
+// one, or a program took lease after lease until that end.
+files_lease_wait: fn(opened: I64, flags: I64, until: I64) -> I64 {
+    if (opened != I64{-11} || (flags & I64{2048}) == I64{0}) { return I64{0} }
+    now: time_host_monotonic_i64()
+    if (until != I64{0} && now >= until) { return I64{0} }
+    fs_lock_sleep(I64{1000000})
+    if (until != I64{0}) { until } else { now + FILES_LEASE_WAIT }
+}
+
+// 50 seconds.
+FILES_LEASE_WAIT: I64{50000000000}
 
 // openat2's RESOLVE_NO_XDEV: a step into another mount is EXDEV.
 FILES_RESOLVE_NO_XDEV: I64{OS_FLAG_RESOLVE_NO_XDEV}
@@ -1064,20 +1078,24 @@ files_entries_sort: fn(data_value: I64, count: I64) {
 // What was made at a name is known again by Made32: device @0, number @8 and the
 // birth time's seconds @16 and nanoseconds @24, both 0 where the file system
 // keeps none. The number alone may be given to another folder once this one is
-// gone. All -1, which nothing has, when it can't be asked.
+// gone. 0, or -errno when it can't be asked: then all -1, which nothing has, and
+// what was made must not be handed out, for it could not be known again.
 files_made_look: fn(fd: I64, made: I64) -> I64 {
     facts: jet_rt_alloc(I64{152}, I64{8})
     birth: wrapping(facts + I64{128})
     asked: if (fd < I64{0}) { fd } else { fs_fd_facts(fd, facts) }
     // The zeroed first word is statx's empty path.
     fd_put(birth, I64{0}, I64{0})
-    born: asked >= I64{0} && fd_statx_created(fd, birth, I64{4096}, birth) == I64{0} && (fd_word(birth, I64{0}) & I64{2048}) != I64{0}
-    fd_put(made, I64{0}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{0}) })
-    fd_put(made, I64{8}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{8}) })
+    dated: if (asked < I64{0}) { asked } else { fd_statx_created(fd, birth, I64{4096}, birth) }
+    born: dated == I64{0} && (fd_word(birth, I64{0}) & I64{2048}) != I64{0}
+    // ENOSYS, or a filter's EPERM: this system says no birth time to anybody.
+    result: if (dated == -FS_HELD_ERRNO_ENOSYS || dated == I64{-1}) { asked } else { dated }
+    fd_put(made, I64{0}, if (result < I64{0}) { I64{-1} } else { fd_word(facts, I64{0}) })
+    fd_put(made, I64{8}, if (result < I64{0}) { I64{-1} } else { fd_word(facts, I64{8}) })
     fd_put(made, I64{16}, if born { fd_word(birth, I64{8}) } else { I64{0} })
     fd_put(made, I64{24}, if born { fd_word(birth, I64{16}) & I64{4294967295} } else { I64{0} })
     jet_rt_free(facts, I64{152}, I64{8})
-    if (asked < I64{0}) { asked } else { I64{0} }
+    if (result < I64{0}) { result } else { I64{0} }
 }
 
 // 0 when the open `fd` is what `made` notes, ESTALE when not, or -errno.
@@ -1097,33 +1115,50 @@ files_made_there: fn(folder: I64, name: I64, made: I64) -> I64 {
     still
 }
 
-// Whether the open folder `fd` is this user's, open to no more than `mode`, and
-// empty.
-files_made_fresh: fn(fd: I64, mode: I64) -> Bool {
+// 0 when the open folder `fd` is this user's, open to no more than `mode`, and
+// empty, ESTALE when not, or -errno.
+files_made_fresh: fn(fd: I64, mode: I64) -> I64 {
     facts: jet_rt_alloc(I64{128}, I64{8})
     asked: fs_fd_facts(fd, facts)
     ours: asked >= I64{0} && fd_word(facts, I64{32}) == host_sys_call_geteuid(HOST_SYS_PROGRAM) && (fd_word(facts, I64{16}) & (I64{511} - mode)) == I64{0}
     jet_rt_free(facts, I64{128}, I64{8})
     frame: files_frame_new(I64{0}, fd)
-    first: if ours { files_frame_next(frame) } else { I64{-1} }
+    first: if (asked < I64{0}) { asked } else if ours { files_frame_next(frame) } else { I64{-116} }
     ^_: files_frame_leave(frame, I64{0}, false)
-    first == I64{0}
+    if (first > I64{0}) { I64{-116} } else { first }
 }
 
-// Makes the folder `path` and notes it in `made`. 0 or mkdir's -errno. The system
+// Takes back the folder just made at the C path `name` that can't be opened,
+// asked without a descriptor (statx, AT_SYMLINK_NOFOLLOW; type, mode and
+// owner), since there may be none. It goes only when it is this user's, open to
+// no more than `mode`, and empty, which the system itself sees to.
+files_made_undo: fn(name: I64, mode: I64) {
+    cell: jet_rt_alloc(I64{256}, I64{8})
+    asked: host_sys_call_statx(HostSysFd{number: FILES_AT_FDCWD}, HostSysPath{address: name}, I64{256}, I64{11}, HostSysOutput{address: cell})
+    owner: (stat_kernel_word(cell, asked == I64{0}, I64{16}) >> I64{32}) & I64{4294967295}
+    kind: (stat_kernel_word(cell, asked == I64{0}, I64{24}) >> I64{32}) & I64{65535}
+    jet_rt_free(cell, I64{256}, I64{8})
+    // AT_REMOVEDIR
+    if (asked == I64{0} && owner == host_sys_call_geteuid(HOST_SYS_PROGRAM) && (kind & I64{61440}) == I64{16384} && (kind & (I64{511} - mode)) == I64{0}) { ^_: files_unlink_at(FILES_AT_FDCWD, name, I64{512}) }
+}
+
+// Makes the folder `path` and notes it in `made`. 0 or -errno. The system
 // hands out no descriptor with a new folder, so it is opened by its name once,
 // and everything is asked of the open folder. One that is not this user's, open
 // to more than `mode`, or not empty took the name in between: ESTALE, and it
-// stays. Another new, empty one of this user can't be told from it.
+// stays. Another new, empty one of this user can't be told from it. When it
+// can't be opened or asked, that is the error, and the folder is taken back.
 files_made_folder: fn(path: I64, mode: I64, made: I64) -> I64 {
     name: fd_c_fs_path(path)
     ^result: I64{-4}
     loop result == (I64{-4}) { result = host_sys_call_mkdir(HostSysPath{address: name}, mode, HOST_SYS_PROGRAM) }
     if (result >= I64{0}) {
         fd: files_open_in(FILES_AT_FDCWD, name, FILES_TREE_OPEN, I64{0})
-        looked: files_made_look(fd, made)
-        result = if (fd == I64{-20} || fd == I64{-40} || fd == I64{-2}) { I64{-116} } else if (looked >= I64{0} && !files_made_fresh(fd, mode)) { I64{-116} } else { I64{0} }
+        result = files_made_look(fd, made)
+        if (result >= I64{0}) { result = files_made_fresh(fd, mode) }
         fs_held_release(fd)
+        if (fd == I64{-20} || fd == I64{-40} || fd == I64{-2}) { result = I64{-116} }
+        if (result < I64{0} && result != I64{-116}) { files_made_undo(name, mode) }
     }
     fd_c_fs_path_drop(name)
     result
@@ -1236,9 +1271,8 @@ files_copy_failed: fn(source: I64, target: I64, code: I64, from: I64, error: I64
 #Export(c) jet_std_fs_copy_raw: fn(from: I64, to: I64, error: I64) -> I64 {
     if !files_paths_valid(from, to, from, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(from)
-    ^source: I64{-4}
     // O_NONBLOCK: a pipe is refused, not waited for.
-    loop source == (I64{-4}) { source = host_sys_call_open(HostSysPath{address: name}, I64{526336}, I64{0}, HOST_SYS_PROGRAM) }
+    source: files_open_in(FILES_AT_FDCWD, name, I64{526336}, I64{0})
     fd_c_fs_path_drop(name)
     permissions: files_copy_source(source, from, error)
     if (permissions < I64{0}) { return I64{0} }
@@ -1247,13 +1281,24 @@ files_copy_failed: fn(source: I64, target: I64, code: I64, from: I64, error: I64
     loop target == (I64{-4}) { target = host_sys_call_open(HostSysPath{address: target_name}, FILES_COPY_TARGET, permissions, HOST_SYS_PROGRAM) }
     fresh: target >= I64{0}
     if (target == I64{-17}) {
-        // It is there: O_WRONLY | O_CLOEXEC, which makes nothing.
-        target = I64{-4}
-        loop target == (I64{-4}) { target = host_sys_call_open(HostSysPath{address: target_name}, I64{524289}, I64{0}, HOST_SYS_PROGRAM) }
+        // It is there: O_WRONLY | O_NONBLOCK | O_CLOEXEC, which makes nothing and
+        // waits for nobody.
+        target = files_open_in(FILES_AT_FDCWD, target_name, I64{526337}, I64{0})
+        // ENXIO
+        if (target == I64{-6}) {
+            fs_held_release(source)
+            fd_c_fs_path_drop(target_name)
+            return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, to, I64{0}, rt_static_text("nothing was copied: the target is a pipe that nobody reads, or a device that is not there; start the reader first"), error)
+        }
         if (target == I64{-2}) {
             fs_held_release(source)
             fd_c_fs_path_drop(target_name)
             return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, to, I64{0}, rt_static_text("nothing was copied: the target is a symbolic link that leads nowhere; remove the link or name the file itself"), error)
+        }
+        if (target == I64{-11}) {
+            fs_held_release(source)
+            fd_c_fs_path_drop(target_name)
+            return compiler_fs_error(HOST_IO_KIND_TIMED_OUT, HOST_IO_OP_WRITE, to, I64{0}, rt_static_text("nothing was copied: another program holds the target with a lease and did not let go of it for 50 seconds; close it there first"), error)
         }
     }
     fd_c_fs_path_drop(target_name)
@@ -1341,6 +1386,10 @@ files_copy_into: fn(source: I64, target: I64, fresh: Bool, permissions: I64, fro
         ^changed: I64{-4}
         loop changed == (I64{-4}) { changed = host_sys_fchmod(HostSysFd{number: target}, permissions) }
         if (changed < I64{0}) { return files_copy_failed(source, target, -changed, from, error) }
+    } else {
+        // F_SETFL without O_NONBLOCK: a pipe or device takes the bytes at its pace.
+        waits: host_sys_call_fcntl(HostSysFd{number: target}, I64{4}, I64{0}, HOST_SYS_PROGRAM)
+        if (waits < I64{0}) { return files_copy_failed(source, target, -waits, from, error) }
     }
     buffer: jet_rt_alloc(I64{65536}, I64{8})
     ^failure: I64{0}

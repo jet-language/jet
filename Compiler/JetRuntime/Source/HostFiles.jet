@@ -210,18 +210,23 @@ fs_final_part: fn(directory: I64, name: I64, first: I64, end: I64, held: I64) ->
 
 // fs_final_part for a name whose last part, ending at `last`, is `..`: the way
 // is gone part by part through open folders, as the system goes it, so a part
-// that is missing or no folder is its error. When the folder at the end is what
-// a link on the way leads to, the name is cut after that link: 1. Else 0, and
-// the folder stays open in `held`.
+// that is missing or no folder is its error. When the way ends at what a link on
+// it leads to, having gone below that and come back up, the name is cut after
+// that link: 1. Else 0, and the folder stays open in `held`. A `..` from there
+// leaves the link: whatever is named after it is named by itself. Only the last
+// link gone through counts: one inside what another leads to takes its place, so
+// `outer/inner/..` is the folder above what `inner` leads to.
 fs_upward: fn(directory: I64, name: I64, first: I64, last: I64, held: I64) -> I64 {
-    // Each link on the way: device, number and where its part ends.
-    links: jet_rt_alloc((last + I64{2}) * I64{24}, I64{8})
-    facts: jet_rt_alloc(I64{128}, I64{8})
+    facts: jet_rt_alloc(I64{256}, I64{8})
+    // Where the link that still counts leads, where its part ends (0: none), and
+    // how many folders below that the way is.
+    target: wrapping(facts + I64{128})
+    ^cut: I64{0}
+    ^below: I64{0}
     start: if (fd_byte(name) == I64{47}) { rt_static_text("/") } else { rt_static_text(".") }
     origin: fd_c_path(start)
     ^at: fs_folder_look(directory, origin)
     fd_c_path_drop(origin, start)
-    ^count: I64{0}
     ^from: I64{0}
     loop at >= (I64{0}) && from < last {
         if (fd_byte(wrapping(name + from)) == I64{47}) {
@@ -233,17 +238,19 @@ fs_upward: fn(directory: I64, name: I64, first: I64, last: I64, held: I64) -> I6
         after: fd_byte(wrapping(name + to))
         rt_text_put(wrapping(name + to), I64{0})
         part: wrapping(name + from)
+        dots: if (fd_byte(part) != I64{46}) { I64{0} } else if (to - from == I64{1}) { I64{1} } else if (to - from == I64{2} && fd_byte(wrapping(part + I64{1})) == I64{46}) { I64{2} } else { I64{0} }
         ^next: host_sys_call_openat(HostSysFd{number: at}, HostSysPath{address: part}, FS_FOLDER_LOOK | I64{131072}, I64{0}, HOST_SYS_PROGRAM)
         if (next == I64{-20} || next == I64{-40}) {
             next = fs_folder_look(at, part)
-            asked: if (next < I64{0}) { next } else { fs_fd_facts(next, facts) }
-            if (asked >= I64{0} && from >= first) {
-                row: wrapping(links + count * I64{24})
-                fd_put(row, I64{0}, fd_word(facts, I64{0}))
-                fd_put(row, I64{8}, fd_word(facts, I64{8}))
-                fd_put(row, I64{16}, to)
-                count += I64{1}
+            cut = if (from >= first) { to } else { I64{0} }
+            below = I64{0}
+            asked: if (next < I64{0}) { next } else { fs_fd_facts(next, target) }
+            if (next >= I64{0} && asked < I64{0}) {
+                fs_held_release(next)
+                next = asked
             }
+        } else if (dots == I64{0}) { below += I64{1} } else if (dots == I64{2}) {
+            if (below > I64{0}) { below -= I64{1} } else { cut = I64{0} }
         }
         rt_text_put(wrapping(name + to), after)
         fs_held_release(at)
@@ -251,17 +258,12 @@ fs_upward: fn(directory: I64, name: I64, first: I64, last: I64, held: I64) -> I6
         from = to
     }
     ^result: if (at < I64{0}) { at } else { fs_fd_facts(at, facts) }
-    loop result == (I64{0}) && count > (I64{0}) {
-        count -= I64{1}
-        row: wrapping(links + count * I64{24})
-        if fs_same_facts(facts, row) {
-            rt_text_put(wrapping(name + fd_word(row, I64{16})), I64{0})
-            result = I64{1}
-        }
+    if (result == I64{0} && cut != I64{0} && below == I64{0} && fs_same_facts(facts, target)) {
+        rt_text_put(wrapping(name + cut), I64{0})
+        result = I64{1}
     }
     if (result == I64{0} && held != I64{0}) { fd_put(held, I64{0}, at) } else { fs_held_release(at) }
-    jet_rt_free(facts, I64{128}, I64{8})
-    jet_rt_free(links, (last + I64{2}) * I64{24}, I64{8})
+    jet_rt_free(facts, I64{256}, I64{8})
     result
 }
 
