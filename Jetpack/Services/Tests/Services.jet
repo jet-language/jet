@@ -1233,8 +1233,12 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         address: net.listener_local_socket_addr(listener) !! panic("listener local_addr")
         port = net.socket_port(address)
         plan.ports = [Int]{port}
-        conflict_err: services_test_error_of(services_up_one(services_test_host(), dir, ^env, plan))
-        assert(conflict_err.contains("is unavailable"), conflict_err)
+        conflict_err: if services_up_one(services_test_host(), dir, ^env, plan) == {
+            .Ok(_) -> panic("start accepted an occupied port")
+            .Err(error) -> error
+        }
+        assert_eq(conflict_err.conflict, Val(ServiceConflict.Port(port)))
+        assert_eq(conflict_err.message, "service port {port} is already in use")
         svc_dir: services_service_dir(dir, "web")
         failed: (services_read_lifecycle(svc_dir) !! panic("read failed lifecycle")) ?? panic("missing failed lifecycle")
         assert_eq(failed.phase, ServicePhase.Failed)
