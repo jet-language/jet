@@ -228,6 +228,37 @@ range_intersect: fn(a: Range2, b: Range2) -> Range2 {
     range_bounds(lo, hi, real_lo, real_hi)
 }
 
+// An open bound stays valid within the same signed domain (Int or I64).
+// Across domains, narrowing may truncate or an unsigned high bit can
+// become a sign bit. Keep the type's range, never clip the value.
+range_in_type: fn(a: Range2, exact: Bool, unsigned: Bool, narrow: Bool, low: Int, high: Int, same_domain: Bool) -> Range2 {
+    if !a.known { return a }
+    if a.lo <= a.hi {
+        if same_domain && (exact || (!unsigned && !narrow)) { return a }
+        if range_inline(a) && (!unsigned || a.lo >= 0) && a.lo >= low && a.hi <= high { return a }
+    }
+    if narrow { return range_make(low, high) }
+    range_top()
+}
+
+range_for_value: fn(r: Ranges, value: Int, a: Range2, source: Int{-1}) -> Range2 {
+    same: source < 0 || (r.exact[source] == r.exact[value] && r.unsigned[source] == r.unsigned[value] && r.narrow[source] == r.narrow[value])
+    range_in_type(a, r.exact[value], r.unsigned[value], r.narrow[value], r.cap_lo[value], r.cap_hi[value], same)
+}
+
+// Every update, including widening and counted-loop refinement, goes
+// through the destination type before the fixed point sees a change.
+range_store: fn(r: ^Ranges, value: Int, candidate: Range2) -> Bool {
+    got: range_for_value(r, value, candidate)
+    if !got.known { return false }
+    if r.known[value] && got.lo == r.lo[value] && got.hi == r.hi[value] && got.inline == r.inline[value] { return false }
+    r.known[value] = true
+    r.lo[value] = got.lo
+    r.hi[value] = got.hi
+    r.inline[value] = got.inline
+    true
+}
+
 // The integer range `rules` (`TTypeDef.predicates`: `#Check` and `Range`)
 // leave Int/Word field `field` via `sema_predicate_int_domain`; None when
 // unbounded on both sides.
@@ -370,7 +401,8 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
                 }
             }
         }
-        r.seeded.push(seed.known)
+        seed = range_for_value(r, value, seed)
+        r.seeded.push(range_has_lo(seed) || range_has_hi(seed))
         r.seed_lo.push(seed.lo)
         r.seed_hi.push(seed.hi)
         r.seed_inline.push(seed.inline)
@@ -394,11 +426,7 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
         loop value in 0..<count {
             if !r.ranged[value] || s.repl[value] != value { skip }
             got: range_eval(f, s, r, value)
-            if !got.known { skip }
-            r.known[value] = true
-            r.lo[value] = got.lo
-            r.hi[value] = got.hi
-            r.inline[value] = range_inline(got)
+            _: range_store(^r, value, got)
         }
         return range_rewrite(m, ^f, ^s, r)
     }
@@ -433,21 +461,9 @@ opt_int_facts_with_predicates: fn(m: shared3.Module, f: ^shared3.Function, s: ^s
             got: range_eval(f, s, r, value)
             range_found_set(^found, value, got)
             if !got.known { skip }
-            if !r.known[value] {
-                r.known[value] = true
-                r.lo[value] = got.lo
-                r.hi[value] = got.hi
-                r.inline[value] = got.inline
-                changed = true
-                range_changed(r, readers, ^stale, value, got)
-                skip
-            }
             old: range_so_far(r, value)
             joined: range_union(old, got, s.val_kind[value] == .Phi && round >= RANGE_WIDEN)
-            if joined.lo == old.lo && joined.hi == old.hi && joined.inline == old.inline { skip }
-            r.lo[value] = joined.lo
-            r.hi[value] = joined.hi
-            r.inline[value] = joined.inline
+            if !range_store(^r, value, joined) { skip }
             changed = true
             range_changed(r, readers, ^stale, value, got)
         }
@@ -592,11 +608,8 @@ range_descend: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges, count: Int, r
             got: Range2{known: true, lo: found.lo[value], hi: found.hi[value], inline: found.inline[value]}
             old: range_so_far(r, value)
             narrowed: range_intersect(old, got)
-            if narrowed.lo == old.lo && narrowed.hi == old.hi && narrowed.inline == old.inline { skip }
+            if !range_store(^r, value, narrowed) { skip }
             changed = true
-            r.lo[value] = narrowed.lo
-            r.hi[value] = narrowed.hi
-            r.inline[value] = narrowed.inline
             loop k in readers.start[value]..<readers.start[value + 1] {
                 stale[readers.rows[k]] = true
             }
@@ -632,10 +645,8 @@ range_counted: fn(f: shared3.Function, s: shared3.Ssa, r: ^Ranges) -> Bool {
             span: range_binary(.Mul, range_make(0, passes), d)
             bounds: range_binary(.Add, start, span)
             if !range_inline(bounds) { skip }
-            if bounds.lo > r.lo[value] { r.lo[value] = bounds.lo }
-            if bounds.hi < r.hi[value] { r.hi[value] = bounds.hi }
-            r.inline[value] = true
-            found = true
+            narrowed: range_intersect(range_so_far(r, value), bounds)
+            if range_store(^r, value, narrowed) { found = true }
         }
     }
     found
@@ -967,27 +978,19 @@ range_negate: fn(op: shared3.Op2) -> shared3.Op2 {
 // constant, a copy or a phi already inside the type (its arithmetic wraps or
 // stops at its width, and a copy into it from a wider value truncates).
 range_eval: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> Range2 {
-    ^got: range_none()
-    if !r.narrow[value] {
-        got = range_write(f, s, r, value)
-    } else {
-        cap: range_make(r.cap_lo[value], r.cap_hi[value])
-        kind: s.val_kind[value]
-        if kind != .Def && kind != .Phi {
-            got = cap
-        } else if kind == .Def {
-            op: f.op[s.val_at[value]]
-            if op != .Const && op != .Copy && op != .Move {
-                got = cap
-            } else {
-                written: range_write(f, s, r, value)
-                got = if written.known && (written.lo < cap.lo || written.hi > cap.hi) { cap } else { written }
-            }
-        } else {
-            written: range_write(f, s, r, value)
-            got = if written.known && (written.lo < cap.lo || written.hi > cap.hi) { cap } else { written }
+    kind: s.val_kind[value]
+    // Arithmetic on a narrow word may wrap at its own width. Range only
+    // writes for which the destination check can preserve the value.
+    ^written: range_top()
+    if !r.narrow[value] || kind == .Phi {
+        written = range_write(f, s, r, value)
+    } else if kind == .Def {
+        op: f.op[s.val_at[value]]
+        if op == .Const || op == .Copy || op == .Move {
+            written = range_write(f, s, r, value)
         }
     }
+    got: range_for_value(r, value, written)
     if r.seeded[value] { return range_intersect(got, range_seed(r, value)) }
     got
 }
@@ -1005,12 +1008,9 @@ range_write: fn(f: shared3.Function, s: shared3.Ssa, r: Ranges, value: Int) -> R
         .Const -> range_make(f.a[at], f.a[at])
         .Copy | .Move -> {
             if !range_has(s, r, s.use_a[at]) { return range_top() }
-            a: range_at(f, s, r, s.use_a[at], block)
-            // An unsigned 64-bit word past 2^63 is negative in its bits.
-            if a.known && a.lo < 0 && r.unsigned[shared3.find2(s, s.use_a[at])] && !r.unsigned[value] {
-                return range_top()
-            }
-            a
+            source: shared3.find2(s, s.use_a[at])
+            a: range_for_value(r, source, range_at(f, s, r, source, block))
+            range_for_value(r, value, a, source)
         }
         .Neg -> {
             if !range_has(s, r, s.use_a[at]) { return range_top() }
@@ -1100,6 +1100,27 @@ range_shift: fn(op: shared3.Op2, a: Range2, n: Range2) -> Range2 {
     }
     if !range_has_hi(a) || a.hi > (shared3.RANGE_HIGH >> n.hi) { return range_top() }
     range_make(a.lo << n.lo, a.hi << n.hi)
+}
+
+#Test("Range ends survive a change of type only when every value fits") {
+    open: range_bounds(1, 0, true, false)
+    signed: range_in_type(open, false, false, false, RANGE_LOW, shared3.RANGE_HIGH, true)
+    assert(range_has_lo(signed) && !range_has_hi(signed))
+    copied: range_in_type(open, false, false, false, RANGE_LOW, shared3.RANGE_HIGH, false)
+    assert(!range_has_lo(copied) && !range_has_hi(copied))
+    word: range_in_type(open, false, true, false, RANGE_LOW, shared3.RANGE_HIGH, true)
+    assert(!range_has_lo(word) && !range_has_hi(word))
+    assert(!range_has_lo(range_in_type(range_make(-1, -1), false, true, false, RANGE_LOW, shared3.RANGE_HIGH, true)))
+    assert(range_has_lo(range_in_type(open, true, false, false, RANGE_LOW, shared3.RANGE_HIGH, true)))
+    small: range_in_type(range_make(1, 9), false, true, false, RANGE_LOW, shared3.RANGE_HIGH, true)
+    assert_eq(small.lo, 1)
+    assert_eq(small.hi, 9)
+    byte: range_in_type(range_make(250, 256), false, true, true, 0, 255, true)
+    assert_eq(byte.lo, 0)
+    assert_eq(byte.hi, 255)
+    disjoint: range_intersect(open, range_make(-7, -1))
+    assert_eq(disjoint.lo, 1)
+    assert(!range_has_hi(disjoint))
 }
 
 #Test("Range ends never turn a wrapped word into a sign or shift proof") {
