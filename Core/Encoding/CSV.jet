@@ -1253,7 +1253,7 @@ CSVReader: struct<R: Reader> {
     priv plain_start: Int,
     priv plain_end: Int,
     priv plain_checked: Bool,
-    priv buffer_utf8: Bool?,
+    priv scalar_end: Int,
 
     priv path: fn(self) -> String { "$[{self.record - 1}][{self.fields.len()}]" }
 
@@ -1274,7 +1274,7 @@ CSVReader: struct<R: Reader> {
             self.buffer.clear()
             self.buffered = 0
             self.plain_checked = false
-            self.buffer_utf8 = None
+            self.scalar_end = 0
             // A Reader may grow the buffer past its reserve (FileReader keeps
             // its error words there); the growth is charged like any other.
             capacity: mem.__list_capacity<U8>(self.buffer)
@@ -1563,38 +1563,25 @@ CSVReader: struct<R: Reader> {
         Ok(None)
     }
 
-    // Validate a mixed buffer at most once. A split scalar or bad byte
-    // falls back to character() for its precise offset and error order.
-    priv valid_buffer: fn(^self) -> Bool {
-        if self.buffer_utf8 == .Val(valid) { return valid }
-        self.buffer_utf8 = Val(false)
-        rt.utf8_validate(self.buffer) !! return false
-        self.buffer_utf8 = Val(true)
-        true
-    }
-
     // Between grammar boundaries the bytes are already the field. Move
     // each run together, leaving quotes, line endings and boundary
     // scalars to the state machine. Only the parser counts scalars;
     // the input column counts bytes.
     priv take_run: fn(^self) -> Bool EncodingError! {
-        if self.pending_cr || self.after_quote { return Ok(false) }
+        if self.pending_cr || self.after_quote || self.buffered < self.scalar_end { return Ok(false) }
         start: self.buffered
         ^room: min(self.buffer.len() - start, self.limits.max_item_bytes - self.field.len())
         if self.limits.max_total_bytes == .Val(limit) { room = min(room, limit - self.total) }
         if room <= 0 { return Ok(false) }
         ^end: start
         ^columns: 0
-        ^validated: false
+        ^mixed: false
         loop end < start + room {
             byte: Int{self.buffer[end]}
             if byte == 34 || byte == 10 || byte == 13 || (!self.quoted && byte == self.delimiter) { break }
             if byte >= 128 {
                 if !self.quoted && self.delimiter >= 128 { break }
-                if !validated {
-                    if !self.valid_buffer() { break }
-                    validated = true
-                }
+                mixed = true
                 width: if byte < 224 { 2 } else if byte < 240 { 3 } else { 4 }
                 if end + width > start + room { break }
                 end += width
@@ -1603,6 +1590,16 @@ CSVReader: struct<R: Reader> {
         }
         taken: end - start
         if taken == 0 { return Ok(false) }
+        // Both ends are scalar boundaries. A partial scalar at the
+        // buffer edge belongs to character(), not this run. On malformed
+        // input report the first error there without rescanning the suffix.
+        bytes: self.buffer.slice(start, end)
+        if mixed {
+            rt.utf8_validate(bytes) !! {
+                self.scalar_end = end
+                return Ok(false)
+            }
+        }
         capacity: mem.__list_capacity<U8>(self.field)
         needed: self.field.len() + taken
         if needed > capacity {
@@ -1610,12 +1607,15 @@ CSVReader: struct<R: Reader> {
             loop grown < needed { grown = grown * 2 }
             // At a budget boundary let the scalar path report the same
             // byte, line and column as a one-byte input buffer.
-            if grown - capacity > self.allocation.limit - self.allocation.used { return Ok(false) }
+            if grown - capacity > self.allocation.limit - self.allocation.used {
+                self.scalar_end = end
+                return Ok(false)
+            }
             if !stream.reserve<U8>(^self.allocation, ^self.field, grown - self.field.len()) {
                 return Err(self.capacity_error())
             }
         }
-        self.field.extend(self.buffer[start..<end])
+        self.field.extend(bytes)
         self.buffered = end
         self.total += taken
         self.offset += taken
@@ -1867,7 +1867,7 @@ reader: fn<R: Reader>(source: ^^R, limits: EncodingLimits{EncodingLimits.safe()}
     loop b in 0..<256 {
         stops.push(if b >= 128 || b == 34 || b == 13 || b == 10 || b == code { U8{1} } else { U8{0} })
     }
-    Ok(CSVReader<R>{input: source.move(), limits: limits.copy(), delimiter: code, stops: stops, header: header, skip_blank: skip_blank, field: [U8]{}, fields: [String]{}, fields_heap: 0, record_width: 0, allocation: stream.budget(limits), quoted: false, after_quote: false, pending_cr: false, pending_cr_line: 1, pending_cr_column: 1, record: 1, parser_line: 1, parser_column: 0, record_line: 1, record_has_content: false, ended_record: false, saw_input: false, total: 0, offset: 0, line: 1, column: 1, eof: false, terminal: None, char0: U8{0}, char1: U8{0}, char2: U8{0}, char3: U8{0}, char_width: 0, buffer: [U8]{}, buffered: 0, plain_chunk: "", plain_start: 0, plain_end: 0, plain_checked: false, buffer_utf8: None})
+    Ok(CSVReader<R>{input: source.move(), limits: limits.copy(), delimiter: code, stops: stops, header: header, skip_blank: skip_blank, field: [U8]{}, fields: [String]{}, fields_heap: 0, record_width: 0, allocation: stream.budget(limits), quoted: false, after_quote: false, pending_cr: false, pending_cr_line: 1, pending_cr_column: 1, record: 1, parser_line: 1, parser_column: 0, record_line: 1, record_has_content: false, ended_record: false, saw_input: false, total: 0, offset: 0, line: 1, column: 1, eof: false, terminal: None, char0: U8{0}, char1: U8{0}, char2: U8{0}, char3: U8{0}, char_width: 0, buffer: [U8]{}, buffered: 0, plain_chunk: "", plain_start: 0, plain_end: 0, plain_checked: false, scalar_end: 0})
 }
 
 #Test("typed CSV whole records preserve blank rows, doubled quotes and Unicode columns") {
