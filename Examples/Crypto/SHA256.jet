@@ -1,0 +1,58 @@
+// SHA-256 conformance vectors across whole-buffer, borrowed-window and
+// streaming hashing: every tier (O0, O1, O2 and web) computes the same digest.
+use crypto: core.crypto
+
+pattern_bytes: fn(first: Int, count: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in 0..<count { out.push(wrapping(U8{first + i})) }
+    out
+}
+
+repeat_byte: fn(byte: U8, count: Int) -> [U8] {
+    ^out: [U8]{}
+    loop _ in 0..<count { out.push(byte) }
+    out
+}
+
+run: fn() {
+    // FIPS 180-4 published test vectors.
+    print("empty {crypto.sha256([U8]{})}")
+
+    abc: [U8]{0x61, 0x62, 0x63}
+    abc_digest: crypto.sha256(abc)
+    print("abc {abc_digest.hex()}")
+    abc_bytes_ok: abc_digest.as_bytes() == [U8]{0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad}
+    print("abc_bytes {abc_bytes_ok}")
+
+    two_blocks: "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".bytes()
+    print("two_blocks {crypto.sha256(two_blocks)}")
+
+    long_two_blocks: "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".bytes()
+    print("long_two_blocks {crypto.sha256(long_two_blocks)}")
+
+    // Padding and block-size boundaries (55, 56 and 64 bytes).
+    print("pad55 {crypto.sha256(repeat_byte(U8{0x61}, 55))}")
+    print("pad56 {crypto.sha256(repeat_byte(U8{0x61}, 56))}")
+    print("block64 {crypto.sha256(repeat_byte(U8{0x61}, 64))}")
+
+    // Borrowed window hashes in place without copying.
+    framed: "<hello, jet>".bytes()
+    print("window {crypto.sha256(framed[1..<11])}")
+
+    // Multi-block streaming matches whole-buffer and window hashing.
+    data: pattern_bytes(3, 300)
+    whole: crypto.sha256(data).hex()
+    ^hasher: crypto.Hasher.new()
+    ^at: 0
+    ^step: 1
+    loop at < data.len() {
+        take: if data.len() - at < step { data.len() - at } else { step }
+        hasher.update(data[at..<at + take])
+        at += take
+        step += 7
+    }
+    streamed: hasher.digest()
+    print("pattern300 {whole}")
+    print("stream_eq {streamed == whole}")
+    print("window298 {crypto.sha256(data[1..<299])}")
+}
