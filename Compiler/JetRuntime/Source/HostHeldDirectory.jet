@@ -851,10 +851,10 @@ fs_rename_parts: fn(from_key: I64, from: I64, from_dir: I64, from_part: I64, fro
     } else {
         host_sys_call_renameat2(from_fd, from_path, to_fd, to_path, if (if_exists == I64{1}) { I64{1} } else { I64{2} })
     }
-    if (renamed == I64{0}) {
-        if (if_exists != I64{0} || !fs_rename_idle(from_dir, from_part, to_dir, to_part)) { return I64{1} }
-        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, from_shown, I64{0}, rt_static_text("nothing was moved: both names already are the same file; remove the name you don't want"), error)
-    }
+    // Two names of one file: the system says yes and leaves both, and so does
+    // this. A file that is published by a hard link and a rename meets that each
+    // time it is published again.
+    if (renamed == I64{0}) { return I64{1} }
     code: -renamed
     if (code == I64{17} && if_exists == I64{1}) { return fs_rename_refused(to_shown, error) }
     rejected: code == I64{22} || code == I64{38} || code == I64{95}
@@ -880,49 +880,6 @@ fs_rename_parts: fn(from_key: I64, from: I64, from_dir: I64, from_part: I64, fro
         return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, from_shown, code, rt_static_text("this file system cannot swap two names in one step; replace in two steps instead"), error)
     }
     compiler_fs_errno(HOST_IO_OP_WRITE, from_shown, code, error)
-}
-
-// Whether a rename that said yes did nothing, as the system does when both names
-// are links of one file: the old name still is that file, and the two aren't one
-// entry spelled twice.
-fs_rename_idle: fn(from_dir: I64, from_part: I64, to_dir: I64, to_part: I64) -> Bool {
-    facts: jet_rt_alloc(I64{256}, I64{8})
-    other: wrapping(facts + I64{128})
-    ^idle: fs_entry_facts(from_dir, from_part, facts) == I64{0} && fd_word(facts, I64{24}) > I64{1} && (fd_word(facts, I64{16}) & I64{61440}) != I64{16384}
-    if idle { idle = fs_entry_facts(to_dir, to_part, other) == I64{0} && fs_same_facts(facts, other) }
-    if idle {
-        from_last: fs_last_start(from_part)
-        to_last: fs_last_start(to_part)
-        length: files_c_len(wrapping(from_part + from_last))
-        same: length == files_c_len(wrapping(to_part + to_last)) && walk_bytes_compare(wrapping(from_part + from_last), length, wrapping(to_part + to_last), length) == I64{0}
-        if (same && fs_above_facts(from_dir, from_part, from_last, facts) == I64{0} && fs_above_facts(to_dir, to_part, to_last, other) == I64{0} && fs_same_facts(facts, other)) { idle = false }
-    }
-    jet_rt_free(facts, I64{256}, I64{8})
-    idle
-}
-
-// Where the last part of the NUL-terminated `name` starts.
-fs_last_start: fn(name: I64) -> I64 {
-    ^start: files_c_len(name)
-    loop start > (I64{0}) && rt_text_byte(wrapping(name + start - I64{1})) != I64{47} { start -= I64{1} }
-    start
-}
-
-// StatFacts128 of the folder that holds the entry whose last part starts at
-// `last` of `name`. 0 or -errno.
-fs_above_facts: fn(directory: I64, name: I64, last: I64, facts: I64) -> I64 {
-    here: rt_static_text(".")
-    dot: fd_c_path(here)
-    at: wrapping(name + last)
-    letter: rt_text_byte(at)
-    rt_text_put(at, I64{0})
-    held: fs_folder_look(directory, if (last == I64{0}) { dot } else { name })
-    rt_text_put(at, letter)
-    fd_c_path_drop(dot, here)
-    if (held < I64{0}) { return held }
-    asked: fs_fd_facts(held, facts)
-    fs_held_release(held)
-    asked
 }
 
 // jet_fs_rename_at. if_exists: 0 replace, 1 refuse an existing target,
