@@ -1,0 +1,109 @@
+package: {
+    name: "table_where_large_int_bounds"
+    authority: { allow: [DB, IO] }
+}
+
+use db: core.db
+
+Room: struct {
+    id: Int,
+    floor: Int,
+}
+
+ids_of: fn(rows: [Room]) -> [Int] {
+    rows.map(fn(room: Room) { room.id })
+}
+
+check_exact: fn(label: String, rows: [Room], rooms: db.Table<Int, Room>, rule: ^^Predicate<Room>) -[DB.Read, State]> {
+    expected: rows.filter(fn(room: Room) { rule.test(room) })
+    found: rooms.where(rule) !! panic("{label}: unexpected where error: {err:Debug}")
+    actual: found.collect() !! panic("{label}: unexpected collect error: {err:Debug}")
+    exp_ids: ids_of(expected)
+    act_ids: ids_of(actual)
+    if act_ids != exp_ids {
+        panic("{label}: expected {exp_ids}, got {act_ids}")
+    }
+}
+
+check_refused: fn(label: String, rooms: db.Table<Int, Room>, rule: ^^Predicate<Room>) -[DB.Read, State]> {
+    if rooms.where(rule) == {
+        .Ok(_) -> panic("{label}: expected out-of-range SQL bound error, got Ok")
+        .Err(failure) -> {
+            text: "{failure:Debug}"
+            if !text.contains("9223372036854775807") {
+                panic("{label}: error must explain SQL integer range, got: {text}")
+            }
+        }
+    }
+}
+
+run: fn() {
+    store: db.open_memory()
+    rooms: store.table("rooms", key: fn(room: Room) { room.id })
+    i64_min: -9223372036854775808
+    i64_max: 9223372036854775807
+    above_max: 9223372036854775808
+    below_min: -9223372036854775809
+    half_above: 4611686018427387904
+
+    _: rooms.add(Room{id: 1, floor: i64_min}) !! panic("add 1")
+    _: rooms.add(Room{id: 2, floor: i64_min + 1}) !! panic("add 2")
+    _: rooms.add(Room{id: 3, floor: 0}) !! panic("add 3")
+    _: rooms.add(Room{id: 4, floor: i64_max - 1}) !! panic("add 4")
+    _: rooms.add(Room{id: 5, floor: i64_max}) !! panic("add 5")
+
+    all_q: rooms.query() !! panic("query")
+    rows: all_q.collect() !! panic("collect")
+
+    // Exact 64-bit extremes and folded in-range arithmetic must match in-memory filtering.
+    loop bound in [Int]{i64_min, i64_max, 0} {
+        check_exact("lt {bound}", rows, rooms, .floor < bound)
+        check_exact("le {bound}", rows, rooms, .floor <= bound)
+        check_exact("gt {bound}", rows, rooms, .floor > bound)
+        check_exact("ge {bound}", rows, rooms, .floor >= bound)
+        check_exact("eq {bound}", rows, rooms, .floor == bound)
+        check_exact("ne {bound}", rows, rooms, .floor != bound)
+    }
+    check_exact("folded max", rows, rooms, .floor < i64_max + 1 - 1)
+    check_exact("folded min", rows, rooms, .floor == 0 - above_max)
+    check_exact("rev max", rows, rooms, i64_max >= .floor)
+    check_exact("rev min", rows, rooms, i64_min <= .floor)
+
+    // Out-of-range positive and negative bounds must refuse cleanly across all 6 operators.
+    loop wide in [Int]{above_max, below_min} {
+        check_refused("lt {wide}", rooms, .floor < wide)
+        check_refused("le {wide}", rooms, .floor <= wide)
+        check_refused("gt {wide}", rooms, .floor > wide)
+        check_refused("ge {wide}", rooms, .floor >= wide)
+        check_refused("eq {wide}", rooms, .floor == wide)
+        check_refused("ne {wide}", rooms, .floor != wide)
+        check_refused("rev {wide}", rooms, wide > .floor)
+    }
+
+    // Arithmetic in the bound that leaves 64-bit range must also refuse cleanly.
+    check_refused("add overflow", rooms, .floor < i64_max + 1)
+    check_refused("sub overflow", rooms, .floor > i64_min - 1)
+    check_refused("mul overflow", rooms, .floor < half_above * 2)
+    check_refused("neg overflow", rooms, .floor < -i64_min)
+
+    // Query.filter falls back to in-memory evaluation when a bound exceeds SQL 64-bit range.
+    q_lt: (rooms.query() !! panic("q_lt")).filter(fn(room: Room) { room.floor < above_max })
+    f_lt: q_lt.collect() !! panic("f_lt")
+    if ids_of(f_lt) != [Int]{1, 2, 3, 4, 5} {
+        panic("Query.filter < above_max lost rows: {ids_of(f_lt)}")
+    }
+    q_gt: (rooms.query() !! panic("q_gt")).filter(fn(room: Room) { room.floor > below_min })
+    f_gt: q_gt.collect() !! panic("f_gt")
+    if ids_of(f_gt) != [Int]{1, 2, 3, 4, 5} {
+        panic("Query.filter > below_min lost rows: {ids_of(f_gt)}")
+    }
+    q_ne: (rooms.query() !! panic("q_ne")).filter(fn(room: Room) { room.floor != above_max })
+    f_ne: q_ne.collect() !! panic("f_ne")
+    if ids_of(f_ne) != [Int]{1, 2, 3, 4, 5} {
+        panic("Query.filter != above_max lost rows: {ids_of(f_ne)}")
+    }
+
+    print("exact: 22/22")
+    print("refused: 18/18")
+    print("query_filter: 3/3")
+}

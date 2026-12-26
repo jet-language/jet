@@ -660,8 +660,9 @@ locate_check: fn(map: Dyn, log: String) -> String {
 }
 
 // `jet inspect compiler parse` JSON: compiler.value.diagnostics with byte
-// spans, mapped through the unit's source segments. Lines a filed compiler
-// defect blocks (`known`) are listed apart, not counted.
+// spans, mapped through the unit's source segments. Diagnostics a filed
+// compiler defect blocks (`known`, matched by location, code and exact
+// message) are listed apart, not counted.
 locate_syntax: fn(map: Dyn, parsed: Dyn, known: [String:String]) -> String {
     segments: source_segments(map)
     ^found: [Located]{}
@@ -672,13 +673,14 @@ locate_syntax: fn(map: Dyn, parsed: Dyn, known: [String:String]) -> String {
             if field(row, "severity") != .Text("error") { skip }
             start: dyn_int(field(field(row, "span"), "start")) ?? skip
             place: from_byte(segments, start) ?? Place{path: "(generated)", line: 0, column: 0}
-            key: "{place.path}:{place.line}"
-            if known.get(key) == .Val(card) {
-                hits.push("{key} {card}")
-                skip
-            }
             code: if field(row, "code") == .Text(text) { text.copy() } else { "" }  // copy: the row is borrowed
             message: if field(row, "message") == .Text(text) { text.copy() } else { "" }  // copy: the row is borrowed
+            location: "{place.path}:{place.line}"
+            key: "{location}\t{code}\t{message}"
+            if known.get(key) == .Val(card) {
+                hits.push("{location} {card} {code} {message}")
+                skip
+            }
             found.push(Located{place: place, code: code, message: message})
         }
     }
@@ -727,13 +729,18 @@ render: fn(found: [Located], hits: [String]) -> String {
     "{out.join("\n")}\n"
 }
 
-// known-syntax-defects.list: `path:line  #card ...` per blocked line.
+// known-syntax-defects.list: `path:line  #card  CODE  exact message` per
+// blocked diagnostic. Line-only entries without a code and message are ignored.
 known_defects: fn(text: String) -> [String:String] {
-    entry: regex.compile("^(\\S+:\\d+)\\s+(#\\d+)") !! panic("defect pattern: {err:Debug}")
+    entry: regex.compile("^(\\S+:\\d+)\\s+(#\\d+)\\s+(\\S+)\\s+(.+)$") !! panic("defect pattern: {err:Debug}")
     ^known: [String:String]{}
     loop raw in text.split("\n") {
         found: entry.match(raw.trim()) ?? skip
-        known[found.group(1) ?? ""] = found.group(2) ?? ""
+        location: found.group(1) ?? ""
+        card: found.group(2) ?? ""
+        code: found.group(3) ?? ""
+        message: found.group(4) ?? ""
+        known["{location}\t{code}\t{message}"] = card
     }
     known
 }
@@ -957,7 +964,7 @@ resolve_path: fn(base: String, path: String) -> String {
     assert_eq(given.own, "PackageModel")
     assert_eq(given.areas, "Foundation")
     assert(!given.closure && given.deps_from_head)
-    later: parse_options([String]{"--areas=Foundation", "--area=CLI", "--syntax"})
+    later: parse_options([String]{"--areas", "Foundation", "--area", "CLI", "--syntax"})
     assert(later.closure && later.syntax && !later.hosted)
     assert_eq(later.own, "CLI")
 }
@@ -1006,20 +1013,22 @@ read_fixture: fn(name: String) -[FS]> String {
     assert_eq(locate_check(map, log), "{want.join("\n")}\n")
 }
 
-#Test("syntax errors map byte spans through the source segments; known defects are apart") {
+#Test("syntax errors map byte spans through the source segments; known defects match exact code and message") {
     map: json.parse(SOURCE_MAP) !! panic("{err:Debug}")
-    probe: json.parse("{{\"compiler\": {{\"value\": {{\"diagnostics\": [{{\"severity\": \"error\", \"code\": \"E0201\", \"message\": \"m1\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"warning\", \"code\": \"W1\", \"message\": \"w\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"error\", \"code\": \"E0202\", \"message\": \"known\", \"span\": {{\"start\": 112}}}}, {{\"severity\": \"error\", \"code\": \"E0203\", \"message\": \"far\", \"span\": {{\"start\": 5}}}}, {{\"severity\": \"error\", \"code\": \"E0204\", \"message\": \"no span\"}}]}}}}}}") !! panic("{err:Debug}")
-    known: known_defects("# a comment\n  Jetpack/B.jet:2   #1234 parser defect\nJetpack/B.jet:9 no card\n")
+    probe: json.parse("{{\"compiler\": {{\"value\": {{\"diagnostics\": [{{\"severity\": \"error\", \"code\": \"E0201\", \"message\": \"m1\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"warning\", \"code\": \"W1\", \"message\": \"w\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"error\", \"code\": \"E0202\", \"message\": \"known\", \"span\": {{\"start\": 112}}}}, {{\"severity\": \"error\", \"code\": \"E0202\", \"message\": \"other\", \"span\": {{\"start\": 113}}}}, {{\"severity\": \"error\", \"code\": \"E0003\", \"message\": \"known\", \"span\": {{\"start\": 114}}}}, {{\"severity\": \"error\", \"code\": \"E0203\", \"message\": \"far\", \"span\": {{\"start\": 5}}}}, {{\"severity\": \"error\", \"code\": \"E0204\", \"message\": \"no span\"}}]}}}}}}") !! panic("{err:Debug}")
+    known: known_defects("# a comment\n  Jetpack/B.jet:2   #1234 E0202 known\nJetpack/B.jet:3 #1234\nJetpack/B.jet:9 no card\n")
     assert_eq(known.len(), 1)
     want: [String]{
         "Jetpack/B.jet:3:6: E0201 m1",
+        "Jetpack/B.jet:2:4: E0202 other",
+        "Jetpack/B.jet:2:5: E0003 known",
         "(generated):0:0: E0203 far",
         "errors per file:",
-        "      1  Jetpack/B.jet",
+        "      3  Jetpack/B.jet",
         "      1  (generated)",
         "known compiler defects (known-syntax-defects.list; not failures): 1",
-        "  Jetpack/B.jet:2 #1234",
-        "total errors: 2",
+        "  Jetpack/B.jet:2 #1234 E0202 known",
+        "total errors: 4",
     }
     assert_eq(locate_syntax(map, probe, known), "{want.join("\n")}\n")
 }

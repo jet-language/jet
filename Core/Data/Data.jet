@@ -2157,7 +2157,41 @@ priv __query_collect: fn<T>(base: Query<T>) -> [T] DataError! {
 // with `values` bound to its `?`s in order, or `""` when the compiler could
 // not write it so, and then `values` is unused (QueryCell). They come before
 // the predicate, which may take the locals they read.
+priv query_sql_ints_fit: fn(condition: String, values: [String]) -> Bool {
+    if condition == "" { return true }
+    bytes: condition.bytes()
+    marker: "CAST(? AS INTEGER)".bytes()
+    ^value_index: 0
+    ^i: 0
+    loop i < bytes.len() {
+        if bytes[i] == U8{63} {
+            ^is_int_cast: i >= 5 && i + 12 < bytes.len()
+            if is_int_cast {
+                ^k: 0
+                loop k < marker.len() {
+                    if bytes[i - 5 + k] != marker[k] {
+                        is_int_cast = false
+                        break
+                    }
+                    k += 1
+                }
+            }
+            if is_int_cast {
+                if value_index >= values.len() { return false }
+                parsed: Int.parse(values[value_index]) !! return false
+                if parsed < -9223372036854775808 || parsed > 9223372036854775807 { return false }
+            }
+            value_index += 1
+        }
+        i += 1
+    }
+    true
+}
+
 #Builtin.Role(.QueryFilter) priv __query_filter: fn<T>(base: Query<T>, condition: String, values: [String], predicate: ^^fn(T) -> Bool Err!) -> Query<T> {
+    ints_fit: query_sql_ints_fit(condition, values)
+    sql_condition: if ints_fit { condition.copy() } else { "" }
+    sql_values: if ints_fit { values.copy() } else { [String]{} }
     keep: Shared{QueryKeyCell<T, Bool>{
         key: fn(row: T) {
             kept: predicate(row) !! return Err(data_error(DataErrorKind.State, "filter callback failed", "query.filter"))
@@ -2175,10 +2209,10 @@ priv __query_collect: fn<T>(base: Query<T>) -> [T] DataError! {
         }
         Ok(out)
     })
-    count_by: if condition != "" && base.__take == None {
+    count_by: if sql_condition != "" && base.__take == None {
         source: base.copy()
-        filter_condition: condition.copy()
-        filter_values: values.copy()
+        filter_condition: sql_condition.copy()
+        filter_values: sql_values.copy()
         Val(fn(column: String, outer: String, bound: [String]) -> [{key: String, count: Int}]? DataError! {
             ^joined: filter_values.copy()
             joined.extend(bound.copy())
@@ -2191,9 +2225,9 @@ priv __query_collect: fn<T>(base: Query<T>) -> [T] DataError! {
         false,
         base.__limits.copy(),
         fn(outer: String, bound: [String]) {
-            ^joined: if condition == "" { [String]{} } else { values.copy() }
+            ^joined: if sql_condition == "" { [String]{} } else { sql_values.copy() }
             joined.extend(bound.copy())
-            narrowed: if condition == "" { outer.copy() } else if outer == "" { condition.copy() } else { "({condition}) AND ({outer})" }
+            narrowed: if sql_condition == "" { outer.copy() } else if outer == "" { sql_condition.copy() } else { "({sql_condition}) AND ({outer})" }
             rows: query_read<T>(base, narrowed, joined) !! return Err(err)
             held: batch_keep.guard_read()
             ^out: [T]{}

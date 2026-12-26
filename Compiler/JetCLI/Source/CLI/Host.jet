@@ -1350,7 +1350,10 @@ native_o0: fn(program: ^shared3.Module, options: shared3.Options, threads: threa
     if trace_sink == .Val(sink) { sink.begin("ir.opt", "O0", -1, -1) }
     ^report: opt_mod.module_start(^program, options, threads)
     if trace_sink == .Val(sink) { sink.end("ir.opt", count) }
-    if shared5.lowering_faults(report.lint, ^census) { return }
+    if shared5.lowering_faults(report.lint, ^census) {
+        shared5.emit_opt_dumps(report.dumps)
+        return
+    }
     if !options.verify && !options.stress && options.dump == "" { return }
     if trace_sink == .Val(sink) {
         sink.begin("ir.lint", "", -1, -1)
@@ -1364,6 +1367,7 @@ native_o0: fn(program: ^shared3.Module, options: shared3.Options, threads: threa
     }
     opt_mod.o0_bodies(^program, options, lint, "ir.build", threads, ^report, ^found)
     if trace_sink == .Val(sink) { sink.end("ir.opt", count) }
+    shared5.emit_opt_dumps(report.dumps)
     loop finding in report.lint {
         ice_trap(^census, ^program, finding.key, finding.pass, finding.rule, finding.message)
     }
@@ -6157,6 +6161,13 @@ native_checks: fn(result: shared4.CompileResult, checked: ^shared4.LoweringInput
     checks
 }
 
+// Writes requested `--opt-dump` / `JET_OPT_DUMP` IR dumps to stderr, leaving
+// program stdout untouched across every native path.
+emit_opt_dumps: fn(dumps: [String]) -[FS]> {
+    if dumps.len() == 0 { return }
+    _: trace_append(TRACE_STDERR, "{dumps.join("\n")}\n")
+}
+
 // The built `program`'s IR passes with the optimizer's options `opt`
 // (jet_cli_opt_options) at its level (O0's jet_cli_native_o0, else the
 // optimizer and one IR Lint over its result), each finding an ICE row of
@@ -6172,6 +6183,7 @@ native_optimize: fn(program: ^shared3.Module, opt: shared3.Options, threads: thr
     if trace_sink == .Val(sink) { sink.begin("ir.opt", "O{level}", -1, -1) }
     report: shared3.optimize_module(^program, opt, threads, trace_sink: trace_sink, program_only: program_only)
     if trace_sink == .Val(sink) { sink.end("ir.opt", function_count) }
+    emit_opt_dumps(report.dumps)
     if lowering_faults(report.lint, ^census) { return }
     // With `--opt-verify`, the lint of each body as the passes get it
     // (`ir.opt.prepare`) and after each pass (`ir.opt.<pass>`).

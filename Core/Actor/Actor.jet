@@ -51,7 +51,8 @@ Actor: struct<M> {
         { sender: done, receiver: handled }: channel<Bool>(capacity: 1)
         message: request(Reply<R>{sender: reply})!
         self.inbox.send(Envelope<M>{message: message, done: Val(done)}) !! return None
-        _: handled.receive() !! false
+        succeeded: handled.receive() !! false
+        if !succeeded { return None }
         answer.try_receive()
     }
 
@@ -86,7 +87,11 @@ Reply: struct<R> {
     /// doubled: totals.ask(fn(reply: ^^Reply<Int>) -> Reply<Int> { reply }) ?? -1
     /// doubled // => 6
     /// ```
-    answer: fn(self, value: ^^R) -[Time.Wait]> { self.sender.send(value) !! return }
+    answer: fn(self, value: ^^R) -[Time.Wait]> {
+        if self.sender.try_send(value) == .Ok(_) {
+            self.sender.close()
+        }
+    }
 }
 
 /// What a supervised actor does when its handler fails: stop, or restart
@@ -164,8 +169,13 @@ priv Envelope: struct<M> {
     message: M,
     done: Sender<Bool>?,
 
-    finish: fn(self) {
-        if self.done == .Val(done) { done.close() }
+    finish: fn(self, ok: Bool) {
+        if self.done == .Val(done) {
+            if ok {
+                if done.try_send(true) == .Ok(_) {}
+            }
+            done.close()
+        }
     }
 }
 
@@ -179,7 +189,7 @@ priv turn: fn<S, M>(current: ^S, handler: fn(S, M) -> S, envelope: Envelope<M>) 
         }
         .Err(_) -> false
     }
-    envelope.finish()
+    envelope.finish(handled)
     handled
 }
 
@@ -195,14 +205,15 @@ priv supervised_turn: fn<S, M>(current: ^S, handler: fn(S, M) -> S Err!, envelop
             .Err(_) -> {}
         }
     }
-    envelope.finish()
-    if outcome == {
+    succeeded: if outcome == {
         .Val(next) -> {
             current = next
             true
         }
         .None -> false
     }
+    envelope.finish(succeeded)
+    succeeded
 }
 
 // Refuses later sends, then releases every ask still queued.
@@ -210,6 +221,69 @@ priv drain: fn<M>(mailbox: Receiver<Envelope<M>>) {
     mailbox.close()
     loop {
         envelope: mailbox.try_receive() ?? break
-        envelope.finish()
+        envelope.finish(false)
     }
+}
+
+priv TestActorMsg: enum {
+    Single(Reply<Int>),
+    Twice(reply: Reply<Int>, marker: Sender<Bool>),
+    NoAnswer(Reply<Int>),
+    FailAfterReply(Reply<Int>),
+    PanicAfterReply(Reply<Int>),
+    Bump(Int),
+}
+
+priv test_actor_start: fn() -> Int Err! { Ok(7) }
+
+priv test_actor_handle: fn(total: Int, msg: TestActorMsg) -> Int Err! {
+    if msg == {
+        .Single(reply) -> {
+            reply.answer(total)
+            Ok(total)
+        }
+        .Twice(reply, marker) -> {
+            reply.answer(total)
+            reply.answer(total + 1)
+            if marker.try_send(true) == .Ok(_) {}
+            Ok(total)
+        }
+        .NoAnswer(_) -> Ok(total)
+        .FailAfterReply(reply) -> {
+            reply.answer(total)
+            Err("turn failed")
+        }
+        .PanicAfterReply(reply) -> {
+            reply.answer(total)
+            panic("turn panicked")
+        }
+        .Bump(n) -> Ok(total + n)
+    }
+}
+
+#Test("second reply returns at once and only first answer counts") {
+    { sender: mark_tx, receiver: mark_rx }: channel<Bool>(capacity: 1)
+    worker: supervise(test_actor_start, test_actor_handle, Strategy.Restart{limit: 2}) !! panic("supervise: {err:Debug}")
+    got: worker.ask(fn(r: ^^Reply<Int>) -> TestActorMsg { TestActorMsg.Twice{reply: r, marker: mark_tx.copy()} })
+    assert_eq(got, Val(7))
+    assert_eq(mark_rx.try_receive(), Val(true))
+    worker.stop()
+}
+
+#Test("failed, panicked, unanswered, and stopped turns return None") {
+    worker: supervise(test_actor_start, test_actor_handle, Strategy.Restart{limit: 3}) !! panic("supervise: {err:Debug}")
+    assert_eq(worker.ask(TestActorMsg.Single), Val(7))
+    assert_eq(worker.ask(TestActorMsg.NoAnswer), Int?{None})
+    worker.send(TestActorMsg.Bump(5)) !! panic("bump")
+    assert_eq(worker.ask(TestActorMsg.Single), Val(12))
+    assert_eq(worker.ask(TestActorMsg.FailAfterReply), Int?{None})
+    assert_eq(worker.ask(TestActorMsg.Single), Val(7))
+    assert_eq(worker.ask(TestActorMsg.PanicAfterReply), Int?{None})
+    assert_eq(worker.ask(TestActorMsg.Single), Val(7))
+    worker.stop()
+    assert_eq(worker.ask(TestActorMsg.Single), Int?{None})
+
+    stopper: supervise(test_actor_start, test_actor_handle, Strategy.Stop) !! panic("stopper: {err:Debug}")
+    assert_eq(stopper.ask(TestActorMsg.FailAfterReply), Int?{None})
+    assert_eq(stopper.ask(TestActorMsg.Single), Int?{None})
 }

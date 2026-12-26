@@ -1,15 +1,15 @@
 package: {
     name: "crypto_crypto_suite"
     version: "0.1.0"
-    authority: { allow: [Exec, FS, FS.Read, IO, Rand] }
+    authority: { allow: [FS, FS.Read, IO, Rand, Secret.Expert] }
 }
 
 // misuse-resistant suite.
 use {
     crypto: core.crypto
-    expert: core.crypto.expert
+    core.crypto.expert
     fs: core.files
-    sealed: core.files.sealed
+    core.files.sealed
 }
 
 run: fn() {
@@ -18,7 +18,7 @@ run: fn() {
     print(crypto.blake3(abc).hex())
     print(crypto.sha1(abc) == "a9993e364706816aba3e25717850c26c9cd0d89d")
     print(crypto.sha3_256(abc) == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")
-    print(crypto.pbkdf2_hmac("password".bytes(), "salt".bytes(), 1, 32).len() == 32)
+    print(crypto.pbkdf2_hmac("password".bytes(), "salt".bytes(), 1, 32)!.len() == 32)
     ^stream_hasher: crypto.Hasher.new()
     stream_hasher.update([U8]{0x61, 0x62})
     stream_hasher.update([U8]{0x63})
@@ -37,9 +37,7 @@ run: fn() {
     shared_expected: [U8]{0x4a, 0x5d, 0x9d, 0x5b, 0xa4, 0xce, 0x2d, 0xe1, 0x72, 0x8e, 0x3b, 0xf4, 0x80, 0x35, 0x0f, 0x25, 0xe0, 0x7e, 0x21, 0xc9, 0x47, 0xd1, 0x9e, 0x33, 0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42}
     print(alice_public.bytes == alice_expected)
     shared: crypto.x25519_shared(alice_secret, bob_public) !! return
-    #Raw("known-answer check reads the RFC 7748 shared secret") {
-        print(expert.shared_secret_bytes(shared) == shared_expected)
-    }
+    print(crypto.constant_time_equal(expert.shared_secret_bytes(shared), crypto.Secret.from_bytes(shared_expected)))
     password: crypto.Secret.from_text("correct horse battery staple")
     phc: crypto.password_hash(password) !! return
     print(phc.text.starts_with("$argon2id$"))
@@ -52,19 +50,19 @@ run: fn() {
     source_text: "/tmp/jet_crypto_suite_source"
     envelope_text: "/tmp/jet_crypto_suite_sealed"
     opened_text: "/tmp/jet_crypto_suite_opened"
-    if fs.exists(source_text) { fs.remove(source_text) }
-    if fs.exists(envelope_text) { fs.remove(envelope_text) }
-    if fs.exists(opened_text) { fs.remove(opened_text) }
+    if fs.exists(source_text) { fs.remove(source_text)! }
+    if fs.exists(envelope_text) { fs.remove(envelope_text)! }
+    if fs.exists(opened_text) { fs.remove(opened_text)! }
     source: Path.from(source_text)
     envelope: Path.from(envelope_text)
     opened: Path.from(opened_text)
-    source.write_atomic(abc)
+    source.write_atomic(abc)!
     file_recipient: crypto.X25519SecretKey.new_random() !! return
     sealed.seal([file_recipient.public_key()], source: source, destination: envelope) !! return
     sealed.open(file_recipient, source: envelope, destination: opened) !! return
-    opened_bytes: fs.read(opened_text)
+    opened_bytes: fs.read(opened_text)!
     print(opened_bytes == "abc")
-    fs.remove(source_text)
-    fs.remove(envelope_text)
-    fs.remove(opened_text)
+    fs.remove(source_text)!
+    fs.remove(envelope_text)!
+    fs.remove(opened_text)!
 }

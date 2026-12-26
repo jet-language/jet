@@ -963,18 +963,44 @@ priv predicate_sql_compare: fn(expr: PredicateExpr, index: Int, prefix: String, 
     Ok("{a} {word} {b}")
 }
 
+priv PREDICATE_SQL_I64_MIN: -9223372036854775808
+priv PREDICATE_SQL_I64_MAX: 9223372036854775807
+
+priv predicate_sql_const_int: fn(expr: PredicateExpr, index: Int) -> Int? {
+    if index < 0 || index >= expr.nodes.len() { return None }
+    node: expr.nodes[index]
+    if node.kind == {
+        .Int -> Val(node.int)
+        .Neg -> {
+            a: predicate_sql_const_int(expr, node.left) ?? return None
+            Val(0 - a)
+        }
+        .Add | .Sub | .Mul -> {
+            a: predicate_sql_const_int(expr, node.left) ?? return None
+            b: predicate_sql_const_int(expr, node.right) ?? return None
+            if node.kind == {
+                .Add -> Val(a + b)
+                .Sub -> Val(a - b)
+                .Path | .Int | .Float | .Text | .Bool | .Absent | .Capture | .Compare | .And | .Or | .Not | .Mul | .Neg | .Len | .StartsWith | .EndsWith | .Contains | .Opaque -> Val(a * b)
+            }
+        }
+        .Path | .Float | .Text | .Bool | .Absent | .Capture | .Compare | .And | .Or | .Not | .Len | .StartsWith | .EndsWith | .Contains | .Opaque -> None
+    }
+}
+
+priv predicate_sql_int: fn(expr: PredicateExpr, index: Int, number: Int, values: ^[String]) -> String PredicateSQLError! {
+    if number < PREDICATE_SQL_I64_MIN || number > PREDICATE_SQL_I64_MAX {
+        return Err(predicate_sql_refuse(expr, index, "SQL integers hold -9223372036854775808 through 9223372036854775807"))
+    }
+    values.push("{number}")
+    Ok("CAST(? AS INTEGER)")
+}
+
 priv predicate_sql_operand: fn(expr: PredicateExpr, index: Int, prefix: String, values: ^[String]) -> String PredicateSQLError! {
     node: expr.nodes[index]
     if node.kind == {
         .Path -> predicate_sql_column(expr, index, prefix)!
-        .Int -> {
-            // SQLite casts a larger number to its nearest 64-bit bound.
-            if node.int > 9223372036854775807 || node.int < -9223372036854775808 {
-                return Err(predicate_sql_refuse(expr, index, "a SQL integer holds 64 bits"))
-            }
-            values.push("{node.int}")
-            Ok("CAST(? AS INTEGER)")
-        }
+        .Int -> predicate_sql_int(expr, index, node.int, ^values)!
         .Float -> {
             values.push("{node.float}")
             Ok("CAST(? AS REAL)")
@@ -989,6 +1015,9 @@ priv predicate_sql_operand: fn(expr: PredicateExpr, index: Int, prefix: String, 
         }
         .Capture -> Err(predicate_sql_refuse(expr, index, "an unbound capture has no SQL value"))
         .Add | .Sub | .Mul -> {
+            if predicate_sql_const_int(expr, index) == .Val(number) {
+                return Ok(predicate_sql_int(expr, index, number, ^values)!)
+            }
             a: predicate_sql_operand(expr, node.left, prefix, ^values)!
             b: predicate_sql_operand(expr, node.right, prefix, ^values)!
             op: if node.kind == {
@@ -999,6 +1028,9 @@ priv predicate_sql_operand: fn(expr: PredicateExpr, index: Int, prefix: String, 
             Ok("({a} {op} {b})")
         }
         .Neg -> {
+            if predicate_sql_const_int(expr, index) == .Val(number) {
+                return Ok(predicate_sql_int(expr, index, number, ^values)!)
+            }
             a: predicate_sql_operand(expr, node.left, prefix, ^values)!
             Ok("(-{a})")
         }
@@ -2084,4 +2116,41 @@ priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?,
     assert_eq(json_schema_field(rules, "seats"), "\"minimum\":2")
     assert_eq(json_schema_field(rules, "end"), "\"x-jet-checks\":[{{\"source\":\".end > .start && .seats >= 2\",\"message\":\"valid range\"}}]")
     assert_eq(json_schema_field(rules, "tags", true), "\"minItems\":1,\"maxItems\":4,\"x-jet-checks\":[{{\"source\":\".tags.len() > 0 && .tags.len() <= 4\",\"message\":\"one to four tags\"}}]")
+}
+
+#Test("sql_where keeps 64-bit integer bounds exact and refuses wider integer bounds and arithmetic") {
+    max_sql: sql_where(lift(".floor <= 9223372036854775807", "", [PredicateCapture]{}), "jet_row") !! panic("i64 max must fit: {err:Debug}")
+    assert_eq(max_sql.values, [String]{"9223372036854775807"})
+    min_sql: sql_where(lift(".floor >= -9223372036854775808", "", [PredicateCapture]{}), "jet_row") !! panic("i64 min must fit: {err:Debug}")
+    assert_eq(min_sql.values, [String]{"-9223372036854775808"})
+    folded_max: sql_where(lift(".floor < 9223372036854775807 + 1 - 1", "", [PredicateCapture]{}), "jet_row") !! panic("folded i64 max must fit: {err:Debug}")
+    assert_eq(folded_max.values, [String]{"9223372036854775807"})
+    folded_min: sql_where(lift(".floor == 0 - 9223372036854775808", "", [PredicateCapture]{}), "jet_row") !! panic("folded i64 min must fit: {err:Debug}")
+    assert_eq(folded_min.values, [String]{"-9223372036854775808"})
+    too_wide: [String]{
+        ".floor < 9223372036854775808",
+        ".floor <= 9223372036854775808",
+        ".floor > 9223372036854775808",
+        ".floor >= 9223372036854775808",
+        ".floor == 9223372036854775808",
+        ".floor != 9223372036854775808",
+        "9223372036854775808 > .floor",
+        ".floor > -9223372036854775809",
+        ".floor >= -9223372036854775809",
+        ".floor < -9223372036854775809",
+        ".floor <= -9223372036854775809",
+        ".floor == -9223372036854775809",
+        ".floor != -9223372036854775809",
+        ".floor < 9223372036854775807 + 1",
+        ".floor > -9223372036854775808 - 1",
+        ".floor < 4611686018427387904 * 2",
+        ".floor < -(-9223372036854775808)",
+    }
+    loop rule in too_wide {
+        if sql_where(lift(rule, "", [PredicateCapture]{}), "jet_row") == {
+            .Ok(_) -> panic("out-of-range SQL bound must fail: {rule}")
+            .Err(failure) -> assert(failure.reason.contains("9223372036854775807"))
+        }
+    }
+    assert_eq(sql_check(PredicateInfo.of(PredicateOrigin.Check, "", "floor", "bound", ".floor < 9223372036854775808"), "jet_row"), None)
 }

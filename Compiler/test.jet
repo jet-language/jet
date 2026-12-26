@@ -1228,28 +1228,29 @@ census_marked_calls: fn(line: String) -> Int? {
 // fuzz: the sema fuzz corpus FUZZ_CORPUS, checked differentially by the jet
 // under test. Each directory of the corpus holds `.jet` programs, and its
 // name is their verdict:
-// - FUZZ_REFUSED (`invalid/<name>.<code>.jet`): `jet check --json` refuses
-//   the program. The code in the name is the refusal it was written for, and
-//   a failing row names it. A `__NUL__` in the file stands for a NUL byte, so
-//   the file is checked from a scratch copy that holds one.
+// - FUZZ_REFUSED (`Invalid/<name>.<code>.jet`): `jet check --json` refuses
+//   the program with the error code in its name. A `__NUL__` in the file
+//   stands for a NUL byte, so the file is checked from a scratch copy that
+//   holds one.
 // - Every other directory: `jet check --json` accepts the program.
-// - FUZZ_RUNS (`differential/`): a program that checks clean also runs at
+// - FUZZ_RUNS (`Differential/`): a program that checks clean also runs at
 //   every CORE_LEVELS level. The first level's run exits 0 and, where the
 //   directory's FUZZ_MANIFEST pairs the program with an `exact-stdout`
 //   output, prints exactly that file. Each later level's run ends as the
 //   first one did (exit code and stdout): the optimizer never changes what a
 //   program does.
 // A check is the row `<corpus>/<dir>/<file>`, and a run adds ` [<level>]`. A
-// program the check refuses does not run, so it has no run rows. No jet may
-// die by a signal, outlive FUZZ_TIMEOUT_MS, or exit FUZZ_INTERNAL_EXIT (an
-// internal compiler error), whatever its row expects. Under a filter only the
-// selected rows report; a selected run row checks its program and runs every
-// level, so it has the first level to compare with.
+// program the check refuses does not run, so its selected run rows fail as
+// unexecuted and never count as compared. No jet may die by a signal, outlive
+// FUZZ_TIMEOUT_MS, or exit FUZZ_INTERNAL_EXIT (an internal compiler error),
+// whatever its row expects. Under a filter only the selected rows report; a
+// selected run row checks its program and runs every level, so it has the
+// first level to compare with.
 FUZZ_CORPUS: "Tests/Fuzz/Sema"
 
-FUZZ_REFUSED: "invalid"
+FUZZ_REFUSED: "Invalid"
 
-FUZZ_RUNS: "differential"
+FUZZ_RUNS: "Differential"
 
 FUZZ_MANIFEST: "manifest.tsv"
 
@@ -1300,8 +1301,25 @@ fuzz_rows: fn(rows: TestRows) {
         if entry.is_dir { dirs.push(entry.name.copy()) }  // copy: the listing keeps its entries
     }
     dirs.sort()
+    if !dirs.contains(FUZZ_REFUSED) {
+        rows.fail("{FUZZ_CORPUS}/{FUZZ_REFUSED}", "corpus directory `{FUZZ_REFUSED}` is missing under `{FUZZ_CORPUS}`")
+    }
+    if !dirs.contains(FUZZ_RUNS) {
+        rows.fail("{FUZZ_CORPUS}/{FUZZ_RUNS}", "corpus directory `{FUZZ_RUNS}` is missing under `{FUZZ_CORPUS}`")
+    }
     ^programs: [FuzzProgram]{}
-    loop dir in dirs { fuzz_programs(rows, setup.checkout, scratch.path, dir, ^programs) }
+    ^run_dir_programs: 0
+    loop dir in dirs { fuzz_programs(rows, setup.checkout, scratch.path, dir, ^programs, ^run_dir_programs) }
+    ^selected_run_programs: 0
+    loop program in programs {
+        if program.runs { selected_run_programs += 1 }
+    }
+    if CORE_LEVELS.len() == 0 && (selected_run_programs > 0 || (rows.filter == "" && run_dir_programs > 0)) {
+        rows.fail("{FUZZ_CORPUS}/{FUZZ_RUNS}", "CORE_LEVELS is empty, so `{FUZZ_CORPUS}/{FUZZ_RUNS}` yielded no executed runs")
+    }
+    if rows.filter == "" && run_dir_programs > 0 && selected_run_programs == 0 {
+        rows.fail("{FUZZ_CORPUS}/{FUZZ_RUNS}", "`{FUZZ_CORPUS}/{FUZZ_RUNS}` has {run_dir_programs} program(s) but scheduled no runs")
+    }
     if programs.len() == 0 {
         return
     }
@@ -1321,13 +1339,25 @@ fuzz_rows: fn(rows: TestRows) {
         if program.checked {
             if failure == "" { rows.pass(program.id) } else { rows.fail(program.id, failure) }
         }
-        if failure != "" || !program.runs { skip }
+        if !program.runs { skip }
+        if failure != "" {
+            loop level in CORE_LEVELS {
+                id: "{program.id} [{level}]"
+                if rows.selects(id) {
+                    rows.fail(id, "check failed, so `{level}` never ran: {failure}")
+                }
+            }
+            skip
+        }
         running.push(index)
         loop level in CORE_LEVELS {
             runs.push(fuzz_command(setup, program.cwd, [String]{"run", "-{level}", program.name.copy()}))
         }
     }
     if runs.len() == 0 {
+        if selected_run_programs > 0 || (rows.filter == "" && run_dir_programs > 0) {
+            rows.fail("{FUZZ_CORPUS}/{FUZZ_RUNS}", "`{FUZZ_CORPUS}/{FUZZ_RUNS}` has {run_dir_programs} program(s) but yielded no executed runs")
+        }
         return
     }
     ran: process.run_all(runs, fuzz_jobs(runs.len())) !! {
@@ -1335,16 +1365,21 @@ fuzz_rows: fn(rows: TestRows) {
         return
     }
     ^outcomes: [FuzzOutcome]{}
+    ^executed_runs: 0
     loop index in 0..<runs.len() {
         if ran[index] == {
             // copy: the outcome outlives the receipt it is read from
             .Ok(receipt) -> {
+                executed_runs += 1
                 outcomes.push(FuzzOutcome{failure: fuzz_crash(receipt, "jet run"), code: receipt.code, output: receipt.output.copy(), errors: failure_line(receipt.errors)})
             }
             .Err(error) -> {
                 outcomes.push(FuzzOutcome{failure: "couldn't start jet: {error:Debug}", code: -1, output: "", errors: ""})
             }
         }
+    }
+    if executed_runs == 0 && selected_run_programs > 0 {
+        rows.fail("{FUZZ_CORPUS}/{FUZZ_RUNS}", "`{FUZZ_CORPUS}/{FUZZ_RUNS}` yielded no executed runs")
     }
     loop (at, index) in running {
         program: programs[index]
@@ -1360,7 +1395,7 @@ fuzz_rows: fn(rows: TestRows) {
 
 // The programs of the corpus directory `dir` whose check or run rows are
 // selected, pushed to `programs`.
-fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String, programs: ^[FuzzProgram]) {
+fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String, programs: ^[FuzzProgram], run_dir_programs: ^Int) {
     relative: "{FUZZ_CORPUS}/{dir}"
     directory: files.join(checkout, relative)
     listed: files.list_dir(directory) !! {
@@ -1377,7 +1412,16 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
         return
     }
     runs: dir == FUZZ_RUNS
-    pins: if runs { fuzz_pins(directory) } else { [String:String]{} }
+    if runs { run_dir_programs += names.len() }
+    pins: if {
+        runs -> {
+            fuzz_pins(directory) !! {
+                rows.fail("{relative}/{FUZZ_MANIFEST}", "couldn't read `{relative}/{FUZZ_MANIFEST}`: {err.message}")
+                return
+            }
+        }
+        else -> [String:String]{}
+    }
     loop name in names {
         id: "{relative}/{name}"
         ^run_level_selected: false
@@ -1415,9 +1459,10 @@ fuzz_programs: fn(rows: TestRows, checkout: String, scratch: String, dir: String
 
 // The `exact-stdout` pairs of a FUZZ_RUNS directory's FUZZ_MANIFEST
 // (`source<TAB>output<TAB>relation<TAB>exception` rows): source -> output.
-fuzz_pins: fn(directory: String) -> [String:String] {
+// A missing or unreadable manifest fails instead of silently skipping pins.
+fuzz_pins: fn(directory: String) -> [String:String] Err! {
     ^pins: [String:String]{}
-    text: files.read(files.join(directory, FUZZ_MANIFEST)) !! return pins
+    text: files.read(files.join(directory, FUZZ_MANIFEST)) !! return Err("{err:Debug}")
     loop line in text.split("\n") {
         if line.starts_with("#") { skip }
         fields: line.split("\t").to_list()
@@ -1425,7 +1470,7 @@ fuzz_pins: fn(directory: String) -> [String:String] {
             pins[fields[0].copy()] = fields[1].copy()  // copy: the map outlives the manifest text
         }
     }
-    pins
+    Ok(pins)
 }
 
 // How many fuzz checks or runs go at once: the packages suite's sizing, with
@@ -1464,8 +1509,17 @@ fuzz_check_failure: fn(program: FuzzProgram, receipt: ProcessReceipt) -> String 
     crash: fuzz_crash(receipt, "jet check")
     if crash != "" { return crash }
     if program.refused {
+        expected: fuzz_named_code(program.name)
         if receipt.success {
-            return "`jet check` accepted it; it was written to be refused with {fuzz_named_code(program.name)}"
+            return "`jet check` accepted it; it was written to be refused with {expected}"
+        }
+        if expected == "no named code" {
+            return "invalid corpus file `{program.name}` names no expected error code"
+        }
+        codes: fuzz_error_codes(receipt.output)
+        if !codes.contains(expected) {
+            got: if codes.len() == 0 { failure_line(receipt.errors) } else { codes.join(", ") }
+            return "`jet check` refused it without `{expected}`; got {got}"
         }
         return ""
     }
@@ -1484,6 +1538,8 @@ fuzz_named_code: fn(name: String) -> String {
 
 // Why one run row fails; "" when it passes. The first level's run exits 0
 // and prints its pinned output; a later level's ends as the first one did.
+// A program whose first level failed (non-zero exit or crash) never counts
+// as compared at later levels.
 fuzz_run_failure: fn(program: FuzzProgram, first: FuzzOutcome, this: FuzzOutcome, is_first: Bool) -> String {
     if this.failure != "" { return this.failure.copy() }
     if is_first {
@@ -1497,6 +1553,9 @@ fuzz_run_failure: fn(program: FuzzProgram, first: FuzzOutcome, this: FuzzOutcome
     if first.failure != "" {
         return "the {CORE_LEVELS[0]} run failed, so this one has nothing to agree with: {first.failure}"
     }
+    if first.code != 0 {
+        return "the {CORE_LEVELS[0]} run exited {first.code}, so this one has nothing to agree with: {first.errors}"
+    }
     if this.code != first.code {
         return "`jet run` exited {this.code}, but {first.code} at {CORE_LEVELS[0]}: {this.errors}"
     }
@@ -1507,21 +1566,35 @@ fuzz_run_failure: fn(program: FuzzProgram, first: FuzzOutcome, this: FuzzOutcome
     ""
 }
 
-// The error reports of a `jet check --json` answer, each `<name>: <message>`.
-fuzz_reports: fn(output: String) -> [String] {
+// The error codes of a `jet check --json` answer.
+fuzz_error_codes: fn(output: String) -> [String] {
     tree: json.parse(output) !! return [String]{}
-    ^reports: [String]{}
+    ^codes: [String]{}
     if json_field(tree, "reports") == .Array(items) {
         loop item in items {
             if json_field(item, "severity") != (Dyn.Text("error")) { skip }
+            if json_field(item, "code") == .Text(code) { codes.push("{code}") }
+        }
+    }
+    codes
+}
+
+// The error (or blocking lint) reports of a `jet check --json` answer, each
+// `<name>: <message>`.
+fuzz_reports: fn(output: String) -> [String] {
+    tree: json.parse(output) !! return [String]{}
+    ^reports: [String]{}
+    ^other: [String]{}
+    if json_field(tree, "reports") == .Array(items) {
+        loop item in items {
+            severity: json_field(item, "severity")
             if json_field(item, "name") == .Text(name) {
-                if json_field(item, "message") == .Text(what) { reports.push("{name}: {what}") } else {
-                    reports.push("{name}:")
-                }
+                entry: if json_field(item, "message") == .Text(what) { "{name}: {what}" } else { "{name}:" }
+                if severity == (Dyn.Text("error")) { reports.push(entry) } else { other.push(entry) }
             }
         }
     }
-    reports
+    if reports.len() > 0 { reports } else { other }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,99 @@
+package: {
+    name: "actor_reply_and_turn_outcomes"
+    authority: { allow: [IO] }
+}
+
+use actor: core.actor
+
+Msg: enum {
+    Single(actor.Reply<Int>),
+    Twice(reply: actor.Reply<Int>, after_second: Sender<Bool>),
+    NoAnswer(actor.Reply<Int>),
+    FailAfterReply(actor.Reply<Int>),
+    PanicAfterReply(actor.Reply<Int>),
+    TwiceThenFail(reply: actor.Reply<Int>, after_second: Sender<Bool>),
+    Bump(Int),
+}
+
+fresh: fn() -> Int Err! { Ok(7) }
+
+handle: fn(total: Int, msg: Msg) -> Int Err! {
+    if msg == {
+        .Single(reply) -> {
+            reply.answer(total)
+            Ok(total)
+        }
+        .Twice(reply, after_second) -> {
+            reply.answer(total)
+            reply.answer(total + 1)
+            if after_second.try_send(true) == .Ok(_) {}
+            Ok(total)
+        }
+        .NoAnswer(_) -> Ok(total)
+        .FailAfterReply(reply) -> {
+            reply.answer(total)
+            Err("after reply")
+        }
+        .PanicAfterReply(reply) -> {
+            reply.answer(total)
+            panic("boom after reply")
+        }
+        .TwiceThenFail(reply, after_second) -> {
+            reply.answer(total)
+            reply.answer(total + 1)
+            if after_second.try_send(true) == .Ok(_) {}
+            Err("twice then fail")
+        }
+        .Bump(n) -> Ok(total + n)
+    }
+}
+
+plain_handle: fn(total: Int, msg: Msg) -> Int {
+    if msg == {
+        .Single(reply) -> {
+            reply.answer(total)
+            total
+        }
+        .Twice(reply, after_second) -> {
+            reply.answer(total)
+            reply.answer(total + 1)
+            if after_second.try_send(true) == .Ok(_) {}
+            total
+        }
+        .NoAnswer(_) -> total
+        .Bump(n) -> total + n
+        .FailAfterReply(_) | .PanicAfterReply(_) | .TwiceThenFail(_, _) -> total
+    }
+}
+
+run: fn() {
+    { sender: m1_tx, receiver: m1_rx }: channel<Bool>(capacity: 1)
+    { sender: m2_tx, receiver: m2_rx }: channel<Bool>(capacity: 1)
+    worker: actor.supervise(fresh, handle, .Restart{limit: 4}) !! panic("supervise")
+    print("single: {worker.ask(Msg.Single) ?? -1}")
+    print("twice: {worker.ask(fn(r: ^^actor.Reply<Int>) -> Msg { Msg.Twice{reply: r, after_second: m1_tx.copy()} }) ?? -1}")
+    print("after_twice: {m1_rx.try_receive() ?? false}")
+    print("no_answer: {worker.ask(Msg.NoAnswer) ?? -1}")
+    worker.send(Msg.Bump(3)) !! panic("bump")
+    print("bumped: {worker.ask(Msg.Single) ?? -1}")
+    print("failed: {worker.ask(Msg.FailAfterReply) ?? -1}")
+    print("after_fail_restart: {worker.ask(Msg.Single) ?? -1}")
+    print("panicked: {worker.ask(Msg.PanicAfterReply) ?? -1}")
+    print("after_panic_restart: {worker.ask(Msg.Single) ?? -1}")
+    print("twice_then_fail: {worker.ask(fn(r: ^^actor.Reply<Int>) -> Msg { Msg.TwiceThenFail{reply: r, after_second: m2_tx.copy()} }) ?? -1}")
+    print("after_twice_fail: {m2_rx.try_receive() ?? false}")
+    worker.stop()
+    print("stopped: {worker.ask(Msg.Single) ?? -1}")
+
+    stopper: actor.supervise(fresh, handle, .Stop) !! panic("stopper")
+    print("stop_fail: {stopper.ask(Msg.FailAfterReply) ?? -1}")
+    print("stop_after: {stopper.ask(Msg.Single) ?? -1}")
+
+    { sender: m3_tx, receiver: m3_rx }: channel<Bool>(capacity: 1)
+    plain: actor.spawn(10, plain_handle)
+    print("plain_twice: {plain.ask(fn(r: ^^actor.Reply<Int>) -> Msg { Msg.Twice{reply: r, after_second: m3_tx.copy()} }) ?? -1}")
+    print("plain_after_twice: {m3_rx.try_receive() ?? false}")
+    print("plain_no_answer: {plain.ask(Msg.NoAnswer) ?? -1}")
+    plain.stop()
+    print("plain_stopped: {plain.ask(Msg.Single) ?? -1}")
+}
