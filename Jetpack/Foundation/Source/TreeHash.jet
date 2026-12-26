@@ -208,6 +208,29 @@ foundation_hash_regular_nofollow: fn(path: String, expected: Stat, hasher: ^Stre
 FoundationNofollowFile: struct {
     handle: FileReader,
     expected: Stat,
+
+    // Hash the opened regular file up to its observed size. An installed
+    // compiler can include its whole runtime and exceed a tree member's
+    // limit. The path and the handle must still name the unchanged file.
+    sha256_hex: fn(^self, path: String) -[FS]> String IOError! {
+        ^hasher: StreamingSHA256.new()
+        ^actual_length: 0
+        loop {
+            chunk: self.handle.read_bytes(FOUNDATION_READ_CHUNK)!
+            if chunk.len() == 0 { break }
+            actual_length += chunk.len()
+            if actual_length > self.expected.size {
+                return Err(foundation_io_error(false, path, "file grew while hashing"))
+            }
+            hasher.update(chunk)
+        }
+        after: self.handle.stat()!
+        path_after: files.stat(path)!
+        if actual_length != self.expected.size || !foundation_same_file_identity(self.expected, after) || !foundation_same_file_identity(self.expected, path_after) {
+            return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("file changed while hashing")}))
+        }
+        Ok(hasher.finalize_hex())
+    }
 }
 
 foundation_open_regular_nofollow: fn(path: String) -[FS]> FoundationNofollowFile IOError! {
@@ -231,23 +254,7 @@ foundation_sha256_file_hex: fn(path: String) -[FS]> String IOError! {
     if opened.expected.size > syntax.MAX_TREE_FILE_BYTES {
         return Err(foundation_io_error(false, path, "file exceeds the tree hashing bound"))
     }
-    ^hasher: StreamingSHA256.new()
-    ^actual_length: 0
-    loop {
-        chunk: opened.handle.read_bytes(FOUNDATION_READ_CHUNK)!
-        if chunk.len() == 0 { break }
-        actual_length += chunk.len()
-        if actual_length > syntax.MAX_TREE_FILE_BYTES {
-            return Err(foundation_io_error(false, path, "file grew beyond the tree hashing bound"))
-        }
-        hasher.update(chunk)
-    }
-    after: opened.handle.stat()!
-    path_after: files.stat(path)!
-    if actual_length != opened.expected.size || !foundation_same_file_identity(opened.expected, after) || !foundation_same_file_identity(opened.expected, path_after) {
-        return Err(IOError.Other(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("file changed while hashing")}))
-    }
-    Ok(hasher.finalize_hex())
+    opened.sha256_hex(path)!
 }
 
 // One regular file read from the shared no-follow handle. The caller's finite
