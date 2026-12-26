@@ -1062,11 +1062,9 @@ priv TableSlots: struct<E> {
             panic("mem.TableSlots.edit_at: index {index} is outside 0..<{self.count}")
         }
         if self.buf == .Val(buf) {
-            #Raw("slot `index` holds a live value moved out for in-place mutation and moved right back") {
-                ^held: __ptr_read_move<E>(buf.slot(index))
-                out: f(^held)
-                __ptr_write_uninit<E>(buf.slot(index), ^^held)
-                return out
+            #Raw("slot `index` holds a live value, and `self` is lent for writing until `f` returns, so nothing else reads or moves it") {
+                held: buf.slot(index)
+                return f(held.*)
             }
         }
         panic("mem.TableSlots.edit_at: missing backing buffer")
@@ -1651,6 +1649,24 @@ priv MemTestOwnedCloser: struct {
     assert(none.grow(7, 8) && none.len() == 0 && none.push(4) == 0)
     assert(!none.grow(1152921504606846976, 8))
     assert_eq(none.with_at(0)[0], 4)
+}
+
+#Test("TableSlots.edit_at changes the entry where it stands") {
+    ^slots: TableSlots<{name: String, count: Int}>.new(2, 8) ?? panic("TableSlots")
+    _: slots.push({name: "one text that is far too long to stand in its value", count: 1})
+    _: slots.push({name: "b", count: 5})
+    loop turn in 0..<3 {
+        shown: slots.edit_at<Int>(0, fn(held: ^{name: String, count: Int}) -> Int {
+            held.count += 10
+            held.name = "{held.name}, and it grows"
+            held.count
+        })
+        assert_eq(shown, 11 + turn * 10)
+    }
+    assert_eq(slots.with_at(0)[0].count, 31)
+    assert_eq(slots.with_at(0)[0].name, "one text that is far too long to stand in its value, and it grows, and it grows, and it grows")
+    assert_eq(slots.with_at(1)[0].name, "b")
+    assert_eq(slots.with_at(1)[0].count, 5)
 }
 
 #Test("TableSlots lends live entries only and reads a word outside its trailer as empty") {

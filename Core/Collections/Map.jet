@@ -1225,3 +1225,45 @@ priv TableCloseItem: struct {
     assert(m.is_empty())
     assert_eq("{m}", "[:]")
 }
+
+#Test("a stop inside an edit frees every key and value once") {
+    table_close_reset(6)
+    table_close_reset(7)
+    job: #Task {
+        ^m: HashMapTable<TableCloseItem, TableCloseItem>.new()
+        loop i in 0..<4 {
+            k: TableCloseItem{id: i, label: "key {i} is too long to stand in its value", counter_slot: 6}
+            v: TableCloseItem{id: i, label: "value {i} is too long to stand in its value", counter_slot: 7}
+            assert(m.insert(^^k, ^^v) == None)
+        }
+        probe: TableCloseItem{id: 2, label: "key 2 is too long to stand in its value", counter_slot: 6}
+        _: m.edit_value(probe, fn(v: ^TableCloseItem) {
+            v.label = "{v.label}, changed before the stop"
+            if v.id == 2 { panic("edit-boom") }
+        })
+        m.len()
+    }
+    if job.join() == {
+        .Err(.Panicked(reason)) -> assert(reason.contains("edit-boom"))
+        .Err(_) -> panic("expected Panicked(edit-boom)")
+        .Ok(_) -> panic("expected a stop")
+    }
+    // Four keys and the probe; four values.
+    assert_eq(table_close_read(6), 5)
+    assert_eq(table_close_read(7), 4)
+}
+
+#Test("counts finishes a full block, grows on a miss and resumes with hits") {
+    assert_eq(__list_counts([String]{}).len(), 0)
+    ^keys: [String]{}
+    loop i in 0..<257 {
+        keys.push("a key held outside the inline buffer {i}")
+        keys.push("a key held outside the inline buffer {i}")
+        keys.push("a key held outside the inline buffer 0")
+    }
+    counts: __list_counts(keys)
+    assert_eq(counts.len(), 257)
+    assert_eq(counts.get(keys[0]), Val(259))
+    loop i in 1..<257 { assert_eq(counts.get(keys[i * 3]), Val(2)) }
+    assert_eq(__list_counts(["x", "x", "y"]).get("y"), Val(1))
+}
