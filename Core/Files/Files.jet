@@ -4001,50 +4001,49 @@ priv walk_batch: fn(context: Int, directory: Int, depth: Int, root: String, igno
     ^entries: [WalkEntry]{}
     ^children: [{key: String, directory: Int}]{}
     loop {
-        entry: rt.walk_next(context, directory)
-        if entry.status_reason != None {
-            return Err(walk_error(.Read, entry.status, entry.status_code, entry.status_reason, root))
+        {at_end, child, directory: is_dir, file, path, relative, rules_file, status, status_code, status_reason}: rt.walk_next(context, directory)
+        if status_reason != None {
+            return Err(walk_error(.Read, status, status_code, status_reason, root))
         }
-        if entry.at_end { break }
-        ^skipped: skip.len() > 0 && skip.contains(basename(entry.relative))
+        if at_end { break }
+        ^skipped: skip.len() > 0 && skip.contains(basename(relative))
         if !skipped && ignore != None {
-            skipped = entry.rules_file || rt.walk_ignored(context, directory, entry.relative, entry.directory)
+            skipped = rules_file || rt.walk_ignored(context, directory, relative, is_dir)
         }
-        if !skipped && (!files_only || (!entry.directory && entry.file)) {
-            entries.push(WalkEntry{path: entry.path.copy(), relative: entry.relative.copy(), is_dir: entry.directory, depth: depth})
+        if is_dir && !skipped {
+            if ignore != None { rt.walk_inherit(context, child, directory) }
+            // The walk joins a child's name to its directory with `/`.
+            children.push({key: "{path}/", directory: child})
+        } else if child != 0 {
+            rt.walk_release(context, child)
         }
-        if skipped || !entry.directory {
-            // Only a directory has a child slot to release.
-            if entry.child != 0 { rt.walk_release(context, entry.child) }
-            skip
-        }
-        if ignore != None { rt.walk_inherit(context, entry.child, directory) }
-        // The walk joins a child's name to its directory with `/`.
-        children.push({key: "{entry.path}/", directory: entry.child})
+        if skipped || (files_only && (is_dir || !file)) { skip }
+        walk_add_entry(^entries, WalkEntry{path: path, relative: relative, is_dir: is_dir, depth: depth})
     }
-    walk_sort_entries(^entries)
+    if entries.len() > WALK_INSERT_LIMIT {
+        entries.sort_by(fn(left: WalkEntry, right: WalkEntry) { right.relative <=> left.relative })
+    }
     walk_sort_children(^children)
     Ok(WalkFrame{entries: entries, children: children, depth: depth})
 }
 
-priv walk_sort_entries: fn(entries: ^[WalkEntry]) {
-    n: entries.len()
-    if n <= 1 {
+// Keep small batches in reverse order while reading them. Find the end of
+// the equal range so ties keep their input order, then shift the suffix once.
+// Bound the shifts for wide directories and sort those in bulk.
+priv WALK_INSERT_LIMIT: 32
+
+priv walk_add_entry: fn(entries: ^[WalkEntry], entry: ^^WalkEntry) {
+    ^high: entries.len()
+    if high >= WALK_INSERT_LIMIT {
+        entries.push(entry)
         return
     }
-    if n <= 32 {
-        ^i: 1
-        loop i < n {
-            ^j: i
-            loop j > 0 && entries[j - 1].relative < entries[j].relative {
-                entries.__swap(j - 1, j)
-                j -= 1
-            }
-            i += 1
-        }
-        return
+    ^low: 0
+    loop low < high {
+        mid: (low + high) /% 2
+        if entries[mid].relative < entry.relative { high = mid } else { low = mid + 1 }
     }
-    entries.sort_by(fn(left: WalkEntry, right: WalkEntry) { right.relative <=> left.relative })
+    entries.insert(low, entry)
 }
 
 priv walk_sort_children: fn(children: ^[{key: String, directory: Int}]) {
