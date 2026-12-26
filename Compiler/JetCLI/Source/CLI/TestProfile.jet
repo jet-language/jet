@@ -295,6 +295,7 @@ TestMemberKept: struct {
 
 // How a run of the profile ended, or how its kept run did.
 TestMemberEnd: struct {
+    reused: String{""},
     done: Bool,
     code: Int,
     output: String,
@@ -357,7 +358,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
                 unit: store.units.get(id) ?? return Err("the kept result of `{run.label}` is gone")
                 if test_member_kept(unit.output) == .Val(result) {
                     cli_files.write_bytes(shared5.rooted_join(scratch.path, "{index}/out.{result.kind}"), result.report) !! return verbs.VerbOutput{stdout: "", stderr: "jet test: profile `{profile}`: couldn't restore a kept result: {err:Debug}\n", exit_code: verbs.EXIT_USER_ERROR2}
-                    end = TestMemberEnd{done: true, code: verbs.EXIT_OK2, output: result.output.move(), errors: result.errors.move()}
+                    end = TestMemberEnd{reused: found.note.copy(), done: true, code: verbs.EXIT_OK2, output: result.output.move(), errors: result.errors.move()}
                 }
             }
             if !quiet { shared5.write_notice("jet test: profile `{profile}`, `{run.label}`: {found.note}\n") }
@@ -399,6 +400,7 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
     ^exit_code: verbs.EXIT_OK2
     ^summary: ""
     loop (index, run) in runs {
+        first_result: results.len()
         child: finished[index]
         // A `list` run names its tests in its own output and records nothing.
         if listing {
@@ -461,6 +463,14 @@ runs3: fn(profile: String, root: String, settings: [test_settings.TestSetting], 
                 loop result in shared5.test_record_results(report.records, test_profiles.TEST_SUITE_TESTS, run.label) {
                     results.push(result)
                 }
+            }
+        }
+        // A restored report stands for every row in the member. Keep the
+        // baseline unchanged and mark both the displayed and JSON results.
+        if child.reused != "" {
+            kit.execute_note(^results, child.reused, measured: false, start: first_result)
+            if !quiet {
+                loop at in first_result..<results.len() { testkit.kit_report_row(results[at]) }
             }
         }
         if wholes[index] != "" && waiting.contains(index) {

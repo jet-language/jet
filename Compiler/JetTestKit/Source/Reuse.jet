@@ -87,8 +87,8 @@ store_off: fn() -> Store { Store{path: ""} }
 
 // The store of `suite` in the state directory `dir`. A missing, older or
 // damaged one is empty.
-store_open: fn(dir: String, suite: String) -> Store {
-    ^store: store_read(dir, suite)
+store_open: fn(dir: String, suite: String, pool: Bool{false}) -> Store {
+    ^store: store_read(dir, suite, pool)
     text: files.read(large_path(store)) !! return store
     loop line in text.split("\n") {
         record: state.input_line_read(line) ?? skip
@@ -130,11 +130,22 @@ file_replace: fn(path: String, text: String) {
     files.rename(staged, path).drop("a lost file only costs the work again")
 }
 
-store_read: fn(dir: String, suite: String) -> Store {
+// Only a code suite's pool removes its own row destination before launching
+// children. A recorded corpus command can see even the suite variables.
+// Lengths distinguish a newline in a value from another variable.
+environment_digest: fn(rows: [String], pool: Bool) -> String {
+    ^parts: [String]{}
+    loop row in rows {
+        if pool && row.starts_with("{environment_names.ENV_JET_TEST_SUITE_ROWS}=") { skip }
+        parts.push("{row.count_bytes()}:{row}")
+    }
+    state.input_digest_of(parts.join("").bytes())
+}
+
+store_read: fn(dir: String, suite: String, pool: Bool) -> Store {
     ^store: Store{
         path: files.join(dir, "reuse/{suite}.tsv"),
-        // What `jet test` hands a code suite reaches none of the suite's runs.
-        environment: state.input_digest_of(state.input_environment().filter(fn(row) { !row.starts_with(environment_names.ENV_JET_TEST_SUITE) }).join("\n").bytes()),
+        environment: environment_digest(state.input_environment(), pool),
         machine: state.input_digest_of(state.input_machine().bytes()),
         saved_ns: state.input_now(),
     }
@@ -441,4 +452,13 @@ store_summary: fn(store: Store) -> String {
     assert_eq(rows_line([5, 1, 2, 3]), "1-3,5")
     assert_eq(rows_read("1-3,5", 6), Val([1, 2, 3, 5]))
     assert_eq(rows_read("1-3,5", 5), None)
+}
+
+#Test("the environment key preserves variable boundaries and suite inputs") {
+    assert(environment_digest([String]{"A=a\nB=b"}, false) != environment_digest([String]{"A=a", "B=b"}, false))
+    rows: [String]{"{environment_names.ENV_JET_TEST_SUITE_ROWS}=first"}
+    empty: environment_digest([String]{}, false)
+    assert(environment_digest(rows, false) != empty)
+    assert_eq(environment_digest(rows, true), empty)
+    assert(environment_digest([String]{"{environment_names.ENV_JET_TEST_SUITE_FILTER}=one"}, false) != empty)
 }

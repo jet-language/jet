@@ -10,7 +10,7 @@ use {
     json: core.encoding.json
     sys: core.sys
     build.[parse_build_args]
-    admit.[BaselineRule, CC_PACK_SOURCE, CC_PACK_TABLE, Compared, Disposition, KNOWN_LEDGER, PinnedAsset, Pre, ROWS_SCHEMA, RowFile, SuiteResult, SuiteRow, baseline_info, baseline_picks, carried_stale, chain_row, column_text, compare_suites, cpu_count, current_seed, flaky_row, gate_preflight, jetpack_keys, judged_release, kit_suites, ledger_changes, ledger_ids, ledger_owns, merge_tree_conflicts, merged_rows, native_suites_of, new_ctx, parse_admit_args, parse_chain_result, parse_dispositions, parse_row_file, pinned_asset_problem, pinned_assets, registries_verdict, rerun_ids, reused_flaky, reused_results, row_file_problems, row_file_text, shard_pool, speed_detail, suite_row, suite_vars, untracked_row, unused_dispositions]
+    admit.[BaselineRule, CC_PACK_SOURCE, CC_PACK_TABLE, Compared, Disposition, KNOWN_LEDGER, PinnedAsset, Pre, ROWS_SCHEMA, RowFile, SuiteResult, SuiteRow, baseline_info, baseline_picks, carried_stale, chain_row, column_text, compare_suites, cpu_count, current_seed, flaky_row, gate_preflight, jetpack_keys, judged_release, kit_suites, ledger_changes, ledger_ids, ledger_owns, merge_tree_conflicts, merged_rows, native_suites_of, new_ctx, parse_admit_args, parse_chain_result, parse_dispositions, parse_row_file, pinned_asset_problem, pinned_assets, registries_verdict, rerun_ids, reused_flaky, reused_results, row_file_problems, row_file_text, shard_pool, speed_detail, suite_batch, suite_row, suite_vars, untracked_row, unused_dispositions]
     gate.[Remote, Tag, admission_problems, github_slug, next_release_name, remote_problems, remote_tags, tag_commit]
     publish.[AUDIT_DIR, Outcome, Programs, STAGE_DIR, Signer, candidate_step, pinned_hash_problems, repack_problems, upload_step, write_audit]
     record.[CANDIDATE_FILE, CANDIDATE_SCHEMA, NOTES_FILE, SIGNATURE_FILE, content_digest, sealed_record, verify_digest]
@@ -962,7 +962,7 @@ boot_seeds: fn(label: String) -[FS, Env]> String {
 // tree lacks Core.
 CORE_READING_JET: "#!/bin/sh\nif [ ! -f \"$JET_TOOLCHAIN_ROOT/Core/Core.jet\" ]; then\n  echo \"Error: Jet.DriverOperationFailed: Can't read Core/Core.jet\" >&2\n  exit 1\nfi\necho preflight probe\n"
 
-#Test("an admit whose release column's compiler can't read its tree's Core is refused at preflight, with no gains or losses") {
+admit_fixture: fn() -> Pre {
     seeds: files.mkdtemp("jet-release-preflight-") !! panic("scratch: {err:Debug}")
     put_seed(files.join(seeds, "a0.0.25"), CORE_READING_JET, "a0.0.25")
     files.set_mode(files.join(seeds, "a0.0.25/jet"), 493) !! panic("chmod jet: {err:Debug}")
@@ -971,7 +971,32 @@ CORE_READING_JET: "#!/bin/sh\nif [ ! -f \"$JET_TOOLCHAIN_ROOT/Core/Core.jet\" ];
     column: baseline_info(seeds, release)
     assert_eq(column.error, "")
     work_root: files.mkdtemp("jet-release-preflight-work-") !! panic("scratch: {err:Debug}")
-    pre: Pre{errors: [String]{}, root: seeds.copy(), state: work_root.copy(), seeds: seeds.copy(), work_root: work_root.copy(), sha: COMMIT, release: release.copy(), baseline: column.copy(), native: [String]{"golden", "ui", "cases", "registries"}, dispositions: [Disposition]{}, admission: Admission{admitted: true, text: ""}}
+    Pre{errors: [String]{}, root: seeds.copy(), state: work_root.copy(), seeds: seeds.copy(), work_root: work_root.copy(), sha: COMMIT, release: release.copy(), baseline: column.copy(), native: [String]{"golden", "ui", "cases", "registries"}, dispositions: [Disposition]{}, admission: Admission{admitted: true, text: ""}}
+}
+
+#Test("only opted-in candidate shards reuse test results, never retries or the release") {
+    pre: admit_fixture()
+    loop enabled in [false, true] {
+        ^args: [String]{COMMIT}
+        if enabled { args.push("--reuse-results") }
+        ctx: new_ctx(parse_admit_args(args), pre, pre.work_root)
+        loop side in ["candidate", "release"] {
+            loop tag in ["", "retry"] {
+                batch: suite_batch(ctx, side, "corpora", tag, [String]{}, 2)
+                assert_eq(batch.jobs.len(), 2)
+                loop job in batch.jobs {
+                    assert(job.argv.contains("corpora") && job.argv.contains("--results") && job.argv.contains("--compiler"))
+                    assert_eq(job.argv.contains("--reuse"), enabled && side == "candidate" && tag == "")
+                }
+            }
+        }
+    }
+}
+
+#Test("an admit whose release column's compiler can't read its tree's Core is refused at preflight, with no gains or losses") {
+    pre: admit_fixture()
+    work_root: pre.work_root
+    column: pre.baseline
     // A release tree with Core: the column's compiler passes and the run goes on.
     ^whole: new_ctx(parse_admit_args([String]{COMMIT}), pre, files.join(work_root, "whole"))
     put(files.join(whole.release_tree, "Core/Core.jet"), "\n")
