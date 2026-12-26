@@ -271,8 +271,10 @@ FILES_STATX_MNT_ID: I64{OS_FLAG_STATX_MNT_ID}
 // One folder on the way down: the frame above it @0 or 0, its descriptor @8, -1
 // while it is closed, its listing @16 or 0, bytes read @24 and used @32, device
 // @40 and number @48 once it was closed, and the name of the folder below it
-// that is being emptied @56, 0 or as long as @64 says.
-FILES_FRAME_BYTES: I64{72}
+// that is being emptied @56, 0 or as long as @64 says. For a walk that removes
+// nothing, the names of its folders still to be entered @72, an owned text or 0
+// of names that each end in a zero byte, and where the next one starts @80.
+FILES_FRAME_BYTES: I64{88}
 
 // How many folders stay open on the way down.
 FILES_FRAMES_OPEN: I64{64}
@@ -285,6 +287,7 @@ files_frame_new: fn(above: I64, fd: I64) -> I64 {
     fd_put(frame, I64{24}, I64{0})
     fd_put(frame, I64{32}, I64{0})
     fd_put(frame, I64{56}, I64{0})
+    fd_put(frame, I64{72}, I64{0})
     frame
 }
 
@@ -467,6 +470,7 @@ files_frame_leave: fn(frame: I64, failure: I64, emptied: Bool) -> I64 {
     fd: fd_word(frame, I64{8})
     files_frame_unlist(frame)
     files_frame_unname(frame)
+    if (fd_word(frame, I64{72}) != I64{0}) { jet_rt_string_drop(fd_word(frame, I64{72})) }
     jet_rt_free(frame, FILES_FRAME_BYTES, I64{8})
     if (above == I64{0}) { return failure }
     back: if (failure < I64{0}) { failure } else { files_frame_back(above, fd) }
@@ -479,22 +483,25 @@ files_frame_leave: fn(frame: I64, failure: I64, emptied: Bool) -> I64 {
 // 1 when the folder of the StatFacts128 `facts` is somewhere in the open folder
 // `held`, in whatever is mounted there too; 0 when not; -errno when something
 // can't be looked at. No link is followed. `held` stays open. What is mounted in
-// it, folder or file, is noted in `seen`.
+// it, folder or file, is noted in `seen`. The way up from that folder can't tell:
+// it ends at the top of its mount, which may be a folder of the tree. Each
+// listing is read once, before the first folder in it is entered, so the walk
+// ends whatever is closed on the way.
 files_tree_holds: fn(held: I64, facts: I64, seen: I64) -> I64 {
     ^frame: files_frame_new(I64{0}, held)
-    ^result: I64{0}
+    ^result: files_frame_folders(frame, seen)
     loop frame != (I64{0}) {
-        record: if (result != I64{0}) { I64{0} } else { files_frame_next(frame) }
-        if (record > I64{0}) {
-            entry: wrapping(record + I64{19})
-            result = files_seen_mounted(fd_word(frame, I64{8}), entry, seen)
-            fd: if (result == I64{0} && files_record_folder(record)) { files_frame_enter(frame, entry, true, I64{0}) } else { I64{-20} }
+        entry: if (result != I64{0}) { I64{0} } else { files_frame_folder(frame) }
+        if (entry != I64{0}) {
+            fd: files_frame_enter(frame, entry, true, I64{0})
             if (fd >= I64{0}) {
                 result = files_same_folder(fd, facts)
-                if (result == I64{0}) { frame = files_frame_down(frame, fd) } else { fs_held_release(fd) }
+                if (result == I64{0}) {
+                    frame = files_frame_down(frame, fd)
+                    result = files_frame_folders(frame, seen)
+                } else { fs_held_release(fd) }
             } else if (fd != I64{-20} && fd != I64{-40} && fd != I64{-2}) { result = fd }
         } else {
-            if (record < I64{0}) { result = record }
             above: fd_word(frame, I64{0})
             left: files_frame_leave(frame, if (result == I64{0}) { I64{0} } else { I64{-1} }, false)
             if (result == I64{0}) { result = left }
@@ -502,6 +509,34 @@ files_tree_holds: fn(held: I64, facts: I64, seen: I64) -> I64 {
         }
     }
     result
+}
+
+// Reads the whole listing of the new `frame`: keeps the names of what may be a
+// folder and notes what is mounted there in `seen`. 0 or -errno.
+files_frame_folders: fn(frame: I64, seen: I64) -> I64 {
+    names: jet_rt_string_builder_new()
+    fd_put(frame, I64{72}, names)
+    fd_put(frame, I64{80}, I64{0})
+    ^result: I64{0}
+    ^record: files_frame_next(frame)
+    loop record > (I64{0}) && result == (I64{0}) {
+        entry: wrapping(record + I64{19})
+        result = files_seen_mounted(fd_word(frame, I64{8}), entry, seen)
+        if files_record_folder(record) { rt_text_append(names, entry, files_c_len(entry) + I64{1}) }
+        if (result == I64{0}) { record = files_frame_next(frame) }
+    }
+    files_frame_unlist(frame)
+    if (result < I64{0}) { result } else if (record < I64{0}) { record } else { I64{0} }
+}
+
+// The next name files_frame_folders kept, or 0. It lasts as long as `frame`.
+files_frame_folder: fn(frame: I64) -> I64 {
+    names: fd_word(frame, I64{72})
+    at: fd_word(frame, I64{80})
+    if (at >= rt_text_len(names)) { return I64{0} }
+    entry: wrapping(rt_text_data(names) + at)
+    fd_put(frame, I64{80}, at + files_c_len(entry) + I64{1})
+    entry
 }
 
 // Files known by device and number: `seen` holds their pairs @0 and how many @8.
