@@ -827,14 +827,15 @@ trace_walk: fn(state: ^TraceState, call: input_recorder.RecorderCall, text: Stri
             skip
         }
         next: "{at}/{part}"
-        if next == "/proc" && rest.len() > 0 {
+        if (next == "/proc" && rest.len() > 0) || next == "/dev" || next == "/sys" {
+            // What is here is known by its name, so a way back up has none.
+            climbs: rest.contains("..")
             ^whole: next
             loop rest.len() > 0 { whole = "{whole}/{rest.pop() ?? ""}" }
-            return trace_kernel(^state, call, whole)
-        }
-        if next == "/dev" || next == "/sys" {
-            ^whole: next
-            loop rest.len() > 0 { whole = "{whole}/{rest.pop() ?? ""}" }
+            if climbs {
+                trace_refuse(^state, "it used {whole}, which goes back up")
+                return TracePlace.Settled
+            }
             return trace_kernel(^state, call, whole)
         }
         last: rest.len() == 0
@@ -1112,6 +1113,11 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert_eq(traced("[ -e '{TRACE_TOLD}reads the clock' ]; exit 0").refusal, "it has a program that reads the clock")
     assert_eq(traced("read x < /dev/urandom; exit 0").refusal, "it drew random numbers from /dev/urandom")
     assert_eq(traced("read x < /proc/sys/kernel/random/uuid").refusal, "it drew random numbers from /proc/sys/kernel/random/uuid")
+    // A name that goes back up is none of the known ones.
+    loop climbing in ["/dev/pts/../urandom", "/proc/self/../sys/kernel/random/uuid", "/sys/fs/cgroup/../../../dev/urandom"] {
+        assert_eq(traced("read x < {climbing}; exit 0").refusal, "it used {climbing}, which goes back up")
+    }
+    assert(traced("cd /proc/self; read x < ../sys/kernel/random/uuid; exit 0").refusal.contains("which goes back up"))
     // The shell is this command's tool, so its own look at the load is none.
     assert_eq(traced("read x < /proc/loadavg").refusal, "")
     // An orphan ends the trace, or can't be looked into any more.
