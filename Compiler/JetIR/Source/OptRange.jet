@@ -1102,6 +1102,26 @@ range_shift: fn(op: shared3.Op2, a: Range2, n: Range2) -> Range2 {
     range_make(a.lo << n.lo, a.hi << n.hi)
 }
 
+#Test("Range ends of exact nonnegative products survive an open upper bound") {
+    up: range_bounds(3, 0, true, false)
+    product: range_binary(.Mul, up, up, true)
+    assert(range_has_lo(product) && product.lo == 9 && !range_has_hi(product))
+    start: range_binary(.FloorDiv, product, range_make(2, 2), true)
+    assert(range_has_lo(start) && start.lo == 4 && !range_has_hi(start))
+    assert(!range_has_lo(range_binary(.Mul, up, up, false)))
+    negative: range_make(-5, -2)
+    assert(!range_has_lo(range_binary(.Mul, up, negative, true)))
+    crossing: range_make(-1, 4)
+    assert(!range_has_lo(range_binary(.Mul, crossing, up, true)))
+    large: range_make(1 << 40, 1 << 41)
+    assert(!range_has_lo(range_binary(.Mul, large, large, true)))
+    wide: range_make(2, 1 << 40)
+    square: range_binary(.Mul, wide, wide, true)
+    assert(range_has_lo(square) && square.lo == 4 && !range_has_hi(square))
+    zero: range_binary(.Mul, range_bounds(0, 0, true, false), up, true)
+    assert(range_has_lo(zero) && zero.lo == 0 && !range_has_hi(zero))
+}
+
 #Test("Range ends of exact steps survive widening independently") {
     start: range_make(3, 3)
     up: range_union(start, range_make(3, 6), true)
@@ -1214,6 +1234,15 @@ range_binary: fn(op: shared3.Op2, a: Range2, b: Range2, exact: Bool{false}) -> R
             range_bounds(lo, hi, lower && range_finite(lo), upper && range_finite(hi))
         }
         .Mul -> {
+            // On nonnegative exact integers each end is monotone in both
+            // factors. Losing an upper bound cannot lower the product.
+            if exact && range_nonnegative(a) && range_nonnegative(b) {
+                low: a.lo * b.lo
+                if !range_finite(low) { return range_top() }
+                if !range_has_hi(a) || !range_has_hi(b) { return range_bounds(low, 0, true, false) }
+                high: a.hi * b.hi
+                return range_bounds(low, high, true, range_finite(high))
+            }
             if !range_inline(a) || !range_inline(b) { return range_top() }
             p1: a.lo * b.lo
             p2: a.lo * b.hi
