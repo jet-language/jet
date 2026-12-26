@@ -242,8 +242,8 @@ NixAdmission: struct {
         store_nix_ensure_dir(downloads, .Admission)!
         download: files.join(downloads, store_nix_store_basename(store_path)!)
         fetched: store_nix_download(endpoint, url, info.info.file_size, download, progress)!
-        stats: store_nix_read_nar(download, compression, tree, info.info.nar_size, store_path)!
-        files.remove(download) !! return Err(store_nix_io_error(.Admission, err))
+        // Check the downloaded bytes before decoding. A damaged frame can
+        // otherwise look like a malformed archive to the NAR reader.
         compressed_hash: fetched.digest
         if info.info.file_hash == .Val(file_hash) {
             expected: store_normalize_nar_hash(file_hash) !! return Err(NixCacheError.new(.CompressedCorruption, "Nix cache FileHash is invalid for {store_path}: {err.message()}"))
@@ -252,6 +252,8 @@ NixAdmission: struct {
                 return Err(NixCacheError.new(.CompressedCorruption, "Nix cache compressed bytes do not match signed FileHash"))
             }
         }
+        stats: store_nix_read_nar(download, compression, tree, info.info.nar_size, store_path)!
+        files.remove(download) !! return Err(store_nix_io_error(.Admission, err))
         actual_nar_hash: store_normalize_nar_hash(stats.digest) !! return Err(NixCacheError.new(.NarCorruption, "Nix NAR hash is invalid for {store_path}: {err.message()}"))
         expected_nar_hash: store_normalize_nar_hash(info.info.nar_hash) !! return Err(NixCacheError.new(.NarCorruption, "Nix NarHash is invalid for {store_path}: {err.message()}"))
         if actual_nar_hash != expected_nar_hash {
