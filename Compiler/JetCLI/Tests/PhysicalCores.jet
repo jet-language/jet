@@ -1,6 +1,10 @@
 // The compiler's default thread count: Linux CPU lists, the affinity mask and
 // the busy time other work holds on its CPUs over a window of /proc/stat.
-use request: jet_cli.request
+use {
+    request: jet_cli.request
+    cli: jet_cli.shared5
+    driver: jet_driver.shared4
+}
 
 #Test("cpu_list_reads_ranges_and_single_cpus") {
     assert_eq(request.cpu_list("0-3,8-9") ?? [Int]{}, [Int]{0, 1, 2, 3, 8, 9})
@@ -43,8 +47,26 @@ use request: jet_cli.request
     assert(request.busy_cpus([Int]{0}, before, before, 0) == None)
 }
 
-#Test("a_small_compile_reads_no_load_and_keeps_every_cpu") {
-    assert_eq(request.default_threads(24, 1000), 24)
+priv thread_snapshot: fn(size: Int) -> driver.AuthorizedSourceSnapshot {
+    file: driver.AuthorizedSourceFile{path: "/width/main.jet", relative_path: "main.jet", identity: "main", source: " ".repeat(size)}
+    root: driver.AuthorizedSourceRoot{canonical_path: "/width", identity: "width", allow_hardlinks: false, files: [driver.AuthorizedSourceFile]{file}}
+    driver.AuthorizedSourceSnapshot{roots: [driver.AuthorizedSourceRoot]{root}, entry_root_identity: "width", entry_path: "/width/main.jet"}
+}
+
+#Test("source_size_never_fixes_automatic_threads") {
+    ^host: cli.batch_host_facts_prepare("/width")
+    host.host_cores = 8
+    host.memory_available = Val(600)
+    loop size in [Int]{0, 1, 65535, 65536, 131072} {
+        sources: thread_snapshot(size)
+        auto: cli.driver_request_with_host(sources, [], None, .Program, host, .Missing)
+        fixed: cli.driver_request_with_host(sources, [], Val(4), .Program, host, .Missing)
+        inherited: cli.build_threads()
+        assert_eq(auto.compiler_threads.cap, inherited)
+        assert_eq(fixed.compiler_threads.cap, Val(4))
+        assert_eq(auto.compiler_threads.memory_available, Val(600))
+        assert_eq(auto.compiler_threads.cores, 8)
+    }
 }
 
 #Test("window_threads_measures_from_the_last_sample_and_never_a_window_too_short") {
@@ -69,11 +91,20 @@ use request: jet_cli.request
     // Over three ticks cpu0 stays busy and cpu1 idles.
     second: request.LoadSample{stat: "cpu0 3 0 0 0 0 0 0 0 0 0\ncpu1 0 0 0 3 0 0 0 0 0 0\n", own_ns: 0, at_ns: 30000000}
     third: request.LoadSample{stat: "cpu0 3 0 0 0 0 0 0 0 0 0\ncpu1 0 0 0 3 0 0 0 0 0 0\n", own_ns: 0, at_ns: 35000000}
-    ^_: request.load_window(2, mask, ^^first)
-    // From `first`: one CPU busy, one left.
-    assert_eq(request.load_window(2, mask, ^^second), 1)
-    // From `second`, not `first`: 5 ms is too short to count load.
-    assert_eq(request.load_window(2, mask, ^^third), 2)
+    ^window: request.LoadWindow{last: first, available: None}
+    request.update_window(^window, mask, ^^second)
+    assert_eq(window.available, Val(1))
+    // A phase starting 5 ms later keeps the answer and the sample.
+    request.update_window(^window, mask, ^^third)
+    assert_eq(window.available, Val(1))
+    assert_eq(window.last.at_ns, 30000000)
+    // Both CPUs are now free. The same request can use both again.
+    idle: request.LoadSample{stat: "cpu0 3 0 0 10 0 0 0 0 0 0\ncpu1 0 0 0 13 0 0 0 0 0 0\n", own_ns: 0, at_ns: 130000000}
+    request.update_window(^window, mask, ^^idle)
+    assert_eq(window.available, Val(2))
+    busy: request.LoadSample{stat: "cpu0 13 0 0 10 0 0 0 0 0 0\ncpu1 0 0 0 23 0 0 0 0 0 0\n", own_ns: 0, at_ns: 230000000}
+    request.update_window(^window, mask, ^^busy)
+    assert_eq(window.available, Val(1))
 }
 
 #Test("threads_left_is_the_mask_less_its_busy_cpus") {

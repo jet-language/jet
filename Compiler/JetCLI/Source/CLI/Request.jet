@@ -1636,26 +1636,6 @@ cpu_list: fn(text: String) -> [Int]? {
     Val(cpus)
 }
 
-// The compiler's thread default: one thread per CPU this process may run on
-// (`logical`, its affinity mask's count under the cgroup's CPU quota), less
-// the CPUs of that mask other work kept busy since the last load sample. A
-// compile runs faster on every hardware thread than on one per physical
-// core, so SMT siblings count as CPUs. Only load on the mask's own CPUs
-// counts: a host busy on CPUs this process may not use leaves it every CPU
-// it may.
-// A compile of fewer than JET_DRIVER_PARSE_MIN_BYTES_PER_THREAD source bytes
-// (`work`) parses on the calling thread and its other pools stay small, so
-// it reads nothing. Otherwise the window runs from the last sample (a
-// compiling verb takes one at startup, jet_cli_load_start) to a second read
-// of `/proc/stat` now: the work of reading the sources fills it, and nothing
-// waits. jet_cli_load_window measures it, and this read starts the next
-// window.
-default_threads: fn(logical: Int, work: Int) -[FS, Time, State]> Int {
-    if work < shared4.PARSE_MIN_BYTES_PER_THREAD { return logical }
-    allowed: allowed_cpus() ?? return logical
-    load_window(logical, allowed, load_sample())
-}
-
 // One end of a load window: `/proc/stat`'s text (`""` when unread), this
 // process's CPU time (`own_ns`, -1 when unread) and the instant of the read.
 LoadSample: struct {
@@ -1664,9 +1644,11 @@ LoadSample: struct {
     at_ns: Int,
 }
 
-// The process's last load sample: a compiling verb's at startup, then each
-// measurement's second read.
-LOAD_SAMPLE: Shared{LoadSample{stat: "", own_ns: -1, at_ns: 0}}
+// The sampler keeps its previous reading for the next window.
+LoadWindow: struct {
+    last: LoadSample,
+    available: Int?,
+}
 
 // The shortest window jet_cli_window_threads reads: one clock tick (USER_HZ
 // 100) per CPU.
@@ -1677,13 +1659,20 @@ load_sample: fn() -[FS, Time]> LoadSample {
     LoadSample{stat: stat, own_ns: trace_process_usage().proc_cpu_ns, at_ns: cli_time.instant().start_ns}
 }
 
-// The thread default over the window from the process's last load sample to
-// `now` (jet_cli_window_threads); `now` becomes the last sample.
-load_window: fn(logical: Int, allowed: [Int], now: ^^LoadSample) -> Int {
-    ^held: LOAD_SAMPLE.guard_edit()
-    threads: window_threads(logical, allowed, held.value, now)
-    held.value = now
-    threads
+// One shared measurement per ten clock ticks, even when multiple builds
+// share this process. Keep the previous answer between measurements. The
+// first window can use the time already spent reading the sources.
+LOAD_REFRESH_NS: 100000000
+
+refresh_due: fn(window: LoadWindow, now_ns: Int) -> Bool {
+    interval: if window.available == None { LOAD_MIN_WINDOW_NS } else { LOAD_REFRESH_NS }
+    now_ns - window.last.at_ns >= interval
+}
+
+update_window: fn(window: ^LoadWindow, allowed: [Int], now: ^^LoadSample) {
+    if !refresh_due(window, now.at_ns) { return }
+    window.available = if allowed.len() == 0 { None } else { Val(window_threads(allowed.len(), allowed, window.last, now)) }
+    window.last = now
 }
 
 // The thread default over the window from `start` to `end`: `logical` when
@@ -1966,16 +1955,6 @@ priv batch_native_session_probe: fn() -> {has: Bool, path: String, embedded: Boo
         return {has: true, path: jet_path, embedded: false, host_part: part_name}
     }
     {has: false, path: "", embedded: false, host_part: ""}
-}
-
-// The source bytes of `snapshot`'s files: the compile's work, which decides
-// whether its thread default measures the host's load.
-snapshot_bytes: fn(snapshot: shared4.AuthorizedSourceSnapshot) -> Int {
-    ^bytes: 0
-    loop root in snapshot.roots {
-        loop file in root.files { bytes += file.source.len() }
-    }
-    bytes
 }
 
 // The compile's native children over the runtime image (this jet's part of
@@ -3384,10 +3363,17 @@ build_threads: fn() -[Env]> Int? {
     Val(count)
 }
 
-// A compiling verb's first load sample, taken before it reads its sources.
-load_start: fn() -[FS, Time, State]> {
-    ^held: LOAD_SAMPLE.guard_edit()
-    held.value = load_sample()
+// Sample alongside the compile. Only this task reads the clock and host
+// counters. Admission in every phase stays a read of shared state.
+load_start: fn() {
+    ^window: LoadWindow{last: load_sample(), available: None}
+    cli_time.sleep(cli_time.duration_ns(LOAD_MIN_WINDOW_NS))
+    loop {
+        allowed: allowed_cpus() ?? [Int]{}
+        update_window(^window, allowed, load_sample())
+        threads_mod.compiler_threads_observe(window.available.copy())
+        cli_time.sleep(cli_time.duration_ns(LOAD_REFRESH_NS))
+    }
 }
 
 core_sources2: fn(input: String) -> CoreSources {
@@ -3544,7 +3530,6 @@ driver_request_with_host: fn(
     toolchain_tree: BatchToolchainTree,
     probe_toolchain_tree: Bool{false},
 ) -> shared4.CompileRequest {
-    work: snapshot_bytes(snapshot)
     ^stamp: shared5_mod.BuildStamp?{None}
     ^contributions: [shared5_mod.LockedBuildContribution]{}
     lock: entry_lock2(snapshot)
@@ -3560,7 +3545,6 @@ driver_request_with_host: fn(
     }
     ci: if host.compiler_identity == .Val(v) { Val("{v}") } else { None }
     cs: if host.compiler_source == .Val(v) { Val("{v}") } else { None }
-    mem: if host.memory_available == .Val(v) { Val(v) } else { None }
     tree: if probe_toolchain_tree {
         toolchain_tree2(snapshot.entry_path)
     } else {
@@ -3578,7 +3562,7 @@ driver_request_with_host: fn(
         eval_config: eval_config,
         core_interface: Val(CoreInterface{at: host.core_interface_at, size: host.core_interface_size}),
         trace_sink: None,
-        compiler_threads: threads_mod.CompilerThreads{cap: Val(threads.copy() ?? (build_threads() ?? default_threads(host.host_cores, work))), cores: host.host_cores, memory_available: mem},
+        compiler_threads: threads_mod.compiler_threads_request(threads, build_threads(), host.host_cores, host.memory_available),
         mode: mode,
         eval_entry: eval_entry,
         tests_optional: mode == shared4.CompileMode.Test && host.tests_optional_env,

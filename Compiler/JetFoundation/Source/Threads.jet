@@ -15,9 +15,9 @@
 // shared tables stay with the caller.
 
 // How many threads the compiler may use. The host fills it: `cap` is the
-// user's `--threads N` (N >= 1), or the host's default when the flag is
-// absent (the CLI's is one thread per CPU of its affinity mask); `None` lets admission
-// start at `cores`. `cores` is the number of CPUs the process may use;
+// user's fixed limit or the limit of a nested step. With no cap, each
+// admission reads the latest count of free cores from the host, defaulting
+// to all of them. `cores` is the number of CPUs the process may use;
 // `memory_available` is the memory free for new work, in bytes, when the
 // host can read it. The cap limits the compiler only, never the threads of a
 // program it builds or runs.
@@ -25,6 +25,13 @@ CompilerThreads: struct {
     cap: Int?,
     cores: Int,
     memory_available: Int?,
+}
+
+// A request fixes only a user limit. Source size belongs to the phase
+// measuring its own work, never to the lifetime of the request.
+compiler_threads_request: fn(explicit: Int?, inherited: Int?, cores: Int, memory: Int?) -> CompilerThreads {
+    cap: if explicit == .Val(count) { Val(count) } else { inherited.copy() }
+    CompilerThreads{cap: cap, cores: cores, memory_available: memory.copy()}
 }
 
 // One thread: every phase runs its jobs inline, in order.
@@ -42,27 +49,81 @@ compiler_threads_single: fn() -> CompilerThreads {
 // copied out for their threads, say) plus `scratch_per_thread` bytes for each
 // thread.
 compiler_threads_admit: fn(threads: CompilerThreads, items: Int, work: Int, min_work_per_thread: Int, scratch_per_thread: Int, parallel_scratch: Int) -> Int {
-    ^limit: compiler_threads_limit(threads)
+    // A serial phase needs no sample and never fixes the next phase's width.
+    if items < 2 || work < 2 * min_work_per_thread { return 1 }
+    budget: thread_budget(threads)
+    ^limit: budget.limit
     if limit > items { limit = items }
     loop limit > 1 && limit * min_work_per_thread > work { limit -= 1 }
     if threads.memory_available == .Val(free) {
         loop limit > 1 && parallel_scratch + limit * scratch_per_thread > free { limit -= 1 }
     }
-    if limit < 1 { return 1 }
+    if limit < 1 { limit = 1 }
+    if budget.sample >= 0 { record_admission(budget.sample, limit) }
     limit
 }
 
-// The most threads `threads` admits for any step: its cap, or its cores when
-// it has none, never more than the cores and at least one; while other
+// The host publishes the latest free CPU count for every automatic
+// request in this process. An embedded host without a sampler uses all
+// its cores. A finished session clears the sample before the next command.
+priv HostBudget: struct {
+    available: Int?,
+    compiles: Int,
+    samples: [Int]{[Int]{}},
+    admitted: [String]{[String]{}},
+}
+
+priv HOST_BUDGET: Shared{HostBudget{available: None, compiles: 0}}
+
+compiler_threads_observe: fn(available: Int?) {
+    ^held: HOST_BUDGET.guard_edit()
+    if held.value.samples.len() == 0 { held.value.available = available.copy() }
+}
+
+// Private test handoff. Advance the host reading only at real automatic
+// admissions, so even a fast build can exercise several windows. A second
+// phase racing the same window cannot consume the next reading.
+compiler_threads_samples: fn(samples: ^^[Int]) {
+    ^held: HOST_BUDGET.guard_edit()
+    held.value.available = Val(samples[0])
+    held.value.samples = samples
+}
+
+priv record_admission: fn(sample: Int, width: Int) {
+    ^held: HOST_BUDGET.guard_edit()
+    if sample != held.value.admitted.len() { return }
+    held.value.admitted.push("{width}")
+    if sample + 1 < held.value.samples.len() {
+        held.value.available = Val(held.value.samples[sample + 1])
+    }
+}
+
+compiler_threads_finish: fn() -> String {
+    ^held: HOST_BUDGET.guard_edit()
+    held.value.available = None
+    if held.value.samples.len() == 0 { return "" }
+    widths: held.value.admitted.join(",")
+    held.value.samples = [Int]{}
+    held.value.admitted = [String]{}
+    widths
+}
+
+// The most threads `threads` admits for any step: its cap or the host's
+// current allowance, never more than the cores and at least one; while other
 // compiles run in this process (compiler_threads_join), this compile's share
 // of that (compiler_threads_share).
-compiler_threads_limit: fn(threads: CompilerThreads) -> Int {
+compiler_threads_limit: fn(threads: CompilerThreads) -> Int { thread_budget(threads).limit }
+
+priv thread_budget: fn(threads: CompilerThreads) -> {limit: Int, sample: Int} {
     cores: if threads.cores < 1 { 1 } else { threads.cores }
-    ^limit: threads.cap.copy() ?? cores
+    permit: HOST_BUDGET.guard_read()
+    ^limit: threads.cap.copy() ?? (permit.value.available.copy() ?? cores)
     if limit > cores { limit = cores }
     if limit < 1 { limit = 1 }
-    permit: COMPILER_THREADS_COMPILES.guard_read()
-    compiler_threads_share(limit, permit.value)
+    sample: if threads.cap == None && permit.value.admitted.len() < permit.value.samples.len() {
+        permit.value.admitted.len()
+    } else { -1 }
+    {limit: compiler_threads_share(limit, permit.value.compiles), sample: sample}
 }
 
 // The compiles of this process that run at once on its threads, each
@@ -73,19 +134,17 @@ compiler_threads_limit: fn(threads: CompilerThreads) -> Int {
 // jet_cli_runtime_with_core). Each such compile admits its share of the
 // limit at every step, so together they never take more than the limit,
 // and one left alone takes the whole of it from its next step on.
-COMPILER_THREADS_COMPILES: Shared{0}
-
-// One more compile runs at once with the others of this process.
+// Joining adds one compile to this count.
 compiler_threads_join: fn() {
-    ^held: COMPILER_THREADS_COMPILES.guard_edit()
-    held.value += 1
+    ^held: HOST_BUDGET.guard_edit()
+    held.value.compiles += 1
 }
 
 // A compile that joined (compiler_threads_join) ends, or waits on work
 // outside the compiler holding none of its threads.
 compiler_threads_leave: fn() {
-    ^held: COMPILER_THREADS_COMPILES.guard_edit()
-    if held.value > 0 { held.value -= 1 }
+    ^held: HOST_BUDGET.guard_edit()
+    if held.value.compiles > 0 { held.value.compiles -= 1 }
 }
 
 // One of `compiles` compiles' share of `limit` threads: an equal part,

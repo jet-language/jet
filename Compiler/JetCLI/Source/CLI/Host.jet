@@ -4644,9 +4644,6 @@ main2: fn(args: [String]) Err! {
     settled: plan_settles(plan)
     // A development act records its receipt unasked (ActReceipts.jet).
     act: shared5.plan_act(plan)
-    // A compile's load window opens here, so measuring it waits for nothing
-    // (Request.jet jet_cli_default_threads).
-    if compiles { shared5.load_start() }
     // Only the runtime knows whether this host needs the normal-return
     // sweep. The requested allocator belongs to the output, not the host.
     // Run notices must precede the child (which may replace this process).
@@ -7114,13 +7111,30 @@ COMPILE_STACK_BYTES: 201326592
 
 compile_on_worker: fn(plan: ^^Plan4, discovery: ^shared5_mod.WorkspaceDeclarationCache, finish: Bool{true}) -> verbs.VerbOutput Err! {
     trace_sink: trace_sink2()
+    readings: evidence_io.handoff_get("test.free_cores")
+    if readings == .Val(text) {
+        ^samples: [Int]{}
+        loop word in text.split(",") {
+            count: Int.parse(word) !! skip
+            if count > 0 { samples.push(count) }
+        }
+        if samples.len() > 0 { threads_mod.compiler_threads_samples(^^samples) }
+    }
     ^steps: [RunStep]{}
     compile_stack: #Task(.Group, stack: COMPILE_STACK_BYTES) {
         compiling: #Task execute_compiling(plan, trace_sink, finish)!
+        sampler: #Task load_start()
         step: compiling.join() !! {
+            sampler.cancel()
+            sampler.join().drop("the load sampler ends with the failed compile")
+            threads_mod.compiler_threads_finish().drop("no admission report on failure")
             if trace_sink == .Val(sink) { trace_finish(sink) }
             threads_mod.compiler_threads_failed(err)
         }
+        sampler.cancel()
+        sampler.join().drop("the load sampler ends with the compile")
+        widths: threads_mod.compiler_threads_finish()
+        if readings != None { shared5.write_notice("admitted widths: {widths}\n") }
         if trace_sink == .Val(sink) { trace_finish(sink) }
         steps.push(step)
     }
