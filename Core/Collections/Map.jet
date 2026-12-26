@@ -729,16 +729,32 @@ priv HashMapTable: struct<K, V> {
     is_empty: fn(self) -> Bool { self.slots.len() == 0 }
 
     priv probe: fn(self, key: K, h: Int) -> mem.HashProbe {
+        ^found: mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
+        _: self.probe_view(key, h, ^found)
+        found
+    }
+
+    // Keep the checked entry borrowed from this table through comparison
+    // and use. Writers keep only the position and open a new write window.
+    #Inline(Always)
+    priv probe_view: fn(self, key: K, h: Int, found: ^mem.HashProbe) -> View<HashMapEntry<K, V>> from self {
         cap: self.slots.index_len()
-        if cap == 0 {
-            return mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
-        }
+        if cap == 0 { return self.slots.view_at(-1) }
         mask: cap - 1
         ^idx: h & mask
         loop {
             hit: self.slots.scan_hash(h, idx)
-            if hit.entry < 0 { return hit }
-            loop held in self.slots.view_at(hit.entry) { if mem.__key_equal<K>(held.key, key) { return hit } }
+            candidate: self.slots.view_at(hit.entry)
+            if hit.entry < 0 {
+                found = hit
+                return candidate
+            }
+            loop held in candidate {
+                if mem.__key_equal<K>(held.key, key) {
+                    found = hit
+                    return candidate
+                }
+            }
             idx = (hit.bucket + 1) & mask
         }
     }
@@ -879,10 +895,8 @@ priv HashMapTable: struct<K, V> {
     }
 
     with_value: fn<R>(self, key: K, f: fn(V) -> R) -> R? {
-        h: mem.table_hash<K>(key)
-        found: self.probe(key, h)
-        if found.entry < 0 { return None }
-        Val(f(self.slots.with_at(found.entry)[0].value))
+        loop held in self.view_of(key) { return Val(f(held.value)) }
+        None
     }
 
     edit_value: fn<R>(^self, key: K, f: fn(^V) -> R) -> R? {
@@ -893,16 +907,15 @@ priv HashMapTable: struct<K, V> {
     }
 
     get: fn(self, key: K) -> V? {
-        h: mem.table_hash<K>(key)
-        found: self.probe(key, h)
-        loop held in self.slots.view_at(found.entry) { return Val(held.value.copy()) }
+        loop held in self.view_of(key) { return Val(held.value.copy()) }
         None
     }
 
     // The entry under `key` where the table keeps it, or no entry: a walk
     // that only reads copies no value, so a value that closes stays the map's.
     view_of: fn(self, key: K) -> View<HashMapEntry<K, V>> from self {
-        self.slots.view_at(self.probe(key, mem.table_hash<K>(key)).entry)
+        ^found: mem.HashProbe{bucket: -1, entry: -1, insert_bucket: -1}
+        self.probe_view(key, mem.table_hash<K>(key), ^found)
     }
 
     clear: fn(^self) {
@@ -1013,6 +1026,32 @@ priv TableCloseItem: struct {
     }
     // The original 64 items and exactly four owned keys must be closed.
     assert_eq(table_close_read(5), 68)
+}
+
+#Test("a matching hash still checks every key before returning its view") {
+    ^table: HashMapTable<String, Int>.new()
+    h: mem.table_hash<String>("target")
+    table.place_new("different", 1, h)
+    assert(table.get("target") == None)
+    table.place_new("target", 2, h)
+    assert_eq(table.get("target"), Val(2))
+    assert_eq(table.insert("target", 3), Val(2))
+    assert_eq(table.get("target"), Val(3))
+}
+
+#Test("a borrowed lookup ends before replacement, removal and growth") {
+    ^items: [String:[Int]]{}
+    key: "a heap key still held after growth"
+    assert(items.get(key) == None)
+    items[key] = [Int]{11, 12}
+    saved: items.get(key) ?? panic("first lookup")
+    items[key] = [Int]{21, 22}
+    assert_eq(items.remove(key), Val([Int]{21, 22}))
+    loop i in 0..<257 { items["another heap key for entry {i}"] = [Int]{i} }
+    assert(items.get(key) == None)
+    items[key] = [Int]{31, 32}
+    assert_eq(items.get(key), Val([Int]{31, 32}))
+    assert_eq(saved, [Int]{11, 12})
 }
 
 #Test("HashMapTable handles updates, backward-shift removal, sorted keys, and reinsertion") {
