@@ -42,33 +42,9 @@ map_role_call: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
 // Same as `ir_map_role_call`, borrowing every argument without closing or
 // releasing fresh temporaries so the caller keeps ownership of them.
 map_role_borrow: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, role: String, ty: foundation.TypeID, values: [Int], span: foundation.Span) -> Int {
-    // Hiding freshness prevents call_row_emit from releasing the inputs.
-    // This is a loan, not a transfer: keep any pending owner live at the
-    // call's poll, then restore the guard's ordinary transfer behavior. An
-    // owner nobody guards yet is guarded for the call, which may stop.
-    ^saved: [Int]{}
-    ^pending: [Int]{}
-    ^guards: [Int]{}
-    loop slot in values {
-        if slot < 0 || !b.fresh[slot] { skip }
-        ^guarded: false
-        loop at in b.ended_guards..<b.statement_guards.len() {
-            held: b.statement_guards[at]
-            if held.slot != slot || !shared3.statement_guard_held(b, held) { skip }
-            guarded = true
-            if held.while_fresh {
-                b.statement_guards[at].while_fresh = false
-                pending.push(at)
-            }
-        }
-        if !guarded && m.stop_points && !b.stopping { guards.push(shared3.guard_operand(^m, p, ^b, slot, span)) }
-        saved.push(slot)
-        b.fresh[slot] = false
-    }
+    loan: shared3.lend_operands(^m, p, ^b, values, span)
     result: map_role_call(^m, p, ^b, role, ty, values, span)
-    shared3.unguard_operands(^b, guards)
-    loop slot in saved { b.fresh[slot] = true }
-    loop at in pending { b.statement_guards[at].while_fresh = true }
+    shared3.return_operands(^b, loan)
     result
 }
 

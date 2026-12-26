@@ -5073,6 +5073,42 @@ unguard_operands: fn(b: ^Builder, guards: [Int]) {
     }
 }
 
+// A call that only borrows its operands must leave the caller's fresh
+// values alone on return. While freshness is hidden from normal call
+// cleanup, a stop still owes each owner exactly one end.
+OperandLoan: struct {
+    saved: [Int]{[Int]{}},
+    pending: [Int]{[Int]{}},
+    guards: [Int]{[Int]{}},
+}
+
+lend_operands: fn(m: ^Module, p: Program, b: ^Builder, values: [Int], span: foundation.Span) -> OperandLoan {
+    ^loan: OperandLoan{}
+    loop slot in values {
+        if slot < 0 || !b.fresh[slot] { skip }
+        ^guarded: false
+        loop at in b.ended_guards..<b.statement_guards.len() {
+            held: b.statement_guards[at]
+            if held.slot != slot || !statement_guard_held(b, held) { skip }
+            guarded = true
+            if held.while_fresh {
+                b.statement_guards[at].while_fresh = false
+                loan.pending.push(at)
+            }
+        }
+        if !guarded && m.stop_points && !b.stopping { loan.guards.push(guard_operand(^m, p, ^b, slot, span)) }
+        loan.saved.push(slot)
+        b.fresh[slot] = false
+    }
+    loan
+}
+
+return_operands: fn(b: ^Builder, loan: OperandLoan) {
+    unguard_operands(^b, loan.guards)
+    loop slot in loan.saved { b.fresh[slot] = true }
+    loop at in loan.pending { b.statement_guards[at].while_fresh = true }
+}
+
 // The runtime record a value of `ty` crosses a route as: a struct or payload
 // enum the program lays out itself whose runtime handle row has a record
 // schema.

@@ -1,0 +1,63 @@
+use {
+    json: core.encoding.json
+    xml: core.encoding.xml
+}
+
+read_json: fn(source: String) {
+    doc: json.parse(source) !! panic("JSON")
+    three: ((doc.at(0) !! panic("row")).field("a") !! panic("a")).text() !! "bad"
+    four: (((doc.at(0) !! panic("row")).field("b") !! panic("b")).field("c") !! panic("c")).text() !! "bad"
+    five: ((((doc.at(0) !! panic("row")).field("b") !! panic("b")).field("d") !! panic("d")).field("e") !! panic("e")).decode<String>() !! "bad"
+    print("{three} {four} {five}")
+}
+
+read_xml: fn(source: String) {
+    doc: xml.parse(source) !! panic("XML")
+    children: doc.field("children") !! panic("children")
+    root: children.at(0) !! panic("root")
+    attrs: root.field("attributes") !! panic("attributes")
+    three: ((attrs.at(0) !! panic("first")).field("normalized_value") !! panic("value")).text() !! "bad"
+    four: (((root.field("attributes") !! panic("attrs")).at(1) !! panic("second")).field("normalized_value") !! panic("value")).text() !! "bad"
+    five: ((((children.at(0) !! panic("root")).field("attributes") !! panic("attrs")).at(2) !! panic("third")).field("normalized_value") !! panic("value")).text() !! "bad"
+    print("{three} {four} {five}")
+}
+
+// The same shape through ordinary user methods, with a fresh payload at each step.
+Item: struct {
+    value: String,
+    next: fn(self) -> Item Err! { Ok(Item{value: "{self.value}+"}) }
+    text: fn(self) -> String Err! { Ok(self.value.copy()) }
+}
+
+read_item: fn(item: Item) {
+    three: ((item.next() !! panic("1")).next() !! panic("2")).text() !! "bad"
+    four: (((item.next() !! panic("1")).next() !! panic("2")).next() !! panic("3")).text() !! "bad"
+    five: ((((item.next() !! panic("1")).next() !! panic("2")).next() !! panic("3")).next() !! panic("4")).text() !! "bad"
+    print("{three} {four} {five}")
+}
+
+// The miss routes borrow both a fresh tree and a fresh key. A named tree
+// remains readable after a missing field and after either failed conversion.
+lookup: fn(source: String, key: String) -> String {
+    doc: json.parse(source) !! panic("JSON")
+    value: (doc.at(0) !! panic("row")).field(key.copy()) !! return "missing"
+    value.text() !! "number"
+}
+
+read_again: fn(source: String) {
+    doc: json.parse(source) !! panic("JSON")
+    _: doc.field("absent".copy()) !! doc.copy()
+    text: (doc.field("n") !! panic("n")).text() !! "text failed"
+    decoded: (doc.field("n") !! panic("n")).decode<String>() !! "decode failed"
+    last: (doc.field("s".copy()) !! panic("s")).text() !! "bad"
+    print("{text} {decoded} {last}")
+}
+
+run: fn() {
+    read_json("[{{\"a\":\"red\",\"b\":{{\"c\":\"blue\",\"d\":{{\"e\":\"green\"}}}}}}]")
+    read_xml("<r a='one' b='two' c='three'/>")
+    read_item(Item{value: "item"})
+    print(lookup("[{{\"n\":7}}]", "absent"))
+    print(lookup("[{{\"n\":7}}]", "n"))
+    read_again("{{\"n\":7,\"s\":\"kept\"}}")
+}

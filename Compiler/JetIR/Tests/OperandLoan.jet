@@ -1,0 +1,46 @@
+use {
+    build_dyn: jet_ir.build_dyn
+    foundation: jet_foundation.common
+    shared3: jet_ir.shared3
+}
+
+// Exercise the borrowing route with two Strings so every poll is visible
+// without a Dyn conversion. The caller still needs both after the call.
+#Test("a borrowing route keeps fresh operands guarded until it returns") {
+    ^m: shared3.module_new()
+    m.stop_points = true
+    m.user_values = true
+    p: shared3.program_standalone()
+    ^b: shared3.builder_new(shared3.function_new(^m, "read", "test:read", "", "read.jet", 1))
+    span: foundation.Span{start: 0, end: 0}
+    row: shared3.string_row2(^m)
+    text: shared3.runtime3(^m, ^b, "jet_rt_context_trace_into", [Int]{}, row)
+    pending: shared3.guard_until_release(^m, p, ^b, text, span)
+    assert(pending >= 0)
+    key: shared3.runtime3(^m, ^b, "jet_rt_context_trace_into", [Int]{}, row)
+    start: b.f.op.len()
+    _: build_dyn.dyn_route_lent(^m, p, ^b, "jet_string_contains", [Int]{text, key}, foundation.TYPE_ID_BOOL, span)
+    assert_eq(b.error, "")
+    assert(b.fresh[text] && b.fresh[key])
+    assert_eq(b.statement_guards.len(), 1)
+    assert(b.statement_guards[pending].while_fresh)
+    shared3.unguard_lent_handle_base(^b, pending)
+    shared3.release3(m, ^b, key)
+    shared3.release3(m, ^b, text)
+    _: shared3.emit2(^b.f, shared3.Op2.Return, -1, -1, -1, -1, b.line)
+    ^findings: [shared3.Finding]{}
+    shared3.function6(m, shared3.context3(m), b.f, "ir.build", ^findings)
+    assert_eq(findings.len(), 0)
+    ^edges: 0
+    loop at in start..<b.f.op.len() {
+        if b.f.op[at] != .CallRuntime || shared3.name_at(m, b.f.a[at]) != "jet_string_contains" { skip }
+        assert(b.f.op[at + 2] == .If)
+        ^drops: [Int]{}
+        loop edge in at + 3..<b.f.c[at + 2] {
+            if b.f.op[edge] == .Drop { drops.push(b.f.a[edge]) }
+        }
+        assert_eq(drops, [Int]{key, text})
+        edges += 1
+    }
+    assert_eq(edges, 1)
+}
