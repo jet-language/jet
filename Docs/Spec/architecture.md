@@ -114,6 +114,7 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.data.sketch.tdigest` | Jet | `Core/Data/Sketch/Tdigest.jet` owns unit-weight insertion, compression and step quantiles over plain value centroid storage. |
 | `core.compute.solve` | Kernel | `Core/Compute/Solve.jet`; comptime marshals state. |
 | `core.sync` | Kernel | `Core/Sync/Sync.jet`; comptime marshals values. |
+| `core.sync.transactions` | Kernel | `Core/Sync/Transactions.jet` owns the rollback stack for `#Transact` captures; unwind operations avoid allocation and user code. |
 | `core.testing` | Mixed | Shared deterministic helpers call Prelude; harness and host work stay adapters. |
 | `core.text` | Kernel | `Core/Text/` plus the Unicode tables under `Core/Text/Runtime/` owns text/Unicode rules, including scalar names; comptime marshals values. |
 | `core.text.ends_any: non-list argument` | Kernel | Text argument validation stays with the text kernel. |
@@ -138,6 +139,8 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.browser.storage.session` | Host | `Core/Browser/Storage/Session.jet`: the page's sessionStorage through the `core.ui.host` provider, else a process store. |
 | `core.build` | Jet | `Core/Build/Build.jet` describes build steps as plain values; `jet build` runs them in its sandbox. |
 | `core.collections` | Jet | `Core/Collections/Collections.jet` owns counters, heaps and bisection over arrays. |
+| `core.collections.map` | Jet | `Core/Collections/Map.jet` owns the ambient `[K: V]` open-addressing map over `core.mem.TableSlots`. |
+| `core.collections.lineage` | Jet | `Core/Collections/Lineage.jet` owns generational `Slots<T>` stores and `ID<T>` handles over the `Lineage<T>` carrier. |
 | `core.collections.set` | Jet | `Core/Collections/Set.jet` owns ordered unique string sets. |
 | `core.collections.iter` | Jet | `Core/Collections/Iter.jet` owns the lazy adapters over several sources: sorted merges, interleave, Cartesian products, keyed set operations, first-of-key and later-duplicate selection, `scan_emit`, and `chunk_by` runs of equal keys. |
 | `core.collections.cache` | Jet | `Core/Collections/Cache.jet` owns the bounded least-recently-used `Cache<K, V>`. |
