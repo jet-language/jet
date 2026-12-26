@@ -329,11 +329,12 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     assert_eq(first, String?{None})
     assert_eq(files.read(table) !! panic("written kept output"), "new")
-    // The kept output was read and stays in the work tree; the other one was
-    // moved out of it, so each publication below makes it again.
-    assert(files.exists(files.join(sandbox, "table.txt")))
+    // A write moves the made file into place. An unchanged destination
+    // skips that move, so the next publication can reuse the staged bytes.
+    assert(!files.exists(files.join(sandbox, "table.txt")))
     assert(!files.exists(files.join(sandbox, "a.o")))
     // Already holding the made bytes: the same file stays.
+    files.write(files.join(sandbox, "table.txt"), "new") !! panic("stage identical kept output")
     before: (files.stat(table) !! panic("kept stat")).id
     files.write(files.join(sandbox, "a.o"), "object") !! panic("first output again")
     unchanged: if build_publish_sandbox_outputs(sandbox, root, action) == {
@@ -342,6 +343,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     }
     assert_eq(unchanged, String?{None})
     assert((files.stat(table) !! panic("kept stat")).id == before)
+    assert_eq(files.read(files.join(sandbox, "table.txt")) !! panic("unchanged staged output"), "new")
     // Holding the last build's bytes: rewritten.
     files.write(table, "old") !! panic("last build's bytes")
     files.write(files.join(sandbox, "a.o"), "object") !! panic("first output again")
@@ -352,6 +354,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     assert_eq(rewritten, String?{None})
     assert_eq(files.read(table) !! panic("rewritten kept output"), "new")
     // Holding bytes no build wrote: nothing is published.
+    files.write(files.join(sandbox, "table.txt"), "new") !! panic("stage kept output over edit")
     files.write(table, "edited") !! panic("hand edit")
     files.remove(files.join(root, "a.o")) !! panic("reset first output")
     files.write(files.join(sandbox, "a.o"), "object") !! panic("first output again")
@@ -755,7 +758,7 @@ build_test_output_action: fn(outputs: [String]) -[Rand]> HermeticBuildAction {
     report: build_action_failure_report("cc", 1, "error: \"x\"")
     rendered: build_report_render(report)
     assert(rendered.starts_with("Error: Jet.UnhandledEntryFailure: Entry returned an unhandled error: build action `cc` exited with status 1\n"))
-    assert(rendered.contains("error code: E3505\ntype: BuildAction::Failed\n  variant: BuildActionFailure\n  action: \"cc\"\n"))
+    assert(rendered.contains("error code: E3505\ntype: BuildAction.Failed\n  variant: BuildActionFailure\n  action: \"cc\"\n"))
     assert(rendered.ends_with("More: jet-lang.dev/e/Jet.UnhandledEntryFailure\n"))
 }
 
