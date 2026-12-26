@@ -294,36 +294,37 @@ marked_at: fn(source: String, needle: String) -> Int {
 // token stream. Use the ordinary expression as the reference: some names
 // have their own syntax or are rejected by the parser itself.
 #Test("interpolation preserves each registered marker or its parse error") {
-    ^markers: [loop rule in registration_facts.registration_marker_rules() { rule.name.copy() }]
-    loop bare in CORE_BARE_MARKERS { markers.push(bare.name.copy()) }
     ^lost: [String]{}
-    loop name in markers {
-        value: if name == {
-            "Policy" -> "#Policy(explicit_units) {{ 7 }}"
-            "Runtime" -> "#Runtime(.NoEager) {{ 7 }}"
-            else -> "#{name}(1) {{ 7 }}"
+    loop rule in registration_facts.registration_marker_rules() { check_marker_holes(rule.name, ^lost) }
+    loop bare in CORE_BARE_MARKERS { check_marker_holes(bare.name, ^lost) }
+    assert_eq(lost.join(", "), "")
+}
+
+priv check_marker_holes: fn(name: String, lost: ^[String]) {
+    value: if name == {
+        "Policy" -> "#Policy(explicit_units) {{ 7 }}"
+        "Runtime" -> "#Runtime(.NoEager) {{ 7 }}"
+        else -> "#{name}(1) {{ 7 }}"
+    }
+    direct: parser.parse_source("run: fn() {{ x: {value} }}".bytes())
+    loop template in [String]{`"{VALUE}"`, `"{"{VALUE}"}"`, "\"\"\"\n{{VALUE}}\n\"\"\""} {
+        source: "run: fn() {{ x: {template.replace("VALUE", value)} }}"
+        nested: parser.parse_source(source.bytes())
+        if direct.diagnostics.any(fn(d) { d.severity == 1 }) {
+            if !nested.diagnostics.any(fn(d) { d.severity == 1 }) { lost.push("error for {name} in {template}") }
+            skip
         }
-        direct: parser.parse_source("run: fn() {{ x: {value} }}".bytes())
-        loop template in [String]{`"{VALUE}"`, `"{"{VALUE}"}"`, "\"\"\"\n{{VALUE}}\n\"\"\""} {
-            source: "run: fn() {{ x: {template.replace("VALUE", value)} }}"
-            nested: parser.parse_source(source.bytes())
-            if direct.diagnostics.any(fn(d) { d.severity == 1 }) {
-                if !nested.diagnostics.any(fn(d) { d.severity == 1 }) { lost.push("error for {name} in {template}") }
-                skip
-            }
-            if nested.diagnostics.any(fn(d) { d.severity == 1 }) || nested.program.rule_facts.len() != direct.program.rule_facts.len() || nested.program.applied_rules.len() != direct.program.applied_rules.len() {
-                lost.push("{name} in {template}")
-                skip
-            }
-            assert_eq(nested.program.policy_declarations.len(), direct.program.policy_declarations.len())
-            loop (index, fact) in nested.program.rule_facts {
-                assert_eq(names.ast_name_text(nested.names, fact.marker.name), name)
-                assert_eq(fact.site, direct.program.rule_facts[index].site)
-                assert_eq(fact.marker.args.len(), direct.program.rule_facts[index].marker.args.len())
-                target: marked_target(fact)
-                assert_eq(source.slice(target.start..<target.end), value)
-            }
+        if nested.diagnostics.any(fn(d) { d.severity == 1 }) || nested.program.rule_facts.len() != direct.program.rule_facts.len() || nested.program.applied_rules.len() != direct.program.applied_rules.len() {
+            lost.push("{name} in {template}")
+            skip
+        }
+        assert_eq(nested.program.policy_declarations.len(), direct.program.policy_declarations.len())
+        loop (index, fact) in nested.program.rule_facts {
+            assert_eq(names.ast_name_text(nested.names, fact.marker.name), name)
+            assert_eq(fact.site, direct.program.rule_facts[index].site)
+            assert_eq(fact.marker.args.len(), direct.program.rule_facts[index].marker.args.len())
+            target: marked_target(fact)
+            assert_eq(source.slice(target.start..<target.end), value)
         }
     }
-    assert_eq(lost.join(", "), "")
 }
