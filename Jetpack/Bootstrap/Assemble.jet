@@ -13,8 +13,9 @@
 // Modes:
 //   check  implementation + tests as `#Test` claims, for `jet check` (tests are
 //          type-checked in the fast loop, not first discovered by --tests)
-//   aot    the same unit, for `jet test` (the packages suite of
-//          Compiler/test.jet runs it, one row per claim)
+//   aot    the same unit, for `jet test`. When the packages suite selects
+//          engine claims, they form the entry module of the hosted project.
+//          test-imports.list binds their names to the staged modules.
 //   hosted the standalone native `jetpack` engine binary (`jet build`), no
 //          tests: Jetpack/run.jet is `src/jetpack.jet`, the engine files (those
 //          in no package) are the one module `src/engine.jet`, the CLI modules
@@ -299,13 +300,17 @@ Embeds: struct {
 assemble: fn(config: Config, members: [String]) -> Assembled Err! {
     ^embeds: Embeds{copies: [String]{}, targets: [String:String]{}}
     registered: read_manifest(config, "sources.list", ^embeds)!
-    hosted: config.mode == "hosted"
+    // The packages suite checks the same engine and CLI as the hosted
+    // binary. Only the entry module changes: the selected claims replace run.
+    suite: config.mode == "aot" && config.test_sections != None && config.areas == None && config.own == None
+    hosted: config.mode == "hosted" || suite
     drift: if hosted { [String]{} } else { slice_drift(config.root, members) }
     if drift.len() > 0 {
         ^listed: [String]{}
         loop problem in drift { listed.push("  {problem}") }
         return Err("the Jetpack compiler slice drifted from the compiler's packages:\n{listed.join("\n")}")
     }
+    if hosted { embeds = Embeds{copies: [String]{}, targets: [String:String]{}} }
     tests: read_manifest(config, "tests.list", ^embeds)!
     if config.areas == .Val(selected) {
         listing: files.read("{config.root}/Jetpack/Bootstrap/sources.list") !! return Err("cannot read Jetpack/Bootstrap/sources.list: {err:Debug}")
@@ -374,14 +379,13 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
             }
         }
     }
-    // The unit: the implementation files, then the selected tests. A hosted
-    // one is the engine files; its other files are staged below.
+    // Area checks keep their implementation and tests together. Hosted
+    // builds and the packages suite share the engine and its dependencies.
     ^units: [Entry]{}
     ^modules: [Entry]{}
     ^bound: Bound{uses: "", names: [String:String]{}, packages: [String]{}}
     if hosted {
-        bound = bound_names(config.root)!
-        embeds = Embeds{copies: [String]{}, targets: [String:String]{}}
+        bound = bound_names(config.root, "imports.list")!
         loop entry in registered {
             if hosted_place(config.root, entry.path) == {
                 .Package -> {}
@@ -395,17 +399,49 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
         }
     } else { units = registered }
     ^test_paths: [String:Bool]{}
-    if !hosted {
+    ^selected_tests: [Entry]{}
+    if config.mode != "hosted" {
         loop entry in tests {
             own_ok: if config.own == .Val(own) { entry.section == own } else { true }
             sections_ok: if config.test_sections == .Val(sections) { has(sections, entry.section) } else { true }
             if !own_ok || !sections_ok { skip }
             test_paths[entry.path.copy()] = true  // copy: the unit entry keeps it
-            units.push(entry)
+            if suite { selected_tests.push(entry) } else { units.push(entry) }
         }
     }
     if units.len() == 0 { return Err("Jetpack/Bootstrap/sources.list contains no sources") }
 
+    project: "{config.scratch}/project"
+    source_dir: "{project}/src"
+    protected: [String]{config.root.copy(), process.env_get("JET_TOOLCHAIN_ROOT") ?? "", files.cwd() !! "", process.env_get("HOME") ?? ""}
+    if files.exists(project) || files.is_symlink(project) {
+        if project_removal_refusal(project, protected) == .Val(why) {
+            return Err("refusing to remove {project}: {why}")
+        }
+        files.remove_all(project) !! return Err("cannot remove {project}: {err:Debug}")
+    }
+    files.create_dir_all(source_dir) !! return Err("cannot create {source_dir}: {err:Debug}")
+    unit: if hosted { ENGINE_UNIT } else { "jetpack.jet" }
+    ^result: write_unit("{source_dir}/{unit}", units, config, hosted, bound, test_paths)!
+    dependencies: if hosted { stage_modules(config.root, project, units, modules, bound.packages, !suite)! } else { "" }
+    if suite {
+        imports: bound_names(config.root, "test-imports.list")!
+        result = write_unit("{source_dir}/jetpack.jet", selected_tests, config, true, imports, test_paths)!
+    }
+    copy_embeds(config.root, source_dir, embeds)!
+    files.write("{project}/package.jet", "{PACKAGE_SOURCE}{dependencies}") !! return Err("cannot write {project}/package.jet: {err:Debug}")
+    map_text: json.to_string_pretty(source_map(config, result.mapped, embeds, result.claims)) !! return Err("the source map cannot be encoded: {err:Debug}")
+    files.write("{config.scratch}/jetpack.map.json", "{map_text}\n") !! return Err("cannot write {config.scratch}/jetpack.map.json: {err:Debug}")
+    stage_toolchain(config.root, config.scratch, protected) !! return Err(err.message.copy())
+    Assembled{units: units.len() + modules.len() + selected_tests.len(), claims: result.claims.len(), skipped: skipped}
+}
+
+Rendered: struct {
+    mapped: [Mapped],
+    claims: [Claim],
+}
+
+write_unit: fn(destination: String, units: [Entry], config: Config, hosted: Bool, bound: Bound, test_paths: [String:Bool]) -> Rendered Err! {
     // The listed Compiler/ front-end files import their sibling packages with
     // `use <package>.[names]` or `use <package>.name`. This unit is one
     // namespace, so those imports are blanked to spaces of the same length
@@ -433,7 +469,7 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
         members_kept: blank_repeated_members(packages_blanked, ^seen_members)
         imports_kept: blank_repeated_imports(members_kept, ^seen_imports)
         judged: if {
-            hosted -> false
+            hosted -> test_paths.get(entry.path) ?? false
             config.own == .Val(own) -> entry.section == own
             else -> true
         }
@@ -481,25 +517,8 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
         )
     }
 
-    project: "{config.scratch}/project"
-    source_dir: "{project}/src"
-    protected: [String]{config.root.copy(), process.env_get("JET_TOOLCHAIN_ROOT") ?? "", files.cwd() !! "", process.env_get("HOME") ?? ""}
-    if files.exists(project) || files.is_symlink(project) {
-        if project_removal_refusal(project, protected) == .Val(why) {
-            return Err("refusing to remove {project}: {why}")
-        }
-        files.remove_all(project) !! return Err("cannot remove {project}: {err:Debug}")
-    }
-    files.create_dir_all(source_dir) !! return Err("cannot create {source_dir}: {err:Debug}")
-    copy_embeds(config.root, source_dir, embeds)!
-    unit: if hosted { ENGINE_UNIT } else { "jetpack.jet" }
-    files.write_bytes("{source_dir}/{unit}", output) !! return Err("cannot write {source_dir}/{unit}: {err:Debug}")
-    dependencies: if hosted { stage_modules(config.root, project, units, modules, bound.packages)! } else { "" }
-    files.write("{project}/package.jet", "{PACKAGE_SOURCE}{dependencies}") !! return Err("cannot write {project}/package.jet: {err:Debug}")
-    map_text: json.to_string_pretty(source_map(config, mapped, embeds, claims)) !! return Err("the source map cannot be encoded: {err:Debug}")
-    files.write("{config.scratch}/jetpack.map.json", "{map_text}\n") !! return Err("cannot write {config.scratch}/jetpack.map.json: {err:Debug}")
-    stage_toolchain(config.root, config.scratch, protected) !! return Err(err.message.copy())
-    Assembled{units: units.len() + modules.len(), claims: claims.len(), skipped: skipped}
+    files.write_bytes(destination, output) !! return Err("cannot write {destination}: {err:Debug}")
+    Ok(Rendered{mapped: mapped, claims: claims})
 }
 
 // --- the hosted project -----------------------------------------------------------------
@@ -537,25 +556,33 @@ Bound: struct {
     packages: [String],
 }
 
-// A line is `package.module: Name other_name Bare=Current`: the names used of
-// that module, `Bare=Current` where the engine files' bare name differs from
-// the module's. The module's alias is its path with `_` for `.`, which no
-// engine file spells.
-bound_names: fn(root: String) -> Bound Err! {
-    label: "Jetpack/Bootstrap/imports.list"
+// A row selects names from a package module or a staged file. Bare=Current
+// binds a different spelling. Repeated rows share one import, so long
+// selections can be split without changing the entry's source map.
+bound_names: fn(root: String, manifest: String) -> Bound Err! {
+    label: "Jetpack/Bootstrap/{manifest}"
     text: files.read("{root}/{label}") !! return Err("cannot read {label}: {err:Debug}")
     ^uses: "use {{\n"
     ^names: [String:String]{}
     ^packages: [String]{}
+    ^sources: [String:String]{}
     loop (index, line) in split_lines(text) {
         row: line.trim()
         if row == "" || row.starts_with("#") { skip }
         parts: row.partition(": ")
         if parts.sep == "" { return Err("{label}:{index + 1}: expected `package.module: Name ...`") }
-        package: parts.head.partition(".").head
-        if !has(packages, package) { packages.push("{package}") }
-        alias: parts.head.replace(".", "_")
-        uses = if alias == parts.head { "{uses}    {alias}\n" } else { "{uses}    {alias}: {parts.head}\n" }
+        file: parts.head.ends_with(".jet")
+        alias: parts.head.replace(".", "_").replace("/", "_").to_ascii_lower()
+        if sources.get(alias) == .Val(original) {
+            if original != parts.head { return Err("{label}:{index + 1}: {parts.head} and {original} share the alias {alias}") }
+        } else if file {
+            uses = "{uses}    {alias}: \"{parts.head}\"\n"
+        } else {
+            package: parts.head.partition(".").head
+            if !has(packages, package) { packages.push("{package}") }
+            uses = if alias == parts.head { "{uses}    {alias}\n" } else { "{uses}    {alias}: {parts.head}\n" }
+        }
+        sources[alias] = "{parts.head}"
         loop name in parts.tail.split(" ") {
             if name == "" { skip }
             pair: name.partition("=")
@@ -563,7 +590,7 @@ bound_names: fn(root: String) -> Bound Err! {
             names["{pair.head}"] = if pair.sep == "" { "{alias}.{pair.head}" } else { "{alias}.{pair.tail}" }
         }
     }
-    uses = if packages.len() == 0 { "" } else { "{uses}}}\n\n" }
+    uses = if sources.len() == 0 { "" } else { "{uses}}}\n\n" }
     Ok(Bound{uses: uses, names: names, packages: packages})
 }
 
@@ -695,11 +722,11 @@ join_dictionary: fn(dictionary: String, data: String) -> String Err! {
     Ok("{code_text}\n{rows.head}{rows.tail}")
 }
 
-// Write a hosted project's CLI `modules` and its entry (Jetpack/run.jet without
+// Write the CLI `modules` and, for a binary, the entry (Jetpack/run.jet without
 // its `package:` header), each at its place under Jetpack/, and return the
 // header's dependencies, without jet_cli (JET_CLI_MODULES), as the `deps:` block
 // of the project's package.jet, which must hold each of the engine's `packages`.
-stage_modules: fn(root: String, project: String, engine: [Entry], modules: [Entry], packages: [String]) -> String Err! {
+stage_modules: fn(root: String, project: String, engine: [Entry], modules: [Entry], packages: [String], standalone: Bool) -> String Err! {
     stage_jet_cli(root, "{project}/src/JetCLI")!
     ^engine_paths: [String:Bool]{}
     loop entry in engine { engine_paths["{entry.path}"] = true }
@@ -721,7 +748,9 @@ stage_modules: fn(root: String, project: String, engine: [Entry], modules: [Entr
     head: text.partition("\npackage: {{\n")
     header: head.tail.partition("\n}}\n")
     if head.sep == "" || header.sep == "" { return Err("{path}: expected a top-level `package:` header") }
-    files.write("{project}/src/jetpack.jet", "{head.head}\n{header.tail}") !! return Err("cannot write {project}/src/jetpack.jet: {err:Debug}")
+    if standalone {
+        files.write("{project}/src/jetpack.jet", "{head.head}\n{header.tail}") !! return Err("cannot write {project}/src/jetpack.jet: {err:Debug}")
+    }
     home: files.canonicalize(project) !! return Err("cannot resolve {project}: {err:Debug}")
     ^deps: "deps: {{\n"
     ^held: [String]{}
@@ -733,6 +762,10 @@ stage_modules: fn(root: String, project: String, engine: [Entry], modules: [Entr
         package: files.canonicalize("{root}/Jetpack/{row.tail}") !! return Err("{path}: cannot resolve the dependency {row.head}: {err:Debug}")
         deps = "{deps}    {row.head}: \"{relative_between(home, package)}\",\n"
         held.push("{row.head}")
+    }
+    if !standalone {
+        kit: files.canonicalize("{root}/Compiler/JetTestKit") !! return Err("cannot resolve the test dependency jet_testkit: {err:Debug}")
+        deps = "{deps}    jet_testkit: \"{relative_between(home, kit)}\",\n"
     }
     loop needed in packages {
         if !has(held, needed) { return Err("Jetpack/Bootstrap/imports.list names the package {needed}, which {path} does not depend on; add it to its `deps:`") }
@@ -2494,6 +2527,31 @@ hosted_fixture: fn() -> String {
     put(root, "Compiler/JetCLI/Source/CLI/SyntaxDictionary.jet", "use {{\n    foundation: jet_foundation.common\n    syntax_dictionary_data\n    syntax_dictionary_data.[SYNTAX_ROWS]\n}}\n\nfirst: fn(index: Int) -> syntax_dictionary_data.SyntaxRow {{\n    row: SYNTAX_ROWS[index]\n}}\n")
     put(root, "Compiler/JetCLI/Source/CLI/SyntaxDictionaryData.jet", "// data\nuse foundation: jet_foundation.common\n\nSYNTAX_ROWS: [SyntaxRow]{{}}\n")
     root
+}
+
+#Test("engine claims use the hosted implementation with a test entry") {
+    root: hosted_fixture()
+    put(root, "Compiler/JetTestKit/package.jet", "name: \"jet_testkit\"\n")
+    put(root, "Jetpack/Foundation/package.jet", "name: \"jetpack_foundation\"\n")
+    put(root, "Jetpack/Bootstrap/test-imports.list", "engine.jet: store_fixture\nengine.jet: alias=store_fixture\nCLI/Source/Fixture.jet: cli_fixture\njetpack_foundation.spot: Spot\n")
+    put(root, "Jetpack/Store/Tests/Fixture.jet", "#Test(\"store fixture\") {{\n    store_fixture()\n    cli_fixture()\n    assert(Spot.ready())\n}}\n")
+    done: assemble(fixture_config(root, "aot", None, Val([String]{"Engine"})), [String]{}) !! panic(err.message)
+    assert_eq(done.claims, 1)
+    project: "{root}/scratch/aot/project"
+    entry: files.read("{project}/src/jetpack.jet") !! panic("{err:Debug}")
+    assert(!entry.contains("foundation_fixture: fn"))
+    assert(entry.contains("engine_jet.store_fixture()"))
+    assert_eq(entry.split("engine_jet: ").to_list().len(), 2)
+    assert(entry.contains("cli_source_fixture_jet.cli_fixture()"))
+    assert(entry.contains("jetpack_foundation_spot.Spot.ready()"))
+    assert(files.is_file("{project}/src/CLI/Source/Fixture.jet"))
+    engine: files.read("{project}/src/engine.jet") !! panic("{err:Debug}")
+    assert(engine.contains("store_fixture: fn"))
+    assert(!engine.contains("#Test"))
+    map: read_map(root, "aot")
+    assert_eq(map_texts(map, "files").join(","), "Jetpack/Store/Tests/Fixture.jet")
+    assert_eq(map_texts(map, "tests").join(","), "store fixture")
+    files.remove_all(root) !! ()
 }
 
 #Test("a hosted project holds the jet_cli files it uses, not the package") {
