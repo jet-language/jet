@@ -159,11 +159,11 @@ priv pa_runtime_only_inside_branch: fn(m: shared3.Module, fn_id: Int, runtime_na
 }
 
 // Build `run: fn()` with `assert(a + 1 < b && c + 1 > 0 && a + c < b + 2)` (or bare `assert(false)`).
-priv pa_build_assert: fn(compound: Bool) -> shared3.Result2 {
+priv pa_build_assert: fn(compound: Bool, nested: Bool{false}) -> shared3.Result2 {
     span: foundation.Span{start: 0, end: 1}
     // Line 1: `run: fn() {` (12 bytes including `\n`)
     // Line 2: `    assert(a + 1 < b && c + 1 > 0 && a + c < b + 2)`
-    source: if compound { "run: fn() {{\n    assert(a + 1 < b && c + 1 > 0 && a + c < b + 2)\n}}\n" } else { "run: fn() {{\n    assert(false)\n}}\n" }
+    source: if nested { "run: fn() {{\n    assert(a + 1 < b && c + 1 > 0 && a + c < b + 2 || false)\n}}\n" } else if compound { "run: fn() {{\n    assert(a + 1 < b && c + 1 > 0 && a + c < b + 2)\n}}\n" } else { "run: fn() {{\n    assert(false)\n}}\n" }
     ^symbols: types_mod.symbol_table()
     ^decls: types_mod.DeclTable{}
     types: foundation.interner()
@@ -213,7 +213,12 @@ priv pa_build_assert: fn(compound: Bool) -> shared3.Result2 {
             e_last: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Lt, overflow: false, line: 2, lhs: e_left, rhs: e_right}, foundation.TYPE_ID_BOOL, foundation.Span{start: 49, end: 62})
             e_and: pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.And, overflow: false, line: 2, lhs: e_first, rhs: e_last}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 62})
             loc: foundation.TPanicLoc{file: "demo.jet", source_line: "", line: 2, column: 5, caret: 6, function: "run", locals: [checked_mod.TPanicLocal]{}}
-            e_req: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: e_and, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
+            ^condition: e_and
+            if nested {
+                fallback: pa_node(^tree, foundation.NodeKind.BoolLit{value: false}, foundation.TYPE_ID_BOOL, foundation.Span{start: 66, end: 71})
+                condition = pa_node(^tree, foundation.NodeKind.Binary{op: foundation.BinOp.Or, overflow: false, line: 2, lhs: e_and, rhs: fallback}, foundation.TYPE_ID_BOOL, foundation.Span{start: 23, end: 71})
+            }
+            e_req: pa_node(^tree, foundation.NodeKind.RequireStop{kind: body_mod.RequireKind.Require{cond: condition, msg: None}, location: loc, always_stops: false}, foundation.TYPE_ID_UNIT, foundation.Span{start: 16, end: 22})
             s_req: tree.stmts.len()
             body_mod.push_stmt(^tree, foundation.StmtKind.ExprStmt{value: e_req, span: foundation.Span{start: 16, end: 63}})
             stmts.push(s_req)
@@ -403,8 +408,30 @@ priv pa_find_fn: fn(m: shared3.Module, key: String) -> Int? {
     }
 }
 
-#Test("nested assertion captures end on a diagram stop as well as normal exits") {
+#Test("each failed conjunction link reports its own evaluated prefix without capture cells") {
     built: pa_build_assert(true)
+    assert_eq(built.failures.len(), 0)
+    m: built.program
+    id: pa_find_fn(m, "function:demo.run") ?? panic("missing assertion body")
+    f: m.functions[id]
+    ^reports: 0
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .CallRuntime && shared3.name_at(m, f.a[at]) == "jet_rt_assert_diagram_into" {
+            reports += 1
+        }
+    }
+    assert_eq(reports, 3)
+    // A captured sum previously moved into a cell and borrowed back before
+    // testing it. The comparison and the cold report now use the sum itself.
+    loop at in f.borrow_moves {
+        if at == 0 || f.op[at - 1] != .Move { skip }
+        cell: f.a[at]
+        assert(f.dst[at - 1] != cell || f.a[at - 1] != f.dst[at] || m.types[f.slot_type[cell]].kind != .Int)
+    }
+}
+
+#Test("nested assertion captures end on a diagram stop as well as normal exits") {
+    built: pa_build_assert(true, true)
     assert_eq(built.failures.len(), 0)
     ^m: built.program.move()
     id: pa_find_fn(m, "function:demo.run") ?? panic("missing assertion body")

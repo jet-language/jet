@@ -2,7 +2,8 @@
 //
 // - Passing path (`n4`): zero string formatting and zero diff allocations.
 //   Unconditional subexpression values stay in their existing IR slots across
-//   the `if !condition` check; conditional subexpressions (RHS of `&&`/`||`,
+//   the failure check. Direct short-circuit chains report at the failing
+//   link. Captures across joins (nested `&&`/`||`,
 //   `IfExpr`, `OrFallback`, `CompareChain` tail) record into frame cells
 //   guarded by `reached` flags so SSA dominance holds across O0/O1/O2.
 // - Failing `assert`: renders reached subexpressions with `ir_render(..., Debug)`
@@ -13,6 +14,7 @@
 //   inside `if !equal`, delegating text diffs to `jet_rt_assert_diff_text`.
 
 use {
+    build_expr
     foundation: jet_foundation.common
 }
 
@@ -928,6 +930,76 @@ assert_capture_record: fn(m: ^Module, p: Program, b: ^Builder, node_idx: Int, sl
     }
 }
 
+// A chain can stop at the link that failed. Use its slots directly only
+// when nothing can change a previous value or skip part of a link. Calls,
+// nested conditionals, moves and fallback scopes keep their snapshots.
+priv assert_stable_link: fn(p: Program, b: Builder, node: Int) -> Bool {
+    kind: body_node2(p, b, node).kind
+    if kind == .Local(_) || kind == .IntLit(_, _) || kind == .FloatLit(_) || kind == .CharLit(_) || kind == .BoolLit(_) { return true }
+    if kind == .Field(base, _) { return assert_stable_link(p, b, base) }
+    if kind == .Unary(_, value) { return assert_stable_link(p, b, value) }
+    if kind == .Binary(op, _, _, lhs, rhs) {
+        return op != .And && op != .Or && assert_stable_link(p, b, lhs) && assert_stable_link(p, b, rhs)
+    }
+    if kind == .Index(base, index, access, _, checked, _) {
+        return checked == None && (access == .List || access == .FixedListProof) && assert_stable_link(p, b, base) && assert_stable_link(p, b, index)
+    }
+    if kind == .BuiltinMethod(base, op, args) {
+        return (op == .LenList || op == .LenString || op == .IsEmpty) && args.len() == 0 && assert_stable_link(p, b, base)
+    }
+    false
+}
+
+// An interpolated message can move or modify a captured value.
+priv assert_static_message: fn(p: Program, b: Builder, message: Int?) -> Bool {
+    node: message ?? return true
+    if body_node2(p, b, node).kind == .StrLit(parts) {
+        loop part in parts {
+            if part == .Interpolation(_, _) { return false }
+        }
+        return true
+    }
+    false
+}
+
+// Every earlier link dominates this one. An AND fails here, an OR only
+// at the last link. A skipped suffix has no slots and thus no renderers.
+// Owners acquired by a suffix end before control rejoins a passing OR.
+priv assert_links: fn(m: ^Module, p: Program, b: ^Builder, test: Int, links: [Int], at: Int, conjunction: Bool, message: Int?, report: foundation.TPanicLoc, span: foundation.Span, mark: Int) {
+    before: own_states(b, b.bindings.len())
+    guards: b.statement_guards.len()
+    condition: expr2(^m, p, ^b, links[at])
+    release_statement_guards(m, ^b, guards)
+    if failed2(b) || condition < 0 { return }
+    last: at + 1 == links.len()
+    if conjunction || last {
+        // On this edge the whole expression has this link's false value.
+        assert_capture_record(^m, p, ^b, test, condition)
+        captures: replace(^b.assert_captures, [AssertCapture]{})
+        assert_failure(^m, p, ^b, condition, message, report, false, span, captures, mark)
+        b.assert_captures = captures
+        if failed2(b) { return }
+    }
+    if !last {
+        if !conjunction {
+            next: temp_like(m, ^b, condition)
+            emit2(^b.f, Op2.Not, next, condition, -1, -1, b.line)
+            open_if(^b.f, next, b.line)
+        }
+        assert_links(^m, p, ^b, test, links, at + 1, conjunction, message, report, span, mark)
+        if failed2(b) { return }
+        if !conjunction { end2(^b.f, b.line) }
+    }
+    ^i: mark + b.assert_captures.len()
+    loop i > mark {
+        i -= 1
+        if !before.bindings[i].owned && b.bindings[i].owned {
+            drop_bindings_outcome(^m, ^b, i, i + 1, 1, -1)
+            b.bindings[i].owned = false
+        }
+    }
+}
+
 // Lower `assert(test[, message])` with power-assert subexpression capture.
 assert_require: fn(m: ^Module, p: Program, b: ^Builder, test: Int, message: Int?, report: foundation.TPanicLoc, always_stops: Bool, span: foundation.Span) -> Int {
     ^captures: [AssertCapture]{}
@@ -935,6 +1007,26 @@ assert_require: fn(m: ^Module, p: Program, b: ^Builder, test: Int, message: Int?
         if assert_line_bounds(p, report.file, report.line) == .Val(bounds) {
             assert_collect(^m, p, b, bounds.row, bounds.start, bounds.end, test, false, false, ^captures)
         }
+    }
+    ^links: [Int]{}
+    ^conjunction: false
+    if !always_stops && captures.len() > 0 && b.branch_probe < 0 && b.mask < 0 && assert_static_message(p, b, message) {
+        if body_node2(p, b, test).kind == .Binary(op, _, _, _, _) && (op == .And || op == .Or) {
+            conjunction = op == .And
+            build_expr.short_links(p, b, conjunction, test, ^links)
+            // Bound the number of cold report sites for a long chain.
+            ^stable: links.len() <= ASSERT_MAX_CAPTURES
+            loop link in links {
+                if !assert_stable_link(p, b, link) {
+                    stable = false
+                    break
+                }
+            }
+            if !stable { links.clear() }
+        }
+    }
+    if links.len() > 0 {
+        loop i in 0..<captures.len() { captures[i].conditional = false }
     }
     // Pre-allocate frame flags & storage cells for conditional captures so SSA
     // dominance holds on the failure block across O0/O1/O2.
@@ -963,7 +1055,10 @@ assert_require: fn(m: ^Module, p: Program, b: ^Builder, test: Int, message: Int?
     prev_captures: b.assert_captures
     b.assert_captures = captures
     b.assert_held_fresh.push(AssertHeld{mark: mark})
-    condition: expr2(^m, p, ^b, test)
+    ^condition: -1
+    if links.len() > 0 {
+        assert_links(^m, p, ^b, test, links, 0, conjunction, message, report, span, mark)
+    } else { condition = expr2(^m, p, ^b, test) }
     finished_captures: b.assert_captures
     _: b.assert_held_fresh.pop()
     b.assert_captures = prev_captures.copy()
