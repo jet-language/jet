@@ -1,42 +1,42 @@
-// D-NET-IO-KIND1 revision2 corrected single-task deadline plan, not the superseded plan.
-// A connection reset reads as IOError.Other.
-s5_trickle_reset: fn(error: IOError) -> Bool {
-    if error == { .Other(_) -> true, else -> false }
+use {
+    net: core.net
+    time: core.time
+    s5: "HTTP"
 }
 
 #Test("original successful byte trickle does not renew absolute request deadline") {
-    port: s5_web_port()
-    s5_web_wait_up(port, 30000)
-    ^client: net.tcp_connect("127.0.0.1:{port}") ?? panic("connect trickle")
-    crlf: s5_web_crlf()
-    client.write_bytes("GET /__jet_dev_version HTTP/1.1{crlf}Host: localhost".bytes()) ?? panic("incomplete header")
+    port: s5.s5_web_port()
+    s5.s5_web_wait_up(port, 30000)
+    ^client: net.tcp_connect("127.0.0.1:{port}") !! panic("connect trickle")
+    crlf: s5.s5_web_crlf()
+    client.write_bytes("GET /__jet_dev_version HTTP/1.1{crlf}Host: localhost".bytes()) !! panic("incomplete header")
     started: time.start()
     ^sent: 0
     ^response_bytes: 0
     ^closed: false
-    loop index in 0..<32 {
-        client.write_bytes("x".bytes()) ?? panic("every trickle write must succeed")
+    loop _index in 0..<32 {
+        client.write_bytes("x".bytes()) !! panic("every trickle write must succeed")
         sent += 1
         (#Deadline(200ms) {
             if client.read_bytes(8192) == {
                 .Ok(part) -> {
                     response_bytes += part.len()
                     assert(part.is_empty(), "incomplete request received response bytes")
-                    assert_eq(sent, 32, "connection closed before all successful trickle writes")
+                    assert(sent == 32, "connection closed before all successful trickle writes")
                     closed = true
                 }
                 .Err(error) -> {
                     if error == {
                         .TimedOut(_) -> {}
-                        else -> {
-                            assert(s5_trickle_reset(error), "unexpected trickle read failure")
-                            assert_eq(sent, 32, "connection reset before all successful trickle writes")
+                        .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) | .Other(_) -> {
+                            assert(s5.s5_web_reset(error), "unexpected trickle read failure")
+                            assert(sent == 32, "connection reset before all successful trickle writes")
                             closed = true
                         }
                     }
                 }
             }
-        }) !! {}
+        }) !! skip
     }
     if !closed {
         remaining: 12s - time.elapsed(started)
@@ -47,7 +47,7 @@ s5_trickle_reset: fn(error: IOError) -> Bool {
                     response_bytes += part.len()
                     closed = part.is_empty()
                 }
-                .Err(error) -> { closed = s5_trickle_reset(error) }
+                .Err(error) -> { closed = s5.s5_web_reset(error) }
             }
         }) !! panic("no close in twelve seconds")
     }

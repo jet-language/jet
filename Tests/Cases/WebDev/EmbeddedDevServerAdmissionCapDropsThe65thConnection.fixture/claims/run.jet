@@ -1,11 +1,8 @@
-use tasks: core.tasks
-
-// A connection reset reads as IOError.Other.
-s5_reset: fn(error: IOError) -> Bool {
-    if error == {
-        .Other(_) -> true
-        .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
-    }
+use {
+    tasks: core.tasks
+    net: core.net
+    time: core.time
+    s5: "HTTP"
 }
 
 S5ReadEnd: struct {
@@ -22,31 +19,31 @@ s5_read_end: fn(stream: ^net.TCPStream) -> S5ReadEnd {
                     if part.is_empty() { return S5ReadEnd{bytes: count, closed: true} }
                     count += part.len()
                 }
-                .Err(error) -> return S5ReadEnd{bytes: count, closed: s5_reset(error)}
+                .Err(error) -> return S5ReadEnd{bytes: count, closed: s5.s5_web_reset(error)}
             }
         }) !! return S5ReadEnd{bytes: count, closed: false}
     }
 }
 
 s5_probe_write: fn(probe: ^net.TCPStream) -> Bool {
-    crlf: s5_web_crlf()
-    probe.write_bytes("GET /__jet_dev_version HTTP/1.1{crlf}{crlf}".bytes()) ?? return false
+    crlf: s5.s5_web_crlf()
+    probe.write_bytes("GET /__jet_dev_version HTTP/1.1{crlf}{crlf}".bytes()) !! return false
     true
 }
 
 #Test("original sixty-fifth connection is dropped at admission") {
-    port: s5_web_port()
-    s5_web_wait_up(port, 30000)
+    port: s5.s5_web_port()
+    s5.s5_web_wait_up(port, 30000)
     ^holders: [net.TCPStream]{}
-    loop index in 0..<64 {
-        ^holder: net.tcp_connect("127.0.0.1:{port}") ?? panic("connect holder")
-        (#Deadline(1s) { holder.write_bytes("G".bytes()) ?? panic("holder write") }) !! panic("holder write late")
+    loop _index in 0..<64 {
+        ^holder: net.tcp_connect("127.0.0.1:{port}") !! panic("connect holder")
+        (#Deadline(1s) { holder.write_bytes("G".bytes()) !! panic("holder write") }) !! panic("holder write late")
         holders.push(holder)
     }
     started: time.start()
     ^dropped: false
     loop time.elapsed(started).ns < 5000000000 {
-        ^probe: net.tcp_connect("127.0.0.1:{port}") ?? {
+        ^probe: net.tcp_connect("127.0.0.1:{port}") !! {
             dropped = true
             break
         }
@@ -68,5 +65,5 @@ s5_probe_write: fn(probe: ^net.TCPStream) -> Bool {
         net.tcp_close(holder).drop("original holder drop ignores close failure")
     }
     assert(dropped, "the connection after64 occupied admission slots was not dropped or refused")
-    s5_web_wait_up(port, 3000)
+    s5.s5_web_wait_up(port, 3000)
 }

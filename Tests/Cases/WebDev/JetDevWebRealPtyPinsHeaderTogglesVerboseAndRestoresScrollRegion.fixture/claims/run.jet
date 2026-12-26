@@ -1,4 +1,9 @@
-use files: core.files
+use {
+    files: core.files
+    time: core.time
+    sys: core.sys
+    s5: "HTTP"
+}
 
 S5PTYContext: struct {
     port: Int,
@@ -40,10 +45,10 @@ s5_pty_context: fn() -> S5PTYContext {
     }
     loop line in transcript.lines() {
         if line.starts_with("Canvas: ") {
-            url: line.split("://").get(1) ?? panic("Canvas URL protocol")
-            authority: url.split("/").get(0) ?? panic("Canvas URL authority")
-            port: s5_web_u16(authority.split(":").get(1) ?? panic("Canvas URL port")) ?? panic("Canvas u16")
-            token_tail: line.split("session=").get(1) ?? panic("Canvas session")
+            url: line.split("://").to_list().get(1) ?? panic("Canvas URL protocol")
+            authority: url.split("/").to_list().get(0) ?? panic("Canvas URL authority")
+            port: s5.s5_web_u16(authority.split(":").to_list().get(1) ?? panic("Canvas URL port")) ?? panic("Canvas u16")
+            token_tail: line.split("session=").to_list().get(1) ?? panic("Canvas session")
             bytes: token_tail.bytes()
             ^end: 0
             loop end < bytes.len() {
@@ -54,7 +59,7 @@ s5_pty_context: fn() -> S5PTYContext {
                 end += 1
             }
             assert(end >= 32)
-            return S5PTYContext{port: port, token: String.from_bytes_lossy(s5_web_bytes(bytes, 0, end))}
+            return S5PTYContext{port: port, token: String.from_bytes_lossy(s5.s5_web_bytes(bytes, 0, end))}
         }
     }
     panic("PTY startup did not include a Canvas URL")
@@ -63,7 +68,7 @@ s5_pty_context: fn() -> S5PTYContext {
 s5_pty_status: fn(context: S5PTYContext, client: String, state: String, timeout_ms: Int) -> String {
     started: time.start()
     loop {
-        if s5_web_get(context.port, "/__jet_dev_status?client={client}", Val(context.token)) == .Val(response) {
+        if s5.s5_web_get(context.port, "/__jet_dev_status?client={client}", Val(context.token)) == .Val(response) {
             body: String.from_bytes_lossy(response.body)
             if response.status == 200 && body.contains("\"state\":\"{state}\"") { return body }
         }
@@ -81,11 +86,11 @@ s5_pty_state: fn(name: String) -> Int {
     phase: sys.get("S5_PHASE") ?? panic("phase")
     context: s5_pty_context()
     if phase == "ready" {
-        s5_web_wait_up(context.port, 20000)
+        s5.s5_web_wait_up(context.port, 20000)
         ready: s5_pty_status(context, "pty-tab", "ready", 5000)
         assert(ready.contains("\"clients\":1"))
     } else if phase == "request" {
-        _: s5_web_get(s5_web_port(), "/app.js", None) ?? panic("request while verbose")
+        _: s5.s5_web_get(s5.s5_web_port(), "/app.js", None) ?? panic("request while verbose")
     } else if phase == "error" { _: s5_pty_status(context, "pty-tab", "error", 10000) } else if phase == "collapsed" {
         // ORACLE-PORT : exact original text.matches(ESC3r).count()
         files.write(files.join(s5_pty_root(), "collapsed-count"), "{s5_pty_count(s5_pty_text())}") !! panic("collapsed count")
@@ -109,7 +114,7 @@ s5_pty_state: fn(name: String) -> Int {
             text: s5_pty_text()
             bytes: text.bytes()
             assert(before <= bytes.len())
-            tail: String.from_bytes_lossy(s5_web_bytes(bytes, before, bytes.len()))
+            tail: String.from_bytes_lossy(s5.s5_web_bytes(bytes, before, bytes.len()))
             if tail.contains(marker) {
                 files.write(files.join(s5_pty_root(), "after-eof-count"), "{s5_pty_count(text)}") !! panic("after EOF count")
                 break

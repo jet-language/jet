@@ -1,14 +1,19 @@
-use files: core.files
+use {
+    files: core.files
+    time: core.time
+    sys: core.sys
+    s5: "HTTP"
+}
 
 s5_version: fn(port: Int) -> String {
-    response: s5_web_get(port, "/__jet_dev_version", None) ?? panic("GET version")
+    response: s5.s5_web_get(port, "/__jet_dev_version", None) ?? panic("GET version")
     String.from_bytes_lossy(response.body).trim().copy()
 }
 
 s5_changed: fn(port: Int, baseline: String, timeout_ms: Int) -> String {
     started: time.start()
     loop {
-        if s5_web_get(port, "/__jet_dev_version", None) == .Val(response) {
+        if s5.s5_web_get(port, "/__jet_dev_version", None) == .Val(response) {
             if response.status == 200 {
                 version: String.from_bytes_lossy(response.body).trim().copy()
                 if version != baseline && !version.is_empty() { return version }
@@ -26,21 +31,21 @@ s5_try_symlink: fn(target: String, path: String) -> Bool {
     true
 }
 
-s5_remove_directory_link: fn(path: String) { files.remove_dir(path) !! return files.remove(path) }
+s5_remove_directory_link: fn(path: String) { files.remove_dir(path) !! { files.remove(path) !! panic("remove directory link") } }
 
 #Test("original Windows hardlinks reparses renamed directories and publish recovery") {
-    port: s5_web_port()
+    port: s5.s5_web_port()
     root: s5_root()
-    s5_web_wait_up(port, 30000)
+    s5.s5_web_wait_up(port, 30000)
     outside_static: files.join(root, "outside-static.js")
     build: files.join(root, "build")
     files.write(outside_static, "outside-static") !! panic("outside static")
     files.hard_link(outside_static, files.join(build, "hardlinked.js")) !! panic("hardlink static")
-    hard: s5_web_get(port, "/hardlinked.js", None) ?? panic("hardlinked GET")
+    hard: s5.s5_web_get(port, "/hardlinked.js", None) ?? panic("hardlinked GET")
     assert_eq(hard.status, 400)
     reparse: files.join(build, "reparse.js")
     if s5_try_symlink(outside_static, reparse) {
-        response: s5_web_get(port, "/reparse.js", None) ?? panic("reparse GET")
+        response: s5.s5_web_get(port, "/reparse.js", None) ?? panic("reparse GET")
         assert_eq(response.status, 400)
         files.remove(reparse).drop("original file-reparse cleanup ignores errors")
     }
@@ -53,13 +58,13 @@ s5_remove_directory_link: fn(path: String) { files.remove_dir(path) !! return fi
     files.write(files.join(outside_parent, "race.js"), "outside-parent") !! panic("outside race")
     files.rename(nested, parked) !! panic("park nested")
     if s5_try_symlink(outside_parent, nested) {
-        response: s5_web_get(port, "/nested/race.js", None) ?? panic("directory reparse GET")
+        response: s5.s5_web_get(port, "/nested/race.js", None) ?? panic("directory reparse GET")
         assert_eq(response.status, 400)
         s5_remove_directory_link(nested)
     } else {
         files.mkdir(nested, false) !! panic("replacement nested")
         files.write(files.join(nested, "race.js"), "replacement") !! panic("replacement race")
-        response: s5_web_get(port, "/nested/race.js", None) ?? panic("replacement GET")
+        response: s5.s5_web_get(port, "/nested/race.js", None) ?? panic("replacement GET")
         assert_eq(response.status, 200)
         assert_eq(response.body, "replacement".bytes())
         files.remove_all(nested) !! panic("remove replacement")
