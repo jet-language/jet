@@ -1032,79 +1032,13 @@ dyn_order: fn(left: I64, right: I64) -> I64 {
     I64{0}
 }
 
-// A refused set_path step: the owned `value` is dropped and err takes the
-// "{site}: ..." stop text; the builder already holds the step detail.
-dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
-    jet_rt_handle_drop_dyn(value)
-    jet_rt_string_builder_finish_into(failure, target)
-    I64{0}
-}
-
-// jet_dyn_set_path over `steps`, a runtime Array of Text (key) and Int (index)
-// trees. A key missing at the last step is appended; the reached node takes the
-// owned `value` (their contents swap, and the value's shell drops the replaced
-// contents). Every refusal names its step.
-#Export(c) jet_dyn_set_path: fn(tree: I64, steps: I64, value: I64, site: I64, failure: I64) -> I64 {
-    sequence: dyn_word(wrapping(steps + DYN_PAYLOAD))
-    count: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
-    data_value: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
-    ^node: tree
-    ^at: I64{0}
-    loop at < count {
-        step: dyn_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))
-        kind: dyn_word(wrapping(node + DYN_TAG))
-        if (dyn_word(wrapping(step + DYN_TAG)) == DYN_TEXT) {
-            key: wrapping(step + DYN_PAYLOAD)
-            if (kind != DYN_OBJECT) {
-                target: dyn_stop_begin(site)
-                jet_rt_string_builder_push(target, rt_static_text("expected an object, found "))
-                jet_rt_string_builder_push(target, dyn_kind_name(kind))
-                return dyn_set_refused(target, value, failure)
-            }
-            found: dyn_object_find(node, key)
-            if (found == I64{0}) {
-                if (at + I64{1} == count) {
-                    data_sequence_push(dyn_word(wrapping(node + DYN_PAYLOAD)), key, value, true)
-                    return I64{1}
-                }
-                target: dyn_stop_begin(site)
-                jet_rt_string_builder_push(target, rt_static_text("no key "))
-                rt_text_push_rust_debug_str(target, key)
-                return dyn_set_refused(target, value, failure)
-            }
-            node = found
-        } else {
-            position: jet_int_owned_to_i64(dyn_word(wrapping(step + DYN_PAYLOAD)))
-            if (jet_scheduler_native_propagate() != I64{0}) {
-                jet_rt_handle_drop_dyn(value)
-                return I64{0}
-            }
-            if (kind != DYN_ARRAY) {
-                target: dyn_stop_begin(site)
-                jet_rt_string_builder_push(target, rt_static_text("expected an array, found "))
-                jet_rt_string_builder_push(target, dyn_kind_name(kind))
-                return dyn_set_refused(target, value, failure)
-            }
-            found: dyn_array_item(node, position)
-            if (found == I64{0}) {
-                target: dyn_stop_begin(site)
-                dyn_push_position_out_of_range(target, position, node)
-                return dyn_set_refused(target, value, failure)
-            }
-            node = found
-        }
-        at += I64{1}
-    }
-    // The node and the value trade tag and payload (a word or a String value).
-    ^word: I64{0}
-    loop word < DYN_BYTES {
-        held: dyn_word(wrapping(node + word))
-        dyn_store(wrapping(node + word), dyn_word(wrapping(value + word)))
-        dyn_store(wrapping(value + word), held)
-        word += I64{8}
-    }
-    jet_rt_handle_drop_dyn(value)
-    I64{1}
+// Native Dyn.Array writes use the same reason as a read out of bounds.
+#Export(c) jet_rt_dyn_bounds_message_into: fn(out: I64, site: I64, length: I64, position: I64) {
+    target: dyn_stop_begin(site)
+    reason: trap_list_bounds_reason(length, position)
+    jet_rt_string_builder_push(target, reason)
+    jet_rt_string_drop(reason)
+    jet_rt_string_builder_finish_into(out, target)
 }
 
 // jet_dyn_stop_message: "{site}: {detail}" as the String value at `out`.
@@ -1116,6 +1050,282 @@ dyn_set_refused: fn(target: I64, value: I64, failure: I64) -> I64 {
     jet_rt_string_builder_push(out, rt_static_text(": "))
     rt_sink_append(out, detail, length)
     jet_rt_string_builder_finish_into(out, out)
+}
+
+// Native Dyn.Object missing-key stop text: "{site}: no key <debug(key)>".
+#Export(c) jet_rt_dyn_missing_key_message_into: fn(out: I64, site: I64, key: I64) {
+    target: dyn_stop_begin(site)
+    jet_rt_string_builder_push(target, rt_static_text("no key "))
+    rt_text_push_rust_debug_str(target, key)
+    jet_rt_string_builder_finish_into(out, target)
+}
+
+// Native Dyn.Object lazy open-addressing key index.
+// Inside a native Dyn.Object box (`BuildTypes.jet enum_storage_size_bound` >= 40):
+//   +0  tag (`object_tag`)
+//   +8  entries.len
+//   +16 entries.cap
+//   +24 entries.data (32-byte `{key: String, value: Dyn}` entries)
+//   +32 opaque DynObjectIndex pointer (0 for small objects < DYN_INDEX_THRESHOLD
+//       and for static/frozen boxes whose prefix word at box - 8 is 0).
+//
+// DynObjectIndex layout (32-byte header + cap * 8-byte buckets):
+//   +0  cap (power of 2 >= 32)
+//   +8  count (distinct keys indexed)
+//   +16 has_dups (0 or 1; first key wins on duplicates)
+//   +24 reserved (0)
+//   +32 buckets[0..<cap]: 0 = empty; ((pos + 1) << 24) | (hash & 0xFFFFFF).
+DYN_NATIVE_LEN: I64{8}
+
+DYN_NATIVE_DATA: I64{24}
+
+DYN_NATIVE_INDEX: I64{32}
+
+DYN_INDEX_THRESHOLD: I64{17}
+
+DYN_INDEX_HEADER_BYTES: I64{32}
+
+DYN_INDEX_HASH_MASK: I64{16777215}
+
+DYN_INDEX_POS_SHIFT: I64{24}
+
+DYN_INDEX_POS_MASK: I64{1099511627775}
+
+DYN_INDEX_POS_STEP: I64{16777216}
+
+DYN_INDEX_TAG_CAP_LIMIT: I64{16777216}
+
+dyn_object_index_alloc: fn(cap: I64) -> I64 {
+    bytes: wrapping(DYN_INDEX_HEADER_BYTES + wrapping(cap * I64{8}))
+    idx: jet_rt_alloc(bytes, I64{8})
+    coll_zero(idx, bytes)
+    dyn_store(idx, cap)
+    idx
+}
+
+dyn_object_index_free: fn(idx: I64) {
+    cap: dyn_word(idx)
+    bytes: wrapping(DYN_INDEX_HEADER_BYTES + wrapping(cap * I64{8}))
+    jet_rt_free(idx, bytes, I64{8})
+}
+
+// Inserts `pos` (entry at `data + pos * 32`) with hash `h` if its key is not
+// already present (first key wins; sets `has_dups = 1` on a duplicate).
+dyn_object_index_insert_entry: fn(idx: I64, data: I64, pos: I64, h: I64) {
+    cap: dyn_word(idx)
+    mask: wrapping(cap - I64{1})
+    buckets: wrapping(idx + DYN_INDEX_HEADER_BYTES)
+    h24: h & DYN_INDEX_HASH_MASK
+    key: wrapping(data + wrapping(pos * DYN_ENTRY_BYTES))
+    ^slot: h & mask
+    loop {
+        w: dyn_word(wrapping(buckets + wrapping(slot * I64{8})))
+        if (w == I64{0}) {
+            packed: (wrapping(pos + I64{1}) << DYN_INDEX_POS_SHIFT) | h24
+            dyn_store(wrapping(buckets + wrapping(slot * I64{8})), packed)
+            dyn_store(wrapping(idx + I64{8}), wrapping(dyn_word(wrapping(idx + I64{8})) + I64{1}))
+            return
+        }
+        if ((w & DYN_INDEX_HASH_MASK) == h24) {
+            existing: wrapping(((w >> DYN_INDEX_POS_SHIFT) & DYN_INDEX_POS_MASK) - I64{1})
+            if jet_rt_string_eq(wrapping(data + wrapping(existing * DYN_ENTRY_BYTES)), key) {
+                dyn_store(wrapping(idx + I64{16}), I64{1})
+                return
+            }
+        }
+        slot = wrapping(slot + I64{1}) & mask
+    }
+}
+
+dyn_object_index_build: fn(data: I64, length: I64) -> I64 {
+    ^cap: I64{32}
+    loop wrapping(length * I64{4}) > wrapping(cap * I64{3}) { cap = wrapping(cap * I64{2}) }
+    idx: dyn_object_index_alloc(cap)
+    ^at: I64{0}
+    loop at < length {
+        h: jet_string_hash(wrapping(data + wrapping(at * DYN_ENTRY_BYTES)))
+        dyn_object_index_insert_entry(idx, data, at, h)
+        at = wrapping(at + I64{1})
+    }
+    idx
+}
+
+dyn_object_index_grow: fn(idx: I64, data: I64) -> I64 {
+    old_cap: dyn_word(idx)
+    new_cap: wrapping(old_cap * I64{2})
+    fresh: dyn_object_index_alloc(new_cap)
+    dyn_store(wrapping(fresh + I64{8}), dyn_word(wrapping(idx + I64{8})))
+    dyn_store(wrapping(fresh + I64{16}), dyn_word(wrapping(idx + I64{16})))
+    old_buckets: wrapping(idx + DYN_INDEX_HEADER_BYTES)
+    new_buckets: wrapping(fresh + DYN_INDEX_HEADER_BYTES)
+    mask: wrapping(new_cap - I64{1})
+    ^at: I64{0}
+    loop at < old_cap {
+        w: dyn_word(wrapping(old_buckets + wrapping(at * I64{8})))
+        if (w != I64{0}) {
+            h: if (new_cap <= DYN_INDEX_TAG_CAP_LIMIT) { w & DYN_INDEX_HASH_MASK } else {
+                pos: wrapping(((w >> DYN_INDEX_POS_SHIFT) & DYN_INDEX_POS_MASK) - I64{1})
+                jet_string_hash(wrapping(data + wrapping(pos * DYN_ENTRY_BYTES)))
+            }
+            ^slot: h & mask
+            loop dyn_word(wrapping(new_buckets + wrapping(slot * I64{8}))) != I64{0} {
+                slot = wrapping(slot + I64{1}) & mask
+            }
+            dyn_store(wrapping(new_buckets + wrapping(slot * I64{8})), w)
+        }
+        at = wrapping(at + I64{1})
+    }
+    dyn_object_index_free(idx)
+    fresh
+}
+
+dyn_native_linear_find: fn(data: I64, length: I64, key: I64) -> I64 {
+    key_len: rt_text_len(key)
+    ^at: I64{0}
+    loop at < length {
+        entry: wrapping(data + wrapping(at * DYN_ENTRY_BYTES))
+        if (rt_text_len(entry) == key_len && jet_rt_string_eq(entry, key)) {
+            return entry
+        }
+        at = wrapping(at + I64{1})
+    }
+    I64{0}
+}
+
+#Export(c) jet_rt_dyn_object_index_drop: fn(tree: I64, object_tag: I64) {
+    if (tree == I64{0} || dyn_word(tree) != object_tag) { return }
+    if (rc_load(wrapping(tree - I64{8})) == I64{0}) { return }
+    idx: sync_swap(wrapping(tree + DYN_NATIVE_INDEX), I64{0})
+    if (idx != I64{0}) { dyn_object_index_free(idx) }
+}
+
+#Export(c) jet_rt_dyn_object_find: fn(tree: I64, object_tag: I64, key: I64) -> I64 {
+    if (tree == I64{0} || dyn_word(tree) != object_tag) { return I64{0} }
+    length: dyn_word(wrapping(tree + DYN_NATIVE_LEN))
+    if (length == I64{0}) { return I64{0} }
+    data: dyn_word(wrapping(tree + DYN_NATIVE_DATA))
+    ^idx: sync_load(wrapping(tree + DYN_NATIVE_INDEX))
+    if (idx == I64{0}) {
+        if (length < DYN_INDEX_THRESHOLD || rc_load(wrapping(tree - I64{8})) == I64{0}) {
+            return dyn_native_linear_find(data, length, key)
+        }
+        fresh: dyn_object_index_build(data, length)
+        prev: sync_cas(wrapping(tree + DYN_NATIVE_INDEX), I64{0}, fresh)
+        if (prev != I64{0}) {
+            dyn_object_index_free(fresh)
+            idx = prev
+        } else {
+            idx = fresh
+        }
+    }
+    h: jet_string_hash(key)
+    h24: h & DYN_INDEX_HASH_MASK
+    cap: dyn_word(idx)
+    mask: wrapping(cap - I64{1})
+    buckets: wrapping(idx + DYN_INDEX_HEADER_BYTES)
+    ^slot: h & mask
+    loop {
+        w: dyn_word(wrapping(buckets + wrapping(slot * I64{8})))
+        if (w == I64{0}) { return I64{0} }
+        if ((w & DYN_INDEX_HASH_MASK) == h24) {
+            pos: wrapping(((w >> DYN_INDEX_POS_SHIFT) & DYN_INDEX_POS_MASK) - I64{1})
+            entry: wrapping(data + wrapping(pos * DYN_ENTRY_BYTES))
+            if jet_rt_string_eq(entry, key) { return entry }
+        }
+        slot = wrapping(slot + I64{1}) & mask
+    }
+}
+
+#Export(c) jet_rt_dyn_object_index_record: fn(tree: I64, pos: I64) {
+    ^idx: dyn_word(wrapping(tree + DYN_NATIVE_INDEX))
+    data: dyn_word(wrapping(tree + DYN_NATIVE_DATA))
+    new_len: wrapping(pos + I64{1})
+    if (idx == I64{0}) {
+        if (new_len < DYN_INDEX_THRESHOLD) { return }
+        fresh: dyn_object_index_build(data, new_len)
+        sync_store(wrapping(tree + DYN_NATIVE_INDEX), fresh)
+        return
+    }
+    cap: dyn_word(idx)
+    count: dyn_word(wrapping(idx + I64{8}))
+    if (wrapping(wrapping(count + I64{1}) * I64{4}) > wrapping(cap * I64{3})) {
+        idx = dyn_object_index_grow(idx, data)
+        sync_store(wrapping(tree + DYN_NATIVE_INDEX), idx)
+    }
+    h: jet_string_hash(wrapping(data + wrapping(pos * DYN_ENTRY_BYTES)))
+    dyn_object_index_insert_entry(idx, data, pos, h)
+}
+
+#Export(c) jet_rt_dyn_object_remove_shift: fn(tree: I64, hit: I64, key: I64) {
+    h: jet_string_hash(key)
+    jet_rt_string_drop(hit)
+    length: dyn_word(wrapping(tree + DYN_NATIVE_LEN))
+    data: dyn_word(wrapping(tree + DYN_NATIVE_DATA))
+    at: wrapping(hit - data) /% DYN_ENTRY_BYTES
+    new_len: wrapping(length - I64{1})
+    tail: wrapping(new_len - at)
+    if (tail > I64{0}) {
+        jet_rt_mem_move(hit, wrapping(hit + DYN_ENTRY_BYTES), wrapping(tail * DYN_ENTRY_BYTES))
+    }
+    dyn_store(wrapping(tree + DYN_NATIVE_LEN), new_len)
+    idx: dyn_word(wrapping(tree + DYN_NATIVE_INDEX))
+    if (idx == I64{0}) { return }
+    if (new_len < DYN_INDEX_THRESHOLD || dyn_word(wrapping(idx + I64{16})) != I64{0}) {
+        dyn_object_index_free(idx)
+        sync_store(wrapping(tree + DYN_NATIVE_INDEX), I64{0})
+        return
+    }
+    cap: dyn_word(idx)
+    mask: wrapping(cap - I64{1})
+    buckets: wrapping(idx + DYN_INDEX_HEADER_BYTES)
+    target_pos1: wrapping(at + I64{1})
+    ^hole: h & mask
+    ^found_hole: false
+    loop {
+        w: dyn_word(wrapping(buckets + wrapping(hole * I64{8})))
+        if (w == I64{0}) { break }
+        if (((w >> DYN_INDEX_POS_SHIFT) & DYN_INDEX_POS_MASK) == target_pos1) {
+            found_hole = true
+            break
+        }
+        hole = wrapping(hole + I64{1}) & mask
+    }
+    if !found_hole {
+        dyn_object_index_free(idx)
+        sync_store(wrapping(tree + DYN_NATIVE_INDEX), I64{0})
+        return
+    }
+    dyn_store(wrapping(buckets + wrapping(hole * I64{8})), I64{0})
+    ^cur: wrapping(hole + I64{1}) & mask
+    loop {
+        w: dyn_word(wrapping(buckets + wrapping(cur * I64{8})))
+        if (w == I64{0}) { break }
+        home_hash: if (cap <= DYN_INDEX_TAG_CAP_LIMIT) { w & DYN_INDEX_HASH_MASK } else {
+            p_old: wrapping(((w >> DYN_INDEX_POS_SHIFT) & DYN_INDEX_POS_MASK) - I64{1})
+            p_now: if (p_old > at) { wrapping(p_old - I64{1}) } else { p_old }
+            jet_string_hash(wrapping(data + wrapping(p_now * DYN_ENTRY_BYTES)))
+        }
+        home: home_hash & mask
+        d_hole: wrapping(hole - home) & mask
+        d_cur: wrapping(cur - home) & mask
+        if (d_hole < d_cur) {
+            dyn_store(wrapping(buckets + wrapping(hole * I64{8})), w)
+            dyn_store(wrapping(buckets + wrapping(cur * I64{8})), I64{0})
+            hole = cur
+        }
+        cur = wrapping(cur + I64{1}) & mask
+    }
+    dyn_store(wrapping(idx + I64{8}), wrapping(dyn_word(wrapping(idx + I64{8})) - I64{1}))
+    if (at < new_len) {
+        ^s: I64{0}
+        loop s < cap {
+            w: dyn_word(wrapping(buckets + wrapping(s * I64{8})))
+            if (w != I64{0} && ((w >> DYN_INDEX_POS_SHIFT) & DYN_INDEX_POS_MASK) > target_pos1) {
+                dyn_store(wrapping(buckets + wrapping(s * I64{8})), wrapping(w - DYN_INDEX_POS_STEP))
+            }
+            s = wrapping(s + I64{1})
+        }
+    }
 }
 
 #Export(c) jet_rt_record_tag_dyn: fn(tree: I64) -> I64 { dyn_word(wrapping(tree + DYN_TAG)) }

@@ -310,6 +310,21 @@ box_drop_body: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, r
     bool_row: shared3.type_row2(^m, foundation.TYPE_ID_BOOL) ?? 0
     last: shared3.runtime3(^m, ^b, "jet_rt_block_release", [Int]{at}, bool_row)
     shared3.open_if(^b.f, last, b.line)
+    if shared3.enum_def(m, p, row) == .Val(def_row) && shared3.dyn_declaration(p.types[def_row]) {
+        if shared3.variant_index2(p, def_row, "Object") == .Val(object_tag) {
+            selector: shared3.load_word(p, ^m, ^b, at, 0)
+            expected: shared3.word_const(^m, ^b, object_tag)
+            is_object: shared3.bool_op(p, ^m, ^b, shared3.Op2.Eq, selector, expected)
+            shared3.open_if(^b.f, is_object, b.line)
+            idx_word: shared3.load_word(p, ^m, ^b, at, 32)
+            zero_idx: shared3.word_const(^m, ^b, 0)
+            has_idx: shared3.bool_op(p, ^m, ^b, shared3.Op2.Ne, idx_word, zero_idx)
+            shared3.open_if(^b.f, has_idx, b.line)
+            _: shared3.runtime3(^m, ^b, "jet_rt_dyn_object_index_drop", [Int]{at, expected}, -1)
+            shared3.end2(^b.f, b.line)
+            shared3.end2(^b.f, b.line)
+        }
+    }
     box_drop_members(^m, p, ^b, at, shapes)
     box_free(^m, p, ^b, row, at)
     shared3.end2(^b.f, b.line)
@@ -352,20 +367,6 @@ box_free: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: I
     shared3.free2(p, ^m, ^b, at, bytes)
 }
 
-// A replica owns its allocation before the byte move can poll, but not
-// the borrowed words it copies. Its completed members get separate guards.
-priv box_copy_bytes: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, row: Int, shapes: [shared3.BoxShape], replica: Int, boxed: Int, bytes: Int, variable: Bool) -> Bool {
-    fix: shared3.ir_box_copy_needs(^m, p, shapes)
-    needs_guard: fix || (variable && shared3.route_can_stop(m, "jet_rt_mem_move"))
-    guarded: shared3.ir_guard_box_copy(^m, p, ^b, row, replica, needs_guard)
-    if variable {
-        _: shared3.runtime3(^m, ^b, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1)
-    } else {
-        shared3.ir_box_prefill(^m, p, ^b, row, replica, boxed, fix)
-    }
-    guarded
-}
-
 // The IR function making the box its parameter holds (box row `row`) its
 // caller's own before a write: a null box or a sole owner's comes back as is;
 // a shared one is copied, the copy's members gaining an owner, and the old
@@ -396,7 +397,7 @@ box_unique_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     bytes: shared3.box_size_slot(^m, p, ^a, row, boxed, sizes)
     replica: shared3.box_replica_sized(p, ^m, ^a, bytes, boxed, row)
     a.fresh[replica] = false
-    replica_guarded: box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
+    replica_guarded: shared3.ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
     loop shape in shapes {
         ^fixups: [shared3.Member]{}
         loop member in shape.members {
@@ -465,7 +466,7 @@ box_copy_helper: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder,
     bytes: shared3.box_size_slot(^m, p, ^a, row, boxed, sizes)
     replica: shared3.box_alloc_sized(p, ^m, ^a, bytes, row)
     a.fresh[replica] = false
-    replica_guarded: box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
+    replica_guarded: shared3.ir_box_copy_bytes(^m, p, ^a, row, shapes, replica, boxed, bytes, sizes.len() > 0)
     loop shape in shapes {
         if !shared3.members_copy_needs(^m, p, shape.members) { skip }
         opened: shared3.box_shape_open(p, ^m, ^a, replica, shape)
@@ -1649,6 +1650,36 @@ box_free_helper: fn(m: ^Module, p: Program, b: ^Builder, row: Int) -> Int {
     bytes: box_size_slot(^m, p, ^a, row, at, sizes)
     free2(p, ^m, ^a, at, bytes)
     last_helper_finish(^m, ^b, a, id, helper_key)
+}
+
+// A replica owns its allocation before the byte move can poll, but not
+// the borrowed words it copies. Its completed members get separate guards.
+priv dyn_clear_replica_index: fn(m: ^Module, p: Program, a: ^Builder, row: Int, replica: Int) {
+    def_row: enum_def(m, p, row) ?? return
+    if !dyn_declaration(p.types[def_row]) { return }
+    object_tag: variant_index2(p, def_row, "Object") ?? return
+    selector: load_word(p, ^m, ^a, replica, 0)
+    expected: word_const(^m, ^a, object_tag)
+    is_object: bool_op(p, ^m, ^a, Op2.Eq, selector, expected)
+    open_if(^a.f, is_object, a.line)
+    zero: word_const(^m, ^a, 0)
+    emit2(^a.f, Op2.Store, -1, replica, 32, zero, a.line)
+    end2(^a.f, a.line)
+}
+
+priv(package) ir_box_copy_bytes: fn(m: ^Module, p: Program, b: ^Builder, row: Int, shapes: [BoxShape], replica: Int, boxed: Int, bytes: Int, variable: Bool) -> Bool {
+    fix: ir_box_copy_needs(^m, p, shapes)
+    needs_guard: fix || (variable && route_can_stop(m, "jet_rt_mem_move"))
+    guarded: ir_guard_box_copy(^m, p, ^b, row, replica, needs_guard)
+    if variable {
+        _: runtime3(^m, ^b, "jet_rt_mem_move", [Int]{replica, boxed, bytes}, -1)
+    } else {
+        ir_box_prefill(^m, p, ^b, row, replica, boxed, fix)
+    }
+    // The lookup index belongs to the original allocation. Copy,
+    // detachment and moves across allocators all rebuild it on demand.
+    dyn_clear_replica_index(^m, p, ^b, row, replica)
+    guarded
 }
 
 priv(package) ir_box_prefill: fn(m: ^Module, p: Program, b: ^Builder, row: Int, replica: Int, boxed: Int, fix: Bool) {

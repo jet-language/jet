@@ -1,0 +1,267 @@
+use {
+    json: core.encoding.json
+    time: core.time
+}
+
+Holder: struct {
+    obj: Dyn,
+}
+
+STATIC_OBJ: Dyn.Object([{key: "sk0", value: Dyn.Int(0)}, {key: "sk1", value: Dyn.Int(1)}, {key: "sk2", value: Dyn.Int(2)}, {key: "sk3", value: Dyn.Int(3)}, {key: "sk4", value: Dyn.Int(4)}, {key: "sk5", value: Dyn.Int(5)}, {key: "sk6", value: Dyn.Int(6)}, {key: "sk7", value: Dyn.Int(7)}, {key: "sk8", value: Dyn.Int(8)}, {key: "sk9", value: Dyn.Int(9)}, {key: "sk10", value: Dyn.Int(10)}, {key: "sk11", value: Dyn.Int(11)}, {key: "sk12", value: Dyn.Int(12)}, {key: "sk13", value: Dyn.Int(13)}, {key: "sk14", value: Dyn.Int(14)}, {key: "sk15", value: Dyn.Int(15)}, {key: "sk16", value: Dyn.Int(16)}, {key: "sk17", value: Dyn.Int(17)}, {key: "sk18", value: Dyn.Int(18)}, {key: "sk19", value: Dyn.Int(19)}])
+
+mutate_entries: fn(entries: ^[{key: String, value: Dyn}]) {
+    entries.push({key: "via_helper", value: Dyn.Int(555)})
+}
+
+mutate_via_param: fn(d: ^Dyn) {
+    if d.in_place() == .Object(entries) {
+        entries.push({key: "via_param", value: Dyn.Int(444)})
+    }
+}
+
+set_via_param: fn(d: ^Dyn, k: String, v: Int) {
+    d[k] = Dyn.Int(v)
+}
+
+remove_via_param: fn(d: ^Dyn, k: String) -> Dyn? {
+    d.remove(k)
+}
+
+ensure_table_path: fn(entries: Dyn, path: [String], i: Int) -> Dyn {
+    if i >= path.len() { return entries.copy() }
+    ^out: entries.copy()
+    key: path[i]
+    if i == path.len() - 1 {
+        if !out.has(key) { out[key] = Dyn.object() }
+        return out
+    }
+    ^child: out.get(key) ?? Dyn.object()
+    if child == {
+        .Object(_) -> {}
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> {
+            child = Dyn.object()
+        }
+    }
+    out[key] = ensure_table_path(child, path, i + 1)
+    out
+}
+
+fresh_obj: fn() -> Dyn {
+    ^d: Dyn.object()
+    loop i in 0..<24 { d["f{i}"] = Dyn.Int(i) }
+    d
+}
+
+fresh_key: fn(i: Int) -> String { "f{i}" }
+
+sum_index: fn(obj: Dyn, lo: Int, hi: Int) -> Int {
+    ^s: 0
+    loop i in lo..<hi {
+        if obj["s{i}"] == .Int(n) { s += n }
+    }
+    s
+}
+
+sum_get: fn(obj: Dyn, lo: Int, hi: Int) -> Int {
+    ^s: 0
+    loop i in lo..<hi {
+        if obj.get("s{i}") == .Val(.Int(n)) { s += n }
+    }
+    s
+}
+
+run: fn() {
+    // 1. Scale across 20,000 keys: set, index read, get, has, replace, remove.
+    ^big: Dyn.object()
+    loop i in 0..<20000 { big["key{i}"] = Dyn.Int(i) }
+    ^idx_sum: 0
+    loop i in 0..<20000 {
+        v: big["key{i}"]
+        if v == .Int(n) { idx_sum += n }
+    }
+    ^get_sum: 0
+    loop i in 0..<20000 {
+        if big.get("key{i}") == .Val(.Int(n)) { get_sum += n }
+    }
+    ^has_cnt: 0
+    loop i in 0..<20000 {
+        if big.has("key{i}") { has_cnt += 1 }
+    }
+    loop i in 0..<20000 { big["key{i}"] = Dyn.Int(i + 1) }
+    ^rep_sum: 0
+    loop i in 0..<20000 {
+        v: big["key{i}"]
+        if v == .Int(n) { rep_sum += n }
+    }
+    loop i in 0..<100 {
+        _: big.remove("key{19999 - i}")
+    }
+    last_val: big["key19899"]
+    last_n: if last_val == .Int(n) { n } else { -1 }
+    print("scale: {big.len() + 100} {idx_sum} {get_sum} {has_cnt} {rep_sum} {big.len()} {last_n}")
+
+    // 2. No stale index after mutable `.Object(entries)` window mutations.
+    ^win: Dyn.object()
+    loop i in 0..<64 { win["k{i}"] = Dyn.Int(i) }
+    assert(win.has("k0") && win.has("k5"))
+    if win.in_place() == .Object(entries) {
+        entries.push({key: "pushed", value: Dyn.Int(999)})
+        entries[0].key = "renamed0"
+        _: entries.remove({key: "k5", value: Dyn.Int(5)})
+        entries.reverse()
+    }
+    p_val: if win["pushed"] == .Int(n) { n } else { -1 }
+    r_val: if win["renamed0"] == .Int(n) { n } else { -1 }
+    ks_win: win.keys()
+    print("stale_window: pushed={p_val} renamed={r_val} old_k0={win.has("k0")} removed_k5={win.has("k5")} rev_first={ks_win[0]}")
+
+    // Mutable window via ^Dyn param, nested Option write window, and helper ^entries.
+    mutate_via_param(^win)
+    ^opt_win: Dyn?{Val(win)}
+    if opt_win.in_place() == .Val(.Object(entries)) {
+        entries.push({key: "nested_k", value: Dyn.Int(888)})
+        mutate_entries(^entries)
+    }
+    win2: opt_win ?? Dyn.Null
+    ip_v: if win2["via_param"] == .Int(n) { n } else { -1 }
+    ne_v: if win2["nested_k"] == .Int(n) { n } else { -1 }
+    he_v: if win2["via_helper"] == .Int(n) { n } else { -1 }
+    print("stale_nested: via_param={ip_v} nested={ne_v} helper={he_v}")
+
+    // 3. Every construction path + DateTime (offset 32 untouched) + struct/list/map holders.
+    ^hand_entries: [{key: String, value: Dyn}]{}
+    loop i in 0..<64 { hand_entries.push({key: "h{i}", value: Dyn.Int(i)}) }
+    hand: Dyn.Object(hand_entries)
+    assert(hand["h63"] == Dyn.Int(63))
+    lit: Dyn.Object([String:Dyn]{"a": Dyn.Int(1), "b": Dyn.Int(2)})
+    ^jparts: [String]{"{{"}
+    loop i in 0..<64 {
+        if i > 0 { jparts.push(",") }
+        jparts.push("\"p{i}\":{i}")
+    }
+    jparts.push("}}")
+    parsed: json.parse(jparts.join("")) !! panic("{err}")
+    assert((parsed["p63"].decode<Int>() !! -1) == 63)
+    utc: time.zone("UTC") !! panic("{err}")
+    dt: Dyn.DateTime(time.datetime(2024, 3, 15, 23, 30, 0).in_zone(utc))
+    dt_copy: dt.copy()
+    dt_text: dt_copy.to_text() ?? ""
+    holder: Holder{obj: hand.copy()}
+    list_h: [Dyn]{hand.copy()}
+    map_h: [String:Dyn]{"x": hand.copy()}
+    assert(holder.obj["h12"] == Dyn.Int(12) && list_h[0]["h13"] == Dyn.Int(13) && map_h["x"]["h14"] == Dyn.Int(14))
+    print("construct: hand={hand.len()} lit={lit.len()} parsed={parsed.len()} dt={dt_text} holders={holder.obj.len()}")
+
+    // 4. Independent copy of an indexed object.
+    ^orig: Dyn.object()
+    loop i in 0..<64 { orig["c{i}"] = Dyn.Int(i) }
+    kept: orig.copy()
+    orig["c10"] = Dyn.Int(999)
+    orig["extra"] = Dyn.Int(123)
+    orig_v: if orig["c10"] == .Int(n) { n } else { -1 }
+    kept_v: if kept["c10"] == .Int(n) { n } else { -1 }
+    assert(!kept.has("extra"))
+    print("copy: orig={orig_v} kept={kept_v} orig_len={orig.len()} kept_len={kept.len()}")
+
+    // 5. Concurrent reads across tasks on a hand-built unindexed large object.
+    ^shared_entries: [{key: String, value: Dyn}]{}
+    loop i in 0..<400 { shared_entries.push({key: "s{i}", value: Dyn.Int(i)}) }
+    shared_obj: Dyn.Object(shared_entries)
+    ^total_conc: 0
+    _g: #Task(.Group) {
+        t0: #Task sum_index(shared_obj, 0, 200)
+        t1: #Task sum_get(shared_obj, 200, 400)
+        t2: #Task sum_index(shared_obj, 0, 400)
+        t3: #Task sum_get(shared_obj, 0, 200)
+        s0: t0.join() !! 0
+        s1: t1.join() !! 0
+        s2: t2.join() !! 0
+        s3: t3.join() !! 0
+        total_conc = s0 + s1 + s2 + s3
+    }
+    print("concurrent: {total_conc}")
+
+    // 6. Equal keys: first wins on read, replace, and remove.
+    ^dup_entries: [{key: String, value: Dyn}]{}
+    loop i in 0..<40 {
+        if {
+            i == 2 -> dup_entries.push({key: "dup", value: Dyn.Int(10)})
+            i == 35 -> dup_entries.push({key: "dup", value: Dyn.Int(20)})
+            else -> dup_entries.push({key: "u{i}", value: Dyn.Int(i)})
+        }
+    }
+    ^dups: Dyn.Object(dup_entries)
+    d1: if dups["dup"] == .Int(n) { n } else { -1 }
+    dups["dup"] = Dyn.Int(11)
+    d2: if dups["dup"] == .Int(n) { n } else { -1 }
+    rm1: dups.remove("dup")
+    assert(rm1 == Val(Dyn.Int(11)))
+    d3: if dups["dup"] == .Int(n) { n } else { -1 }
+    rm2: dups.remove("dup")
+    assert(rm2 == Val(Dyn.Int(20)))
+    print("dups: first={d1} replaced={d2} after_rm1={d3} after_rm2={dups.has("dup")}")
+
+    // 7. Large values: `out[k]` and `out.remove(k)` never walk held values.
+    ^items: [Dyn]{}
+    loop i in 0..<20000 { items.push(Dyn.Int(i)) }
+    ^heavy: Dyn.object()
+    heavy["payload"] = Dyn.Array(items)
+    loop i in 0..<100 { heavy["m{i}"] = Dyn.Int(i) }
+    ^read_ok: 0
+    loop i in 0..<200 {
+        if heavy["m{i %% 100}"] == .Int(_) { read_ok += 1 }
+    }
+    ^rm_ok: 0
+    loop i in 0..<50 {
+        if heavy.remove("m{i}") != None { rm_ok += 1 }
+    }
+    print("large_vals: read={read_ok} removed={rm_ok} remaining={heavy.len()} arr={heavy["payload"].len()}")
+
+    // 8. Ownership shapes: recursive set/get/has, fresh temps, ^Dyn params, nested set, field.
+    ^path_doc: ensure_table_path(Dyn.object(), [String]{"a", "b", "c"}, 0)
+    path_doc["a"]["b"]["c"] = Dyn.Int(77)
+    set_via_param(^path_doc, "pv", 88)
+    pv_rm: remove_via_param(^path_doc, "pv")
+    fg_ok: if fresh_obj().get(fresh_key(20)) == .Val(.Int(20)) { 1 } else { 0 }
+    fh_ok: if fresh_obj().has(fresh_key(21)) { 1 } else { 0 }
+    fi_v: if fresh_obj()[fresh_key(22)] == .Int(n) { n } else { -1 }
+    ff_v: if (fresh_obj().field(fresh_key(23)) !! Dyn.Null) == .Int(n) { n } else { -1 }
+    nested_v: if path_doc["a"]["b"]["c"] == .Int(n) { n } else { -1 }
+    pv_v: if pv_rm == .Val(.Int(n)) { n } else { -1 }
+    ^sm: STATIC_OBJ.copy()
+    sm["sk20"] = Dyn.Int(20)
+    sv19: if STATIC_OBJ["sk19"] == .Int(n) { n } else { -1 }
+    sv20: if sm["sk20"] == .Int(n) { n } else { -1 }
+    print("own_shapes: nested={nested_v} pv={pv_v} fg={fg_ok} fh={fh_ok} fi={fi_v} ff={ff_v} static={sv19}:{STATIC_OBJ.has("sk20")}:{sv20}:{sm.len()}")
+
+    // Writes retain the sibling payload. Copying the whole tree on every
+    // step would walk hundreds of millions of unrelated values here.
+    heavy.meta = fresh_obj()
+    heavy.groups = Dyn.Array([Dyn]{fresh_obj(), fresh_obj()})
+    snapshot: heavy.copy()
+    loop i in 0..<10000 {
+        heavy["meta"]["key{i %% 8}"] = Dyn.Int(i)
+        heavy.groups[1].count = Dyn.Int(i)
+    }
+    heavy.meta.count = Dyn.Int(8)
+    heavy.groups[0] = Dyn.Text("first")
+    assert(heavy.meta.remove("f3") == Val(Dyn.Int(3)))
+    assert(!heavy.meta.has("f3"))
+    heavy.meta.f3 = Dyn.Int(300)
+    ordered: heavy.meta.keys()
+    assert(ordered[ordered.len() - 1] == "f3")
+    assert(heavy.groups[1].remove("f7") == Val(Dyn.Int(7)))
+    assert(!heavy.groups[1].has("f7"))
+    if heavy.groups.in_place() == .Array(group_items) {
+        group_items.push(Dyn.Text("last"))
+    }
+    if heavy.meta.in_place() == .Object(pairs) {
+        pairs[0].key = "changed"
+    }
+    assert(heavy.meta.has("changed") && !heavy.meta.has("f0"))
+    assert(heavy.groups[0] == Dyn.Text("first"))
+    assert(heavy.groups[2] == Dyn.Text("last"))
+    assert(snapshot.meta.f3 == Dyn.Int(3) && !snapshot.meta.has("count"))
+    assert(snapshot.groups.len() == 2 && snapshot.groups[1].has("f7"))
+    print("paths: {heavy.meta.key7} {heavy.meta.count} {heavy.meta.f3} {heavy.groups[1].count} {heavy.groups.len()} {heavy.payload.len()}")
+}

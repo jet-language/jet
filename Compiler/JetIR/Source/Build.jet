@@ -6383,6 +6383,19 @@ bind_pending: fn(m: ^Module, p: Program, b: ^Builder) {
         if row.window && row.boxed && !row.loaded {
             _: wrapper_unique(^m, p, ^b, row.subject, Member{name: names_mod.name_empty(), offset: row.offset, ty: row_type, boxed: true})
         }
+        // Any mutable write window into a Dyn.Object payload invalidates its
+        // cached key index before user code can mutate `entries`.
+        if row.window {
+            if dyn_def(m, p, row_ty2(m, p, subject_row)) == .Val(dyn_row) {
+                if variant_index2(p, dyn_row, "Object") == .Val(object_tag) {
+                    pointer_row_drop: pointer_row2(^m)
+                    subject_ptr: temp2(m, ^b, pointer_row_drop)
+                    emit2(^b.f, Op2.Offset, subject_ptr, row.subject, 0, -1, b.line)
+                    tag_slot: word_const(^m, ^b, object_tag)
+                    _: runtime3(^m, ^b, "jet_rt_dyn_object_index_drop", [Int]{subject_ptr, tag_slot}, -1)
+                }
+            }
+        }
         if row.window && !row.loaded && m.types[row_type].kind != .Aggregate {
             pointer_row: pointer_row2(^m)
             address: temp2(m, ^b, pointer_row)

@@ -4097,7 +4097,7 @@ handle_method: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, t
     route: shared3.general_handle_route(operation, shared3.ty2(^m, p, b, receiver)) ?? return shared3.fail_slot(^b, span, "handle method {handle_op_name(operation)} without a closed route")
     // A mutating receiver still crosses as its handle: the route mutates the
     // runtime value behind it (a HandleMut carrier).
-    if route.symbol == "jet_dyn_remove" || route.symbol == "jet_dyn_set_path" {
+    if route.symbol == "jet_dyn_remove" {
         return shared3.fail_slot(^b, span, "handle method {route.symbol}")
     }
     special: shared3.nominal_name(m, p, shared3.untag2(m, p, shared3.ty2(^m, p, b, receiver))) ?? ""
@@ -6104,6 +6104,10 @@ place_address_in: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder
     if node_kind == .Borrow(inner, _) { return shared3.place_address(^m, p, ^b, inner, ^backs, span) }
     if node_kind == .Move(inner) { return shared3.place_address(^m, p, ^b, inner, ^backs, span) }
     if !foundation.type_is_none(shared3.pin_target2(m, p, place_ty)) { return pin_window(^m, p, ^b, place, span) }
+    if node_kind == .HandleMethod(parent, operation, args) && args.len() == 1 {
+        if operation == .DynIndexKey(site, location) { return shared3.dyn_index_cell(^m, p, ^b, parent, args[0], true, site, location, span) }
+        if operation == .DynIndexAt(site, location) { return shared3.dyn_index_cell(^m, p, ^b, parent, args[0], false, site, location, span) }
+    }
     if node_kind == .Local(local) {
         binding: shared3.lookup_local(b, local) ?? return shared3.fail_slot(^b, span, "write of unknown local {local.name}")
         if binding.indirect >= 0 && shared3.kind_of(m, b, binding.slot) == .Word {
@@ -7763,6 +7767,12 @@ priv publish_enum: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builde
     shared3.unguard_operands(^b, empty_guards)
     discriminant: shared3.word_const(^m, ^b, index)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, boxed, 0, discriminant, b.line)
+    if shared3.dyn_declaration(p.types[row]) {
+        if shared3.variant_index2(p, row, "Object") == .Val(object_tag) && object_tag == index {
+            zero: shared3.word_const(^m, ^b, 0)
+            shared3.emit2(^b.f, shared3.Op2.Store, -1, boxed, 32, zero, b.line)
+        }
+    }
     loop (position, value) in values {
         offset: targets[position].offset
         wrapper: wrappers[position]
@@ -10407,6 +10417,11 @@ borrow2: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, ty: fou
         // place (`if x.in_place() == .Variant(payload) { ... &payload }`): the
         // box at the place, made its holder's own first (ir_window_subject).
         if window_box(^m, p, value_ty) {
+            if shared3.body_node2(p, b, value).kind == .HandleMethod(_, operation, _) {
+                if operation == .DynIndexKey(_, _) || operation == .DynIndexAt(_, _) {
+                    return window_subject(^m, p, ^b, value, value_ty, span)
+                }
+            }
             if shared3.body_node2(p, b, value).kind == {
                 .Local(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .SharedGuardValue(_) -> return window_subject(^m, p, ^b, value, value_ty, span)
                 .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .ConstRef(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
@@ -10500,16 +10515,28 @@ window_box: fn(m: ^shared3.Module, p: shared3.Program, ty: foundation.TypeID) ->
 // through a payload never reaches a box another holder shares: a copy (`^b:
 // a`), the caller's value behind a write parameter, or another thread's view
 // of the same data. A variable that does not own its box keeps it as is.
-window_subject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, place: Int, place_ty: foundation.TypeID, span: foundation.Span) -> Int {
+window_subject_drop_dyn: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, place_ty: foundation.TypeID, boxed: Int) {
+    dyn_row: shared3.dyn_def(m, p, place_ty) ?? return
+    object_tag: shared3.variant_index2(p, dyn_row, "Object") ?? return
+    pointer_row: shared3.pointer_row2(^m)
+    box_ptr: shared3.temp2(m, ^b, pointer_row)
+    shared3.emit2(^b.f, shared3.Op2.Offset, box_ptr, boxed, 0, -1, b.line)
+    tag_slot: shared3.word_const(^m, ^b, object_tag)
+    _: shared3.runtime3(^m, ^b, "jet_rt_dyn_object_index_drop", [Int]{box_ptr, tag_slot}, -1)
+}
+
+window_subject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, place: Int, place_ty: foundation.TypeID, span: foundation.Span, keep_index: Bool{false}) -> Int {
     if shared3.body_node2(p, b, place).kind == .Local(local) {
         binding: shared3.lookup_local(b, local) ?? return shared3.fail_slot(^b, span, "write of unknown local {local.name}")
         if binding.indirect < 0 {
             if shared3.owned_binding(b, binding.slot) { shared3.box_make_unique(^m, p, ^b, binding.slot) }
+            if !keep_index { window_subject_drop_dyn(^m, p, ^b, place_ty, binding.slot) }
             return binding.slot
         }
         boxed: shared3.read_binding(m, ^b, binding)
         shared3.box_make_unique(^m, p, ^b, boxed)
         shared3.emit2(^b.f, shared3.Op2.Store, -1, binding.slot, 0, boxed, b.line)
+        if !keep_index { window_subject_drop_dyn(^m, p, ^b, place_ty, boxed) }
         return boxed
     }
     ^backs: [shared3.WriteBack]{}
@@ -10520,6 +10547,7 @@ window_subject: fn(m: ^shared3.Module, p: shared3.Program, b: ^shared3.Builder, 
     shared3.box_make_unique(^m, p, ^b, boxed)
     shared3.emit2(^b.f, shared3.Op2.Store, -1, address, 0, boxed, b.line)
     shared3.write_backs2(^m, p, ^b, backs, span)
+    if !keep_index { window_subject_drop_dyn(^m, p, ^b, place_ty, boxed) }
     boxed
 }
 
@@ -13088,6 +13116,10 @@ dyn_box: fn(m: ^Module, p: Program, b: ^Builder, ty: foundation.TypeID, variant:
     boxed: box_alloc(p, ^m, ^b, size, slot_type)
     discriminant: word_const(^m, ^b, index)
     emit2(^b.f, Op2.Store, -1, boxed, 0, discriminant, b.line)
+    if variant == "Object" {
+        zero: word_const(^m, ^b, 0)
+        emit2(^b.f, Op2.Store, -1, boxed, 32, zero, b.line)
+    }
     member_store(^m, p, ^b, boxed, members[0], owned)
     unguard_lent_handle_base(^b, guard)
     boxed
