@@ -237,9 +237,12 @@ use {
         return
     }
     claim: ServicesClaim.new("bounded-readiness-production")
-    claim.write_project("fixture: {{ run: [\"sleep\", \"30\"], ready: \"sleep 30\" }}", "run: fn() {{}}\n")
+    claim.write_project("fixture: {{ run: [\"sleep\", \"30\"], ready: \"echo started > probe.started; sleep 30\" }}", "run: fn() {{}}\n")
+    child: claim.jetpack_in(claim.project, [String]{"services", "up", "--no-color"}, cli_test_health_timeout("200")).spawn() !! panic("start services up")
+    // Measure the blocked probe and shutdown once the probe actually runs.
+    cli_test_wait_for_file_contains(files.join(claim.project, "probe.started"), "started")
     watch: time.start()
-    out: claim.run([String]{"services", "up", "--no-color"}, cli_test_health_timeout("200"))
+    out: child.wait() !! panic("wait for services up")
     assert_eq(out.code, 2)
     elapsed_ms: time.elapsed(watch).ns /% 1000000
     assert(elapsed_ms < 3000, "readiness probe was not bounded: {elapsed_ms} ms")
@@ -253,11 +256,12 @@ use {
         return
     }
     claim: ServicesClaim.new("dependency-failure")
-    claim.write_project("database: {{ run: [\"sh\", \"-c\", \"sleep 1\"] }}, api: {{ run: [\"sleep\", \"30\"], after: [\"database\"] }}", "run: fn() {{}}\n")
+    claim.write_project("database: {{ run: [\"sh\", \"-c\", \"while [ ! -f exit.flag ]; do sleep 0.01; done; exit 1\"] }}, api: {{ run: [\"sleep\", \"30\"], after: [\"database\"] }}", "run: fn() {{}}\n")
     up: claim.run([String]{"services", "up", "--no-color"}, cli_test_health_timeout("1500"))
     assert(up.success, up.errors)
     api_pid: files.join(claim.service_dir("api"), "pid")
     assert(files.is_file(api_pid))
+    files.write(files.join(claim.service_dir("database"), "data/exit.flag"), "fail") !! panic("stop the dependency after both services are up")
     cli_test_wait_for_missing(api_pid)
     cli_test_wait_for_file_contains(files.join(claim.service_dir("api"), "supervisor.log"), "dependency `database` failed")
     lifecycle: files.read(files.join(claim.service_dir("api"), "lifecycle")) !! panic("read lifecycle")
