@@ -1097,16 +1097,33 @@ files_made_there: fn(folder: I64, name: I64, made: I64) -> I64 {
     still
 }
 
-// Makes the folder `path` and notes it in `made`. 0 or mkdir's -errno.
+// Whether the open folder `fd` is this user's, open to no more than `mode`, and
+// empty.
+files_made_fresh: fn(fd: I64, mode: I64) -> Bool {
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_fd_facts(fd, facts)
+    ours: asked >= I64{0} && fd_word(facts, I64{32}) == host_sys_call_geteuid(HOST_SYS_PROGRAM) && (fd_word(facts, I64{16}) & (I64{511} - mode)) == I64{0}
+    jet_rt_free(facts, I64{128}, I64{8})
+    frame: files_frame_new(I64{0}, fd)
+    first: if ours { files_frame_next(frame) } else { I64{-1} }
+    ^_: files_frame_leave(frame, I64{0}, false)
+    first == I64{0}
+}
+
+// Makes the folder `path` and notes it in `made`. 0 or mkdir's -errno. The system
+// hands out no descriptor with a new folder, so it is opened by its name once,
+// and everything is asked of the open folder. One that is not this user's, open
+// to more than `mode`, or not empty took the name in between: ESTALE, and it
+// stays. Another new, empty one of this user can't be told from it.
 files_made_folder: fn(path: I64, mode: I64, made: I64) -> I64 {
     name: fd_c_fs_path(path)
     ^result: I64{-4}
     loop result == (I64{-4}) { result = host_sys_call_mkdir(HostSysPath{address: name}, mode, HOST_SYS_PROGRAM) }
     if (result >= I64{0}) {
-        fd: files_open_in(FILES_AT_FDCWD, name, I64{2752512}, I64{0})
-        ^_: files_made_look(fd, made)
+        fd: files_open_in(FILES_AT_FDCWD, name, FILES_TREE_OPEN, I64{0})
+        looked: files_made_look(fd, made)
+        result = if (fd == I64{-20} || fd == I64{-40} || fd == I64{-2}) { I64{-116} } else if (looked >= I64{0} && !files_made_fresh(fd, mode)) { I64{-116} } else { I64{0} }
         fs_held_release(fd)
-        result = I64{0}
     }
     fd_c_fs_path_drop(name)
     result
