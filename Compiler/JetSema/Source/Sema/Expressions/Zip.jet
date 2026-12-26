@@ -201,6 +201,12 @@ priv zip_facts: fn(type_delta: ^[foundation.InternerDelta], cursor: foundation.T
     Val(facts)
 }
 
+// Cursor construction consumes the new receiver and retains the checked
+// argument, which still belongs to the source expression.
+priv iter_arguments: fn(receiver: ^^shared3.TExpr, argument: shared3.TExpr) -> [shared3.TExpr] {
+    [shared3.TExpr]{receiver, argument.copy()}
+}
+
 // Only peel stages at a consuming boundary. A stored Iter must still carry
 // its replay, progress and validation metadata. In particular, never turn
 // a dynamic (or invalid) slice argument into a clamping Core adapter.
@@ -247,7 +253,38 @@ priv iter_stage: fn(type_delta: ^[foundation.InternerDelta], source: shared3.TEx
         inner: iter_column(^type_delta, base.copy(), input, span, program, environment, ^check) ?? return None
         ^types: [foundation.TypeID]{inner.ty}
         if operation == .Map || operation == .FilterMap { types.push(element) }
-        return shared3.iter_cursor_value(^type_delta, member, ^^types, [shared3.TExpr]{inner, args[0].copy()}, span, program, environment, ^check)
+        return shared3.iter_cursor_value(^type_delta, member, ^^types, iter_arguments(^^inner, args[0]), span, program, environment, ^check)
+    }
+    None
+}
+
+// `text.split(separator)`, or that with a written `.take(n)`: the call that
+// collects the split walk directly. Only a nonnegative literal from the
+// checked Core take adapter can replace the adapter and its count check.
+priv split_pieces: fn(type_delta: ^[foundation.InternerDelta], source: shared3.TExpr, limit: Int, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    if source.kind == .BuiltinMethod(text, operation, args) {
+        if operation != .Split || args.len() != 1 || text.ty != foundation.TYPE_ID_STRING || args[0].ty != foundation.TYPE_ID_STRING { return None }
+        count: shared3.tree_node(program.registration_graph.interner, type_delta, foundation.TYPE_ID_INT, shared3.TExprKind.IntLit{value: limit, width: None}, source.span)
+        ^values: iter_arguments(text.copy(), args[0])
+        values.push(count)
+        return shared3.iter_cursor_value(^type_delta, "split_pieces", [foundation.TypeID]{}, ^^values, source.span, program, environment, ^check)
+    }
+    if limit >= 0 { return None }
+    if source.kind == .HandleMethod(cursor, operation, flags) && operation == .IteratorIter(_) && flags.len() == 1 {
+        if cursor.kind == .Try(call, _, _) { return split_taken(^type_delta, call, program, environment, ^check) }
+        return split_taken(^type_delta, cursor, program, environment, ^check)
+    }
+    None
+}
+
+priv split_taken: fn(type_delta: ^[foundation.InternerDelta], call: shared3.TExpr, program: shared3.ProgramTables, environment: shared3.ScopeEnvironment, check: ^shared3.BodyCheck) -> shared3.TExpr? {
+    if call.kind == .Call(callee, types, args) && types.len() == 1 && types[0] == foundation.TYPE_ID_STRING && args.len() == 2 && args[1].value.kind == .IntLit(count, _) && count >= 0 {
+        graph: program.registration_graph
+        identity: shared3.call_core_module_identity(environment, program, "core.collections.iter") ?? return None
+        index: shared3.registration_module_index2(graph, identity) ?? return None
+        if shared3.registration_direct_symbol(graph.interner.names, graph.modules[index], "take_source") == .Val(taken) && taken.symbol.id == graph.decls.rows[callee.row].symbol {
+            return split_pieces(^type_delta, args[0].value, count, program, environment, ^check)
+        }
     }
     None
 }
@@ -268,7 +305,7 @@ priv iter_slice_stage: fn(type_delta: ^[foundation.InternerDelta], cursor: share
             else -> return None
         }
         inner: iter_column(^type_delta, args[0].value.copy(), element, span, program, environment, ^check) ?? return None
-        return shared3.iter_cursor_value(^type_delta, member, [foundation.TypeID]{inner.ty}, [shared3.TExpr]{inner, args[1].value.copy()}, span, program, environment, ^check)
+        return shared3.iter_cursor_value(^type_delta, member, [foundation.TypeID]{inner.ty}, iter_arguments(^^inner, args[1].value), span, program, environment, ^check)
     }
     None
 }
@@ -411,6 +448,7 @@ iter_terminal: fn(type_delta: ^[foundation.InternerDelta], operation: ^^foundati
             pair: iter_column(^type_delta, ^^collection, item, span, program, environment, ^check) ?? return None
             return iter_cursor_value(^type_delta, "unzip_iter", [foundation.TypeID]{pair.ty, fields[0].ty, fields[1].ty}, [TExpr]{pair}, span, program, environment, ^check)
         }
+        if operation != .Unzip && item == foundation.TYPE_ID_STRING && split_pieces(^type_delta, collection, -1, program, environment, ^check) == .Val(pieces) { return Val(pieces) }
         if iter_stage(^type_delta, collection, item, program, environment, ^check) == .Val(cursor) {
             if operation != .Unzip {
                 call: iter_cursor_value(^type_delta, "collect_iter", [foundation.TypeID]{cursor.ty}, [TExpr]{cursor}, span, program, environment, ^check) ?? return None

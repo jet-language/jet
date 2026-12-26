@@ -673,15 +673,24 @@ priv count_editor: fn<K>() -> fn(^HashMapEntry<K, Int>) -> Int {
     out
 }
 
+// A borrowed item only needs its own storage on insertion.
+priv count_borrowed: fn<K>(map: ^Map<K, Int>, key: K, bump: fn(^HashMapEntry<K, Int>) -> Int) {
+    h: mem.table_hash<K>(key)
+    found: map.table.probe(key, h)
+    if found.entry >= 0 { _: map.table.slots.edit_at<Int>(found.entry, bump) } else { map.table.place(key.copy(), 1, h, found.insert_bucket) }
+}
+
 #Builtin.Role(.ListCounts) priv __list_counts: fn<T>(items: [T]) -> Map<T, Int> {
     ^out: Map<T, Int>{table: HashMapTable<T, Int>.new()}
     bump: count_editor<T>()
-    // Only a new item is kept, so only that one is copied.
-    loop item in items {
-        h: mem.table_hash<T>(item)
-        found: out.table.probe(item, h)
-        if found.entry >= 0 { _: out.table.slots.edit_at<Int>(found.entry, bump) } else { out.table.place(item.copy(), 1, h, found.insert_bucket) }
-    }
+    loop item in items { count_borrowed<T>(^out, item, bump) }
+    out
+}
+
+#Builtin.Role(.TextWordCounts) priv __text_word_counts: fn(text: String) -> Map<String, Int> {
+    ^out: Map<String, Int>{table: HashMapTable<String, Int>.new()}
+    bump: count_editor<String>()
+    loop word in text.words() { count_borrowed<String>(^out, word, bump) }
     out
 }
 

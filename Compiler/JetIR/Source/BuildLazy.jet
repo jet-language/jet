@@ -1034,9 +1034,10 @@ text_walk_receiver: fn(m: ^Module, p: Program, b: Builder, text: Int) -> Bool {
     (value_type_id(^m, p, text_tid) ?? -1) == string_row2(^m)
 }
 
-// `loop piece in text.split(sep)` (`sep_node` the separator) or `loop line
-// in text.lines()` (`sep_node` -1) with no stride: each step cuts the next
-// piece with jet_rt_text_split_step or jet_rt_text_line_step as a frame view
+// `loop piece in text.split(sep)` (`sep_node` the separator), `loop line in
+// text.lines()` or, with `words`, `loop word in text.words()` (`sep_node` -1)
+// with no stride: each step cuts the next piece with jet_rt_text_split_step,
+// jet_rt_text_line_step or jet_rt_text_word_step as a frame view
 // of the text (JetRuntime Text.jet rt_text_view_into) in a cell of this
 // frame, with no Iter, List, allocation or copy between the cut and the
 // body. The binding owns nothing, so a step's end drops nothing; every use
@@ -1047,11 +1048,11 @@ text_walk_receiver: fn(m: ^Module, p: Program, b: Builder, text: Int) -> Bool {
 // (TLocal.place_borrow on the loop variable; JetSema PlaceBorrows.jet), and
 // owns them otherwise (a kept one is cloned, as the split Iter clones it), so
 // the body may reassign their variables.
-text_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, text_node: Int, sep_node: Int, body: [Int], span: foundation.Span) {
+text_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: foundation.TLocal, variable_two: foundation.TLocal?, text_node: Int, sep_node: Int, words: Bool, body: [Int], span: foundation.Span) {
     pointer_row: pointer_row2(^m)
     word_row: word_row2(^m)
     int_row: type_row2(^m, foundation.TYPE_ID_INT) ?? 0
-    // `-1` marks `text.lines()`; any other id (including negative flattened
+    // `-1` marks lines or words; any other id (including negative flattened
     // generated node ids <= TEXPR_FIRST_FLAT_ID) is a `text.split(sep)` separator.
     splits: sep_node != -1
     text_value: expr2(^m, p, ^b, text_node)
@@ -1100,7 +1101,7 @@ text_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
     loop_lives: loop_exit_lives(p, ^m, ^b, edge)
     exit: open2(^b.f, Op2.Block, b.line)
     _: open2(^b.f, Op2.Loop, b.line)
-    status: if splits { runtime3(^m, ^b, "jet_rt_text_split_step", [Int]{item, text, sep, cursor}, word_row) } else { runtime3(^m, ^b, "jet_rt_text_line_step", [Int]{item, text, cursor}, word_row) }
+    status: if splits { runtime3(^m, ^b, "jet_rt_text_split_step", [Int]{item, text, sep, cursor}, word_row) } else { runtime3(^m, ^b, if words { "jet_rt_text_word_step" } else { "jet_rt_text_line_step" }, [Int]{item, text, cursor}, word_row) }
     more: bool_op(p, ^m, ^b, Op2.Ne, status, zero)
     exit_unless(m, ^b, more, exit)
     step_block: open2(^b.f, Op2.Block, b.line)
@@ -1847,7 +1848,7 @@ lazy_walk: fn(m: ^Module, p: Program, b: ^Builder, label: String?, variable: fou
     row: value_type2(^m, p, element_ty) ?? return fail(^b, span, "type {type_name2(m, p, element_ty)}")
     if step == None && row == string_row2(^m) && body_node2(p, b, collection).kind == .BuiltinMethod(text, operation, args) {
         if operation == .Split && args.len() == 1 && text_walk_receiver(^m, p, b, text) {
-            return text_walk(^m, p, ^b, label, variable, variable_two, text, args[0], body, span)
+            return text_walk(^m, p, ^b, label, variable, variable_two, text, args[0], false, body, span)
         }
     }
     if step == None && body_node2(p, b, collection).kind == .HandleMethod(receiver, operation, _) {

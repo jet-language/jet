@@ -68,13 +68,13 @@ moved: fn() {
 }
 
 kept: fn() {
-    ^keep: [String]{}
+    ^retained: [String]{}
     loop line in "a:1\nb:2\nc:3".lines() {
         pair: line.split_once(":") ?? skip
         print("kept piece [{pair.before}] [{pair.after}]")
-        keep.push(line)
+        retained.push(line)
     }
-    print("kept {keep.len()} [{keep[0]}] [{keep[2]}]")
+    print("kept {retained.len()} [{retained[0]}] [{retained[2]}]")
 }
 
 dropped: fn() {
@@ -84,7 +84,92 @@ dropped: fn() {
     print("dropped [{pair.before}] [{pair.after}] [{text}]")
 }
 
+// Words cut as the loop asks for them: an early end, a passed-by word, a
+// text the body changes, no word at all, and a word that ends the text.
+words: fn(text: String) {
+    ^taken: [String]{}
+    loop (i, word) in text.words() {
+        if word == "stop" { break }
+        if word == "over" { skip }
+        taken.push("{i}{word}")
+        loop inner in word.words() { taken.push(inner) }
+    }
+    print("words [{taken.join("|")}]")
+}
+
+words_of_a_changed_text: fn() {
+    ^text: "one two  three".copy()
+    ^taken: [String]{}
+    loop word in text.words() {
+        text = "{word} {text}, a tail that is too long to stand in the value"
+        taken.push(word)
+    }
+    print("changed {taken.join("|")} [{text.len()}]")
+}
+
+counted: fn(text: String) {
+    counts: text.words().counts()
+    print("counted {counts} {text.words().len()}")
+    print("fresh {"{text} {text}".words().counts()}")
+}
+
+// Keep heap-sized words across the end of a pass and the owner's drop.
+first_word: fn(text: String) -> String {
+    loop word in text.words() { return word }
+    ""
+}
+
+retained_words: fn() {
+    long: "é".repeat(40)
+    ^source: "{long}\u{3000}two\u{85}{long}"
+    first: first_word("{source} more")
+    counts: source.words().counts()
+    ^stored: [String]{}
+    ^named: [Int:String]{}
+    loop (i, word) in source.words() {
+        source = "other".repeat(80)
+        named[i] = word.copy()
+        stored.push(word)
+    }
+    assert_eq(first, long)
+    arm: if stored.first() == {
+        .Val(word) -> word.copy()
+        .None -> panic("lost first word")
+    }
+    assert_eq(arm, long)
+    assert_eq(stored, [String]{long.copy(), "two", long.copy()})
+    assert_eq(named[2], long)
+    assert_eq(counts.get(long) ?? 0, 2)
+    assert_eq(counts.len(), 2)
+    lengths: stored.para().map(fn(item: String) { item.count_bytes() })
+    assert_eq(lengths, [Int]{80, 3, 80})
+    loop word in "{long} tail".words() {
+        labels: [Int]{1, 2}.map(fn(i) { "{word}{i}" })
+        assert_eq(labels[1], "{long}2")
+        break
+    }
+    assert_eq("".words().counts().len(), 0)
+    assert_eq("\u{3000}\u{85}\t\n".words().len(), 0)
+}
+
+split_columns: fn() {
+    wide: "α".repeat(36)
+    ^input: "{wide}::b::::"
+    first: input.split("::").take(3).to_list()
+    all: input.split("::").to_list()
+    input = "x".repeat(4096)
+    assert_eq(first, [String]{wide.copy(), "b", ""})
+    assert_eq(all, [String]{wide.copy(), "b", "", ""})
+    assert_eq("".split("").to_list(), [String]{"", ""})
+    assert_eq("é🌱".split("").take(3).to_list(), [String]{"", "é", "🌱"})
+    assert_eq("ab".split("b").take(0).to_list().len(), 0)
+    assert_eq("aaaaa".split("aa").take(10).to_list(), [String]{"", "", "a"})
+    assert_eq("a,b,c".split(",").skip(1).take(1).to_list(), [String]{"b"})
+}
+
 run: fn() {
+    retained_words()
+    split_columns()
     views("  ab:cd  ")
     views("xyz:w")
     chained("2026-11-11T10:00:00Z INFO net connected")
@@ -98,4 +183,12 @@ run: fn() {
     kept()
     dropped()
     moved()
+    words("")
+    words(" \t\r\n ")
+    words("a")
+    words("  go over the edge\u{3000}of\u{85}it stop here")
+    words("last-word-that-is-too-long-to-stand-in-a-value")
+    words_of_a_changed_text()
+    counted("b a b\n a-word-that-is-too-long-to-stand-in-a-value a-word-that-is-too-long-to-stand-in-a-value é é b")
+    counted("")
 }

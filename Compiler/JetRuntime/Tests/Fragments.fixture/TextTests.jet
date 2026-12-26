@@ -155,6 +155,113 @@ text_test_concat: fn() {
     jet_rt_free(snapshot, I64{64}, I64{8})
 }
 
+// jet_string_words, jet_string_lines and equality against one scalar or byte
+// at a time, over 4,000 pseudo-random texts of 0 to 39 scalars: words and
+// line ends at every offset of an 8-byte step, White_Space inside and past
+// ASCII, and controls beside it that are none (8, 14, 28).
+text_test_cuts: fn() {
+    slot: jet_rt_alloc(I64{8}, I64{8})
+    ^seed: I64{88172645463325252}
+    loop round in 0..<4000 {
+        value: jet_rt_string_builder_new()
+        ^left: I64{round % 40}
+        loop left > I64{0} {
+            seed = wrapping(wrapping(seed * I64{6364136223846793005}) + I64{1442695040888963407})
+            pick: (seed >> I64{40}) & I64{31}
+            scalar: if (pick < I64{4}) { I64{32} } else if (pick < I64{8}) { pick + I64{5} } else if (pick == I64{8}) { I64{13} } else if (pick == I64{9}) { I64{8} } else if (pick == I64{10}) { I64{14} } else if (pick == I64{11}) { I64{28} } else if (pick == I64{12} && round % 3 == 0) { I64{12288} } else if (pick == I64{13} && round % 3 == 0) { I64{133} } else if (pick == I64{14} && round % 3 == 0) { I64{233} } else { pick + I64{90} }
+            rt_text_push_scalar(value, scalar)
+            left -= I64{1}
+        }
+        text_test_cut_words(value, slot)
+        text_test_cut_lines(value, slot)
+        jet_rt_string_drop(value)
+    }
+    jet_rt_free(slot, I64{8}, I64{8})
+}
+
+text_test_cut_words: fn(value: I64, slot: I64) {
+    bytes: rt_text_data(value)
+    length: rt_text_len(value)
+    count: jet_string_words(value, slot)
+    column: rt_text_word(slot)
+    // The walk's steps cut the same words.
+    cursor: jet_rt_alloc(I64{8}, I64{8})
+    rt_text_store(cursor, I64{0})
+    viewed: text_test_cell()
+    ^steps: I64{0}
+    loop jet_rt_text_word_step(viewed, value, cursor) != I64{0} {
+        text_test_require(steps < count && jet_rt_string_eq(viewed, column + steps * RT_TEXT_VALUE_BYTES))
+        steps += I64{1}
+    }
+    text_test_require(steps == count)
+    jet_rt_free(viewed, RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(cursor, I64{8}, I64{8})
+    ^seen: I64{0}
+    ^start: I64{-1}
+    ^at: I64{0}
+    loop at <= length {
+        space: at == length || unicode_is_white_space(rt_text_decode(bytes + at))
+        if (space && start >= I64{0}) {
+            text_test_require(seen < count)
+            text_test_cut_is(column + seen * RT_TEXT_VALUE_BYTES, bytes + start, at - start)
+            seen += I64{1}
+            start = I64{-1}
+        }
+        if (!space && start < I64{0}) { start = at }
+        at += if (at == length) { I64{1} } else { rt_text_width(bytes + at) }
+    }
+    text_test_require(seen == count)
+    if (count > I64{0}) { jet_rt_free(column, count * RT_TEXT_VALUE_BYTES, I64{8}) }
+}
+
+text_test_cut_lines: fn(value: I64, slot: I64) {
+    bytes: rt_text_data(value)
+    length: rt_text_len(value)
+    count: jet_string_lines(value, slot)
+    column: rt_text_word(slot)
+    ^seen: I64{0}
+    ^start: I64{0}
+    ^at: I64{0}
+    loop at < length {
+        feed: rt_text_byte(bytes + at) == I64{10}
+        if (feed || at + I64{1} == length) {
+            end: if !feed { length } else if (at > start && rt_text_byte(bytes + at - I64{1}) == I64{13}) { at - I64{1} } else { at }
+            text_test_require(seen < count)
+            text_test_cut_is(column + seen * RT_TEXT_VALUE_BYTES, bytes + start, end - start)
+            seen += I64{1}
+            start = at + I64{1}
+        }
+        at += I64{1}
+    }
+    text_test_require(seen == count)
+    if (count > I64{0}) { jet_rt_free(column, count * RT_TEXT_VALUE_BYTES, I64{8}) }
+}
+
+// The String value `cut` holds exactly the `length` bytes at `bytes`; an
+// inline one has only zeros past them. Drops it.
+text_test_cut_is: fn(cut: I64, bytes: I64, length: I64) {
+    text_test_require(rt_text_len(cut) == length)
+    data: rt_text_data(cut)
+    ^at: I64{0}
+    loop at < length {
+        text_test_require(rt_text_byte(data + at) == rt_text_byte(bytes + at))
+        at += I64{1}
+    }
+    if rt_text_tag_inline(rt_text_tag(cut)) {
+        loop at < I64{23} {
+            text_test_require(rt_text_byte(cut + at) == I64{0})
+            at += I64{1}
+        }
+    }
+    apart: jet_rt_string_builder_new()
+    jet_rt_string_builder_push_static(apart, bytes, length)
+    text_test_require(jet_rt_string_eq(cut, apart) && jet_rt_string_eq(apart, cut))
+    rt_text_push_scalar(apart, I64{33})
+    text_test_require(!jet_rt_string_eq(cut, apart))
+    jet_rt_string_drop(apart)
+    jet_rt_string_drop(cut)
+}
+
 text_test_routes: fn() {
     empty: jet_rt_string_builder_new()
     unicode: jet_rt_string_builder_new()
@@ -1037,6 +1144,7 @@ text_test_integer_lengths: fn() {
 
 text_tests: fn() {
     jet_rt_alloc_init()
+    text_test_cuts()
     text_test_concat()
     text_test_values()
     text_test_retention()

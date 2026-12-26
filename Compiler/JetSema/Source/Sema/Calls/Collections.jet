@@ -801,6 +801,11 @@ call_collections_computed_element: fn(ast_names: names.NameTable, tables: founda
     false
 }
 
+// The Core call owns its argument list. Keep the borrowed expression in its tree.
+priv call_collections_input: fn(source: TExpr) -> [TExpr] {
+    [TExpr]{source.copy()}
+}
+
 call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.ASTTables, receiver: foundation.ExprNode, receiver_value: TExpr, method: String, args: [foundation.CallArg], span: foundation.Span, expected: foundation.TypeID, program: ProgramTables, environment: ScopeEnvironment, check: ^BodyCheck) -> MethodSpecialCheck {
     if args.len() == 0 && (method == "len" || method == "is_empty") {
         unwrapped_fast: expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)
@@ -1193,6 +1198,11 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
     // `count_by` keeps only the selector result and reads each list row.
     shape: contract.row.result
     if shape == collections.CollectionResult.Grouped || shape == collections.CollectionResult.CountedBy || shape == collections.CollectionResult.Counts {
+        // The words of a text are counted as they are cut, with no List.
+        if shape == collections.CollectionResult.Counts && receiver_value.kind == .BuiltinMethod(text, words, word_args) && word_args.len() == 0 && text.ty == foundation.TYPE_ID_STRING && words == .StringMethod(symbol) && symbol == "jet_string_words" {
+            counted: call_core_role_generic(^type_delta, "TextWordCounts", [foundation.TypeID]{}, call_collections_input(text), result_type, span, program, environment, ^check) ?? return MethodSpecialCheck{handled: true, value: None}
+            return MethodSpecialCheck{handled: true, value: expression_call_expected(^type_delta, counted, expected, program, environment, ^check)}
+        }
         cursor: collections.sema_collection_is_iter(program.registration_graph.interner, type_delta, receiver_value.ty)
         hand_over: if cursor || shape == collections.CollectionResult.CountedBy { false } else {
             owned_calls: call_collections_calls_owned(tables, receiver, program, check)
@@ -1211,8 +1221,9 @@ call_try_builtin_collections: fn(type_delta: ^[foundation.InternerDelta], tables
             if pulls { "IterCounts" } else { "ListCounts" }
         }
         ^type_args: [foundation.TypeID]{child}
-        source: if hand_over { call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, receiver_value, span) } else { receiver_value.copy() }
-        ^inputs: [TExpr]{source}
+        ^inputs: if hand_over {
+            [TExpr]{call_collections_list_as_iter(program.registration_graph.interner, ^type_delta, receiver_value, span)}
+        } else { call_collections_input(receiver_value) }
         if shape != collections.CollectionResult.Counts {
             type_args.push(foundation.type_or(callback_return, foundation.TYPE_ID_UNIT))
             inputs.push(typed[0].copy())
