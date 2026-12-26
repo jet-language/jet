@@ -139,6 +139,152 @@ x64_count_leaf: fn(stride: Int, exact: Bool) -> encoder.X64SimdLeaf {
     encoder.X64SimdLeaf{bytes: code.bytes.move(), simd_sites: [Int]{dispatch.simd_site, probe_simd_site}}
 }
 
+// How many words of a run lie in a band, as an asm leaf's body: the count
+// leaf's registers and result, but for
+//
+//   r8   the least word of the band
+//   r9   its greatest word
+//
+// both compared signed, so low <= x <= high; a band with low > high is
+// empty. x lies in it exactly when x - low, wrapped, is at most high - low
+// unsigned: one subtraction and one compare for both ends.
+//
+// An exact Int's word is the Int itself when it is inline and lies outside
+// the inline range -2^62..2^62-1 when it is not (Int.jet), so a band inside
+// that range leaves every big Int out, as it should. A band that is open on
+// one side can't: `guard` declines a run that holds a big Int (and an empty
+// band). Without AVX2 the elements are taken one at a time, no branch on them.
+x64_band_code: fn(guard: Bool) -> [U8] { x64_band_leaf(guard).bytes }
+
+x64_band_leaf: fn(guard: Bool) -> encoder.X64SimdLeaf {
+    ^code: encoder.x64_code()
+    ^declines: [Int]{}
+    encoder.x64_mov_ri(^code, encoder.X64_RAX, int_sum.X64_INT_SUM_DECLINED)
+    // 0 <= first < end, end and the total inline.
+    encoder.x64_test_rr(^code, encoder.X64_RSI, encoder.X64_RSI)
+    declines.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.S))
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Cmp, encoder.X64_RSI, encoder.X64_RDX)
+    declines.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE))
+    int_sum.x64_int_sum_test(^code, encoder.X64_RDX, ^declines)
+    int_sum.x64_int_sum_test(^code, encoder.X64_RCX, ^declines)
+    // rdi the first element; r10 the elements, less one for each outside
+    // the band; r9 the elements left; rdx high - low.
+    encoder.x64_mov_rr(^code, encoder.X64_R10, encoder.X64_RDX)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_R10, encoder.X64_RSI)
+    encoder.x64_shift_ri(^code, encoder.X64Shift.Shl, encoder.X64_RSI, 3)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_RDI, encoder.X64_RSI)
+    encoder.x64_mov_rr(^code, encoder.X64_RDX, encoder.X64_R9)
+    encoder.x64_mov_rr(^code, encoder.X64_R9, encoder.X64_R10)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Cmp, encoder.X64_R8, encoder.X64_RDX)
+    ^to_empty: -1
+    if guard { declines.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.G)) } else { to_empty = encoder.x64_jcc_rel32(^code, encoder.X64Cond.G) }
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_RDX, encoder.X64_R8)
+    // Short runs skip SIMD dispatch entirely.
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Cmp, encoder.X64_R9, 4)
+    short_to_tail: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
+    dispatch: encoder.x64_simd_dispatch_head(^code)
+    plain_to_tail: encoder.x64_jmp_rel32(^code)
+
+    // AVX2: ymm7 the bias that takes low to the least signed word, ymm6
+    // high there; ymm2 and ymm3 take -1 for each element outside. A guard:
+    // ymm5 the inline bias, ymm4 the sign of every element's word with it.
+    avx2_entry: code.bytes.len()
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx2, avx2_entry)
+    encoder.x64_patch_rel32(^code.bytes, dispatch.to_avx512, avx2_entry)
+    encoder.x64_mov_ri(^code, encoder.X64_RSI, 1)
+    encoder.x64_shift_ri(^code, encoder.X64Shift.Shl, encoder.X64_RSI, 63)
+    encoder.x64_mov_rr(^code, encoder.X64_R11, encoder.X64_RSI)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_R11, encoder.X64_R8)
+    encoder.x64_vmovq_to_xmm(^code, 7, encoder.X64_R11)
+    encoder.x64_vpbroadcastq(^code, true, 7, 7)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_RSI, encoder.X64_RDX)
+    encoder.x64_vmovq_to_xmm(^code, 6, encoder.X64_RSI)
+    encoder.x64_vpbroadcastq(^code, true, 6, 6)
+    encoder.x64_vex_rr(^code, 1, 1, true, 0xef, 2, 2, 2)
+    encoder.x64_vex_rr(^code, 1, 1, true, 0xef, 3, 3, 3)
+    if guard {
+        encoder.x64_mov_ri(^code, encoder.X64_R11, int_sum.X64_INT_SUM_BIAS)
+        encoder.x64_vmovq_to_xmm(^code, 5, encoder.X64_R11)
+        encoder.x64_vpbroadcastq(^code, true, 5, 5)
+        encoder.x64_vex_rr(^code, 1, 1, true, 0xef, 4, 4, 4)
+    }
+    x64_band_blocks(^code, guard, 4)
+    x64_band_blocks(^code, guard, 1)
+    // The four lanes of ymm2 + ymm3 into r10.
+    encoder.x64_vex_rr(^code, 1, 1, true, 0xd4, 2, 2, 3)
+    encoder.x64_vextracti128(^code, 3, 2, 1)
+    encoder.x64_vex_rr(^code, 1, 1, false, 0xd4, 2, 2, 3)
+    encoder.x64_vmovq_from_xmm(^code, encoder.X64_RSI, 2)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_R10, encoder.X64_RSI)
+    encoder.x64_vpshufd(^code, false, 2, 2, 0xee)
+    encoder.x64_vmovq_from_xmm(^code, encoder.X64_RSI, 2)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_R10, encoder.X64_RSI)
+    if guard { encoder.x64_vmovmskpd(^code, true, encoder.X64_RSI, 4) }
+    encoder.x64_vzeroupper(^code)
+    if guard {
+        encoder.x64_test_rr(^code, encoder.X64_RSI, encoder.X64_RSI)
+        declines.push(encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE))
+    }
+
+    // The rest, one at a time: r10 -= (element - low >u high - low).
+    tail: code.bytes.len()
+    encoder.x64_patch_rel32(^code.bytes, short_to_tail, tail)
+    encoder.x64_patch_rel32(^code.bytes, plain_to_tail, tail)
+    encoder.x64_test_rr(^code, encoder.X64_R9, encoder.X64_R9)
+    to_finish: encoder.x64_jcc_rel32(^code, encoder.X64Cond.E)
+    single: code.bytes.len()
+    encoder.x64_load(^code, encoder.X64_RSI, encoder.X64_RDI, 0)
+    if guard { int_sum.x64_int_sum_test(^code, encoder.X64_RSI, ^declines) }
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_RSI, encoder.X64_R8)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Cmp, encoder.X64_RSI, encoder.X64_RDX)
+    encoder.x64_setcc(^code, encoder.X64Cond.A, encoder.X64_R11)
+    encoder.x64_movzx_r8(^code, encoder.X64_R11, encoder.X64_R11)
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Sub, encoder.X64_R10, encoder.X64_R11)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, 8)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, 1)
+    more: encoder.x64_jcc_rel32(^code, encoder.X64Cond.NE)
+    encoder.x64_patch_rel32(^code.bytes, more, single)
+    encoder.x64_patch_rel32(^code.bytes, to_finish, code.bytes.len())
+    encoder.x64_alu_rr(^code, encoder.X64Alu.Add, encoder.X64_RCX, encoder.X64_R10)
+    int_sum.x64_int_sum_test(^code, encoder.X64_RCX, ^declines)
+    if to_empty >= 0 { encoder.x64_patch_rel32(^code.bytes, to_empty, code.bytes.len()) }
+    encoder.x64_mov_rr(^code, encoder.X64_RAX, encoder.X64_RCX)
+    to_end: encoder.x64_jmp_rel32(^code)
+
+    // One-time cold CPUID/XGETBV probe.
+    probe_simd_site: encoder.x64_simd_dispatch_probe(^code, dispatch)
+
+    end: code.bytes.len()
+    encoder.x64_patch_rel32(^code.bytes, to_end, end)
+    loop site in declines { encoder.x64_patch_rel32(^code.bytes, site, end) }
+    encoder.X64SimdLeaf{bytes: code.bytes.move(), simd_sites: [Int]{dispatch.simd_site, probe_simd_site}}
+}
+
+// The band's steps of `parts` times four words, while r9 has that many.
+x64_band_blocks: fn(code: ^encoder.X64Code, guard: Bool, parts: Int) {
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, parts * 4)
+    to_done: encoder.x64_jcc_rel32(^code, encoder.X64Cond.L)
+    body: code.bytes.len()
+    loop part in 0..<parts {
+        total: 2 + part % 2
+        encoder.x64_vmovdqu_load(^code, true, 0, encoder.X64_RDI, part * 32)
+        if guard {
+            encoder.x64_vex_rr(^code, 1, 1, true, 0xd4, 1, 0, 5)
+            encoder.x64_vex_rr(^code, 1, 1, true, 0xeb, 4, 4, 1)
+        }
+        // vpaddq x, bias; vpcmpgtq x, high; vpaddq the total.
+        encoder.x64_vex_rr(^code, 1, 1, true, 0xd4, 0, 0, 7)
+        encoder.x64_vex_rr(^code, 1, 2, true, 0x37, 0, 0, 6)
+        encoder.x64_vex_rr(^code, 1, 1, true, 0xd4, total, total, 0)
+    }
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_RDI, parts * 32)
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Sub, encoder.X64_R9, parts * 4)
+    again: encoder.x64_jcc_rel32(^code, encoder.X64Cond.GE)
+    encoder.x64_patch_rel32(^code.bytes, again, body)
+    encoder.x64_patch_rel32(^code.bytes, to_done, code.bytes.len())
+    encoder.x64_alu_ri(^code, encoder.X64Alu.Add, encoder.X64_R9, parts * 4)
+}
+
 // AVX2 + POPCNT byte count: 128 bytes/step, then 32 bytes/step into r10.
 x64_count_bytes_avx2: fn(code: ^encoder.X64Code) {
     encoder.x64_vmovq_to_xmm(^code, 7, encoder.X64_R8)

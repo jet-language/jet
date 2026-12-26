@@ -1,7 +1,7 @@
 // Reductions (O1, O2, pass "reduce"), once every body is optimized. An
 // innermost Loop that only adds a List's Int elements into one total, only
-// counts into one total the elements equal to one value, or only stores
-// one value into each element, is handed to a leaf: the int-sum leaf
+// counts into one total the elements equal to one value or lying in one
+// band, or only stores one value into each element, is handed to a leaf: the int-sum leaf
 // (JetBackend X64/IntSum.jet), which sums the run with SSE2, a count leaf
 // (X64/Count.jet), which counts the run's one-byte, Int or 8-byte word
 // elements equal to the value with SSE2, or a fill leaf (X64/Fill.jet),
@@ -36,6 +36,10 @@
 //   Move widens an unsigned one-byte e to (`Int{e} == v`; then the
 //   Loop may also drop `w`), then an If on `t` with no Else whose body is
 //   the exact Int add of 1 in either form above (and the Const 1);
+// - a band count: the same, but `t <- e < v` (or <=, >, >=, either order)
+//   for an Int or a signed 8-byte word e; or an If on one such test that
+//   holds nothing but the other end's test and the If with the add
+//   (`e >= low && e <= high`), one test for each end;
 // - a fill: x is a Bool, Char, Int or word `v` the Loop does not change,
 //   or `x <- jet_rt_int_clone(v)` made in the pass, or `x <-
 //   jet_int_checked_fixed(v, kind, …)` of an Int v the Loop does not
@@ -78,7 +82,11 @@
 // (Int.jet int_pack). A widened byte is an Int in 0..=255, inline, so its
 // drop frees nothing, and it equals v exactly when v lies in 0..=255 with
 // v's low byte equal to the byte; the widened count's leaf declines any
-// other v. A fill's passes store v's low w bytes (X64Select.jet
+// other v. A band's ends are tested before the call: an Int end must be
+// inline, a word end that the band leaves out must have a neighbor, so the
+// step to it can't wrap; any other end skips the leaf. A big Int lies
+// outside every band of two inline ends, and with one end open the leaf
+// declines a run that holds one. A fill's passes store v's low w bytes (X64Select.jet
 // ir_x64_memory) into elements i..<n; the clone of an inline Int is that
 // Int and allocates nothing (Int.jet jet_rt_int_clone), so a fill of Ints
 // stores v's word. A fill of a checked conversion calls the leaf only when
@@ -107,14 +115,15 @@ REDUCE_FILL: 5
 
 REDUCE_FILL_INTS: 9
 
-REDUCE_KINDS: 10
+REDUCE_KINDS: 12
 
 // A Loop a leaf takes: where it starts (`at`), which leaf (`kind`), its
 // total (-1 for a fill), index, bound, element base and counted or stored
-// value (-1 for a sum), the limit its fault tests check the index against
+// value (-1 for a sum; a band's low end, -1 when open), the limit its fault tests check the index against
 // when that is not the bound (-1 for none), and the kind of the checked
 // conversion of the stored value (`narrow`, jet_int_checked_fixed's 0..7;
-// -1 for none).
+// -1 for none); a band's `high` end (-1 when open), and whether it leaves
+// out its `low_out` and `high_out` ends.
 ReduceLoop: struct {
     at: Int,
     kind: Int,
@@ -125,6 +134,9 @@ ReduceLoop: struct {
     value: Int,
     limit: Int,
     narrow: Int,
+    high: Int,
+    low_out: Bool,
+    high_out: Bool,
 }
 
 // The leaf's function name; its key is "jet_<name>#asm".
@@ -134,13 +146,17 @@ reduce_leaf_name: fn(kind: Int) -> String {
     if kind == shared3.REDUCE_COUNT_WORDS { return "rt_count_words" }
     if kind == shared3.REDUCE_COUNT_WIDENED { return "rt_count_widened" }
     if kind == REDUCE_FILL_INTS { return "rt_fill_ints" }
+    if kind == shared3.REDUCE_BAND { return "rt_count_band" }
+    if kind == shared3.REDUCE_BAND_GUARD { return "rt_count_band_guard" }
     if reduce_is_fill(kind) { return "rt_fill_{shared3.reduce_width(kind)}" }
     "rt_int_sum"
 }
 
 reduce_key: fn(kind: Int) -> String { "jet_{reduce_leaf_name(kind)}#asm" }
 
-reduce_is_fill: fn(kind: Int) -> Bool { kind >= REDUCE_FILL }
+reduce_is_fill: fn(kind: Int) -> Bool { kind >= REDUCE_FILL && kind <= REDUCE_FILL_INTS }
+
+reduce_is_band: fn(kind: Int) -> Bool { kind == shared3.REDUCE_BAND || kind == shared3.REDUCE_BAND_GUARD }
 
 // The functions of one search thread of ir_opt_reduce_module, in order,
 // with the Loops its search found in each (ir_opt_reduce_loops) and its
@@ -266,6 +282,10 @@ add_leaves: fn(m: ^shared3.Module, functions: ^[shared3.Function], leaves: [Int]
             names.push("value")
             regs.push(encoder.X64_R8)
         }
+        if reduce_is_band(kind) {
+            names.push("high")
+            regs.push(encoder.X64_R9)
+        }
         loop param in names {
             ^_: shared3.slot2(^f, word_row, shared3.SlotKind.Param, shared3.intern_name(^m, param), 0)
         }
@@ -274,6 +294,7 @@ add_leaves: fn(m: ^shared3.Module, functions: ^[shared3.Function], leaves: [Int]
         code: if {
             kind == shared3.REDUCE_SUM -> int_sum.x64_int_sum_code()
             fill -> fill_mod.x64_fill_code(shared3.reduce_width(kind), exact)
+            reduce_is_band(kind) -> count_mod.x64_band_code(kind == shared3.REDUCE_BAND_GUARD)
             else -> count_mod.x64_count_code(shared3.reduce_width(kind), exact)
         }
         f.asm = true
@@ -492,7 +513,7 @@ ReduceFound: struct {
 }
 
 reduce_declined: fn(kind: Int, reason: String) -> ReduceFound {
-    ReduceFound{plan: ReduceLoop{at: -1, kind: kind, total: -1, index: -1, bound: -1, base: -1, value: -1, limit: -1, narrow: -1}, reason: reason.copy()}
+    ReduceFound{plan: ReduceLoop{at: -1, kind: kind, total: -1, index: -1, bound: -1, base: -1, value: -1, limit: -1, narrow: -1, high: -1, low_out: false, high_out: false}, reason: reason.copy()}
 }
 
 // How a pass of the Loop updates its total or its List: the leaf `kind`,
@@ -503,7 +524,9 @@ reduce_declined: fn(kind: Int, reason: String) -> ReduceFound {
 // fill, the Store (`store`), the stored value, the Int clone the Store
 // stores (`clone`, -1 for none) and the checked conversion it stores
 // (`convert`, -1 for none) with its constant kind (`narrow`, -1 for none).
-// `reason` as in IRReduceFound.
+// For a band, `value` its low end and `high` its high one (-1 when open),
+// whether it leaves them out, and the If around `match` that tests the
+// other end (`outer`, -1 for none). `reason` as in IRReduceFound.
 ReduceUpdate: struct {
     kind: Int,
     add: Int,
@@ -517,11 +540,15 @@ ReduceUpdate: struct {
     clone: Int,
     convert: Int,
     narrow: Int,
+    high: Int,
+    low_out: Bool,
+    high_out: Bool,
+    outer: Int,
     reason: String,
 }
 
 reduce_no_update: fn(kind: Int, reason: String) -> ReduceUpdate {
-    ReduceUpdate{kind: kind, add: -1, total: -1, element: -1, carry: -1, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: reason.copy()}
+    ReduceUpdate{kind: kind, add: -1, total: -1, element: -1, carry: -1, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, high: -1, low_out: false, high_out: false, outer: -1, reason: reason.copy()}
 }
 
 // The Loop at `at`, against the shape the header comment gives.
@@ -575,7 +602,7 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
         // The widened element is an Int in 0..=255, inline, so its drop
         // frees nothing.
         inline_drop: f.op[k] == .Drop && update.widened >= 0 && f.a[k] == update.widened
-        closes: f.op[k] == .End && update.match >= 0 && k == f.c[update.match]
+        closes: f.op[k] == .End && update.match >= 0 && (k == f.c[update.match] || (update.outer >= 0 && k == f.c[update.outer]))
         stored: k == update.store || k == update.clone || k == convert
         // The stop point after the checked conversion, which publishes no
         // stop for any value the leaf stores.
@@ -585,7 +612,7 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
         // after it still checks.
         checked: (f.op[k] == .Call && (f.a[k] == poll || f.a[k] == turn) && polls.contains(k + 1)) || (f.op[k] == .If && polls.contains(k))
         if fill && f.op[k] == .Load { loads.push(k) }
-        if !reduce_allowed(f.op[k]) && !dropped && !inline_drop && !closes && !stored && !converted && !checked && !(f.op[k] == .If && (faults.contains(k) || guards.contains(k) || k == update.match)) {
+        if !reduce_allowed(f.op[k]) && !dropped && !inline_drop && !closes && !stored && !converted && !checked && !(f.op[k] == .If && (faults.contains(k) || guards.contains(k) || k == update.match || k == update.outer)) {
             return reduce_declined(kind, "the Loop holds a {shared3.op_name(f.op[k])}")
         }
     }
@@ -726,7 +753,7 @@ reduce_loop: fn(m: shared3.Module, f: shared3.Function, at: Int, first: [Int], l
             return reduce_declined(kind, "a slot lives past one pass")
         }
     }
-    ReduceFound{plan: ReduceLoop{at: at, kind: kind, total: total, index: index, bound: bound, base: base, value: update.value, limit: limit, narrow: update.narrow}, reason: ""}
+    ReduceFound{plan: ReduceLoop{at: at, kind: kind, total: total, index: index, bound: bound, base: base, value: update.value, limit: limit, narrow: update.narrow, high: update.high, low_out: update.low_out, high_out: update.high_out}, reason: ""}
 }
 
 // A sum's update: an Int Add `t <- t + e` (either order) with `e` loaded
@@ -743,7 +770,7 @@ reduce_sum_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int,
         def: reduce_def(f, at, end, other)
         if def < 0 || f.op[def] != .Load { skip }
         adds += 1
-        found = ReduceUpdate{kind: shared3.REDUCE_SUM, add: k, total: total, element: other, carry: if total == f.dst[k] { -1 } else { reduce_carry(f, body, k, total) }, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
+        found = ReduceUpdate{kind: shared3.REDUCE_SUM, add: k, total: total, element: other, carry: if total == f.dst[k] { -1 } else { reduce_carry(f, body, k, total) }, match: -1, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, high: -1, low_out: false, high_out: false, outer: -1, reason: ""}
     }
     if adds > 1 { return reduce_no_update(shared3.REDUCE_SUM, "more than one total") }
     found
@@ -771,7 +798,14 @@ reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: In
     ^counts: 0
     loop k in body {
         if f.op[k] != .If || f.b[k] >= 0 || faults.contains(k) || guards.contains(k) { skip }
+        ^inner: k
         loop j in (k + 1)..<f.c[k] {
+            // An If inside answers for its own adds.
+            if f.op[j] == .If { inner = j }
+            if inner > k {
+                if j == f.c[inner] { inner = k }
+                skip
+            }
             if f.op[j] != .Add || f.dst[j] < 0 || m.types[f.slot_type[f.dst[j]]].kind != .Int {
                 skip
             }
@@ -780,7 +814,7 @@ reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: In
             one: if f.a[j] == total { f.b[j] } else { f.a[j] }
             if !reduce_is_const(f, at, end, one, 1) { skip }
             counts += 1
-            found = ReduceUpdate{kind: shared3.REDUCE_COUNT_BYTES, add: j, total: total, element: -1, carry: if total == f.dst[j] { -1 } else { reduce_carry(f, body, j, total) }, match: k, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, reason: ""}
+            found = ReduceUpdate{kind: shared3.REDUCE_COUNT_BYTES, add: j, total: total, element: -1, carry: if total == f.dst[j] { -1 } else { reduce_carry(f, body, j, total) }, match: k, value: -1, widened: -1, store: -1, clone: -1, convert: -1, narrow: -1, high: -1, low_out: false, high_out: false, outer: -1, reason: ""}
         }
     }
     if counts == 0 { return found }
@@ -799,9 +833,8 @@ reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: In
         return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the total is carried after the count's If")
     }
     test: reduce_def(f, at, end, f.a[k])
-    if test < 0 || test > k || f.op[test] != .Eq {
-        return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the count's test is not an equality")
-    }
+    if test < 0 || test > k { return reduce_no_update(shared3.REDUCE_COUNT_BYTES, "the count's test") }
+    if f.op[test] != .Eq { return reduce_band_update(m, f, at, end, body, ^^found, test) }
     left: reduce_element(m, f, at, end, f.a[test])
     right: reduce_element(m, f, at, end, f.b[test])
     // `operand` the test's element side: the loaded element or its Int.
@@ -841,6 +874,64 @@ reduce_count_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: In
     found.value = value
     found.widened = if operand != element { operand } else { -1 }
     found
+}
+
+// A band count's update, from the count `found` whose If's test is `test`,
+// no equality: that test, and the one of an If around it, each compare the
+// same loaded element with one end the Loop does not change.
+reduce_band_update: fn(m: shared3.Module, f: shared3.Function, at: Int, end: Int, body: [Int], found: ^^ReduceUpdate, test: Int) -> ReduceUpdate {
+    kind: shared3.REDUCE_COUNT_BYTES
+    ^band: found.move()
+    // The If right around the count's: nothing but the inner test, its
+    // Consts and moves of the ends inside.
+    loop k in body {
+        if f.op[k] != .If || f.b[k] >= 0 || k >= band.match || f.c[k] < f.c[band.match] { skip }
+        if band.outer >= 0 { return reduce_no_update(kind, "more than two tests") }
+        band.outer = k
+    }
+    ^tests: [Int]{test}
+    if band.outer >= 0 {
+        loop j in (band.outer + 1)..<f.c[band.outer] {
+            inside: j >= band.match && j <= f.c[band.match]
+            if !inside && j != test && f.op[j] != .Const { return reduce_no_update(kind, "other work between the count's tests") }
+        }
+        first: reduce_def(f, at, end, f.a[band.outer])
+        if first < 0 || first > band.outer { return reduce_no_update(kind, "the count's test") }
+        tests.push(first)
+    }
+    loop k in tests {
+        if f.op[k] != .Lt && f.op[k] != .Le && f.op[k] != .Gt && f.op[k] != .Ge {
+            return reduce_no_update(kind, "the count's test is not an equality or a band")
+        }
+        left: reduce_def(f, at, end, f.a[k])
+        loaded: left >= 0 && f.op[left] == .Load && !reduce_invariant(m, f, at, end, f.a[k], 0)
+        element: if loaded { f.a[k] } else { f.b[k] }
+        value: if loaded { f.b[k] } else { f.a[k] }
+        load: reduce_def(f, at, end, element)
+        if load < 0 || f.op[load] != .Load || !reduce_invariant(m, f, at, end, value, 0) || (band.element >= 0 && band.element != element) {
+            return reduce_no_update(kind, "the count's test is not one element against the band's ends")
+        }
+        ty: m.types[f.slot_type[element]]
+        other: m.types[f.slot_type[value]]
+        if ty.kind != other.kind || ty.size != other.size || (ty.kind != .Int && (ty.kind != .Word || ty.size != 8 || !ty.signed || !other.signed)) {
+            return reduce_no_update(kind, "the band is not of Ints or signed 8-byte words")
+        }
+        band.element = element
+        out: f.op[k] == .Lt || f.op[k] == .Gt
+        // `e > v`, or `v < e`: v is the low end.
+        low: loaded == (f.op[k] == .Gt || f.op[k] == .Ge)
+        if (low && band.value >= 0) || (!low && band.high >= 0) { return reduce_no_update(kind, "two tests of one end") }
+        if low {
+            band.value = value
+            band.low_out = out
+        } else {
+            band.high = value
+            band.high_out = out
+        }
+    }
+    open: band.value < 0 || band.high < 0
+    band.kind = if open && m.types[f.slot_type[band.element]].kind == .Int { shared3.REDUCE_BAND_GUARD } else { shared3.REDUCE_BAND }
+    band
 }
 
 // A fill's update: the Loop's one Store, `[a + 0] <- v` with `v` unchanged
@@ -1090,7 +1181,10 @@ reduce_call: fn(f: ^shared3.Function, code: ^shared3.OptCode, plan: ReduceLoop, 
     sum: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
     ^args: [Int]{data, first, bound}
     if total >= 0 { args.push(total) }
-    if plan.value >= 0 {
+    if reduce_is_band(plan.kind) {
+        opened += reduce_band_end(^f, ^code, plan, true, bool_row, word_row, line, ^args)
+        opened += reduce_band_end(^f, ^code, plan, false, bool_row, word_row, line, ^args)
+    } else if plan.value >= 0 {
         value_value: reduce_value(^f, ^code, plan.at, end, plan.value, line)
         if plan.narrow >= 0 {
             big: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
@@ -1117,6 +1211,50 @@ reduce_call: fn(f: ^shared3.Function, code: ^shared3.OptCode, plan: ReduceLoop, 
     shared3.opt_code_put(^code, .Move, plan.index, bound, -1, -1, line)
     shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line)
     loop _ in 0..<opened { shared3.opt_code_put(^code, .End, -1, -1, -1, -1, line) }
+}
+
+// Adds a band's low or high end to the leaf's `args`, as the first or last
+// word inside it, and returns how many Ifs it opened: an Int end must be
+// inline, and a word end the band leaves out must not be the last of its
+// range, or the step to its neighbor would wrap.
+reduce_band_end: fn(f: ^shared3.Function, code: ^shared3.OptCode, plan: ReduceLoop, low: Bool, bool_row: Int, word_row: Int, line: Int, args: ^[Int]) -> Int {
+    slot: if low { plan.value } else { plan.high }
+    guard: plan.kind == shared3.REDUCE_BAND_GUARD
+    if slot < 0 {
+        // Open: the last inline Int, or the last word.
+        last: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+        size: if guard { 1 << 62 } else { 1 << 63 }
+        shared3.opt_code_put(^code, .Const, last, if low { -size } else { size - 1 }, -1, -1, line)
+        args.push(last)
+        return 0
+    }
+    end: reduce_value(^f, ^code, plan.at, f.a[plan.at], slot, line)
+    out: if low { plan.low_out } else { plan.high_out }
+    ^opened: 0
+    exact: f.slot_type[slot] != word_row
+    if exact {
+        big: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+        shared3.opt_code_put(^code, .IntBig, big, end, shared3.INT_INLINE_BITS, -1, line)
+        inline: shared3.slot2(^f, bool_row, shared3.SlotKind.Temp, -1, line)
+        shared3.opt_code_put(^code, .Not, inline, big, -1, -1, line)
+        shared3.opt_code_put(^code, .If, -1, inline, -1, -1, line)
+        opened += 1
+    }
+    word: reduce_word(^f, ^code, end, word_row, line)
+    if !out {
+        args.push(word)
+        return opened
+    }
+    if !exact {
+        reduce_test_const(^f, ^code, .Ne, word, if low { (1 << 63) - 1 } else { -(1 << 63) }, bool_row, word_row, line)
+        opened += 1
+    }
+    one: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, .Const, one, 1, -1, -1, line)
+    inside: shared3.slot2(^f, word_row, shared3.SlotKind.Temp, -1, line)
+    shared3.opt_code_put(^code, if low { .Add } else { .Sub }, inside, word, one, shared3.OVERFLOW_WRAP, line)
+    args.push(inside)
+    opened
 }
 
 // The Ifs that the inline Int word `value` lies inside jet_int_checked_fixed's
@@ -1185,6 +1323,12 @@ REDUCE_COUNT_INTS: 2
 REDUCE_COUNT_WORDS: 3
 
 REDUCE_COUNT_WIDENED: 4
+
+// The counts of Ints or signed 8-byte words in a band; with a `GUARD`, of
+// Ints in a band that is open on one side.
+REDUCE_BAND: 10
+
+REDUCE_BAND_GUARD: 11
 
 // The bytes of one element the leaf steps over.
 reduce_width: fn(kind: Int) -> Int {
