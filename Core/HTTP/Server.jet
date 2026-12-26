@@ -1466,6 +1466,22 @@ priv mux_routes: fn(mux: HTTPMux) -> [HTTPRoute] {
     guard.value.routes.copy()
 }
 
+// Whether the table has a route of `method` for exactly `pattern`.
+priv mux_has: fn(mux: HTTPMux, method: String, pattern: String) -> Bool {
+    guard: mux.__state.guard_read()
+    loop route in guard.value.routes {
+        if route.method == method && route.pattern == pattern { return true }
+    }
+    false
+}
+
+// Whether the table has a route whose pattern starts with `prefix`.
+priv mux_has_under: fn(mux: HTTPMux, prefix: String) -> Bool {
+    guard: mux.__state.guard_read()
+    loop route in guard.value.routes { if route.pattern.starts_with(prefix) { return true } }
+    false
+}
+
 priv mux_layers: fn(mux: HTTPMux) -> [Shared<HTTPLayerCell>] {
     guard: mux.__state.guard_read()
     guard.value.layers.copy()
@@ -1621,34 +1637,34 @@ priv with_request_id: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPRequest {
 
 // The route a request selects, or the answer it gets without one: OPTIONS *,
 // 400, 404 or 405. `index` is the selected route's position in `routes`.
+// `route` is the picked one, None beside an `answer`.
 priv HTTPPick: struct {
     answer: HTTPResponse?,
     index: Int,
     request: HTTPRequest,
-    routes: [HTTPRoute],
+    route: HTTPRoute?,
 }
 
 priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
-    routes: mux_routes(mux)
+    guard: mux.__state.guard_read()
     if request.method == "OPTIONS" && request.path == "*" {
         ^everything: [String]{}
         ^head: false
-        loop route in routes {
+        loop route in guard.value.routes {
             if !list_contains(everything, route.method) { everything.push(route.method.copy()) }
             if route.method == "GET" && !route.websocket { head = true }
         }
         ^allowed: empty_response(204)
         allowed.headers = http.headers_set(allowed.headers, "Allow", built_value(allow_value(everything, head)))
-        return HTTPPick{answer: Val(allowed), index: -1, request: request.copy(), routes: routes}
+        return HTTPPick{answer: Val(allowed), index: -1, request: request.copy(), route: None}
     }
-    segments: path_segments(access_log_path(request.path)) ?? return HTTPPick{answer: Val(status_page(400)), index: -1, request: request.copy(), routes: routes}
+    segments: path_segments(access_log_path(request.path)) ?? return HTTPPick{answer: Val(status_page(400)), index: -1, request: request.copy(), route: None}
     ^best: -1
     ^matched: [String]{}
     // Whether a matched GET also serves HEAD: a WebSocket route's GET, the
     // handshake, does not.
     ^head: false
-    loop index in 0..<routes.len() {
-        route: routes[index]
+    loop (index, route) in guard.value.routes {
         if !route_matches(route.segments, segments) { skip }
         if !list_contains(matched, route.method) { matched.push(route.method.copy()) }
         serves_head: route.method == "GET" && !route.websocket
@@ -1656,26 +1672,27 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
         if route.method != request.method && !(request.method == "HEAD" && serves_head) {
             skip
         }
-        if best < 0 || route_better(route.segments, routes[best].segments) { best = index }
+        if best < 0 || route_better(route.segments, guard.value.routes[best].segments) { best = index }
     }
     if best < 0 {
         if matched.len() == 0 {
-            return HTTPPick{answer: Val(status_page(404)), index: -1, request: request.copy(), routes: routes}
+            return HTTPPick{answer: Val(status_page(404)), index: -1, request: request.copy(), route: None}
         }
         ^refused: status_page(405)
         refused.headers = http.headers_set(refused.headers, "Allow", built_value(allow_value(matched, head)))
-        return HTTPPick{answer: Val(refused), index: -1, request: request.copy(), routes: routes}
+        return HTTPPick{answer: Val(refused), index: -1, request: request.copy(), route: None}
     }
     ^routed: request.copy()
-    routed.__params = route_params(routes[best].segments, segments)
-    routed.__route_template = Val(routes[best].pattern.copy())
-    HTTPPick{answer: None, index: best, request: routed, routes: routes}
+    routed.__params = route_params(guard.value.routes[best].segments, segments)
+    routed.__route_template = Val(guard.value.routes[best].pattern.copy())
+    HTTPPick{answer: None, index: best, request: routed, route: Val(guard.value.routes[best].copy())}
 }
 
 priv select: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPResponse HTTPError! {
     pick: mux_pick(mux, request)
     if pick.answer == .Val(answer) { return Ok(answer) }
-    pick.routes[pick.index].handler.handle(pick.request)!
+    route: pick.route ?? return Ok(status_page(404))
+    route.handler.handle(pick.request)!
 }
 
 // Sorted methods, HEAD wherever a GET that serves it is (`head`), then
@@ -3182,8 +3199,7 @@ priv mux_admits: fn(mux: HTTPMux) -> Bool {
 priv mux_admit: fn(mux: HTTPMux, head: HTTPRequest) -[Net, FS.Read, State]> HTTPAdmitted {
     pick: mux_pick(mux, head)
     open: HTTPAdmitted{admit: HTTPAdmit{refused: None, max_body: C_MAX_BODY_BYTES}, cell: None}
-    if pick.answer != .None { return open }
-    route: pick.routes[pick.index]
+    route: pick.route ?? return open
     cell: mux_admit_cell(mux, route.method, route.pattern) ?? return open
     picked: pick.request.copy()
     checked: cell.copy()
@@ -3296,10 +3312,7 @@ priv spool_drop: fn(cell: Shared<HTTPAdmitCell>, name: String) -[Net, FS.Read]> 
 // Abandons the spooled body `name` of `request` with its route's spool.
 priv spool_abandon: fn(mux: HTTPMux, request: HTTPRequest, name: String) -[Net, FS.Read]> {
     pick: mux_pick(mux, request)
-    if pick.answer != .None {
-        return
-    }
-    route: pick.routes[pick.index]
+    route: pick.route ?? return
     cell: mux_admit_cell(mux, route.method, route.pattern) ?? return
     spool_drop(cell, name)
 }
@@ -3822,4 +3835,19 @@ priv imf_date: fn(seconds: Int) -> String {
     assert((static_hashed_name("app.min.css", "0123456789abcdef") ?? "") == "app.min.0123456789abcdef.css")
     assert(static_hashed_name("LICENSE", hash) == None)
     assert(static_hashed_name("fonts/.woff2", hash) == None)
+}
+
+#Test("a route pick keeps only the selected handler after the table changes") {
+    table: mux_new()
+    route_add(table, "GET", "/item/:id", __handler(fn(req: HTTPRequest) { Ok(response(201, "item")) }), "", #here)
+    request: http.__request("GET", "/item/new")
+    old: mux_pick(table, request)
+    route_add(table, "GET", "/item/new", __handler(fn(req: HTTPRequest) { Ok(response(202, "new")) }), "", #here)
+    first: old.route ?? panic("expected the parameter route")
+    assert_eq(first.pattern, "/item/:id")
+    assert_eq((first.handler.handle(old.request) !! panic("handler failed")).status, 201)
+    assert_eq((select(table, request) !! panic("handler failed")).status, 202)
+    refused: mux_pick(table, http.__request("POST", "/item/new"))
+    assert_eq((refused.answer ?? panic("expected 405")).status, 405)
+    assert(refused.route == None)
 }

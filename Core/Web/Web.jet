@@ -1199,7 +1199,7 @@ App: struct {
     navigate: fn(self, path: String) -[Net, FS.Read, State]> {
         app_screen_routes(self)
         pick: http_server.mux_pick(app_table(self), web_http.__request("GET", path))
-        pattern: if pick.answer == None { pick.routes[pick.index].pattern.copy() } else { "" }
+        pattern: if pick.route == .Val(picked) { picked.pattern.copy() } else { "" }
         route: if pattern != "" { app_route(self, pattern) } else { AppRoute?{None} }
         screen: if pattern != "" && route == None { app_screen_at(pattern) } else { calls.AppScreen?{None} }
         call: __AppCall{request: pick.request.copy(), data: ""}
@@ -1896,11 +1896,7 @@ priv app_screen_at: fn(path: String) -> calls.AppScreen? {
 // this before.
 priv app_image_route: fn(web_app: App) {
     table: app_table(web_app)
-    loop route in http_server.mux_routes(table) {
-        if route.pattern.starts_with(C_IMAGE_PREFIX) {
-            return
-        }
-    }
+    if http_server.mux_has_under(table, C_IMAGE_PREFIX) { return }
     guard: web_app.__state.guard_read()
     if guard.value.image_handler == .Val(handler) {
         http_server.route_add(table, "GET", "{C_IMAGE_PREFIX}*jet_image", handler.copy(), "", #here)
@@ -1917,11 +1913,7 @@ priv C_APP_PUSH_DEVICES: "/__jet/push/devices"
 // call.
 priv app_push_route: fn(web_app: App) -[State]> {
     table: app_table(web_app)
-    loop route in http_server.mux_routes(table) {
-        if route.method == "POST" && route.pattern == C_APP_PUSH_DEVICES {
-            return
-        }
-    }
+    if http_server.mux_has(table, "POST", C_APP_PUSH_DEVICES) { return }
     refused: calls.push.start()
     if refused != "" { realtime_rt.coded_stop("E2416", refused) }
     http_server.route_add(table, "POST", C_APP_PUSH_DEVICES, http_server.__handler(fn(request: HTTPRequest) { Ok(app_push_register(request)) }), "", #here)
@@ -1936,11 +1928,7 @@ priv app_session_routes: fn(web_app: App) {
     }
     table: app_table(web_app)
     sign_in: "{calls.sessions.path()}/sign-in"
-    loop route in http_server.mux_routes(table) {
-        if route.method == "POST" && route.pattern == sign_in {
-            return
-        }
-    }
+    if http_server.mux_has(table, "POST", sign_in) { return }
     http_server.route_add(table, "POST", sign_in, http_server.__handler(fn(request: HTTPRequest) { Ok(app_session_sign_in(request)) }), "", #here)
     http_server.route_add(table, "POST", "{calls.sessions.path()}/refresh", http_server.__handler(fn(request: HTTPRequest) { Ok(app_session_refresh(request)) }), "", #here)
 }
@@ -2096,13 +2084,8 @@ priv app_crawl_routes: fn(web_app: App) {
 // answers it.
 priv app_screen_routes: fn(web_app: App) {
     table: app_table(web_app)
-    ^taken: [String]{}
-    loop route in http_server.mux_routes(table) {
-        if route.method == "GET" { taken.push(route.pattern.copy()) }
-    }
     loop screen in calls.App.__graph().__screens() {
-        if taken.contains(screen.path) { skip }
-        taken.push(screen.path.copy())
+        if http_server.mux_has(table, "GET", screen.path) { skip }
         served: app_link(web_app)
         opened: screen.copy()
         http_server.route_add(table, "GET", screen.path, http_server.__handler(fn(request: HTTPRequest) { Ok(app_screen_response(app_linked(served), opened, request)) }), "", #here)
