@@ -1701,6 +1701,25 @@ x64_lighter: fn(a: Int, a_end: Int, b: Int, b_end: Int) -> Bool {
     assert(al.regs[more] >= 0)
 }
 
+// The root of a sum, read again after it: the root is no call, so both live
+// in registers where a call between them would send the sum home.
+#Test("A square root keeps the Float registers across it") {
+    ^m: shared3.module_new()
+    float: shared3.scalar_type_row(^m, foundation.TYPE_ID_FLOAT)
+    ^f: shared3.function_new(^m, "f", "test:root.jet.f", "", "root.jet", 1)
+    x: shared3.slot2(^f, float, shared3.SlotKind.Param, shared3.intern_name(^m, "x"), 1)
+    f.result = float
+    sum: shared3.slot2(^f, float, shared3.SlotKind.Local, shared3.intern_name(^m, "sum"), 2)
+    root: shared3.slot2(^f, float, shared3.SlotKind.Temp, -1, 0)
+    ^_: shared3.emit2(^f, shared3.Op2.Add, sum, x, x, -1, 2)
+    ^_: shared3.emit2(^f, shared3.Op2.Sqrt, root, sum, -1, -1, 3)
+    ^_: shared3.emit2(^f, shared3.Op2.Mul, sum, sum, root, -1, 4)
+    ^_: shared3.emit2(^f, shared3.Op2.Return, -1, sum, -1, -1, 5)
+    al: shared3.x64_allocate(m, f)
+    assert(al.xmms[sum] >= 0)
+    assert(al.xmms[root] >= 0)
+}
+
 // f(x, y) = ((x * y) + y) * x, then that through a Move: each Float result
 // takes the xmm register of the first operand its instruction reads for
 // the last time, and the Move's copy shares it, so one register serves the
@@ -2062,13 +2081,15 @@ x64_reads_into: fn(f: Function, at: Int, reads: ^[Int]) {
 // Sub, Mul or negation, `not`, or shift by a wrapping or constant in-range
 // count; a Float's + - * /, comparison or negation; a Bool's `not`; an
 // address; the inline jet_rt_block_unique (X64Select.jet
-// ir_x64_block_unique); or an inline 64-bit atomic (ir_x64_inline_atomic).
+// ir_x64_block_unique); a square root, one instruction on xmm registers
+// (X64Select.jet ir_x64_sqrt); or an inline 64-bit atomic
+// (ir_x64_inline_atomic).
 // Division, a checked shift and Int arithmetic may stop; a Float `%` or
 // floor division calls. `consts` and `values` are the allocation's
 // (IRX64Allocation).
 x64_quiet: fn(m: Module, f: Function, consts: [Bool], values: [Int], at: Int) -> Bool {
     op: f.op[at]
-    if op == .ConstText || op == .DataAddress || op == .FunctionAddress { return true }
+    if op == .ConstText || op == .DataAddress || op == .FunctionAddress || op == .Sqrt { return true }
     if op == .CallRuntime {
         return x64_inline_unique(m, f, at) || x64_inline_atomic(m, f, at) != ""
     }
