@@ -4,6 +4,7 @@ use names: jet_foundation.names
 use {
     diagnostic_mod: jet_foundation.diagnostic
     foundation: jet_foundation.common
+    items
     spellings: jet_foundation.spellings
     types: jet_foundation.types
 }
@@ -16,16 +17,6 @@ ModuleValueRead: struct {
     span: foundation.Span,
 }
 
-// Another consumer's read of `read`'s value that no error fails.
-module_value_agreeing_read: fn(reads: [ModuleValueRead], diagnostics: [foundation.Diagnostic], raw: [U8], segments: [shared3.SourceSegment], read: ModuleValueRead) -> Int? {
-    loop (index, other) in reads {
-        if other.key == read.key && other.consumer != read.consumer && module_value_read_agrees(diagnostics, reads, raw, segments, other) {
-            return Val(index)
-        }
-    }
-    None
-}
-
 // A module value's type as its reader wrote it: a registered nominal type
 // carries its module's key, and the reader wrote only its name.
 module_value_type_show: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], ty: foundation.TypeID) -> String {
@@ -34,49 +25,49 @@ module_value_type_show: fn(type_table: foundation.Interner, type_delta: [foundat
     shared3.type_show(type_table, type_delta, ty)
 }
 
-module_value_constant: fn(ast_names: names.NameTable, constants: [shared3.RegistrationConstant], key: foundation.SymbolID) -> Int? {
-    loop (index, row) in constants {
-        if row.symbol.id == key { return Val(index) }
-    }
-    None
-}
+// Bucket reads by source position so each declaration visits only the
+// reads in its own text and the two boundary blocks. Written functions
+// and methods have disjoint bodies. Keep reference order for diagnostics.
+READ_BLOCK: 128
 
-priv module_value_method_consumer: fn(ast_names: names.NameTable, methods: [foundation.Func], span: foundation.Span) -> String? {
-    loop method in methods {
-        if method.span.start <= span.start && span.end <= method.span.end {
-            return Val(names.ast_name_text(ast_names, method.name.copy()))
+module_value_mark_consumer: fn(ast_names: names.NameTable, function: foundation.Func, blocks: [Int:[Int]], reads: ^[ModuleValueRead]) {
+    loop block in (function.span.start /% READ_BLOCK)..<(function.span.end /% READ_BLOCK + 1) {
+        indices: blocks.get(block) ?? skip
+        loop index in indices {
+            span: reads[index].span
+            if function.span.start <= span.start && span.end <= function.span.end && reads[index].consumer == "" {
+                reads[index].consumer = names.ast_name_text(ast_names, function.name)
+            }
         }
     }
-    None
 }
 
-// The first function or method of `declarations` whose text holds `span`.
-module_value_consumer: fn(ast_names: names.NameTable, declarations: [foundation.Item], span: foundation.Span) -> String? {
+module_value_consumers: fn(ast_names: names.NameTable, declarations: [foundation.Item], reads: ^[ModuleValueRead]) {
+    ^blocks: [Int:[Int]]{}
+    loop (index, read) in reads {
+        block: read.span.start /% READ_BLOCK
+        if !blocks.has_key(block) { blocks[block] = [Int]{} }
+        blocks[block].push(index)
+    }
     loop item in declarations {
         if item == {
-            .Func(function) -> {
-                if function.span.start <= span.start && span.end <= function.span.end {
-                    return Val(names.ast_name_text(ast_names, function.name.copy()))
-                }
-            }
+            .Func(function) -> { module_value_mark_consumer(ast_names, function, blocks, ^reads) }
             .Impl(implementation) -> {
-                if module_value_method_consumer(ast_names, implementation.methods, span) == .Val(name) { return Val(name) }
+                loop method in implementation.methods { module_value_mark_consumer(ast_names, method, blocks, ^reads) }
             }
             .Struct(definition) -> {
-                if module_value_method_consumer(ast_names, definition.methods, span) == .Val(name) { return Val(name) }
+                loop method in definition.methods { module_value_mark_consumer(ast_names, method, blocks, ^reads) }
             }
             .Enum(definition) -> {
-                if module_value_method_consumer(ast_names, definition.methods, span) == .Val(name) { return Val(name) }
+                loop method in definition.methods { module_value_mark_consumer(ast_names, method, blocks, ^reads) }
             }
             .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Const(_) | .Test(_) | .Module(_) | .Comptime(_) -> {}
         }
     }
-    None
 }
 
 // Whether an error of `diagnostics` may fail one of `reads`: one that starts
-// at a read, or just past the `.` after one (sema_module_value_failed_read,
-// before its location checks). Most modules' errors fail none.
+// at a read, or just past the `.` after one, before location checks. Most modules' errors fail none.
 module_value_reads_failed: fn(reads: [ModuleValueRead], raw: [U8], diagnostics: [foundation.Diagnostic]) -> Bool {
     ^starts: [Int:Bool]{}
     loop read in reads {
@@ -93,33 +84,66 @@ module_value_reads_failed: fn(reads: [ModuleValueRead], raw: [U8], diagnostics: 
     false
 }
 
-// The row in `reads` that an error of this module's text fails: an error at
-// the read itself (the value is the wrong type there), or at the member
-// written right after the read's `.` (the value lacks that field).
-module_value_failed_read: fn(reads: [ModuleValueRead], raw: [U8], segments: [shared3.SourceSegment], diagnostic: foundation.Diagnostic) -> Int? {
-    if diagnostic.severity != diagnostic_mod.ERROR { return None }
-    at: diagnostic.span ?? return None
-    // Only this module's own written text: a diagnostic located where its
-    // segment maps, not one on generated text or another file.
-    location: shared3.source_location_at(segments, at) ?? return None
-    if location.origin == shared3.SourceOrigin.CompilerGenerated || diagnostic.source_path != Val(location.source_path) || diagnostic.source_offset != Val(location.aggregate_start) {
-        return None
-    }
-    loop (index, read) in reads {
-        if at.start == read.span.start && at.end == read.span.end { return Val(index) }
-        if at.start == read.span.end + 1 && read.span.end < raw.len() && (Int{raw[read.span.end]}) == 46 {
-            return Val(index)
-        }
-    }
-    None
+ValueMatch: struct {
+    position: Int,
+    failed: Int,
+    agreeing: Int,
 }
 
-module_value_read_agrees: fn(diagnostics: [foundation.Diagnostic], reads: [ModuleValueRead], raw: [U8], segments: [shared3.SourceSegment], read: ModuleValueRead) -> Bool {
-    loop diagnostic in diagnostics {
-        failed: module_value_failed_read(reads, raw, segments, diagnostic) ?? skip
-        if reads[failed].span.start == read.span.start { return false }
+ValueMatches: struct {
+    rows: [ValueMatch],
+    probes: Int,
+}
+
+// Index the first read of each exact span and the first read before each
+// member. If both match, reference order decides, as in the original scan.
+// A failed start disqualifies every read there, even under a different key.
+module_value_matches: fn(reads: [ModuleValueRead], diagnostics: [foundation.Diagnostic], raw: [U8], segments: [shared3.SourceSegment]) -> ValueMatches {
+    ^exact: [Int:Int]{}
+    ^member: [Int:Int]{}
+    loop (index, read) in reads {
+        if read.consumer == "" { skip }
+        span: items.registration_span_key(read.span)
+        if !exact.has_key(span) { exact[span] = index }
+        end: read.span.end
+        if end < raw.len() && raw[end] == 46 && !member.has_key(end + 1) { member[end + 1] = index }
     }
-    true
+    ^probes: 0
+    ^failures: [{position: Int, failed: Int}]{}
+    ^failed_starts: [Int:Bool]{}
+    loop (position, diagnostic) in diagnostics {
+        if diagnostic.severity != diagnostic_mod.ERROR { skip }
+        at: diagnostic.span ?? skip
+        probes += 2
+        direct: exact.get(items.registration_span_key(at)) ?? reads.len()
+        field: member.get(at.start) ?? reads.len()
+        failed: if direct < field { direct } else { field }
+        if failed == reads.len() { skip }
+        location: shared3.source_location_at(segments, at) ?? skip
+        if location.origin == shared3.SourceOrigin.CompilerGenerated || diagnostic.source_path != Val(location.source_path) || diagnostic.source_offset != Val(location.aggregate_start) { skip }
+        failed_starts[reads[failed].span.start] = true
+        failures.push({position: position, failed: failed})
+    }
+    // Only the first two distinct good consumers can ever be chosen.
+    ^first: [U32:Int]{}
+    ^second: [U32:Int]{}
+    loop (index, read) in reads {
+        if read.consumer == "" || failed_starts.has_key(read.span.start) { skip }
+        key: read.key.id
+        probes += 1
+        if first.get(key) == .Val(other) {
+            if reads[other].consumer != read.consumer && !second.has_key(key) { second[key] = index }
+        } else { first[key] = index }
+    }
+    ^rows: [ValueMatch]{}
+    loop failure in failures {
+        read: reads[failure.failed]
+        probes += 1
+        other: first.get(read.key.id) ?? skip
+        agreeing: if reads[other].consumer == read.consumer { second.get(read.key.id) ?? skip } else { other }
+        rows.push(ValueMatch{position: failure.position, failed: failure.failed, agreeing: agreeing})
+    }
+    ValueMatches{rows: rows, probes: probes}
 }
 
 warn: fn(leaf: {start: Int, name: String}, seen: ^[Int:Bool], diagnostics: ^[foundation.Diagnostic]) {
@@ -352,19 +376,20 @@ check_module_value_consumers: fn(program: ProgramTables, module_index_value: Int
     if candidates.len() < 2 || !module_value_reads_failed(candidates, raw, module_result.diagnostics) {
         return
     }
-    reads: [loop candidate in candidates {
-        consumer: module_value_consumer(program.registration_graph.interner.names, graph.modules[module_index_value].declarations, candidate.span) ?? skip
-        ModuleValueRead{key: candidate.key.copy(), name: candidate.name.copy(), consumer: consumer, span: candidate.span.copy()}
-    }]
-    if reads.len() < 2 {
-        return
+    module_value_consumers(graph.interner.names, graph.modules[module_index_value].declarations, ^candidates)
+    matches: module_value_matches(candidates, module_result.diagnostics, raw, segments)
+    if matches.rows.len() == 0 { return }
+    ^constants: [U32:Int]{}
+    loop (index, row) in graph.modules[module_index_value].constants {
+        if !constants.has_key(row.symbol.id.id) { constants[row.symbol.id.id] = index }
     }
     ^moved: [{position: Int, diagnostic: foundation.Diagnostic}]{}
-    loop (position, diagnostic) in module_result.diagnostics {
-        failed: module_value_failed_read(reads, raw, segments, diagnostic) ?? skip
-        read: reads[failed]
-        agreeing: reads[module_value_agreeing_read(reads, module_result.diagnostics, raw, segments, read) ?? skip]
-        constant_index: module_value_constant(program.registration_graph.interner.names, graph.modules[module_index_value].constants, read.key) ?? skip
+    loop row in matches.rows {
+        position: row.position
+        diagnostic: module_result.diagnostics[position]
+        read: candidates[row.failed]
+        agreeing: candidates[row.agreeing]
+        constant_index: constants.get(read.key.id) ?? skip
         constant: graph.modules[module_index_value].constants[constant_index]
         shown: if !foundation.type_is_none(constant.ty) { " as {module_value_type_show(program.registration_graph.interner, [foundation.InternerDelta]{}, constant.ty)}" } else { "" }
         ^updated: diagnostic.copy()

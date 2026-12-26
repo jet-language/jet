@@ -1,0 +1,41 @@
+// All errors name the same constant. Its first good reader has the same
+// name as the first failed reader, so the second distinct reader matters.
+use {
+    diagnostic_mod: jet_foundation.diagnostic
+    foundation: jet_foundation.common
+    shared3: jet_sema.shared3
+    soft: jet_sema.soft_public
+}
+
+consumer_error: fn(start: Int, end: Int) -> foundation.Diagnostic {
+    foundation.Diagnostic{severity: diagnostic_mod.ERROR, code: "E0112", span: Val(foundation.Span{start: start, end: end}), source_path: Val("test.jet"), source_offset: Val(0), source_start: Val(0), what: "mismatch", why: "why", fix: "fix"}
+}
+
+#Test("module_value_consumers_linear") {
+    loop size in ([Int]{16, 64}) {
+        ^reads: [soft.ModuleValueRead]{}
+        ^errors: [foundation.Diagnostic]{}
+        text: "V.x ".repeat(size + 2)
+        loop i in 0..<(size + 2) {
+            start: i * 4
+            who: if i == 0 || i == size { "first" } else { "second" }
+            reads.push(soft.ModuleValueRead{key: foundation.SymbolID{id: U32{1}}, name: "V", consumer: who, span: foundation.Span{start: start, end: start + 1}})
+            if i < size {
+                errors.push(if i % 2 == 0 { consumer_error(start, start + 1) } else { consumer_error(start + 2, start + 3) })
+            }
+        }
+        segments: [shared3.SourceSegment]{shared3.SourceSegment{generated: foundation.Span{start: 0, end: text.len()}, source_file: "test.jet", source_start: 0, line_starts: [Int]{0}, origin: shared3.SourceOrigin.Snapshot}}
+        errors.push(consumer_error(0, 2))
+        ^other_file: consumer_error(size * 4, size * 4 + 1)
+        other_file.source_path = Val("other.jet")
+        errors.push(other_file)
+        matches: soft.module_value_matches(reads, errors, text.bytes(), segments)
+        assert_eq(matches.rows.len(), size)
+        loop (i, row) in matches.rows {
+            assert_eq(row.position, i)
+            assert_eq(row.failed, i)
+            assert_eq(row.agreeing, if i == 0 { size + 1 } else { size })
+        }
+        assert(matches.probes <= 4 * (reads.len() + errors.len()))
+    }
+}
