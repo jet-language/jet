@@ -31,7 +31,13 @@ files_lstat_mode: fn(path: I64) -> I64 {
 
 // lstat of a terminated raw byte path; st_mode or -errno.
 files_lstat_c: fn(name: I64) -> I64 {
-    resolved: fd_c_fs_path_bytes(name, files_c_len(name))
+    length: files_c_len(name)
+    resolved: fd_c_fs_path_bytes(name, length)
+    entry: fs_path_final(length, resolved)
+    if (entry < I64{0}) {
+        fd_c_fs_path_drop(resolved)
+        return entry
+    }
     scratch: jet_rt_alloc(I64{128}, I64{8})
     cell: stat_cell()
     result: stat_facts(cell, host_sys_lstat(HostSysPath{address: resolved}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM), scratch)
@@ -214,77 +220,563 @@ files_c_len: fn(name: I64) -> I64 {
     I64{1}
 }
 
-// std sys/fs/unix remove_dir_all_recursive: openat O_NOFOLLOW|O_DIRECTORY;
-// ENOTDIR/ELOOP unlinks a child (the root refuses); DT_DIR and DT_UNKNOWN
-// recurse, other children unlink; a child's ENOENT is ignored; the emptied
-// directory is removed with AT_REMOVEDIR, ignoring ENOENT. Readdir ENOENT is
-// end of stream (musl readdir). Returns 0 or -errno.
-files_remove_tree: fn(parent: I64, name: I64, root: Bool) -> I64 {
-    ^fd: I64{-4}
-    loop {
-        fd = host_sys_call_openat(HostSysFd{number: parent}, HostSysPath{address: name}, FILES_TREE_OPEN, I64{0}, HOST_SYS_PROGRAM)
-        if (fd != I64{-4}) { break }
-    }
-    if (fd == I64{-20} || fd == I64{-40}) {
-        if root { return fd }
-        unlinked: host_sys_call_unlinkat(HostSysFd{number: parent}, HostSysPath{address: name}, I64{0}, HOST_SYS_PROGRAM)
-        return if (unlinked < I64{0}) { unlinked } else { I64{0} }
-    }
-    if (fd < I64{0}) { return fd }
-    buffer: jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})
-    ^failure: I64{0}
-    loop failure == (I64{0}) {
-        count: host_sys_getdents64(HostSysFd{number: fd}, HostSysBuffer{address: buffer, length: FILES_DIRENT_BYTES}, HOST_SYS_PROGRAM)
-        if (count == I64{0} || count == I64{-2}) { break }
-        if (count < I64{0}) {
-            failure = count
-            break
-        }
-        ^at: I64{0}
-        loop at < count {
-            record: wrapping(buffer + at)
-            at += rt_text_byte(wrapping(record + I64{16})) | (rt_text_byte(wrapping(record + I64{17})) << I64{8})
-            entry: wrapping(record + I64{19})
-            if files_dot_entry(entry) { skip }
-            kind: rt_text_byte(wrapping(record + I64{18}))
-            result: if (kind == I64{4} || kind == I64{0}) { files_remove_tree(fd, entry, false) } else { host_sys_call_unlinkat(HostSysFd{number: fd}, HostSysPath{address: entry}, I64{0}, HOST_SYS_PROGRAM) }
-            if (result < I64{0} && result != I64{-2}) {
-                failure = result
-                break
-            }
-        }
-    }
-    jet_rt_free(buffer, FILES_DIRENT_BYTES, I64{8})
-    ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
-    if (failure < I64{0}) { return failure }
-    removed: host_sys_call_unlinkat(HostSysFd{number: parent}, HostSysPath{address: name}, I64{512}, HOST_SYS_PROGRAM)
-    if (removed < I64{0} && removed != I64{-2}) { return removed }
-    I64{0}
+files_unlink_at: fn(parent: I64, name: I64, flags: I64) -> I64 { host_sys_call_unlinkat(HostSysFd{number: parent}, HostSysPath{address: name}, flags, HOST_SYS_PROGRAM) }
+
+// The mount the open `fd` is in, as the kernel numbers it (statx STATX_MNT_ID);
+// -errno, ENOSYS from a kernel that has no such number.
+files_mount: fn(fd: I64) -> I64 {
+    cell: jet_rt_alloc(I64{264}, I64{8})
+    empty: wrapping(cell + I64{256})
+    fd_put(empty, I64{0}, I64{0})
+    asked: host_sys_call_statx(HostSysFd{number: fd}, HostSysPath{address: empty}, I64{4096}, FILES_STATX_MNT_ID, HostSysOutput{address: cell})
+    told: stat_kernel_word(cell, asked == I64{0}, I64{0}) & FILES_STATX_MNT_ID
+    mount: stat_kernel_word(cell, asked == I64{0}, I64{144})
+    jet_rt_free(cell, I64{264}, I64{8})
+    if (asked < I64{0}) { asked } else if (told == I64{0}) { -FS_HELD_ERRNO_ENOSYS } else { mount }
 }
 
-// std.fs.remove_dir_all: lstat; a symlink root is unlinked, never followed.
-// `path` is NUL-free. Returns 0 or -errno.
-files_remove_dir_all: fn(path: I64) -> I64 {
-    mode: files_lstat_mode(path)
-    if (mode < I64{0}) { return mode }
+// Opens `name`, one part, in the open folder `parent`, with `flags` and, when they
+// create, `mode`: never a link (ELOOP, or ENOTDIR for a folder) and never
+// another mount (EXDEV), also not one of the same disk. openat2 refuses both
+// itself; where it is missing or filtered away the mounts of the two are
+// compared, and a mount that can't be asked is an error. `how` is 32 writable
+// bytes, the last word 0 at first: 1 once openat2 was found missing.
+files_enter: fn(parent: I64, name: I64, flags: I64, mode: I64, how: I64) -> I64 {
+    if (fd_word(how, I64{24}) == I64{0}) {
+        opened: fs_held_open_resolved(parent, name, flags, mode, FS_HELD_RESOLVE_BENEATH | FS_HELD_RESOLVE_NO_SYMLINKS | FILES_RESOLVE_NO_XDEV, how)
+        if (opened != -FS_HELD_ERRNO_ENOSYS && opened != I64{-1}) { return opened }
+        fd_put(how, I64{24}, I64{1})
+    }
+    fd: files_open_in(parent, name, flags | I64{655360}, mode)
+    if (fd < I64{0}) { return fd }
+    above: files_mount(parent)
+    here: files_mount(fd)
+    if (above >= I64{0} && here == above) { return fd }
+    fs_held_release(fd)
+    if (above < I64{0}) { above } else if (here < I64{0}) { here } else { I64{-18} }
+}
+
+// openat, EINTR retried.
+files_open_in: fn(parent: I64, name: I64, flags: I64, mode: I64) -> I64 {
+    ^fd: I64{-4}
+    loop fd == (I64{-4}) { fd = host_sys_call_openat(HostSysFd{number: parent}, HostSysPath{address: name}, flags, mode, HOST_SYS_PROGRAM) }
+    fd
+}
+
+// openat2's RESOLVE_NO_XDEV: a step into another mount is EXDEV.
+FILES_RESOLVE_NO_XDEV: I64{OS_FLAG_RESOLVE_NO_XDEV}
+
+FILES_STATX_MNT_ID: I64{OS_FLAG_STATX_MNT_ID}
+
+// One folder on the way down: the frame above it @0 or 0, its descriptor @8, -1
+// while it is closed, its listing @16 or 0, bytes read @24 and used @32, device
+// @40 and number @48 once it was closed, and the name of the folder below it
+// that is being emptied @56, 0 or as long as @64 says.
+FILES_FRAME_BYTES: I64{72}
+
+// How many folders stay open on the way down.
+FILES_FRAMES_OPEN: I64{64}
+
+files_frame_new: fn(above: I64, fd: I64) -> I64 {
+    frame: jet_rt_alloc(FILES_FRAME_BYTES, I64{8})
+    fd_put(frame, I64{0}, above)
+    fd_put(frame, I64{8}, fd)
+    fd_put(frame, I64{16}, I64{0})
+    fd_put(frame, I64{24}, I64{0})
+    fd_put(frame, I64{32}, I64{0})
+    fd_put(frame, I64{56}, I64{0})
+    frame
+}
+
+// Keeps the name of the folder below, of any length: a file system may allow more
+// than 255 bytes.
+files_frame_name: fn(frame: I64, entry: I64) {
+    files_frame_unname(frame)
+    size: files_c_len(entry) + I64{1}
+    fd_put(frame, I64{56}, jet_rt_alloc(size, I64{1}))
+    fd_put(frame, I64{64}, size)
+    rt_text_bytes_copy(fd_word(frame, I64{56}), entry, size)
+}
+
+files_frame_unname: fn(frame: I64) {
+    if (fd_word(frame, I64{56}) != I64{0}) { jet_rt_free(fd_word(frame, I64{56}), fd_word(frame, I64{64}), I64{1}) }
+    fd_put(frame, I64{56}, I64{0})
+}
+
+files_frame_unlist: fn(frame: I64) {
+    if (fd_word(frame, I64{16}) != I64{0}) { jet_rt_free(fd_word(frame, I64{16}), FILES_DIRENT_BYTES, I64{8}) }
+    fd_put(frame, I64{16}, I64{0})
+    fd_put(frame, I64{24}, I64{0})
+    fd_put(frame, I64{32}, I64{0})
+}
+
+// Closes the folder that is `up` frames above `frame`, to be opened again on the
+// way back (files_frame_back). False when there is none that is open; the last
+// one belongs to the caller and stays open.
+files_frame_close: fn(frame: I64, up: I64) -> Bool {
+    ^at: frame
+    ^steps: up
+    loop steps > (I64{0}) && at != (I64{0}) {
+        at = fd_word(at, I64{0})
+        steps -= I64{1}
+    }
+    if (at == I64{0} || fd_word(at, I64{0}) == I64{0} || fd_word(at, I64{8}) < I64{0}) { return false }
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_fd_facts(fd_word(at, I64{8}), facts)
+    fd_put(at, I64{40}, fd_word(facts, I64{0}))
+    fd_put(at, I64{48}, fd_word(facts, I64{8}))
+    jet_rt_free(facts, I64{128}, I64{8})
+    if (asked < I64{0}) { return false }
+    fs_held_release(fd_word(at, I64{8}))
+    fd_put(at, I64{8}, I64{-1})
+    files_frame_unlist(at)
+    true
+}
+
+// Opens the folder of `frame` again as the parent of the open folder `below`,
+// when it is still the one that was closed. 0 or -errno, ESTALE for another one.
+files_frame_back: fn(frame: I64, below: I64) -> I64 {
+    if (fd_word(frame, I64{8}) >= I64{0}) { return I64{0} }
+    parent: rt_static_text("..")
+    dots: fd_c_path(parent)
+    fd: files_open_in(below, dots, FILES_TREE_OPEN, I64{0})
+    fd_c_path_drop(dots, parent)
+    if (fd < I64{0}) { return fd }
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_fd_facts(fd, facts)
+    same: fs_same_facts(facts, wrapping(frame + I64{40}))
+    jet_rt_free(facts, I64{128}, I64{8})
+    if (asked >= I64{0} && same) {
+        fd_put(frame, I64{8}, fd)
+        return I64{0}
+    }
+    fs_held_release(fd)
+    if (asked < I64{0}) { asked } else { I64{-116} }
+}
+
+// Reads the next part of the listing of the folder of `frame`: its bytes, 0 at
+// the end, or -errno.
+files_frame_read: fn(frame: I64) -> I64 {
+    if (fd_word(frame, I64{16}) == I64{0}) { fd_put(frame, I64{16}, jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})) }
+    count: host_sys_getdents64(HostSysFd{number: fd_word(frame, I64{8})}, HostSysBuffer{address: fd_word(frame, I64{16}), length: FILES_DIRENT_BYTES}, HOST_SYS_PROGRAM)
+    fd_put(frame, I64{24}, if (count < I64{0}) { I64{0} } else { count })
+    fd_put(frame, I64{32}, I64{0})
+    if (count == I64{-2}) { I64{0} } else { count }
+}
+
+// Reads the first part of the listing of the new `frame`: 1 when that is all of
+// it and no folder is in it, 0 when not, or -errno. Nothing is used up.
+files_frame_flat: fn(frame: I64) -> I64 {
+    count: files_frame_read(frame)
+    if (count < I64{0}) { return count }
+    // The kernel ends a part when the next record, up to 4,120 bytes, doesn't fit.
+    ^flat: if (count + I64{4120} <= FILES_DIRENT_BYTES) { I64{1} } else { I64{0} }
+    ^at: I64{0}
+    loop at < count {
+        record: wrapping(fd_word(frame, I64{16}) + at)
+        if (files_record_folder(record) && !files_dot_entry(wrapping(record + I64{19}))) { flat = I64{0} }
+        at += files_record_bytes(record)
+    }
+    flat
+}
+
+files_record_bytes: fn(record: I64) -> I64 { fd_byte(wrapping(record + I64{16})) | (fd_byte(wrapping(record + I64{17})) << I64{8}) }
+
+// The next entry of the folder of `frame`: the address of its record, 0 at the
+// end, or -errno. An address is never negative.
+files_frame_next: fn(frame: I64) -> I64 {
+    loop {
+        if (fd_word(frame, I64{32}) >= fd_word(frame, I64{24})) {
+            count: files_frame_read(frame)
+            if (count <= I64{0}) { return count }
+        }
+        record: wrapping(fd_word(frame, I64{16}) + fd_word(frame, I64{32}))
+        fd_put(frame, I64{32}, fd_word(frame, I64{32}) + files_record_bytes(record))
+        if !files_dot_entry(wrapping(record + I64{19})) { return record }
+    }
+}
+
+// EMFILE or ENFILE: the program or the system has no descriptor left.
+files_none_free: fn(result: I64) -> Bool { result == I64{-24} || result == I64{-23} }
+
+// Opens the folder `entry` of the folder of `frame`, never a link, and another
+// mount only when `across`. When the system has no more descriptors, folders
+// above are closed until it does.
+files_frame_enter: fn(frame: I64, entry: I64, across: Bool, how: I64) -> I64 {
+    ^fd: files_frame_open(frame, entry, across, how)
+    ^up: FILES_FRAMES_OPEN
+    loop up > (I64{0}) && files_none_free(fd) {
+        if files_frame_close(frame, up) { fd = files_frame_open(frame, entry, across, how) }
+        up -= I64{1}
+    }
+    fd
+}
+
+files_frame_open: fn(frame: I64, entry: I64, across: Bool, how: I64) -> I64 {
+    if across { files_open_in(fd_word(frame, I64{8}), entry, FILES_TREE_OPEN, I64{0}) } else { files_enter(fd_word(frame, I64{8}), entry, FILES_FOLDER, I64{0}, how) }
+}
+
+// The frame of the open folder `fd` below `frame`.
+files_frame_down: fn(frame: I64, fd: I64) -> I64 {
+    below: files_frame_new(frame, fd)
+    ^_: files_frame_close(below, FILES_FRAMES_OPEN)
+    below
+}
+
+// Whether `record` of a listing may be a folder.
+files_record_folder: fn(record: I64) -> Bool {
+    kind: fd_byte(wrapping(record + I64{18}))
+    kind == I64{4} || kind == I64{0}
+}
+
+// Removes the entry of `record` from the folder of `frame`, or opens it when it
+// is a folder. Its frame, `frame` itself when it is gone, or -errno; EBUSY for
+// `/`, which another mount of its disk can place below any folder.
+files_frame_entry: fn(frame: I64, record: I64, how: I64) -> I64 {
+    entry: wrapping(record + I64{19})
+    fd: if files_record_folder(record) { files_frame_enter(frame, entry, false, how) } else { I64{-20} }
+    if (fd >= I64{0}) {
+        root: files_same_folder(fd, wrapping(how + FILES_HOW_ROOT))
+        if (root != I64{0}) {
+            fs_held_release(fd)
+            return if (root < I64{0}) { root } else { I64{-16} }
+        }
+        files_frame_name(frame, entry)
+        return files_frame_down(frame, fd)
+    }
+    if (fd != I64{-20} && fd != I64{-40}) { return if (fd == I64{-2}) { frame } else { fd } }
+    gone: files_unlink_at(fd_word(frame, I64{8}), entry, I64{0})
+    if (gone == I64{0} || gone == I64{-2}) { frame } else { gone }
+}
+
+// 1 when the open `fd` is the file of the StatFacts128 `facts`, by device and
+// number; 0 when not; -errno when it can't be asked.
+files_same_folder: fn(fd: I64, facts: I64) -> I64 {
+    here: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_fd_facts(fd, here)
+    same: fs_same_facts(here, facts)
+    jet_rt_free(here, I64{128}, I64{8})
+    if (asked < I64{0}) { asked } else if same { I64{1} } else { I64{0} }
+}
+
+// Frees `frame` and closes its folder unless that is the caller's. Without a
+// `failure` the folder above is open again, and when `emptied` this one is
+// removed from it. The failure.
+files_frame_leave: fn(frame: I64, failure: I64, emptied: Bool) -> I64 {
+    above: fd_word(frame, I64{0})
+    fd: fd_word(frame, I64{8})
+    files_frame_unlist(frame)
+    files_frame_unname(frame)
+    jet_rt_free(frame, FILES_FRAME_BYTES, I64{8})
+    if (above == I64{0}) { return failure }
+    back: if (failure < I64{0}) { failure } else { files_frame_back(above, fd) }
+    fs_held_release(fd)
+    if (back < I64{0} || !emptied) { return back }
+    gone: files_unlink_at(fd_word(above, I64{8}), fd_word(above, I64{56}), I64{512})
+    if (gone == I64{-2}) { I64{0} } else { gone }
+}
+
+// 1 when the folder of the StatFacts128 `facts` is somewhere in the open folder
+// `held`, in whatever is mounted there too; 0 when not; -errno when something
+// can't be looked at. No link is followed. `held` stays open. What is mounted in
+// it, folder or file, is noted in `seen`.
+files_tree_holds: fn(held: I64, facts: I64, seen: I64) -> I64 {
+    ^frame: files_frame_new(I64{0}, held)
+    ^result: I64{0}
+    loop frame != (I64{0}) {
+        record: if (result != I64{0}) { I64{0} } else { files_frame_next(frame) }
+        if (record > I64{0}) {
+            entry: wrapping(record + I64{19})
+            result = files_seen_mounted(fd_word(frame, I64{8}), entry, seen)
+            fd: if (result == I64{0} && files_record_folder(record)) { files_frame_enter(frame, entry, true, I64{0}) } else { I64{-20} }
+            if (fd >= I64{0}) {
+                result = files_same_folder(fd, facts)
+                if (result == I64{0}) { frame = files_frame_down(frame, fd) } else { fs_held_release(fd) }
+            } else if (fd != I64{-20} && fd != I64{-40} && fd != I64{-2}) { result = fd }
+        } else {
+            if (record < I64{0}) { result = record }
+            above: fd_word(frame, I64{0})
+            left: files_frame_leave(frame, if (result == I64{0}) { I64{0} } else { I64{-1} }, false)
+            if (result == I64{0}) { result = left }
+            frame = above
+        }
+    }
+    result
+}
+
+// Files known by device and number: `seen` holds their pairs @0 and how many @8.
+files_seen_add: fn(seen: I64, facts: I64) {
+    count: fd_word(seen, I64{8})
+    grown: jet_rt_alloc((count + I64{1}) * I64{16}, I64{8})
+    if (count != I64{0}) { rt_text_bytes_copy(grown, fd_word(seen, I64{0}), count * I64{16}) }
+    files_seen_drop(seen)
+    at: wrapping(grown + count * I64{16})
+    fd_put(at, I64{0}, fd_word(facts, I64{0}))
+    fd_put(at, I64{8}, fd_word(facts, I64{8}))
+    fd_put(seen, I64{0}, grown)
+    fd_put(seen, I64{8}, count + I64{1})
+}
+
+files_seen_has: fn(seen: I64, facts: I64) -> Bool {
+    pairs: fd_word(seen, I64{0})
+    count: fd_word(seen, I64{8})
+    ^at: I64{0}
+    loop at < count {
+        if fs_same_facts(wrapping(pairs + at * I64{16}), facts) { return true }
+        at += I64{1}
+    }
+    false
+}
+
+files_seen_drop: fn(seen: I64) {
+    count: fd_word(seen, I64{8})
+    if (count != I64{0}) { jet_rt_free(fd_word(seen, I64{0}), count * I64{16}, I64{8}) }
+    fd_put(seen, I64{8}, I64{0})
+}
+
+// Notes `entry` of the open folder `folder` in `seen` when something is mounted
+// on it. 0 or -errno.
+files_seen_mounted: fn(folder: I64, entry: I64, seen: I64) -> I64 {
+    // O_PATH|O_NOFOLLOW|O_CLOEXEC
+    fd: files_open_in(folder, entry, I64{2752512}, I64{0})
+    if (fd < I64{0}) { return if (fd == I64{-2}) { I64{0} } else { fd } }
+    above: files_mount(folder)
+    here: files_mount(fd)
+    ^result: if (above < I64{0}) { above } else if (here < I64{0}) { here } else { I64{0} }
+    if (result == I64{0} && above != here) {
+        facts: jet_rt_alloc(I64{128}, I64{8})
+        result = fs_fd_facts(fd, facts)
+        if (result >= I64{0}) { files_seen_add(seen, facts) }
+        jet_rt_free(facts, I64{128}, I64{8})
+    }
+    fs_held_release(fd)
+    result
+}
+
+// Removes all that is in the folder of `top`, a frame with none above it, which
+// is freed; its folder stays open. Each entry goes through the folder it is in, so no name is resolved twice. At most FILES_FRAMES_OPEN folders stay
+// open, fewer when the system has no more; a closed one is found again as the
+// parent of the one below it, by device and number. Stops at the first error,
+// -errno, and EXDEV at a mount.
+files_empty_folder: fn(top: I64, how: I64) -> I64 {
+    ^frame: top
+    ^failure: I64{0}
+    loop frame != (I64{0}) {
+        record: if (failure < I64{0}) { failure } else { files_frame_next(frame) }
+        next: if (record > I64{0}) { files_frame_entry(frame, record, how) } else { record }
+        if (next > I64{0}) { frame = next } else {
+            above: fd_word(frame, I64{0})
+            failure = files_frame_leave(frame, next, true)
+            frame = above
+        }
+    }
+    failure
+}
+
+// Whether two more descriptors can be had: what emptying the open folder `held`
+// needs at the least, asked before anything goes. 0 or -errno.
+files_two_more: fn(held: I64) -> I64 {
+    here: rt_static_text(".")
+    dot: fd_c_path(here)
+    first: fs_folder_look(held, dot)
+    second: if (first < I64{0}) { first } else { fs_folder_look(held, dot) }
+    fd_c_path_drop(dot, here)
+    fs_held_release(second)
+    fs_held_release(first)
+    if (second < I64{0}) { second } else { I64{0} }
+}
+
+// EXDEV when something is mounted on a folder or file in the open folder `held`,
+// with its full name as an owned text in `where` unless that is 0; else 0, or 1
+// when the kernel's list of mounts can't be read. The names only tell early:
+// what a walk may enter is asked of each open folder.
+files_mount_below: fn(held: I64, where: I64) -> I64 {
+    own: files_mount(held)
+    rows: if (own < I64{0}) { I64{0} } else { process_scope_read(rt_static_text("/proc/self/mountinfo")) }
+    if (rows == I64{0}) { return I64{1} }
+    link: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(link, rt_static_text("/proc/self/fd/"))
+    rt_text_push_number(link, held)
+    name: fd_c_path(link)
+    path: jet_rt_alloc(I64{4096}, I64{8})
+    length: host_sys_readlink(HostSysPath{address: name}, HostSysBuffer{address: path, length: I64{4096}}, HOST_SYS_PROGRAM)
+    fd_c_path_drop(name, link)
+    jet_rt_string_drop(link)
+    data_value: rt_text_data(rows)
+    all: rt_text_len(rows)
+    number: jet_rt_alloc(I64{8}, I64{8})
+    known: length > I64{0} && length < I64{4096}
+    ^at: if known { I64{0} } else { all }
+    ^found: if known { I64{0} } else { I64{1} }
+    // `id parent major:minor root mount-point ...`, one row a line.
+    loop at < all && found == (I64{0}) {
+        row_end: cpu_find(data_value, at, all, I64{10})
+        first: cpu_find(data_value, at, row_end, I64{32}) + I64{1}
+        second: cpu_find(data_value, first, row_end, I64{32})
+        if (second < row_end && cpu_parse(wrapping(data_value + first), second - first, number) && fd_word(number, I64{0}) == own) {
+            device: cpu_find(data_value, second + I64{1}, row_end, I64{32})
+            root: cpu_find(data_value, device + I64{1}, row_end, I64{32})
+            point: files_mount_point(data_value, root + I64{1}, cpu_find(data_value, root + I64{1}, row_end, I64{32}))
+            size: rt_text_len(point)
+            below: size >= length && rt_text_equal_bytes(rt_text_data(point), path, length) && (size == length || fd_byte(wrapping(rt_text_data(point) + length)) == I64{47})
+            if below { found = I64{-18} }
+            if (below && where != I64{0}) { fd_put(where, I64{0}, point) } else { jet_rt_string_drop(point) }
+        }
+        at = row_end + I64{1}
+    }
+    jet_rt_free(number, I64{8}, I64{8})
+    jet_rt_free(path, I64{4096}, I64{8})
+    jet_rt_string_drop(rows)
+    found
+}
+
+// A name in /proc/self/mountinfo, where a space, tab, line end and backslash
+// are three octal digits after a backslash, as an owned text.
+files_mount_point: fn(data_value: I64, start: I64, end: I64) -> I64 {
+    text: jet_rt_string_builder_new()
+    cell: jet_rt_alloc(I64{8}, I64{8})
+    ^at: start
+    loop at < end {
+        mark: cpu_find(data_value, at, end, I64{92})
+        rt_text_append(text, wrapping(data_value + at), mark - at)
+        at = mark
+        if (mark + I64{3} < end) {
+            digits: wrapping(data_value + mark)
+            fd_put(cell, I64{0}, ((fd_byte(wrapping(digits + I64{1})) & I64{7}) << I64{6}) | ((fd_byte(wrapping(digits + I64{2})) & I64{7}) << I64{3}) | (fd_byte(wrapping(digits + I64{3})) & I64{7}))
+            rt_text_append(text, cell, I64{1})
+            at = mark + I64{4}
+        } else { break }
+    }
+    jet_rt_free(cell, I64{8}, I64{8})
+    text
+}
+
+// Empties the open folder `held`. What can be known to end the way down is asked
+// first, unless a folder of files alone needs none of it: descriptors and mounts.
+files_empty_held: fn(held: I64, where: I64, how: I64) -> I64 {
+    frame: files_frame_new(I64{0}, held)
+    flat: files_frame_flat(frame)
+    ^result: if (flat == I64{0}) { files_two_more(held) } else { flat }
+    if (result == I64{0}) { result = files_mount_below(held, where) }
+    if (result < I64{0}) { return files_frame_leave(frame, result, false) }
+    emptied: files_empty_folder(frame, how)
+    if (emptied == I64{-18}) { I64{-16} } else { emptied }
+}
+
+// Removes the folder `part` of the open folder `parent` with everything in it.
+// It is opened once, never through a link and never into another mount, and
+// every question is asked of the open folder: whether it is `/`, and whether
+// something is mounted in it. It is emptied through that same descriptor. Its
+// entry goes last, through `parent`, and only while it is still that folder.
+// EXDEV: refused, nothing was removed. EBUSY: stopped at a mount on the way.
+files_remove_folder: fn(parent: I64, part: I64, where: I64, made: I64) -> I64 {
+    how: jet_rt_alloc(FILES_HOW_BYTES, I64{8})
+    fd_put(how, I64{24}, I64{0})
+    facts: wrapping(how + I64{32})
+    now: wrapping(how + I64{160})
+    root: wrapping(how + FILES_HOW_ROOT)
+    held: files_enter(parent, part, FILES_FOLDER, I64{0}, how)
+    ^result: if (held < I64{0}) { held } else { fs_fd_facts(held, facts) }
+    if (result >= I64{0} && made != I64{0} && !fs_same_facts(facts, made)) { result = I64{-116} }
+    if (result >= I64{0}) { result = files_root_facts(root) }
+    if (result >= I64{0} && fs_same_facts(facts, root)) { result = I64{-22} }
+    if (result >= I64{0}) { result = files_empty_held(held, where, how) }
+    if (result >= I64{0}) {
+        result = fs_entry_facts(parent, part, now)
+        if (result >= I64{0}) { result = if fs_same_facts(facts, now) { files_unlink_at(parent, part, I64{512}) } else { I64{-116} } }
+        if (result == I64{-2}) { result = I64{0} }
+    }
+    fs_held_release(held)
+    jet_rt_free(how, FILES_HOW_BYTES, I64{8})
+    result
+}
+
+// O_RDONLY|O_DIRECTORY
+FILES_FOLDER: I64{65536}
+
+// What a removal hands down: files_enter's 32 bytes, the facts of the named
+// folder before and after, and those of `/` @288.
+FILES_HOW_BYTES: I64{416}
+
+FILES_HOW_ROOT: I64{288}
+
+// StatFacts128 of `/`. 0 or -errno.
+files_root_facts: fn(facts: I64) -> I64 {
+    slash: rt_static_text("/")
+    name: fd_c_path(slash)
+    asked: fs_entry_facts(FILES_AT_FDCWD, name, facts)
+    fd_c_path_drop(name, slash)
+    asked
+}
+
+// Removes the entry `path` ends in. The name is resolved once: the folder the
+// entry is in is opened and held, and everything after that is asked and done
+// through it. A link is unlinked, with or without slashes after it; a folder
+// goes with everything below it when `directory`. A name that ends in no entry
+// of its own (empty, `.`, `..`, `/`) is refused before anything is opened.
+// `path` is NUL-free. Returns 0 or -errno; EINVAL, EXDEV and EBUSY are the
+// refusals of files_remove_folder, `where` its cell. With `made`, the device and
+// number of what the caller made there, only that goes, else ESTALE.
+files_remove_entry: fn(path: I64, directory: Bool, where: I64, made: I64) -> I64 {
     name: fd_c_fs_path(path)
-    result: if ((mode & I64{61440}) == I64{40960}) { host_sys_unlink(HostSysPath{address: name}, HOST_SYS_PROGRAM) } else { files_remove_tree(FILES_AT_FDCWD, name, true) }
+    end: fd_word(name, I64{-8}) - I64{9}
+    first: end - rt_text_len(path)
+    ^last: end
+    loop last > first && fd_byte(wrapping(wrapping(name + last) - I64{1})) == (I64{47}) { last -= I64{1} }
+    start: fs_part_start(name, first, last)
+    part: wrapping(name + start)
+    rt_text_put(wrapping(name + last), I64{0})
+    result: if (last == start || files_dot_entry(part)) { I64{-22} } else { files_remove_named(name, start, last < end, directory, where, made) }
     fd_c_fs_path_drop(name)
     if (result < I64{0}) { return result }
     I64{0}
 }
 
-// remove_dir_all when Core saw a directory, else remove_file.
+// files_remove_entry, with the last part of `name` starting at `start`;
+// `slashed` when slashes followed it, which only a folder or a link may have.
+// Anything else is ENOTDIR there, and when a `directory` is to go.
+files_remove_named: fn(name: I64, start: I64, slashed: Bool, directory: Bool, where: I64, made: I64) -> I64 {
+    part: wrapping(name + start)
+    here: rt_static_text(".")
+    dot: fd_c_path(here)
+    letter: fd_byte(part)
+    if (start > I64{0}) { rt_text_put(part, I64{0}) }
+    parent: fs_folder_look(FILES_AT_FDCWD, if (start == I64{0}) { dot } else { name })
+    rt_text_put(part, letter)
+    fd_c_path_drop(dot, here)
+    if (parent < I64{0}) { return parent }
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_entry_facts(parent, part, facts)
+    kind: fd_word(facts, I64{16}) & I64{61440}
+    other: made != I64{0} && !fs_same_facts(facts, made)
+    jet_rt_free(facts, I64{128}, I64{8})
+    result: if (asked < I64{0}) { asked } else if other { I64{-116} } else if (directory && kind == I64{16384}) { files_remove_folder(parent, part, where, made) } else if ((slashed || directory) && kind != I64{40960} && kind != I64{16384}) { I64{-20} } else { files_unlink_at(parent, part, I64{0}) }
+    fs_held_release(parent)
+    result
+}
+
+files_remove_dir_all: fn(path: I64) -> I64 { files_remove_entry(path, true, I64{0}, I64{0}) }
+
+// The tree when Core saw a directory, else the entry alone.
 #Export(c) jet_std_fs_remove_all_raw: fn(path: I64, directory: Bool, error: I64) -> I64 {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
-    ^result: I64{0}
-    if directory { result = files_remove_dir_all(path) } else {
-        name: fd_c_fs_path(path)
-        result = host_sys_unlink(HostSysPath{address: name}, HOST_SYS_PROGRAM)
-        fd_c_fs_path_drop(name)
+    where: jet_rt_alloc(I64{8}, I64{8})
+    fd_put(where, I64{0}, I64{0})
+    result: files_remove_entry(path, directory, where, I64{0})
+    mount: fd_word(where, I64{0})
+    jet_rt_free(where, I64{8}, I64{8})
+    if (result >= I64{0}) { return I64{1} }
+    if (result == I64{-22}) {
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, path, I64{22}, rt_static_text("nothing was removed: an empty name, `/`, or a name ending in `.` or `..` is no entry this call removes, and the root folder never is; name the folder itself"), error)
+    } else if (result == I64{-18}) {
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, if (mount == I64{0}) { path } else { mount }, I64{18}, rt_static_text("nothing was removed: something is mounted here, and a removal never goes into a mount; unmount it first"), error)
+    } else if (result == I64{-16}) {
+        ^_: compiler_fs_error(HOST_IO_KIND_OTHER, HOST_IO_OP_WRITE, path, I64{16}, rt_static_text("the removal stopped at something mounted on this name or below it, or at the root folder, which a mount shows below it; what it had reached before is gone. Unmount it first"), error)
+    } else {
+        ^_: compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error)
     }
-    if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
-    I64{1}
+    if (mount != I64{0}) { jet_rt_string_drop(mount) }
+    I64{0}
 }
 
 // DirEntry56: name String value @0, path String value @24, is_dir word @48.
@@ -533,19 +1025,39 @@ files_entries_sort: fn(data_value: I64, count: I64) {
     I64{1}
 }
 
-// JetTempDirOwner: TempDir32 = shared refs @0, owned String value path @8.
-// Clones share the Rc-like owner; the last owner's drop runs
-// remove_dir_all(path) and ignores its result.
+// JetTempDirOwner and JetTempFileOwner: Temp48 = shared refs @0, owned String
+// value path @8, device @32 and number @40 of what was made there, both -1 when
+// they couldn't be asked. Clones share the Rc-like owner; the last owner's drop
+// removes that folder with all in it, or that file, and ignores the result.
+// Anything else that has the name by then stays.
+files_temp_new: fn(path: I64, facts: I64, asked: I64) -> I64 {
+    owner: jet_rt_alloc(I64{48}, I64{8})
+    sync_store(owner, I64{1})
+    jet_rt_string_clone_into(wrapping(owner + I64{8}), path)
+    fd_put(owner, I64{32}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{0}) })
+    fd_put(owner, I64{40}, if (asked < I64{0}) { I64{-1} } else { fd_word(facts, I64{8}) })
+    owner
+}
+
+files_temp_drop: fn(owner: I64, directory: Bool) {
+    if (owner == I64{0}) { return }
+    if (sync_add(owner, I64{-1}) != I64{1}) { return }
+    path: wrapping(owner + I64{8})
+    if !walk_has_nul(rt_text_data(path), rt_text_len(path)) { ^_: files_remove_entry(path, directory, I64{0}, wrapping(owner + I64{32})) }
+    jet_rt_string_drop(path)
+    jet_rt_free(owner, I64{48}, I64{8})
+}
+
 #Export(c) jet_std_fs_temp_dir_raw: fn(path: I64, output: I64, error: I64) -> I64 {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     result: host_sys_call_mkdir(HostSysPath{address: name}, I64{511}, HOST_SYS_PROGRAM)
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: if (result < I64{0}) { result } else { fs_entry_facts(FILES_AT_FDCWD, name, facts) }
     fd_c_fs_path_drop(name)
+    if (result >= I64{0}) { rt_text_store(output, files_temp_new(path, facts, asked)) }
+    jet_rt_free(facts, I64{128}, I64{8})
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
-    owner: jet_rt_alloc(I64{32}, I64{8})
-    sync_store(owner, I64{1})
-    jet_rt_string_clone_into(wrapping(owner + I64{8}), path)
-    rt_text_store(output, owner)
     I64{1}
 }
 
@@ -554,18 +1066,7 @@ files_entries_sort: fn(data_value: I64, count: I64) {
     owner
 }
 
-#Export(c) jet_rt_handle_drop_jet_temp_dir_owner: fn(owner: I64) {
-    if (owner == I64{0}) {
-        return
-    }
-    if (sync_add(owner, I64{-1}) != I64{1}) {
-        return
-    }
-    path: wrapping(owner + I64{8})
-    ^_: files_remove_dir_all(path)
-    jet_rt_string_drop(path)
-    jet_rt_free(owner, I64{32}, I64{8})
-}
+#Export(c) jet_rt_handle_drop_jet_temp_dir_owner: fn(owner: I64) { files_temp_drop(owner, true) }
 
 // Out receives the lent path (host_text_lend).
 #Export(c) jet_rt_handle_field_jet_temp_dir_owner_stored_path: fn(owner: I64, out: I64) { host_text_lend(wrapping(owner + I64{8}), out) }
@@ -573,14 +1074,13 @@ files_entries_sort: fn(data_value: I64, count: I64) {
 // Path.to_string is its Display text, as the String value at `out`.
 #Export(c) jet_path_to_string_into: fn(out: I64, path: I64) { path_handle_render(out, path) }
 
-// fstat st_mode (kernel x86-64 struct stat: st_mode u32 at 24), or -errno.
+// fstat st_mode, or -errno.
 files_fd_mode: fn(fd: I64) -> I64 {
-    buffer: jet_rt_alloc(I64{144}, I64{8})
-    result: host_sys_call_fstat(HostSysFd{number: fd}, HostSysOutput{address: buffer}, HOST_SYS_PROGRAM)
-    mode: rt_text_word(wrapping(buffer + I64{24})) & I64{4294967295}
-    jet_rt_free(buffer, I64{144}, I64{8})
-    if (result < I64{0}) { return result }
-    mode
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    result: fs_fd_facts(fd, facts)
+    mode: fd_word(facts, I64{16})
+    jet_rt_free(facts, I64{128}, I64{8})
+    if (result < I64{0}) { result } else { mode }
 }
 
 files_copy_failed: fn(source: I64, target: I64, code: I64, from: I64, error: I64) -> I64 {
@@ -590,33 +1090,114 @@ files_copy_failed: fn(source: I64, target: I64, code: I64, from: I64, error: I64
 }
 
 // std.fs.copy(from, to) on unix: open `from` (a regular file, following
-// links), create/truncate `to` with the source mode, fchmod a regular `to` to
-// that mode, then copy every byte. Every failure is io_error_at(Write, from).
+// links), create `to` with the source mode, empty a regular `to` and fchmod it
+// to that mode, then copy every byte. `to` is emptied only once it is known to
+// be another file than `from`. Every failure is io_error_at(Write, from).
 #Export(c) jet_std_fs_copy_raw: fn(from: I64, to: I64, error: I64) -> I64 {
     if !files_paths_valid(from, to, from, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(from)
     ^source: I64{-4}
-    loop source == (I64{-4}) { source = host_sys_call_open(HostSysPath{address: name}, I64{524288}, I64{0}, HOST_SYS_PROGRAM) }
+    // O_NONBLOCK: a pipe is refused, not waited for.
+    loop source == (I64{-4}) { source = host_sys_call_open(HostSysPath{address: name}, I64{526336}, I64{0}, HOST_SYS_PROGRAM) }
     fd_c_fs_path_drop(name)
-    if (source < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, from, -source, error) }
-    mode: files_fd_mode(source)
-    if (mode < I64{0}) { return files_copy_failed(source, I64{-1}, -mode, from, error) }
-    if ((mode & I64{61440}) != I64{32768}) {
-        ^_: host_sys_call_close(HostSysFd{number: source}, HOST_SYS_PROGRAM)
-        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, from, I64{0}, rt_static_text("the source path is neither a regular file nor a symlink to a regular file"), error)
-    }
-    permissions: mode & I64{4095}
+    permissions: files_copy_source(source, from, error)
+    if (permissions < I64{0}) { return I64{0} }
     target_name: fd_c_fs_path(to)
     ^target: I64{-4}
-    // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC
-    loop target == (I64{-4}) { target = host_sys_call_open(HostSysPath{address: target_name}, I64{524865}, permissions, HOST_SYS_PROGRAM) }
+    loop target == (I64{-4}) { target = host_sys_call_open(HostSysPath{address: target_name}, FILES_COPY_TARGET, permissions, HOST_SYS_PROGRAM) }
+    fresh: target >= I64{0}
+    if (target == I64{-17}) {
+        // It is there: O_WRONLY | O_CLOEXEC, which makes nothing.
+        target = I64{-4}
+        loop target == (I64{-4}) { target = host_sys_call_open(HostSysPath{address: target_name}, I64{524289}, I64{0}, HOST_SYS_PROGRAM) }
+        if (target == I64{-2}) {
+            fs_held_release(source)
+            fd_c_fs_path_drop(target_name)
+            return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, to, I64{0}, rt_static_text("nothing was copied: the target is a symbolic link that leads nowhere; remove the link or name the file itself"), error)
+        }
+    }
     fd_c_fs_path_drop(target_name)
+    files_copy_into(source, target, fresh, permissions, from, error)
+}
+
+// Copies the file `name` of the open folder `from` into the open folder `to` under
+// the same name; both are the entry itself, never a link's target. `shown` is
+// the source in an error. A target file that has other names is replaced, so
+// what they name keeps its text. One of `seen` is refused with FILES_SEEN. `how`
+// as in files_enter. `at_target` becomes
+// -errno when the target's name can't be opened; then no error is written.
+files_copy_entry: fn(from: I64, to: I64, name: I64, shown: I64, seen: I64, how: I64, at_target: I64, error: I64) -> I64 {
+    // O_NONBLOCK: a pipe put there meanwhile is refused, not waited for.
+    source: files_open_in(from, name, I64{657408}, I64{0})
+    permissions: files_copy_source(source, shown, error)
+    if (permissions < I64{0}) { return I64{0} }
+    // A name that is free is made: neither a link nor a mount.
+    ^target: files_open_in(to, name, FILES_COPY_TARGET, permissions)
+    ^fresh: target >= I64{0}
+    // O_WRONLY | O_NONBLOCK
+    if (target == I64{-17}) { target = files_enter(to, name, I64{2049}, I64{0}, how) }
+    if (target >= I64{0} && !fresh) {
+        facts: jet_rt_alloc(I64{128}, I64{8})
+        asked: fs_fd_facts(target, facts)
+        file: asked >= I64{0} && (fd_word(facts, I64{16}) & I64{61440}) == I64{32768}
+        shared: file && fd_word(facts, I64{24}) > I64{1} && files_same_folder(source, facts) == I64{0}
+        ours: asked >= I64{0} && !shared && files_seen_has(seen, facts)
+        jet_rt_free(facts, I64{128}, I64{8})
+        if (!file || shared || ours) { fs_held_release(target) }
+        if (asked < I64{0}) { target = asked } else if ours { target = FILES_SEEN } else if !file { target = I64{-17} } else if shared {
+            gone: files_unlink_at(to, name, I64{0})
+            target = if (gone < I64{0}) { gone } else { files_open_in(to, name, FILES_COPY_TARGET, permissions) }
+            fresh = true
+        }
+    }
+    if (target < I64{0}) {
+        fs_held_release(source)
+        fd_put(at_target, I64{0}, target)
+        return I64{0}
+    }
+    files_copy_into(source, target, fresh, permissions, shown, error)
+}
+
+// Something of the target belongs to the source.
+FILES_SEEN: I64{-5002}
+
+// O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
+FILES_COPY_TARGET: I64{524481}
+
+// The permissions of the opened copy source, which must be a regular file. -1
+// after writing the IOError and closing it. `source` may be a failed open's
+// -errno.
+files_copy_source: fn(source: I64, from: I64, error: I64) -> I64 {
+    mode: if (source < I64{0}) { source } else { files_fd_mode(source) }
+    if (mode < I64{0}) {
+        ^_: files_copy_failed(source, I64{-1}, -mode, from, error)
+        return I64{-1}
+    }
+    if ((mode & I64{61440}) != I64{32768}) {
+        ^_: host_sys_call_close(HostSysFd{number: source}, HOST_SYS_PROGRAM)
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, from, I64{0}, rt_static_text("the source path is neither a regular file nor a symlink to a regular file"), error)
+        return I64{-1}
+    }
+    mode & I64{4095}
+}
+
+// Copies the opened `source` over the opened `target` (or a failed open's
+// -errno) and closes both. `fresh`: this copy has just made the target.
+files_copy_into: fn(source: I64, target: I64, fresh: Bool, permissions: I64, from: I64, error: I64) -> I64 {
     if (target < I64{0}) { return files_copy_failed(source, I64{-1}, -target, from, error) }
-    target_mode: files_fd_mode(target)
+    target_mode: if fresh { I64{32768} } else { files_fd_mode(target) }
     if (target_mode < I64{0}) {
         return files_copy_failed(source, target, -target_mode, from, error)
     }
     if ((target_mode & I64{61440}) == I64{32768}) {
+        if (!fresh && fs_same_file(source, target)) {
+            ^_: host_sys_call_close(HostSysFd{number: source}, HOST_SYS_PROGRAM)
+            ^_: host_sys_call_close(HostSysFd{number: target}, HOST_SYS_PROGRAM)
+            return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, from, I64{0}, rt_static_text("the source and the target are the same file, and copying it onto itself would empty it"), error)
+        }
+        ^emptied: if fresh { I64{0} } else { I64{-4} }
+        loop emptied == (I64{-4}) { emptied = host_sys_ftruncate(HostSysFd{number: target}, I64{0}, HOST_SYS_PROGRAM) }
+        if (emptied < I64{0}) { return files_copy_failed(source, target, -emptied, from, error) }
         ^changed: I64{-4}
         loop changed == (I64{-4}) { changed = host_sys_fchmod(HostSysFd{number: target}, permissions) }
         if (changed < I64{0}) { return files_copy_failed(source, target, -changed, from, error) }

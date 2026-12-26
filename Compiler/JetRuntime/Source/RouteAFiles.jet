@@ -16,12 +16,18 @@
 // (length+1, NUL-terminated) / length @16, owned destination bytes or 0 @24 /
 // length @32, name length @40 (-1: no name; the name is the path's suffix),
 // retained d_type @48 (-1: no DirEntry), directory stream (FilesWalk Stream40)
-// or 0 @56. A key or index a route lends is its exact-Int carrier, read
+// or 0 @56. For a copy, a descriptor + 1 or 0: the open folder of the target
+// that entries go into now @64, whose slot @72 tells, and the source's root @80;
+// what of the source mounts could
+// also show, its root first (files_seen_add) @88; device and number of the
+// target's root @104; and
+// files_enter's 32 bytes @120. A slot also has its parent's index @64, and its
+// folder in the target by device @72 and number @80. A key or index a route lends is its exact-Int carrier, read
 // saturated (Int.jet int_saturated): one beyond I64 is past every live key
 // and slot, so it panics as any other dead one does.
-ENTRIES_CONTEXT_BYTES: I64{64}
+ENTRIES_CONTEXT_BYTES: I64{152}
 
-ENTRIES_SLOT_BYTES: I64{64}
+ENTRIES_SLOT_BYTES: I64{88}
 
 ENTRIES_NUL: I64{-5000}
 
@@ -85,6 +91,9 @@ entries_release: fn(context: I64) {
     if (free_capacity != I64{0}) {
         jet_rt_free(rt_text_word(wrapping(context + I64{32})), free_capacity * I64{8}, I64{8})
     }
+    fs_held_release(fd_word(context, I64{64}) - I64{1})
+    fs_held_release(fd_word(context, I64{80}) - I64{1})
+    files_seen_drop(wrapping(context + I64{88}))
     jet_rt_free(context, ENTRIES_CONTEXT_BYTES, I64{8})
 }
 
@@ -245,6 +254,62 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     entries_leave(context)
 }
 
+// opendir: O_RDONLY|O_DIRECTORY|O_CLOEXEC.
+entries_open_path: fn(data_value: I64, length: I64) -> I64 {
+    resolved: fd_c_fs_path_bytes(data_value, length)
+    fd: files_open_in(FILES_AT_FDCWD, resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0})
+    fd_c_fs_path_drop(resolved)
+    fd
+}
+
+// The folder of `slot` in the source of a copy, to be listed: the root through
+// its descriptor, any other by its one name in the open folder above, no link.
+entries_open_source: fn(context: I64, slot: I64, index: I64) -> I64 {
+    if (index != I64{0}) { return files_open_in(entries_source_above(context, slot), entries_name(slot), FILES_TREE_OPEN, I64{0}) }
+    entries_listed(fd_word(context, I64{80}) - I64{1})
+}
+
+// The open folder `folder` once more, to be listed from its start.
+entries_listed: fn(folder: I64) -> I64 {
+    here: rt_static_text(".")
+    dot: fd_c_path(here)
+    fd: files_open_in(folder, dot, FILES_TREE_OPEN, I64{0})
+    fd_c_path_drop(dot, here)
+    fd
+}
+
+// The slot's own name, NUL-terminated: the end of its path.
+entries_name: fn(slot: I64) -> I64 { wrapping(fd_word(slot, I64{8}) + (fd_word(slot, I64{16}) - fd_word(slot, I64{40}))) }
+
+// The open source folder that `slot` was listed in, or -1, which every call
+// refuses.
+entries_source_above: fn(context: I64, slot: I64) -> I64 {
+    above: wrapping(fd_word(context, I64{8}) + fd_word(slot, I64{64}) * ENTRIES_SLOT_BYTES)
+    stream: fd_word(above, I64{56})
+    if (stream == I64{0}) { I64{-1} } else { fd_word(stream, I64{0}) }
+}
+
+// The copy is done with the folder at `index`: entries go into the one above it
+// again, found as the parent of the open folder, by device and number. 0 or
+// -errno, ESTALE when it was moved away meanwhile.
+entries_target_up: fn(context: I64, index: I64) -> I64 {
+    below: fd_word(context, I64{64}) - I64{1}
+    if (index == I64{0} || below < I64{0} || fd_word(context, I64{72}) != index) { return I64{0} }
+    slots: fd_word(context, I64{8})
+    parent: fd_word(wrapping(slots + index * ENTRIES_SLOT_BYTES), I64{64})
+    above: wrapping(slots + parent * ENTRIES_SLOT_BYTES)
+    dots_text: rt_static_text("..")
+    dots: fd_c_path(dots_text)
+    fd: fs_folder_look(below, dots)
+    fd_c_path_drop(dots, dots_text)
+    same: if (fd < I64{0}) { fd } else { files_same_folder(fd, wrapping(above + I64{72})) }
+    fs_held_release(if (same == I64{1}) { below } else { fd })
+    if (same != I64{1}) { return if (same < I64{0}) { same } else { I64{-116} } }
+    fd_put(context, I64{64}, fd + I64{1})
+    fd_put(context, I64{72}, parent)
+    I64{0}
+}
+
 // std.fs.read_dir (opendir: O_RDONLY|O_DIRECTORY|O_CLOEXEC) into the slot.
 #Export(c) jet_entries8_read_dir: fn(key_int: I64, index_int: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
     key: int_saturated(key_int)
@@ -261,12 +326,9 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     data_len: rt_text_word(wrapping(slot + I64{16}))
     ^failure: ENTRIES_NUL
     if !walk_has_nul(data_value, data_len) {
-        resolved: fd_c_fs_path_bytes(data_value, data_len)
-        ^fd: I64{-4}
-        loop fd == (I64{-4}) { fd = host_sys_call_open(HostSysPath{address: resolved}, FILES_O_DIRECTORY_CLOEXEC, I64{0}, HOST_SYS_PROGRAM) }
-        fd_c_fs_path_drop(resolved)
-        failure = if (fd < I64{0}) { fd } else { I64{0} }
-        if (fd >= I64{0}) {
+        fd: if (fd_word(context, I64{64}) == I64{0}) { entries_open_path(data_value, data_len) } else { entries_open_source(context, slot, index) }
+        failure = if (fd < I64{0}) { fd } else { entries_is_target(context, fd) }
+        if (failure != I64{0}) { fs_held_release(fd) } else {
             stream: jet_rt_alloc(WALK_STREAM_BYTES, I64{8})
             rt_text_store(stream, fd)
             rt_text_store(wrapping(stream + I64{8}), jet_rt_alloc(FILES_DIRENT_BYTES, I64{8}))
@@ -278,6 +340,13 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
         }
     }
     entries_leave(context)
+    if (failure == I64{1}) {
+        scratch: jet_rt_alloc(I64{8}, I64{8})
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_READ, rt_static_text(""), I64{0}, rt_static_text("the copy stopped: this folder of the source is the target itself, reached a second way; copy to a place outside the source"), scratch)
+        entries_out_io_error(fd_word(scratch, I64{0}), kind, code_tag, code, cause_tag, cause)
+        jet_rt_free(scratch, I64{8}, I64{8})
+        return
+    }
     entries_out_error(failure, kind, code_tag, code, cause_tag, cause)
 }
 
@@ -301,11 +370,12 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
         walk_panic(rt_static_text("open entries directory"))
         return
     }
-    record: walk_stream_next(stream)
+    ^record: walk_stream_next(stream)
     if (record <= I64{0}) {
         if (record == I64{0}) {
             walk_stream_close(stream)
             rt_text_store(wrapping(parent + I64{56}), I64{0})
+            record = entries_target_up(context, index)
         }
         entries_leave(context)
         walk_out_flag(end, record == I64{0})
@@ -338,6 +408,7 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     rt_text_store(wrapping(slot + I64{40}), name_length)
     rt_text_store(wrapping(slot + I64{48}), entry_type)
     rt_text_store(wrapping(slot + I64{56}), I64{0})
+    rt_text_store(wrapping(slot + I64{64}), index)
     entries_leave(context)
     walk_out_flag(end, false)
     rt_text_store(child, jet_int_owned_from_i64(taken))
@@ -391,7 +462,218 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     cell
 }
 
-// std.fs.create_dir_all(destination), the shared create_dirs leaf.
+// A missing part of the target has `..` after it: what the system would make of
+// it isn't known before the part is there.
+ENTRIES_UNSURE: I64{-5001}
+
+// The deepest folder on the way to `target`, of `length`, that is there, opened;
+// -errno, or ENTRIES_UNSURE.
+entries_deepest: fn(target: I64, length: I64) -> I64 {
+    // Behind `./` when relative, so every cut below leaves a name.
+    joined: jet_rt_alloc(I64{8}, I64{8})
+    here: rt_static_text(".")
+    dot: fd_c_path(here)
+    size: walk_join(dot, I64{1}, target, length, joined)
+    fd_c_path_drop(dot, here)
+    copy: fd_word(joined, I64{0})
+    jet_rt_free(joined, I64{8}, I64{8})
+    ^end: size
+    ^at: fs_folder_look(I64{-100}, copy)
+    loop at == (I64{-2}) && end > (I64{0}) {
+        start: fs_part_start(copy, I64{0}, end - I64{1})
+        part: wrapping(copy + start)
+        if (end - start >= I64{2} && fd_byte(part) == I64{46} && fd_byte(wrapping(part + I64{1})) == I64{46} && (end - start == I64{2} || fd_byte(wrapping(part + I64{2})) == I64{47})) {
+            at = ENTRIES_UNSURE
+            break
+        }
+        end = start
+        rt_text_put(part, I64{0})
+        at = fs_folder_look(I64{-100}, copy)
+    }
+    jet_rt_free(copy, size + I64{1}, I64{1})
+    at
+}
+
+// 1 when the open folder `place` is the open folder `source` or lies below it,
+// by device and number, going up from `place`; 0 when not; -errno when a step up
+// can't be made or asked. Both stay open.
+entries_below: fn(source: I64, place: I64) -> I64 {
+    facts: jet_rt_alloc(I64{384}, I64{8})
+    now: wrapping(facts + I64{128})
+    next: wrapping(facts + I64{256})
+    parent: rt_static_text("..")
+    dots: fd_c_path(parent)
+    asked: fs_fd_facts(source, facts)
+    ^result: if (asked < I64{0}) { asked } else { fs_fd_facts(place, now) }
+    ^at: place
+    loop result >= (I64{0}) {
+        if fs_same_facts(facts, now) {
+            result = I64{1}
+            break
+        }
+        up: fs_folder_look(at, dots)
+        if (at != place) { fs_held_release(at) }
+        at = up
+        result = if (up < I64{0}) { up } else { fs_fd_facts(up, next) }
+        if (result < I64{0}) { break }
+        // `/` is its own parent.
+        if fs_same_facts(now, next) {
+            result = I64{0}
+            break
+        }
+        fd_put(now, I64{0}, fd_word(next, I64{0}))
+        fd_put(now, I64{8}, fd_word(next, I64{8}))
+    }
+    if (at != place) { fs_held_release(at) }
+    fd_c_path_drop(dots, parent)
+    jet_rt_free(facts, I64{384}, I64{8})
+    result
+}
+
+// 1 when the open folder `place` is the open folder `source` or anywhere in it; 0
+// when not; -errno when that can't be found out. Going up from `place` finds it
+// where both are seen through the same mounts. Where they lie in two mounts, or
+// something is mounted in the source, the source is looked through folder by
+// folder, by device and number, and what is mounted in it noted in `seen`. `made`:
+// the target itself is there already.
+entries_holds: fn(source: I64, place: I64, made: Bool, seen: I64) -> I64 {
+    above: entries_below(source, place)
+    if (above != I64{0}) { return above }
+    listed: entries_listed(source)
+    if (listed < I64{0}) { return listed }
+    mount: files_mount(source)
+    if (mount >= I64{0} && mount == files_mount(place)) {
+        frame: files_frame_new(I64{0}, listed)
+        flat: if made { I64{0} } else { files_frame_flat(frame) }
+        ^_: files_frame_leave(frame, I64{0}, false)
+        // Files alone, and none of the target's can be one of them.
+        if (flat != I64{0} || files_mount_below(source, I64{0}) == I64{0}) {
+            fs_held_release(listed)
+            return if (flat < I64{0}) { flat } else { I64{0} }
+        }
+    }
+    again: entries_listed(source)
+    fs_held_release(listed)
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_fd_facts(place, facts)
+    result: if (asked < I64{0}) { asked } else if (again < I64{0}) { again } else { files_tree_holds(again, facts, seen) }
+    fs_held_release(again)
+    jet_rt_free(facts, I64{128}, I64{8})
+    result
+}
+
+// The copy's root folder: the one that is there, opened once, or one made in the
+// deepest that is. Either is refused in the source before anything is made. Its
+// descriptor and the source's stay in `context`: everything below goes through
+// them. For a source that is missing or no folder nothing is made; the listing
+// that comes next reports it. Returns 1, or 0 after writing the IOError.
+entries_make_root: fn(context: I64, slot: I64, target: I64, error: I64) -> I64 {
+    if (rt_text_len(target) == I64{0}) { return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, target, I64{0}, rt_static_text("nothing was copied: the target has no name; use `.` for the working folder"), error) }
+    source_name: fd_c_fs_path_bytes(fd_word(slot, I64{8}), fd_word(slot, I64{16}))
+    source: fs_folder_look(I64{-100}, source_name)
+    fd_c_fs_path_drop(source_name)
+    if (source == I64{-2} || source == I64{-20}) { return I64{1} }
+    name: fd_c_fs_path(target)
+    ^held: if (source < I64{0}) { source } else { fs_folder_look(I64{-100}, name) }
+    there: held != I64{-2}
+    place: if there { held } else { entries_deepest(name, files_c_len(name)) }
+    // Something else than a folder on the way: create_dirs reports it.
+    ^inside: if (place == I64{-20}) { I64{0} } else if (place < I64{0}) { place } else { entries_holds(source, place, there, wrapping(context + I64{88})) }
+    ^made: I64{1}
+    if (inside == I64{0} && (!there || place < I64{0})) {
+        made = jet_files_create_dirs_os(target, error)
+        if (made != I64{0}) {
+            held = fs_folder_look(I64{-100}, name)
+            below: if (held < I64{0}) { held } else { entries_below(place, held) }
+            // Another folder has the name by now.
+            inside = if (below == I64{1}) { I64{0} } else if (below == I64{0}) { I64{-116} } else { below }
+        }
+        fs_held_release(place)
+    } else if !there { fs_held_release(place) }
+    fd_c_fs_path_drop(name)
+    if (made != I64{0} && inside == I64{0}) {
+        facts: jet_rt_alloc(I64{256}, I64{8})
+        root: wrapping(facts + I64{128})
+        inside = fs_fd_facts(held, facts)
+        if (inside == I64{0}) { inside = fs_fd_facts(source, root) }
+        if (inside == I64{0}) {
+            fd_put(context, I64{64}, held + I64{1})
+            fd_put(context, I64{72}, I64{0})
+            fd_put(context, I64{80}, source + I64{1})
+            files_seen_add(wrapping(context + I64{88}), root)
+            entries_note(wrapping(context + I64{104}), facts)
+            entries_note(wrapping(slot + I64{72}), facts)
+        }
+        jet_rt_free(facts, I64{256}, I64{8})
+        if (inside == I64{0}) { return I64{1} }
+    }
+    fs_held_release(held)
+    fs_held_release(source)
+    if (inside == I64{0}) { return I64{0} }
+    if (inside == ENTRIES_UNSURE) { return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, target, I64{0}, rt_static_text("nothing was copied: a part of the target before `..` is missing, so where it leads isn't known; name the target without that `..`"), error) }
+    if (inside < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, target, -inside, error) }
+    compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, target, I64{0}, rt_static_text("nothing was copied: the target is the source folder or lies inside it; copy it to a place outside"), error)
+}
+
+// Device and number of a StatFacts128.
+entries_note: fn(at: I64, facts: I64) {
+    fd_put(at, I64{0}, fd_word(facts, I64{0}))
+    fd_put(at, I64{8}, fd_word(facts, I64{8}))
+}
+
+// The folder of `slot` in the target, below the open one: made unless it is there,
+// then opened, never through a link. One that something is mounted on is entered
+// only when it isn't in the source. Entries go into it from now on. 0 or -errno,
+// EEXIST when it is the source itself.
+entries_make_folder: fn(context: I64, slot: I64, index: I64) -> I64 {
+    parent: fd_word(context, I64{64}) - I64{1}
+    if (parent < I64{0} || fd_word(context, I64{72}) != fd_word(slot, I64{64})) { return I64{-116} }
+    name: entries_name(slot)
+    made: host_sys_call_mkdirat(HostSysFd{number: parent}, HostSysPath{address: name}, I64{511})
+    if (made < I64{0} && made != I64{-17}) { return made }
+    ^fd: files_enter(parent, name, I64{2162688}, I64{0}, wrapping(context + I64{120}))
+    ^result: I64{0}
+    if (fd == I64{-18}) {
+        fd = files_open_in(parent, name, FS_FOLDER_LOOK | I64{131072}, I64{0})
+        if (fd >= I64{0}) { result = entries_holds(fd_word(context, I64{80}) - I64{1}, fd, true, wrapping(context + I64{88})) }
+    }
+    if (fd < I64{0}) { return fd }
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    if (result == I64{0}) { result = fs_fd_facts(fd, facts) }
+    if (result == I64{0} && files_seen_has(wrapping(context + I64{88}), facts)) { result = I64{1} }
+    if (result == I64{0}) {
+        entries_note(wrapping(slot + I64{72}), facts)
+        fs_held_release(parent)
+        fd_put(context, I64{64}, fd + I64{1})
+        fd_put(context, I64{72}, index)
+    } else { fs_held_release(fd) }
+    jet_rt_free(facts, I64{128}, I64{8})
+    if (result == I64{1}) { FILES_SEEN } else { result }
+}
+
+// The IOError for an entry of the target that can't be used. Returns 0.
+entries_target_failed: fn(slot: I64, code: I64, error: I64) -> I64 {
+    linked: code == I64{-40}
+    if (!linked && code != I64{-18} && code != FILES_SEEN) { return compiler_fs_errno(HOST_IO_OP_WRITE, rt_static_text(""), -code, error) }
+    shown: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(shown, rt_static_text("the copy stopped at `"))
+    rt_text_append(shown, fd_word(slot, I64{24}), fd_word(slot, I64{32}))
+    jet_rt_string_builder_push(shown, if linked { rt_static_text("` in the target: a symbolic link stands there, and a copy never writes through one; remove it first") } else if (code == I64{-18}) { rt_static_text("` in the target: something is mounted there, which could be a part of the source; unmount it first") } else { rt_static_text("` in the target: it is a part of the source; copy to a place outside") })
+    compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, rt_static_text(""), I64{0}, shown, error)
+}
+
+// 1 when the source folder just opened as `fd` is the copy's own target, which a
+// second mount can place below the source; 0 when not; -errno.
+entries_is_target: fn(context: I64, fd: I64) -> I64 {
+    if (fd_word(context, I64{64}) == I64{0}) { return I64{0} }
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_fd_facts(fd, facts)
+    same: fs_same_facts(facts, wrapping(context + I64{104}))
+    jet_rt_free(facts, I64{128}, I64{8})
+    if (asked < I64{0}) { asked } else if same { I64{1} } else { I64{0} }
+}
+
+// The copy's root (entries_make_root) or a folder below it.
 #Export(c) jet_entries8_mkdir: fn(key_int: I64, index_int: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
     key: int_saturated(key_int)
     index: int_saturated(index_int)
@@ -408,7 +690,8 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
         return
     }
     scratch: jet_rt_alloc(I64{8}, I64{8})
-    made: jet_files_create_dirs_os(target, scratch)
+    below: if (index == I64{0}) { I64{0} } else { entries_make_folder(context, slot, index) }
+    made: if (index == I64{0}) { entries_make_root(context, slot, target, scratch) } else if (below < I64{0}) { entries_target_failed(slot, below, scratch) } else { I64{1} }
     entries_leave(context)
     rt_text_cell_free(target)
     if (made != I64{0}) { entries_out_error(I64{0}, kind, code_tag, code, cause_tag, cause) } else {
@@ -417,7 +700,7 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     jet_rt_free(scratch, I64{8}, I64{8})
 }
 
-// std.fs.copy(path, destination), the shared copy leaf.
+// One file of a copy, from the open source folder into the open target folder.
 #Export(c) jet_entries8_copy: fn(key_int: I64, index_int: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
     key: int_saturated(key_int)
     index: int_saturated(index_int)
@@ -436,7 +719,13 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     source: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     rt_text_copy_into(source, rt_text_word(wrapping(slot + I64{8})), rt_text_word(wrapping(slot + I64{16})))
     scratch: jet_rt_alloc(I64{8}, I64{8})
-    copied: jet_std_fs_copy_raw(source, target, scratch)
+    failed: jet_rt_alloc(I64{8}, I64{8})
+    parent: fd_word(context, I64{64}) - I64{1}
+    known: parent >= I64{0} && fd_word(context, I64{72}) == fd_word(slot, I64{64})
+    fd_put(failed, I64{0}, if known { I64{0} } else { I64{-116} })
+    ^copied: if known { files_copy_entry(entries_source_above(context, slot), parent, entries_name(slot), source, wrapping(context + I64{88}), wrapping(context + I64{120}), failed, scratch) } else { I64{0} }
+    if (fd_word(failed, I64{0}) < I64{0}) { copied = entries_target_failed(slot, fd_word(failed, I64{0}), scratch) }
+    jet_rt_free(failed, I64{8}, I64{8})
     entries_leave(context)
     rt_text_cell_free(source)
     rt_text_cell_free(target)
@@ -570,7 +859,8 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
     if !files_name_valid(path, HOST_IO_OP_READ, path, error) || !effect_scope_admit_path(path, false, HOST_IO_OP_READ, error) {
         return I64{0}
     }
-    name: fd_c_fs_path(path)
+    name: fd_c_fs_name(path, false)
+    if (name < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, -name, error) }
     ^buffer: I64{0}
     ^allocated: I64{0}
     ^size: I64{0}
@@ -649,7 +939,8 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
         return I64{0}
     }
     if !files_name_valid(attribute, HOST_IO_OP_READ, path, error) { return I64{0} }
-    name: fd_c_fs_path(path)
+    name: fd_c_fs_name(path, false)
+    if (name < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, -name, error) }
     key: fd_c_path(attribute)
     ^buffer: I64{0}
     ^allocated: I64{0}
@@ -727,7 +1018,8 @@ files_texts_sort: fn(data_value: I64, count: I64) {
         return I64{0}
     }
     if !files_name_valid(name, HOST_IO_OP_WRITE, path, error) { return I64{0} }
-    c_path: fd_c_fs_path(path)
+    c_path: fd_c_fs_name(path, false)
+    if (c_path < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -c_path, error) }
     c_name: fd_c_path(name)
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
     packed: if temporary { jet_rt_alloc(length, I64{8}) } else { data_value }
@@ -752,9 +1044,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
 }
 
 // (O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0666, EINTR retried), closed at once,
-// then JetTempFileOwner: TempFile32 = shared refs @0, owned String value path
-// @8. Clones share the Rc-like owner; the last owner's drop runs
-// remove_file(path) and ignores its result.
+// then JetTempFileOwner (files_temp_new).
 #Export(c) jet_std_fs_temp_file_raw: fn(path: I64, ok: I64, error: I64) -> I64 {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
@@ -762,11 +1052,11 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     loop fd == (I64{-4}) { fd = host_sys_call_open(HostSysPath{address: name}, I64{524481}, I64{438}, HOST_SYS_PROGRAM) }
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    asked: fs_fd_facts(fd, facts)
     ^_: host_sys_call_close(HostSysFd{number: fd}, HOST_SYS_PROGRAM)
-    owner: jet_rt_alloc(I64{32}, I64{8})
-    sync_store(owner, I64{1})
-    jet_rt_string_clone_into(wrapping(owner + I64{8}), path)
-    rt_text_store(ok, owner)
+    rt_text_store(ok, files_temp_new(path, facts, asked))
+    jet_rt_free(facts, I64{128}, I64{8})
     I64{1}
 }
 
@@ -775,22 +1065,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     owner
 }
 
-#Export(c) jet_rt_handle_drop_jet_temp_file_owner: fn(owner: I64) {
-    if (owner == I64{0}) {
-        return
-    }
-    if (sync_add(owner, I64{-1}) != I64{1}) {
-        return
-    }
-    path: wrapping(owner + I64{8})
-    if !walk_has_nul(rt_text_data(path), rt_text_len(path)) {
-        name: fd_c_fs_path(path)
-        ^_: host_sys_unlink(HostSysPath{address: name}, HOST_SYS_PROGRAM)
-        fd_c_fs_path_drop(name)
-    }
-    jet_rt_string_drop(path)
-    jet_rt_free(owner, I64{32}, I64{8})
-}
+#Export(c) jet_rt_handle_drop_jet_temp_file_owner: fn(owner: I64) { files_temp_drop(owner, false) }
 
 // Out receives the lent path (host_text_lend).
 #Export(c) jet_rt_handle_field_jet_temp_file_owner_stored_path: fn(owner: I64, out: I64) { host_text_lend(wrapping(owner + I64{8}), out) }

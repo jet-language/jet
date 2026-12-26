@@ -3392,6 +3392,11 @@ remove_dir: fn(path: Path | String) -[FS.Replace]> IOError! {
 
 /// Remove `path` and everything below it.
 ///
+/// A link is removed itself; its target stays, also when `path` ends in `/`.
+/// A name that ends in no entry of its own (empty, `/`, `.` or `..`) and the
+/// root folder under any name are `InvalidInput`, and nothing is removed. So is
+/// a folder with something mounted on it or below it; the error names the mount.
+///
 /// ```jet
 /// root: core.testing.temp_dir("files-remove-all")
 /// create_dir_all("{root}/tree/sub") !! panic("{err}")
@@ -3407,7 +3412,9 @@ remove_all: fn(path: Path | String) -[FS.Read, FS.Replace]> IOError! {
     rt.remove_all_raw(text, directory)!
 }
 
-/// Copy the file `from` over `to`.
+/// Copy the file `from` over `to`. When both name the same file it is
+/// `InvalidInput` and the file keeps its text. So is a `to` that is a link to
+/// nothing.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-copy")
@@ -3432,7 +3439,11 @@ priv copy_file_impl: fn(from: String, to: String) -[FS]> IOError! {
 }
 
 /// Copy the directory tree `from` to `to`; only directories and regular
-/// files are copied.
+/// files are copied. A `to` that is empty, is `from` or lies inside it, or that has `..`
+/// after a missing part, is `InvalidInput`, and nothing is copied. A link that
+/// stands in `to` under a name of `from` is never followed: the copy stops there
+/// with `InvalidInput`. A file there that has other names is replaced, so those
+/// keep their text.
 ///
 /// ```jet
 /// root: core.testing.temp_dir("files-copy-dir")
@@ -3483,7 +3494,8 @@ priv entries_copy_tree: fn(context: Int, directory: Int, resource: String) -[FS]
 
 /// Rename `from` to `to`. `if_exists: .Replace`
 /// replaces an existing target, `.Refuse` reports `IOError.AlreadyExists`,
-/// and `.Swap` exchanges the two names in one step (both must exist).
+/// and `.Swap` exchanges the two names in one step (both must exist). When both
+/// already are links of one file, `.Replace` moves nothing and is `InvalidInput`.
 /// Follow with `fsync(dirname(to))` to make the rename durable.
 ///
 /// ```jet

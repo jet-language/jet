@@ -351,82 +351,103 @@ fs_held_open_inside: fn(key: I64, name: I64, flags: I64, mode: I64, if_exists: I
     fs_held_beneath_error(opened, operation, shown, true, error)
 }
 
-// Whether `part`, a borrowed NUL path below `directory`, ends in a link.
-fs_held_final_link: fn(directory: I64, part: I64) -> Bool {
-    buffer: jet_rt_alloc(I64{256}, I64{8})
-    // statx(directory, part, AT_SYMLINK_NOFOLLOW, STATX_TYPE, buffer); mode u16 @28.
-    result: host_sys_call_statx(HostSysFd{number: directory}, HostSysPath{address: part}, I64{256}, I64{1}, HostSysOutput{address: buffer})
-    mode: rt_text_word(wrapping(buffer + I64{24})) >> I64{32}
-    jet_rt_free(buffer, I64{256}, I64{8})
-    result == I64{0} && (mode & I64{61440}) == I64{40960}
-}
-
-// jet_fs_open_at. access: 0 read, 1 write and truncate, 2 append, 3 directory,
-// 4 read-write lock file (created when missing, never truncated); if_exists 1
-// refuses an existing name; mode < 0 is 0o666; links 1 refuses a final link,
-// links 2 (a held key only) follows a link while it stays below the held
-// directory. Native i64 arguments. Returns an owned descriptor, or -1 after
-// writing the IOError.
-fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, links: I64, error: I64) -> I64 {
-    operation: if (access == I64{0} || access == I64{3}) { HOST_IO_OP_READ } else { HOST_IO_OP_WRITE }
+// What every open checks before it reaches the system: the name shown in an
+// error, a held root for links 2, and the effect scopes for a path open (no
+// held directory). Returns the shown name, or 0 after writing the IOError.
+fs_open_shown: fn(key: I64, name: I64, operation: I64, links: I64, error: I64) -> I64 {
     shown: fs_held_shown_name(key, name)
     if (shown == I64{0}) {
         ^_: fs_held_closed(operation, error)
-        return I64{-1}
+        return I64{0}
     }
     if (links == I64{2} && key < I64{0}) {
         ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{0}, rt_static_text("following links inside a root needs a held root; hold one with files.scope(authority, links: .InsideRoot)"), error)
         fs_shown_drop(shown)
-        return I64{-1}
+        return I64{0}
     }
-    // A path open (no held directory) is the path publishers' leaf: the
-    // effect scopes in force admit it first (Authority.jet).
+    // The path publishers' leaf (Authority.jet).
     if (key < I64{0} && !effect_scope_admit_path(name, links != I64{1}, operation, error)) {
         fs_shown_drop(shown)
-        return I64{-1}
+        return I64{0}
     }
+    shown
+}
+
+// The one open of a name, by path (a negative key) or below a held directory.
+// O_NOFOLLOW in `flags` refuses a final link, however the name goes on after
+// it (fs_final_part), or with O_PATH opens the link itself; `inside` (a held
+// key only) follows it while it stays below the held directory. Returns an
+// owned descriptor, or -1 after writing the IOError.
+fs_open_named: fn(key: I64, name: I64, flags: I64, mode: I64, if_exists: I64, inside: Bool, operation: I64, shown: I64, error: I64) -> I64 {
+    if inside { return fs_held_open_inside(key, name, flags, mode, if_exists, operation, shown, error) }
+    walk: jet_rt_alloc(I64{16}, I64{8})
+    found: fs_held_parent(key, name, operation, shown, walk, error)
+    directory: fd_word(walk, I64{0})
+    start: fd_word(walk, I64{8})
+    jet_rt_free(walk, I64{16}, I64{8})
+    if !found { return I64{-1} }
+    end: rt_text_len(name)
+    ^result: I64{-1}
+    part: fs_held_cpart(name, start, end, operation, shown, error)
+    if (part != I64{0}) {
+        refuses: flags & I64{2228224} == I64{131072}
+        held: jet_rt_alloc(I64{8}, I64{8})
+        fd_put(held, I64{0}, I64{-1})
+        entry: if (flags & I64{131072} != I64{0}) { fs_final_part(directory, part, I64{0}, end - start, held) } else { I64{0} }
+        opened: fs_open_answered(directory, part, entry, held, flags, mode)
+        jet_rt_free(held, I64{8}, I64{8})
+        // O_NOFOLLOW beside O_DIRECTORY reports a final link as ENOTDIR.
+        linked: refuses && (opened == I64{-40} || (opened == I64{-20} && flags & I64{65536} != I64{0} && (fs_entry_mode(directory, part) & I64{61440}) == I64{40960}))
+        fs_held_cpart_drop(part, start, end)
+        if (opened >= I64{0}) { result = opened } else if linked {
+            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target instead"), error)
+        } else if (if_exists == I64{1} && opened == I64{-17}) {
+            ^_: compiler_fs_error(HOST_IO_KIND_ALREADY_EXISTS, operation, shown, I64{17}, rt_static_text("this call refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
+        } else { ^_: compiler_fs_errno(operation, shown, -opened, error) }
+    }
+    fs_held_release(directory)
+    result
+}
+
+// jet_fs_open_at. access: 0 read, 1 write and truncate, 2 append, or
+// 4 read-write lock file (created when missing, never truncated); if_exists 1
+// refuses an existing name; mode < 0 is 0o666; links 1 refuses a final link,
+// links 2 (a held key only) follows a link while it stays below the held
+// directory. Native i64 arguments. Returns an owned descriptor, or -1 after
+// writing the IOError. A directory opens through fs_open_directory_at.
+fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, links: I64, error: I64) -> I64 {
+    operation: if (access == I64{0}) { HOST_IO_OP_READ } else { HOST_IO_OP_WRITE }
+    shown: fs_open_shown(key, name, operation, links, error)
+    if (shown == I64{0}) { return I64{-1} }
     // O_CLOEXEC with O_RDONLY, O_WRONLY|O_CREAT|O_TRUNC,
-    // O_WRONLY|O_CREAT|O_APPEND, O_RDONLY|O_DIRECTORY, or O_RDWR|O_CREAT.
+    // O_WRONLY|O_CREAT|O_APPEND, or O_RDWR|O_CREAT.
     ^flags: if {
         (access == I64{0}) -> I64{524288}
         (access == I64{1}) -> I64{524865}
         (access == I64{2}) -> I64{525377}
-        (access == I64{4}) -> I64{524354}
-        else -> I64{589824}
+        else -> I64{524354}
     }
     if (if_exists == I64{1} && (access == I64{1} || access == I64{2})) {
         flags = (flags | I64{128}) & I64{-513}
     }
     bits: if (mode >= I64{0}) { mode & I64{4095} } else { I64{438} }
-    if (links == I64{2}) {
-        inside: fs_held_open_inside(key, name, flags, bits, if_exists, operation, shown, error)
-        fs_shown_drop(shown)
-        return inside
-    }
     if (links == I64{1}) { flags |= I64{131072} }
-    scratch: jet_rt_alloc(I64{16}, I64{8})
-    ^result: I64{-1}
-    if fs_held_parent(key, name, operation, shown, scratch, error) {
-        directory: rt_text_word(scratch)
-        start: rt_text_word(wrapping(scratch + I64{8}))
-        end: rt_text_len(name)
-        part: fs_held_cpart(name, start, end, operation, shown, error)
-        if (part != I64{0}) {
-            opened: host_sys_call_openat(HostSysFd{number: directory}, HostSysPath{address: part}, flags, bits, HOST_SYS_PROGRAM)
-            // O_NOFOLLOW beside O_DIRECTORY reports a final link as ENOTDIR.
-            linked: links == I64{1} && (opened == I64{-40} || (opened == I64{-20} && access == I64{3} && fs_held_final_link(directory, part)))
-            fs_held_cpart_drop(part, start, end)
-            if (opened >= I64{0}) { result = opened } else if linked {
-                ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target instead"), error)
-            } else if (if_exists == I64{1} && opened == I64{-17}) {
-                ^_: compiler_fs_error(HOST_IO_KIND_ALREADY_EXISTS, operation, shown, I64{17}, rt_static_text("this call refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
-            } else { ^_: compiler_fs_errno(operation, shown, -opened, error) }
-        }
-        fs_held_release(directory)
-    }
-    jet_rt_free(scratch, I64{16}, I64{8})
+    opened: fs_open_named(key, name, flags, bits, if_exists, links == I64{2}, operation, shown, error)
     fs_shown_drop(shown)
-    result
+    opened
+}
+
+// Every directory opens here, read-only: links 0 follows a link, links 1
+// refuses a final one, links 2 (a held key only) follows it while it stays
+// below the held directory. Returns as fs_open_at does.
+fs_open_directory_at: fn(key: I64, name: I64, links: I64, error: I64) -> I64 {
+    shown: fs_open_shown(key, name, HOST_IO_OP_READ, links, error)
+    if (shown == I64{0}) { return I64{-1} }
+    // O_RDONLY|O_DIRECTORY|O_CLOEXEC, with O_NOFOLLOW for links 1.
+    flags: if (links == I64{1}) { I64{720896} } else { I64{589824} }
+    opened: fs_open_named(key, name, flags, I64{0}, I64{0}, links == I64{2}, HOST_IO_OP_READ, shown, error)
+    fs_shown_drop(shown)
+    opened
 }
 
 // jet_fs_directory_open: hold name relative to key. links 1 refuses a final
@@ -438,7 +459,7 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     shown: fs_held_shown_name(key, name)
     if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
-    opened: fs_open_at(key, name, I64{3}, I64{0}, I64{-1}, if (links == I64{2}) { I64{2} } else { I64{1} }, error)
+    opened: fs_open_directory_at(key, name, if (links == I64{2}) { I64{2} } else { I64{1} }, error)
     if (opened >= I64{0}) { rt_text_store(ok, jet_int_owned_from_i64(fs_held_hold(opened, shown))) }
     fs_shown_drop(shown)
     if (opened < I64{0}) { I64{0} } else { I64{1} }
@@ -555,7 +576,12 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
 // asks stat/lstat and statx apart).
 fs_statx_facts: fn(path: I64, follow: Bool, facts: I64, birth: I64, errno: I64) -> I64 {
     buffer: jet_rt_alloc(I64{256}, I64{8})
-    name: fd_c_fs_path(path)
+    name: fd_c_fs_name(path, follow)
+    if (name < I64{0}) {
+        jet_rt_free(buffer, I64{256}, I64{8})
+        ^_: fd_error(name, errno)
+        return I64{-1}
+    }
     // The terminated borrowed path and the 256-byte statx buffer are live for
     // the syscall: statx(AT_FDCWD, name, follow ? 0 : AT_SYMLINK_NOFOLLOW,
     // STATX_BASIC_STATS | STATX_BTIME, buffer).
@@ -661,23 +687,21 @@ fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64
             ok = fs_stat_opened(inside, shown, facts, birth, errno, error)
             fs_held_release(inside)
         }
-    } else if fs_held_parent(key, name, HOST_IO_OP_READ, shown, errno, error) {
-        directory: rt_text_word(errno)
-        start: rt_text_word(wrapping(errno + I64{8}))
-        end: rt_text_len(name)
-        part: fs_held_cpart(name, start, end, HOST_IO_OP_READ, shown, error)
-        if (part != I64{0}) {
-            opened: host_sys_call_openat(HostSysFd{number: directory}, HostSysPath{address: part}, I64{2752512}, I64{0}, HOST_SYS_PROGRAM)
-            fs_held_cpart_drop(part, start, end)
-            if (opened < I64{0}) { ^_: compiler_fs_errno(HOST_IO_OP_READ, shown, -opened, error) } else {
-                ok = fs_stat_opened(opened, shown, facts, birth, errno, error)
-                fs_held_release(opened)
-            }
+    } else {
+        opened: fs_open_entry(key, name, false, HOST_IO_OP_READ, shown, error)
+        if (opened >= I64{0}) {
+            ok = fs_stat_opened(opened, shown, facts, birth, errno, error)
+            fs_held_release(opened)
         }
-        fs_held_release(directory)
     }
     fs_shown_drop(shown)
     ok
+}
+
+// The entry `name` names, opened for its facts alone (O_PATH|O_CLOEXEC, with
+// O_NOFOLLOW unless `follow`). Returns as fs_open_named does.
+fs_open_entry: fn(key: I64, name: I64, follow: Bool, operation: I64, shown: I64, error: I64) -> I64 {
+    fs_open_named(key, name, if follow { I64{2621440} } else { I64{2752512} }, I64{0}, I64{0}, false, operation, shown, error)
 }
 
 // The facts of the open descriptor `opened` into `facts` and `birth`; false
@@ -773,37 +797,26 @@ fs_stat_opened: fn(opened: I64, shown: I64, facts: I64, birth: I64, errno: I64, 
     rt_text_store(wrapping(scratch + I64{24}), modified_ns)
     rt_text_store(wrapping(scratch + I64{32}), I64{0})
     ^result: I64{0}
-    if fs_held_parent(key, name, HOST_IO_OP_WRITE, shown, wrapping(scratch + I64{40}), error) {
-        parent: rt_text_word(wrapping(scratch + I64{40}))
-        start: rt_text_word(wrapping(scratch + I64{48}))
-        end: rt_text_len(name)
-        part: fs_held_cpart(name, start, end, HOST_IO_OP_WRITE, shown, error)
-        if (part != I64{0}) {
-            opened: host_sys_call_openat(HostSysFd{number: parent}, HostSysPath{address: part},
-                if follow { I64{2621440} } else { I64{2752512} }, I64{0}, HOST_SYS_PROGRAM)
-            fs_held_cpart_drop(part, start, end)
-            if (opened < I64{0}) { ^_: compiler_fs_errno(HOST_IO_OP_WRITE, shown, -opened, error) } else {
-                ^code: I64{0}
-                if !follow {
-                    // The owned O_PATH descriptor and the 144-byte struct stat
-                    // live through fstat.
-                    code = host_sys_call_fstat(HostSysFd{number: opened}, HostSysOutput{address: wrapping(scratch + I64{40})}, HOST_SYS_PROGRAM)
-                }
-                if (code == I64{0} && !follow && (rt_text_word(wrapping(scratch + I64{64})) & I64{61440}) == I64{40960}) {
-                    ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target or pass links: .Follow"), error)
-                } else {
-                    if (code == I64{0}) {
-                        // The owned O_PATH descriptor, the empty pathname and
-                        // the two timespecs live through utimensat.
-                        code = host_sys_call_utimensat(HostSysFd{number: opened}, HostSysPath{address: wrapping(scratch + I64{32})},
-                            HostSysInput{address: scratch}, I64{4096})
-                    }
-                    if (code == I64{0}) { result = I64{1} } else { ^_: compiler_fs_errno(HOST_IO_OP_WRITE, shown, -code, error) }
-                }
-                fs_held_release(opened)
-            }
+    opened: fs_open_entry(key, name, follow, HOST_IO_OP_WRITE, shown, error)
+    if (opened >= I64{0}) {
+        ^code: I64{0}
+        if !follow {
+            // The owned O_PATH descriptor and the 144-byte struct stat
+            // live through fstat.
+            code = host_sys_call_fstat(HostSysFd{number: opened}, HostSysOutput{address: wrapping(scratch + I64{40})}, HOST_SYS_PROGRAM)
         }
-        fs_held_release(parent)
+        if (code == I64{0} && !follow && (rt_text_word(wrapping(scratch + I64{64})) & I64{61440}) == I64{40960}) {
+            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target or pass links: .Follow"), error)
+        } else {
+            if (code == I64{0}) {
+                // The owned O_PATH descriptor, the empty pathname and
+                // the two timespecs live through utimensat.
+                code = host_sys_call_utimensat(HostSysFd{number: opened}, HostSysPath{address: wrapping(scratch + I64{32})},
+                    HostSysInput{address: scratch}, I64{4096})
+            }
+            if (code == I64{0}) { result = I64{1} } else { ^_: compiler_fs_errno(HOST_IO_OP_WRITE, shown, -code, error) }
+        }
+        fs_held_release(opened)
     }
     jet_rt_free(scratch, I64{192}, I64{8})
     fs_shown_drop(shown)
@@ -838,7 +851,10 @@ fs_rename_parts: fn(from_key: I64, from: I64, from_dir: I64, from_part: I64, fro
     } else {
         host_sys_call_renameat2(from_fd, from_path, to_fd, to_path, if (if_exists == I64{1}) { I64{1} } else { I64{2} })
     }
-    if (renamed == I64{0}) { return I64{1} }
+    if (renamed == I64{0}) {
+        if (if_exists != I64{0} || !fs_rename_idle(from_dir, from_part, to_dir, to_part)) { return I64{1} }
+        return compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, from_shown, I64{0}, rt_static_text("nothing was moved: both names already are the same file; remove the name you don't want"), error)
+    }
     code: -renamed
     if (code == I64{17} && if_exists == I64{1}) { return fs_rename_refused(to_shown, error) }
     rejected: code == I64{22} || code == I64{38} || code == I64{95}
@@ -864,6 +880,49 @@ fs_rename_parts: fn(from_key: I64, from: I64, from_dir: I64, from_part: I64, fro
         return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, from_shown, code, rt_static_text("this file system cannot swap two names in one step; replace in two steps instead"), error)
     }
     compiler_fs_errno(HOST_IO_OP_WRITE, from_shown, code, error)
+}
+
+// Whether a rename that said yes did nothing, as the system does when both names
+// are links of one file: the old name still is that file, and the two aren't one
+// entry spelled twice.
+fs_rename_idle: fn(from_dir: I64, from_part: I64, to_dir: I64, to_part: I64) -> Bool {
+    facts: jet_rt_alloc(I64{256}, I64{8})
+    other: wrapping(facts + I64{128})
+    ^idle: fs_entry_facts(from_dir, from_part, facts) == I64{0} && fd_word(facts, I64{24}) > I64{1} && (fd_word(facts, I64{16}) & I64{61440}) != I64{16384}
+    if idle { idle = fs_entry_facts(to_dir, to_part, other) == I64{0} && fs_same_facts(facts, other) }
+    if idle {
+        from_last: fs_last_start(from_part)
+        to_last: fs_last_start(to_part)
+        length: files_c_len(wrapping(from_part + from_last))
+        same: length == files_c_len(wrapping(to_part + to_last)) && walk_bytes_compare(wrapping(from_part + from_last), length, wrapping(to_part + to_last), length) == I64{0}
+        if (same && fs_above_facts(from_dir, from_part, from_last, facts) == I64{0} && fs_above_facts(to_dir, to_part, to_last, other) == I64{0} && fs_same_facts(facts, other)) { idle = false }
+    }
+    jet_rt_free(facts, I64{256}, I64{8})
+    idle
+}
+
+// Where the last part of the NUL-terminated `name` starts.
+fs_last_start: fn(name: I64) -> I64 {
+    ^start: files_c_len(name)
+    loop start > (I64{0}) && rt_text_byte(wrapping(name + start - I64{1})) != I64{47} { start -= I64{1} }
+    start
+}
+
+// StatFacts128 of the folder that holds the entry whose last part starts at
+// `last` of `name`. 0 or -errno.
+fs_above_facts: fn(directory: I64, name: I64, last: I64, facts: I64) -> I64 {
+    here: rt_static_text(".")
+    dot: fd_c_path(here)
+    at: wrapping(name + last)
+    letter: rt_text_byte(at)
+    rt_text_put(at, I64{0})
+    held: fs_folder_look(directory, if (last == I64{0}) { dot } else { name })
+    rt_text_put(at, letter)
+    fd_c_path_drop(dot, here)
+    if (held < I64{0}) { return held }
+    asked: fs_fd_facts(held, facts)
+    fs_held_release(held)
+    asked
 }
 
 // jet_fs_rename_at. if_exists: 0 replace, 1 refuse an existing target,

@@ -168,6 +168,189 @@ fd_c_fs_path: fn(path: I64) -> I64 {
     fd_c_fs_path_bytes(rt_text_data(path), rt_text_len(path))
 }
 
+// The one place that takes a name apart for a call that never follows its
+// final link. The system follows it all the same when the name goes on after
+// the link with an empty part, `.` or `..` (`link/`, `link/.`, `link/sub/..`),
+// whatever flag the call passes. `name` holds a NUL at `end`; the parts before
+// `first` are the caller's own.
+//
+// Empty parts and `.` at the end name nothing: the name is cut before them, and
+// the call finds the entry itself. Only a folder or a link may have such a tail,
+// so anything else is ENOTDIR, as the system says. An entry swapped for a link
+// after this look is the final part of a name without a tail, so the call's own
+// no-follow flag still refuses it. What `..` leads to is never worked out from
+// the text: fs_upward goes there.
+//
+// 1: the name ends in the entry itself. 0: it ends in no entry (`.`, `/`, or a
+// folder reached through `..`, then open in the cell `held` unless that is 0;
+// the cell is -1 otherwise). Else -errno.
+fs_final_part: fn(directory: I64, name: I64, first: I64, end: I64, held: I64) -> I64 {
+    if (held != I64{0}) { fd_put(held, I64{0}, I64{-1}) }
+    ^last: end
+    loop last > first {
+        if (fd_byte(wrapping(wrapping(name + last) - I64{1})) == I64{47}) {
+            last -= I64{1}
+            skip
+        }
+        start: fs_part_start(name, first, last)
+        part: wrapping(name + start)
+        if (fd_byte(part) != I64{46}) { break }
+        if (last - start == I64{2} && fd_byte(wrapping(part + I64{1})) == I64{46}) { return fs_upward(directory, name, first, last, held) }
+        if (last - start != I64{1}) { break }
+        last = start
+    }
+    if (last <= first) { return I64{0} }
+    if (last == end) { return I64{1} }
+    rt_text_put(wrapping(name + last), I64{0})
+    mode: fs_entry_mode(directory, name)
+    if (mode < I64{0}) { return mode }
+    kind: mode & I64{61440}
+    if (kind == I64{40960} || kind == I64{16384}) { I64{1} } else { I64{-20} }
+}
+
+// fs_final_part for a name whose last part, ending at `last`, is `..`: the way
+// is gone part by part through open folders, as the system goes it, so a part
+// that is missing or no folder is its error. When the folder at the end is what
+// a link on the way leads to, the name is cut after that link: 1. Else 0, and
+// the folder stays open in `held`.
+fs_upward: fn(directory: I64, name: I64, first: I64, last: I64, held: I64) -> I64 {
+    // Each link on the way: device, number and where its part ends.
+    links: jet_rt_alloc((last + I64{2}) * I64{24}, I64{8})
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    start: if (fd_byte(name) == I64{47}) { rt_static_text("/") } else { rt_static_text(".") }
+    origin: fd_c_path(start)
+    ^at: fs_folder_look(directory, origin)
+    fd_c_path_drop(origin, start)
+    ^count: I64{0}
+    ^from: I64{0}
+    loop at >= (I64{0}) && from < last {
+        if (fd_byte(wrapping(name + from)) == I64{47}) {
+            from += I64{1}
+            skip
+        }
+        ^to: from
+        loop to < last && fd_byte(wrapping(name + to)) != (I64{47}) { to += I64{1} }
+        after: fd_byte(wrapping(name + to))
+        rt_text_put(wrapping(name + to), I64{0})
+        part: wrapping(name + from)
+        ^next: host_sys_call_openat(HostSysFd{number: at}, HostSysPath{address: part}, FS_FOLDER_LOOK | I64{131072}, I64{0}, HOST_SYS_PROGRAM)
+        if (next == I64{-20} || next == I64{-40}) {
+            next = fs_folder_look(at, part)
+            asked: if (next < I64{0}) { next } else { fs_fd_facts(next, facts) }
+            if (asked >= I64{0} && from >= first) {
+                row: wrapping(links + count * I64{24})
+                fd_put(row, I64{0}, fd_word(facts, I64{0}))
+                fd_put(row, I64{8}, fd_word(facts, I64{8}))
+                fd_put(row, I64{16}, to)
+                count += I64{1}
+            }
+        }
+        rt_text_put(wrapping(name + to), after)
+        fs_held_release(at)
+        at = next
+        from = to
+    }
+    ^result: if (at < I64{0}) { at } else { fs_fd_facts(at, facts) }
+    loop result == (I64{0}) && count > (I64{0}) {
+        count -= I64{1}
+        row: wrapping(links + count * I64{24})
+        if fs_same_facts(facts, row) {
+            rt_text_put(wrapping(name + fd_word(row, I64{16})), I64{0})
+            result = I64{1}
+        }
+    }
+    if (result == I64{0} && held != I64{0}) { fd_put(held, I64{0}, at) } else { fs_held_release(at) }
+    jet_rt_free(facts, I64{128}, I64{8})
+    jet_rt_free(links, (last + I64{2}) * I64{24}, I64{8})
+    result
+}
+
+// O_PATH|O_DIRECTORY|O_CLOEXEC: a folder held as a place, without read access.
+FS_FOLDER_LOOK: I64{2686976}
+
+// The folder `name` below `directory`, held so. A descriptor or -errno.
+fs_folder_look: fn(directory: I64, name: I64) -> I64 { host_sys_call_openat(HostSysFd{number: directory}, HostSysPath{address: name}, FS_FOLDER_LOOK, I64{0}, HOST_SYS_PROGRAM) }
+
+fd_byte: fn(at: I64) -> I64 { rt_text_byte(at) }
+
+// The open of a name fs_final_part answered with `entry`: a folder it left open
+// in the cell `held` is opened again from there, not by the name. Closes it.
+fs_open_answered: fn(directory: I64, name: I64, entry: I64, held: I64, flags: I64, mode: I64) -> I64 {
+    if (entry < I64{0}) { return entry }
+    folder: fd_word(held, I64{0})
+    if (folder < I64{0}) { return host_sys_call_openat(HostSysFd{number: directory}, HostSysPath{address: name}, flags, mode, HOST_SYS_PROGRAM) }
+    here: rt_static_text(".")
+    dot: fd_c_path(here)
+    opened: host_sys_call_openat(HostSysFd{number: folder}, HostSysPath{address: dot}, flags, mode, HOST_SYS_PROGRAM)
+    fd_c_path_drop(dot, here)
+    fs_held_release(folder)
+    opened
+}
+
+// Where the part of `name` that ends before `end` starts, not before `first`.
+fs_part_start: fn(name: I64, first: I64, end: I64) -> I64 {
+    ^start: end
+    loop start > first && fd_byte(wrapping(wrapping(name + start) - I64{1})) != (I64{47}) { start -= I64{1} }
+    start
+}
+
+// The mode of the entry `name` below `directory`, a link itself, or -errno.
+fs_entry_mode: fn(directory: I64, name: I64) -> I64 {
+    facts: jet_rt_alloc(I64{128}, I64{8})
+    result: fs_entry_facts(directory, name, facts)
+    mode: fd_word(facts, I64{16})
+    jet_rt_free(facts, I64{128}, I64{8})
+    if (result < I64{0}) { result } else { mode }
+}
+
+// StatFacts128 of the entry `name` below `directory`, a link itself, without
+// read access: O_PATH|O_NOFOLLOW|O_CLOEXEC, then fstat. 0 or -errno.
+fs_entry_facts: fn(directory: I64, name: I64, facts: I64) -> I64 {
+    opened: host_sys_call_openat(HostSysFd{number: directory}, HostSysPath{address: name}, I64{2752512}, I64{0}, HOST_SYS_PROGRAM)
+    if (opened < I64{0}) { return opened }
+    result: fs_fd_facts(opened, facts)
+    ^_: host_sys_call_close(HostSysFd{number: opened}, HOST_SYS_PROGRAM)
+    result
+}
+
+// StatFacts128 of the open descriptor `fd`. 0 or -errno.
+fs_fd_facts: fn(fd: I64, facts: I64) -> I64 {
+    cell: stat_cell()
+    stat_facts(cell, host_sys_call_fstat(HostSysFd{number: fd}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM), facts)
+}
+
+// Whether two StatFacts128 rows name one file: the same device & number.
+fs_same_facts: fn(left: I64, right: I64) -> Bool {
+    fd_word(left, I64{0}) == fd_word(right, I64{0}) && fd_word(left, I64{8}) == fd_word(right, I64{8})
+}
+
+// Whether two open descriptors name one file. One that can't be asked counts
+// as the same, so the caller refuses.
+fs_same_file: fn(left: I64, right: I64) -> Bool {
+    facts: jet_rt_alloc(I64{256}, I64{8})
+    asked: fs_fd_facts(left, facts) >= I64{0} && fs_fd_facts(right, wrapping(facts + I64{128})) >= I64{0}
+    same: !asked || fs_same_facts(facts, wrapping(facts + I64{128}))
+    jet_rt_free(facts, I64{256}, I64{8})
+    same
+}
+
+// fd_c_fs_path for a call that follows the final link or, without `follow`,
+// one that never does (fs_final_part). -errno when the name can't stand.
+fd_c_fs_name: fn(path: I64, follow: Bool) -> I64 {
+    name: fd_c_fs_path(path)
+    if follow { return name }
+    entry: fs_path_final(rt_text_len(path), name)
+    if (entry >= I64{0}) { return name }
+    fd_c_fs_path_drop(name)
+    entry
+}
+
+// fs_final_part of `name`, which fd_c_fs_path made from a path of `length`.
+fs_path_final: fn(length: I64, name: I64) -> I64 {
+    end: fd_word(name, I64{-8}) - I64{9}
+    fs_final_part(I64{-100}, name, end - length, end, I64{0})
+}
+
 fd_c_fs_path_drop: fn(data_value: I64) {
     raw: wrapping(data_value - I64{8})
     jet_rt_free(raw, rt_text_word(raw), I64{8})
@@ -621,10 +804,10 @@ fd_read_error: fn(result: I64, error: I64) -> I64 {
 
 // Directory and path leaves borrow source-approved paths, return errno only.
 #Export(c) jet_fs_stat_raw: fn(path: I64, follow: Bool, stat: I64, errno: I64) {
-    name: fd_c_fs_path(path)
+    name: fd_c_fs_name(path, follow)
     cell: stat_cell()
-    result: stat_facts(cell, if follow { host_sys_stat(HostSysPath{address: name}, HostSysOutput{address: cell}) } else { host_sys_lstat(HostSysPath{address: name}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM) }, stat)
-    fd_c_fs_path_drop(name)
+    result: stat_facts(cell, if (name < I64{0}) { name } else if follow { host_sys_stat(HostSysPath{address: name}, HostSysOutput{address: cell}) } else { host_sys_lstat(HostSysPath{address: name}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM) }, stat)
+    if (name >= I64{0}) { fd_c_fs_path_drop(name) }
     ^_: fd_error(result, errno)
 }
 
@@ -708,18 +891,9 @@ fd_zero: fn(result: I64, zero: I64) {
     }
     name: fd_c_path(path)
     fd_lock(directory)
-    ^opened: I64{-9}
-    if (fd_word(directory, I64{16}) == I64{0}) {
-        opened = host_sys_call_openat(HostSysFd{number: fd_word(directory, I64{8})}, HostSysPath{address: name}, I64{2752512}, I64{0}, HOST_SYS_PROGRAM)
-    }
+    result: if (fd_word(directory, I64{16}) == I64{0}) { fs_entry_facts(fd_word(directory, I64{8}), name, stat) } else { I64{-9} }
     fd_unlock(directory)
     fd_c_path_drop(name, path)
-    ^result: opened
-    if (opened >= I64{0}) {
-        cell: stat_cell()
-        result = stat_facts(cell, host_sys_call_fstat(HostSysFd{number: opened}, HostSysOutput{address: cell}, HOST_SYS_PROGRAM), stat)
-        ^_: host_sys_call_close(HostSysFd{number: opened}, HOST_SYS_PROGRAM)
-    }
     ^_: fd_error(result, error)
 }
 
@@ -755,7 +929,12 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
 }
 
 #Export(c) jet_fs_created_raw: fn(path: I64, follow: Bool, output: I64, errno: I64) {
-    name: fd_c_fs_path(path)
+    name: fd_c_fs_name(path, follow)
+    if (name < I64{0}) {
+        // The caller's row starts at zero: no birth time.
+        ^_: fd_error(name, errno)
+        return
+    }
     result: fd_statx_created(I64{-100}, name, if follow { I64{0} } else { I64{256} }, output)
     fd_c_fs_path_drop(name)
     fd_created_finish(result, output, errno)
@@ -810,7 +989,8 @@ fd_created_finish: fn(result: I64, output: I64, errno: I64) {
 #Export(c) jet_fs_xattr_get_raw: fn(path: I64, attribute: I64, bytes: I64, length: I64, error: I64) -> I64 {
     requested: host_native_int(length)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    name: fd_c_fs_path(path)
+    name: fd_c_fs_name(path, false)
+    if (name < I64{0}) { return fd_error(name, error) }
     key: fd_c_path(attribute)
     // Both terminated borrowed names and the caller's optional compact byte
     // output remain live only through lgetxattr.

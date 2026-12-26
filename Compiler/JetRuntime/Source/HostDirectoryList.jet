@@ -11,16 +11,8 @@
 fs_directory_kind: fn(fd: I64, entry: I64) -> I64 {
     kind: rt_text_byte(wrapping(entry + I64{18}))
     if (kind != I64{0}) { return if (kind == I64{4}) { I64{1} } else { I64{0} } }
-    probe: host_sys_call_openat(HostSysFd{number: fd}, HostSysPath{address: entry + I64{19}}, I64{2752512}, I64{0}, HOST_SYS_PROGRAM)
-    if (probe < I64{0}) { return probe }
-    stat: jet_rt_alloc(I64{144}, I64{8})
-    // The owned descriptor and full Linux stat buffer live through fstat and
-    // close.
-    status: host_sys_call_fstat(HostSysFd{number: probe}, HostSysOutput{address: stat}, HOST_SYS_PROGRAM)
-    ^_: host_sys_call_close(HostSysFd{number: probe}, HOST_SYS_PROGRAM)
-    result: if (status < I64{0}) { status } else if ((rt_text_word(wrapping(stat + I64{24}))) & I64{61440} == I64{16384}) { I64{1} } else { I64{0} }
-    jet_rt_free(stat, I64{144}, I64{8})
-    result
+    mode: fs_entry_mode(fd, entry + I64{19})
+    if (mode < I64{0}) { mode } else if ((mode & I64{61440}) == I64{16384}) { I64{1} } else { I64{0} }
 }
 
 // One row: the kind byte (1 a directory, 0 not, 2 a failed type probe), for
@@ -133,7 +125,7 @@ fs_directory_scan: fn(fd: I64, scratch: I64, got: I64, table: I64, whole: Bool) 
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     base: fs_held_shown(key)
     if (base == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
-    fd: fs_open_at(key, rt_static_text("."), I64{3}, I64{0}, I64{-1}, I64{0}, error)
+    fd: fs_open_directory_at(key, rt_static_text("."), I64{0}, error)
     if (fd < I64{0}) {
         fs_shown_drop(base)
         return I64{0}
