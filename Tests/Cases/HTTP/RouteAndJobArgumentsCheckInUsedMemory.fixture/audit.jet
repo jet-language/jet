@@ -1,0 +1,88 @@
+use compiler: core.compiler
+
+// The object of a plan has 18 keys, enough to be looked up through its index.
+Plan: struct {
+    path: String,
+    every: String,
+    k3: Int{3},
+    k4: Int{4},
+    k5: Int{5},
+    k6: Int{6},
+    k7: Int{7},
+    k8: Int{8},
+    k9: Int{9},
+    k10: Int{10},
+    k11: Int{11},
+    k12: Int{12},
+    k13: Int{13},
+    k14: Int{14},
+    k15: Int{15},
+    k16: Int{16},
+    k17: Int{17},
+    last: Int,
+}
+
+#Recorded plan: fn(given: Plan) -> String { given.debug() }
+
+Read: struct {
+    text: String,
+
+    impl Diagnostic {
+        code: "known.Read",
+
+        what: fn(self) -> String { "read {self.text}" }
+
+        why: fn(self) -> String { "the routes, the job and the plan are not the ones expected" }
+
+        fix: fn(self) -> String { "write the expected ones" }
+    }
+}
+
+// Fills 4,096 blocks of a Dyn object's size (40 bytes) with numbers and frees
+// them, so that the hooks after it get their values in used memory.
+#On(compiler.settled) dirty: fn(_round: compiler.Round) -> [CompilerRejection] {
+    lists: [loop n in 1..4096 { [loop k in 0..<5 { n + k }] }]
+    ^sum: 0
+    loop list in lists {
+        loop item in list { sum += item }
+    }
+    assert(sum > 0)
+    [CompilerRejection]{}
+}
+
+EXPECTED: `Server.Get "/route0/:id", Server.Get "/route1/:id", Server.Get "/route2/:id", Server.Get "/route3/:id", Job 90min, plan Text("/route0/:id") Text("90min") Int(18)`
+
+// Reads the plan's object by key, also from a copy, and the written
+// arguments of each route and job.
+#On(compiler.settled) audit: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^read: [String]{}
+    loop type in round.types {
+        loop method in type.methods {
+            loop marker in method.markers {
+                loop arg in marker.args { read.push("{marker.name} {arg.value_text}") }
+            }
+        }
+    }
+    ^at: Int?{None}
+    loop (index, function) in round.functions {
+        loop marker in function.markers {
+            if marker.name != "Job" { skip }
+            loop arg in marker.args {
+                if arg.name == "every" { read.push("Job {arg.value_text}") }
+            }
+        }
+        loop call in function.recorded {
+            if !call.callee.ends_with("plan") { skip }
+            loop arg in call.args {
+                if arg.value == .Val(value) {
+                    copied: value.copy()
+                    read.push("plan {value["path"].debug()} {copied["every"].debug()} {copied["last"].debug()}")
+                    at = Val(index)
+                }
+            }
+        }
+    }
+    text: read.join(", ")
+    if text == EXPECTED { return [CompilerRejection]{} }
+    [CompilerRejection]{reject(Read{text: text}, at: round.functions[at ?? 0])}
+}
