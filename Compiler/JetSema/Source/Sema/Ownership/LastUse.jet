@@ -172,13 +172,13 @@ ownership_opt_expr_reenter: fn(ast_names: names.NameTable, tables: foundation.AS
 
 ownership_call_args_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, args: [foundation.CallArg], loops: [shared3.ScopeLoopEntry], nested_loops: Int, nested_labels: [String]) -> Int {
     limit: loops.len()
-    ^keep: -1
+    ^kept: -1
     loop arg in args {
         next: ownership_expr_reenter(ast_names, tables, own, arg.expr, loops, nested_loops, nested_labels)
-        if next > keep { keep = next }
-        if keep >= limit { return keep }
+        if next > kept { kept = next }
+        if kept >= limit { return kept }
     }
-    keep
+    kept
 }
 
 ownership_fallback_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, fallback: foundation.OrFallback, loops: [shared3.ScopeLoopEntry], nested_loops: Int, nested_labels: [String]) -> Int {
@@ -218,58 +218,58 @@ ownership_pattern_reenter: fn(ast_names: names.NameTable, tables: foundation.AST
     if foundation.ast_over_pattern_kind(tables, own, pattern) == {
         .Or -> {
             or_view: foundation.ast_over_pattern_or(tables, own, pattern)
-            ^keep: -1
+            ^kept: -1
             loop alt in or_view.alternatives {
                 next: ownership_pattern_reenter(ast_names, tables, own, alt, loops, nested_loops, nested_labels)
-                if next > keep { keep = next }
-                if keep >= limit { return keep }
+                if next > kept { kept = next }
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .Struct -> {
             struct_view: foundation.ast_over_pattern_struct(tables, own, pattern)
-            ^keep: -1
+            ^kept: -1
             loop field in struct_view.fields {
                 next: if field == {
                     .Value(_, _, value) -> ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels)
                     .Nested(_, _, inner) -> ownership_pattern_reenter(ast_names, tables, own, inner, loops, nested_loops, nested_labels)
                     .Bind(_, _, _, _) -> -1
                 }
-                if next > keep { keep = next }
-                if keep >= limit { return keep }
+                if next > kept { kept = next }
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .Variant -> {
             variant_view: foundation.ast_over_pattern_variant(tables, own, pattern)
-            ^keep: -1
+            ^kept: -1
             loop slot in variant_view.bindings {
                 next: ownership_pattern_slot_reenter(ast_names, tables, own, slot, loops, nested_loops, nested_labels)
-                if next > keep { keep = next }
-                if keep >= limit { return keep }
+                if next > kept { kept = next }
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .List -> {
             list_view: foundation.ast_over_pattern_list(tables, own, pattern)
-            ^keep: -1
+            ^kept: -1
             loop slot in list_view.items {
                 next: ownership_pattern_slot_reenter(ast_names, tables, own, slot, loops, nested_loops, nested_labels)
-                if next > keep { keep = next }
-                if keep >= limit { return keep }
+                if next > kept { kept = next }
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .Map -> {
             map_view: foundation.ast_over_pattern_map(tables, own, pattern)
-            ^keep: -1
+            ^kept: -1
             loop entry in map_view.entries {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, entry.key, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
-                keep = ownership_max_keep(keep, ownership_pattern_slot_reenter(ast_names, tables, own, entry.slot, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, entry.key, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
+                kept = ownership_max_keep(kept, ownership_pattern_slot_reenter(ast_names, tables, own, entry.slot, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .Present -> {
             if foundation.ast_over_pattern_present(tables, own, pattern).inner == .Val(nested) {
@@ -304,52 +304,52 @@ ownership_expr_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTab
         }
         .If -> {
             if_view: foundation.ast_over_expr_if(tables, own, expr)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, if_view.cond, loops, nested_loops, nested_labels)
-            if keep >= limit { return keep }
+            ^kept: ownership_expr_reenter(ast_names, tables, own, if_view.cond, loops, nested_loops, nested_labels)
+            if kept >= limit { return kept }
             then_exit: ownership_view_stmts_exit(ast_names, tables, own, if_view.then_body, loops, nested_loops, nested_labels)
-            keep = ownership_max_keep(keep, then_exit.keep)
-            if keep >= limit { return keep }
+            kept = ownership_max_keep(kept, then_exit.keep)
+            if kept >= limit { return kept }
             if then_exit.falls {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, if_view.then_value, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, if_view.then_value, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
             else_exit: ownership_view_stmts_exit(ast_names, tables, own, if_view.else_body, loops, nested_loops, nested_labels)
-            keep = ownership_max_keep(keep, else_exit.keep)
-            if keep >= limit { return keep }
+            kept = ownership_max_keep(kept, else_exit.keep)
+            if kept >= limit { return kept }
             if else_exit.falls {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, if_view.else_value, loops, nested_loops, nested_labels))
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, if_view.else_value, loops, nested_loops, nested_labels))
             }
-            keep
+            kept
         }
         .Lambda -> -1
         .Str -> {
             str_view: foundation.ast_over_expr_str(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             loop part in str_view.parts {
                 if part == .Interp(value, _) {
-                    keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
-                    if keep >= limit { return keep }
+                    kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
+                    if kept >= limit { return kept }
                 }
             }
-            keep
+            kept
         }
         .ListLit -> {
             list_view: foundation.ast_over_expr_list_lit(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             loop value in list_view.elements {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .CompareChain -> {
             chain_view: foundation.ast_over_expr_compare_chain(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             loop value in chain_view.operands {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .MemberSpread -> ownership_expr_reenter(ast_names, tables, own, foundation.ast_over_expr_member_spread(tables, own, expr).base, loops, nested_loops, nested_labels)
         .Spread -> ownership_expr_reenter(ast_names, tables, own, foundation.ast_over_expr_spread(tables, own, expr).value, loops, nested_loops, nested_labels)
@@ -374,14 +374,14 @@ ownership_expr_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTab
         }
         .MapLit -> {
             map_view: foundation.ast_over_expr_map_lit(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             loop entry in map_view.entries {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, entry.key, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, entry.value, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, entry.key, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, entry.value, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .Index -> {
             idx_view: foundation.ast_over_expr_index(tables, own, expr)
@@ -391,13 +391,13 @@ ownership_expr_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTab
         }
         .Slice -> {
             slice_view: foundation.ast_over_expr_slice(tables, own, expr)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, slice_view.base, loops, nested_loops, nested_labels)
-            if keep >= limit { return keep }
-            keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, slice_view.start, loops, nested_loops, nested_labels))
-            if keep >= limit { return keep }
-            keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, slice_view.end, loops, nested_loops, nested_labels))
-            if keep >= limit { return keep }
-            ownership_max_keep(keep, ownership_opt_expr_reenter(ast_names, tables, own, slice_view.range, loops, nested_loops, nested_labels))
+            ^kept: ownership_expr_reenter(ast_names, tables, own, slice_view.base, loops, nested_loops, nested_labels)
+            if kept >= limit { return kept }
+            kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, slice_view.start, loops, nested_loops, nested_labels))
+            if kept >= limit { return kept }
+            kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, slice_view.end, loops, nested_loops, nested_labels))
+            if kept >= limit { return kept }
+            ownership_max_keep(kept, ownership_opt_expr_reenter(ast_names, tables, own, slice_view.range, loops, nested_loops, nested_labels))
         }
         .Range -> {
             range_view: foundation.ast_over_expr_range(tables, own, expr)
@@ -407,101 +407,101 @@ ownership_expr_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTab
         }
         .Binary -> {
             bin_view: foundation.ast_over_expr_binary(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             ^cur: bin_view.left
-            ^first_right: bin_view.right
+            first_right: bin_view.right
             loop {
                 if foundation.ast_over_expr_kind(tables, own, cur) == .Binary {
                     inner: foundation.ast_over_expr_binary(tables, own, cur)
-                    keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, inner.right, loops, nested_loops, nested_labels))
-                    if keep >= limit { return keep }
+                    kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, inner.right, loops, nested_loops, nested_labels))
+                    if kept >= limit { return kept }
                     cur = inner.left
                 } else { break }
             }
-            keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, cur, loops, nested_loops, nested_labels))
-            if keep >= limit { return keep }
-            ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, first_right, loops, nested_loops, nested_labels))
+            kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, cur, loops, nested_loops, nested_labels))
+            if kept >= limit { return kept }
+            ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, first_right, loops, nested_loops, nested_labels))
         }
         .Call -> ownership_call_args_reenter(ast_names, tables, own, foundation.ast_over_expr_call(tables, own, expr).call.args, loops, nested_loops, nested_labels)
         .MethodCall -> {
             mc: foundation.ast_over_expr_method_call(tables, own, expr)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, mc.receiver, loops, nested_loops, nested_labels)
-            if keep >= limit { return keep }
+            ^kept: ownership_expr_reenter(ast_names, tables, own, mc.receiver, loops, nested_loops, nested_labels)
+            if kept >= limit { return kept }
             loop arg in mc.args {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, arg.expr, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, arg.expr, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .OptMethodCall -> {
             mc: foundation.ast_over_expr_opt_method_call(tables, own, expr)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, mc.receiver, loops, nested_loops, nested_labels)
-            if keep >= limit { return keep }
+            ^kept: ownership_expr_reenter(ast_names, tables, own, mc.receiver, loops, nested_loops, nested_labels)
+            if kept >= limit { return kept }
             loop arg in mc.args {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, arg.expr, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, arg.expr, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .CallValue -> {
             cv: foundation.ast_over_expr_call_value(tables, own, expr)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, cv.callee, loops, nested_loops, nested_labels)
-            if keep >= limit { return keep }
+            ^kept: ownership_expr_reenter(ast_names, tables, own, cv.callee, loops, nested_loops, nested_labels)
+            if kept >= limit { return kept }
             loop arg in cv.args {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, arg.expr, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, arg.expr, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .StructLit -> {
             sl: foundation.ast_over_expr_struct_lit(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             loop field in sl.fields {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, field.value, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, field.value, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .TypedLit -> {
             tl: foundation.ast_over_expr_typed_lit(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             if tl.body == {
                 .Fields(fields) -> {
                     loop field in fields {
-                        keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, field.value, loops, nested_loops, nested_labels))
-                        if keep >= limit { return keep }
+                        kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, field.value, loops, nested_loops, nested_labels))
+                        if kept >= limit { return kept }
                     }
                 }
                 .Elements(values) -> {
                     loop value in values {
-                        keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
-                        if keep >= limit { return keep }
+                        kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels))
+                        if kept >= limit { return kept }
                     }
                 }
                 .Entries(entries) -> {
                     loop entry in entries {
-                        keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, entry.key, loops, nested_loops, nested_labels))
-                        if keep >= limit { return keep }
-                        keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, entry.value, loops, nested_loops, nested_labels))
-                        if keep >= limit { return keep }
+                        kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, entry.key, loops, nested_loops, nested_labels))
+                        if kept >= limit { return kept }
+                        kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, entry.value, loops, nested_loops, nested_labels))
+                        if kept >= limit { return kept }
                     }
                 }
-                .Value(value) -> keep = ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels)
+                .Value(value) -> kept = ownership_expr_reenter(ast_names, tables, own, value, loops, nested_loops, nested_labels)
                 .ByteText(_) | .Empty -> {}
             }
-            keep
+            kept
         }
         .EnumLit -> {
             el: foundation.ast_over_expr_enum_lit(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             loop arg in el.args {
                 val: if arg == {
                     .Positional(v) | .Named(_, v) -> v
                 }
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, val, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, val, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .PatternTest -> {
             pt: foundation.ast_over_expr_pattern_test(tables, own, expr)
@@ -511,22 +511,22 @@ ownership_expr_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTab
         }
         .TupleLit -> {
             tl: foundation.ast_over_expr_tuple_lit(tables, own, expr)
-            ^keep: -1
+            ^kept: -1
             loop field in tl.fields {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, field.value, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, field.value, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .Pipe -> {
             pv: foundation.ast_over_expr_pipe(tables, own, expr)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, pv.head, loops, nested_loops, nested_labels)
-            if keep >= limit { return keep }
+            ^kept: ownership_expr_reenter(ast_names, tables, own, pv.head, loops, nested_loops, nested_labels)
+            if kept >= limit { return kept }
             loop step in pv.steps {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, step.value, loops, nested_loops, nested_labels))
-                if keep >= limit { return keep }
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, step.value, loops, nested_loops, nested_labels))
+                if kept >= limit { return kept }
             }
-            keep
+            kept
         }
         .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .Ident | .UnitLit | .Absent | .Todo | .NoElse | .ComptimeName | .TypeValue -> -1
     }
@@ -534,36 +534,36 @@ ownership_expr_reenter: fn(ast_names: names.NameTable, tables: foundation.ASTTab
 
 ownership_list_stmts_exit: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: [foundation.StmtNode], loops: [shared3.ScopeLoopEntry], nested_loops: Int, nested_labels: [String]) -> OwnershipLoopExit {
     ^falls: true
-    ^keep: -1
+    ^kept: -1
     ^index: statements.len() - 1
     loop index >= 0 {
         st: ownership_stmt_exit(ast_names, tables, own, statements[index], loops, nested_loops, nested_labels)
         if st.falls {
-            keep = ownership_max_keep(keep, st.keep)
+            kept = ownership_max_keep(kept, st.keep)
         } else {
             falls = false
-            keep = st.keep
+            kept = st.keep
         }
         index -= 1
     }
-    OwnershipLoopExit{falls: falls, keep: keep}
+    OwnershipLoopExit{falls: falls, keep: kept}
 }
 
 ownership_view_stmts_exit: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statements: View<foundation.StmtNode>, loops: [shared3.ScopeLoopEntry], nested_loops: Int, nested_labels: [String]) -> OwnershipLoopExit {
     ^falls: true
-    ^keep: -1
+    ^kept: -1
     ^index: statements.len() - 1
     loop index >= 0 {
         st: ownership_stmt_exit(ast_names, tables, own, statements[index], loops, nested_loops, nested_labels)
         if st.falls {
-            keep = ownership_max_keep(keep, st.keep)
+            kept = ownership_max_keep(kept, st.keep)
         } else {
             falls = false
-            keep = st.keep
+            kept = st.keep
         }
         index -= 1
     }
-    OwnershipLoopExit{falls: falls, keep: keep}
+    OwnershipLoopExit{falls: falls, keep: kept}
 }
 
 ownership_stmt_exit: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, statement: foundation.StmtNode, loops: [shared3.ScopeLoopEntry], nested_loops: Int, nested_labels: [String]) -> OwnershipLoopExit {
@@ -601,45 +601,45 @@ ownership_stmt_exit: fn(ast_names: names.NameTable, tables: foundation.ASTTables
         }
         .Switch -> {
             sv: foundation.ast_over_stmt_switch(tables, own, statement)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, sv.subject, loops, nested_loops, nested_labels)
+            ^kept: ownership_expr_reenter(ast_names, tables, own, sv.subject, loops, nested_loops, nested_labels)
             ^falls: sv.else_body == None
             loop arm in sv.arms {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, arm.cond, loops, nested_loops, nested_labels))
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, arm.cond, loops, nested_loops, nested_labels))
                 arm_exit: ownership_list_stmts_exit(ast_names, tables, own, arm.body, loops, nested_loops, nested_labels)
                 if arm_exit.falls || arm.through != None { falls = true }
-                keep = ownership_max_keep(keep, arm_exit.keep)
+                kept = ownership_max_keep(kept, arm_exit.keep)
             }
             if sv.else_body == .Val(eb) {
                 else_exit: ownership_view_stmts_exit(ast_names, tables, own, eb, loops, nested_loops, nested_labels)
                 if else_exit.falls { falls = true }
-                keep = ownership_max_keep(keep, else_exit.keep)
+                kept = ownership_max_keep(kept, else_exit.keep)
             }
-            OwnershipLoopExit{falls: falls, keep: keep}
+            OwnershipLoopExit{falls: falls, keep: kept}
         }
         .Loop -> {
             lv: foundation.ast_over_stmt_loop(tables, own, statement)
-            ^keep: -1
+            ^kept: -1
             if lv.head == {
                 .Forever -> {}
-                .While(cond) -> keep = ownership_expr_reenter(ast_names, tables, own, cond, loops, nested_loops, nested_labels)
+                .While(cond) -> kept = ownership_expr_reenter(ast_names, tables, own, cond, loops, nested_loops, nested_labels)
                 .For(_, _, _, kind, _) -> {
                     if kind == {
                         .Range(start, end, step, _) -> {
-                            keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, start, loops, nested_loops, nested_labels))
-                            keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, end, loops, nested_loops, nested_labels))
-                            keep = ownership_max_keep(keep, ownership_opt_expr_reenter(ast_names, tables, own, step, loops, nested_loops, nested_labels))
+                            kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, start, loops, nested_loops, nested_labels))
+                            kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, end, loops, nested_loops, nested_labels))
+                            kept = ownership_max_keep(kept, ownership_opt_expr_reenter(ast_names, tables, own, step, loops, nested_loops, nested_labels))
                         }
                         .In(coll, step, _) | .InMut(coll, step, _) -> {
-                            keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, coll, loops, nested_loops, nested_labels))
-                            keep = ownership_max_keep(keep, ownership_opt_expr_reenter(ast_names, tables, own, step, loops, nested_loops, nested_labels))
+                            kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, coll, loops, nested_loops, nested_labels))
+                            kept = ownership_max_keep(kept, ownership_opt_expr_reenter(ast_names, tables, own, step, loops, nested_loops, nested_labels))
                         }
                     }
                 }
                 .Counted(init, cond, step) -> {
-                    keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, init.init, loops, nested_loops, nested_labels))
-                    keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, cond, loops, nested_loops, nested_labels))
+                    kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, init.init, loops, nested_loops, nested_labels))
+                    kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, cond, loops, nested_loops, nested_labels))
                     if step == .Val(step_stmt) {
-                        keep = ownership_max_keep(keep, ownership_stmt_exit(ast_names, tables, own, step_stmt, loops, nested_loops, nested_labels).keep)
+                        kept = ownership_max_keep(kept, ownership_stmt_exit(ast_names, tables, own, step_stmt, loops, nested_loops, nested_labels).keep)
                     }
                 }
             }
@@ -647,7 +647,7 @@ ownership_stmt_exit: fn(ast_names: names.NameTable, tables: foundation.ASTTables
             loop existing in nested_labels { inner_labels.push("{existing}") }
             if lv.label == .Val(ns) { inner_labels.push(foundation.ast_over_name_text(ast_names, own, ns.name)) }
             body_exit: ownership_view_stmts_exit(ast_names, tables, own, lv.body, loops, nested_loops + 1, inner_labels)
-            OwnershipLoopExit{falls: true, keep: ownership_max_keep(keep, body_exit.keep)}
+            OwnershipLoopExit{falls: true, keep: ownership_max_keep(kept, body_exit.keep)}
         }
         .Marked -> ownership_view_stmts_exit(ast_names, tables, own, foundation.ast_over_stmt_marked(tables, own, statement).body, loops, nested_loops, nested_labels)
         .TaskGroup -> {
@@ -660,32 +660,32 @@ ownership_stmt_exit: fn(ast_names: names.NameTable, tables: foundation.ASTTables
         .ScopeMember -> ownership_view_stmts_exit(ast_names, tables, own, foundation.ast_over_stmt_scope_member(tables, own, statement).body, loops, nested_loops, nested_labels)
         .ComptimeIf -> {
             ci: foundation.ast_over_stmt_comptime_if(tables, own, statement)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, ci.cond, loops, nested_loops, nested_labels)
+            ^kept: ownership_expr_reenter(ast_names, tables, own, ci.cond, loops, nested_loops, nested_labels)
             then_exit: ownership_view_stmts_exit(ast_names, tables, own, ci.then_body, loops, nested_loops, nested_labels)
-            keep = ownership_max_keep(keep, then_exit.keep)
+            kept = ownership_max_keep(kept, then_exit.keep)
             if ci.else_body == .Val(eb) {
                 else_exit: ownership_view_stmts_exit(ast_names, tables, own, eb, loops, nested_loops, nested_labels)
-                keep = ownership_max_keep(keep, else_exit.keep)
-                return OwnershipLoopExit{falls: then_exit.falls || else_exit.falls, keep: keep}
+                kept = ownership_max_keep(kept, else_exit.keep)
+                return OwnershipLoopExit{falls: then_exit.falls || else_exit.falls, keep: kept}
             }
-            OwnershipLoopExit{falls: true, keep: keep}
+            OwnershipLoopExit{falls: true, keep: kept}
         }
         .ComptimeSwitch -> {
             cs: foundation.ast_over_stmt_comptime_switch(tables, own, statement)
-            ^keep: ownership_expr_reenter(ast_names, tables, own, cs.subject, loops, nested_loops, nested_labels)
+            ^kept: ownership_expr_reenter(ast_names, tables, own, cs.subject, loops, nested_loops, nested_labels)
             ^falls: cs.else_body == None
             loop arm in cs.arms {
-                keep = ownership_max_keep(keep, ownership_expr_reenter(ast_names, tables, own, arm.cond, loops, nested_loops, nested_labels))
+                kept = ownership_max_keep(kept, ownership_expr_reenter(ast_names, tables, own, arm.cond, loops, nested_loops, nested_labels))
                 arm_exit: ownership_list_stmts_exit(ast_names, tables, own, arm.body, loops, nested_loops, nested_labels)
                 if arm_exit.falls { falls = true }
-                keep = ownership_max_keep(keep, arm_exit.keep)
+                kept = ownership_max_keep(kept, arm_exit.keep)
             }
             if cs.else_body == .Val(eb) {
                 else_exit: ownership_view_stmts_exit(ast_names, tables, own, eb, loops, nested_loops, nested_labels)
                 if else_exit.falls { falls = true }
-                keep = ownership_max_keep(keep, else_exit.keep)
+                kept = ownership_max_keep(kept, else_exit.keep)
             }
-            OwnershipLoopExit{falls: falls, keep: keep}
+            OwnershipLoopExit{falls: falls, keep: kept}
         }
         .Defer | .Emit | .DeferClose -> OwnershipLoopExit{falls: true, keep: -1}
     }
