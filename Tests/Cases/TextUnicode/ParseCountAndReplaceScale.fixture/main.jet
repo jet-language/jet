@@ -1,0 +1,37 @@
+package: {
+    name: "parse_count_and_replace_scale"
+    authority: { allow: [IO] }
+}
+
+use parse: core.text.parse
+
+build_repeated: fn(unit: String, times: Int) -> String {
+    ^bytes: [U8]{}
+    u: unit.bytes()
+    loop _ in 0..<times {
+        loop b in u { bytes.push(b) }
+    }
+    String.from_bytes(bytes) !! panic("utf8")
+}
+
+run: fn() {
+    // Edge cases: empty needles, limits, adjacent, overlapping, multibyte.
+    assert_eq(parse.count("", ""), 1)
+    assert_eq(parse.count("é", ""), 3)
+    assert_eq(parse.count("aaaa", "aa"), 2)
+    assert_eq(parse.count("ababa", "aba"), 1)
+    assert_eq(parse.replace("é-é-é", "", "X", -1), "é-é-é")
+    assert_eq(parse.replace("a-b-c", "-", "+", 0), "a-b-c")
+    assert_eq(parse.replace("a-b-c", "-", "+", 1), "a+b-c")
+    assert_eq(parse.replace("aaaa", "aa", "X", -1), "XX")
+    assert_eq(parse.replace("ababa", "aba", "Z", -1), "Zba")
+    assert_eq(parse.replace("café-🚀-café", "é", "E", -1), "cafE-🚀-cafE")
+
+    // Large repeated input (50,000 matches = 150 KB): quadratic O(N^2) takes
+    // >30s, while linear offset scan + single buffer finishes in milliseconds.
+    big: build_repeated("ab,", 50000)
+    c: parse.count(big, ",")
+    r: parse.replace(big, ",", "++", -1)
+    r_lim: parse.replace(big, ",", "++", 5)
+    print("count={c} replace_bytes={r.count_bytes()} limited_bytes={r_lim.count_bytes()}")
+}
