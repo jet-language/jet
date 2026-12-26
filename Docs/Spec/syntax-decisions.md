@@ -612,6 +612,13 @@ their `State` row honestly, and when an indirect call cannot name its exact
 module globals, `jet inspect rights --json` and `jet doc` surface
 `touches_unknown` so callers see that unknown module state may be touched.
 
+### Typed package settings
+
+A package declares a setting with the ordinary typed default syntax, such
+as `tls: Bool{true}`. A build profile supplies `tls: false`, and the command
+line uses `--set tls=false`. See [package settings](Reference/packages-and-builds.md)
+for the allowed values and how the build selects a writer.
+
 ## Enforcement
 
 `Tests/Guards/decisions.jet` keeps decision IDs out of Compiler, Core and

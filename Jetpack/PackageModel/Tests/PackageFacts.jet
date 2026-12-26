@@ -506,7 +506,7 @@ layers: {
     assert(entry.contains("build: fn"))
 }
 
-#Test("typed settings use ordinary defaults through formatting and reparsing") {
+#Test("PackageFacts/settings_ctor_form uses ordinary defaults through formatting and reparsing") {
     source: "name: \"demo\"\nsettings: {{ tls: Bool{{true}}, api_base: String{{\"https://api.example.com\"}}, count: Int{{-42}}, least: Int{{-9223372036854775808}}, mask: Int{{0xff}}, mode: app.Mode{{.Fast}}, end: Char{{'}}'}}, quote: Char{{'\"'}}, // }}\n raw: String{{`x=,}}//`}}, multi: String{{\"\"\"\na=, // b\n\"\"\"}} }}\nversion: \"1\"\n"
     facts: shared4.PackageFacts.parse(source, "package.jet") !! panic("settings parse {err:Debug}")
     assert_eq(facts.settings["tls"].default, "true")
@@ -528,7 +528,7 @@ layers: {
     assert_eq(again.semantic_digest(), facts.semantic_digest())
 }
 
-#Test("settings require exactly one literal of the declared type") {
+#Test("PackageFacts/settings_ctor_form requires exactly one literal of the declared type") {
     loop bad in [String]{"Bool = true", "Bool", "Bool{{}}", "Bool{{true, false}}", "Bool{{1}}", "Int{{9223372036854775808}}", "String{{call()}}", "Char{{\"x\"}}", "Float{{1.5}}", "[Int]{{1}}", "Mode{{.Fast(1)}}"} {
         source: "name: \"demo\"\nsettings: {{ tls: {bad} }}\n"
         if shared4.PackageFacts.parse(source, "package.jet") == .Ok(_) { panic("accepted {bad}") }
@@ -536,7 +536,7 @@ layers: {
     }
 }
 
-#Test("decoded defaults share identity, and Config cannot declare them") {
+#Test("PackageFacts/settings_default_with_equals_in_string shares identity across spellings and stays package-only") {
     plain: "name: \"demo\"\nsettings: {{ label: String{{\"a=b,c//\"}} }}\n"
     raw: "name: \"demo\"\nsettings: {{ label: String{{`a=b,c//`}} }}\n"
     left: shared4.PackageFacts.parse(plain, "package.jet") !! panic("ordinary literal")
@@ -544,5 +544,31 @@ layers: {
     assert_eq(left.semantic_digest(), right.semantic_digest())
     if package_facts.ConfigFacts.parse("Config{{ settings: {{ tls: Bool{{true}} }} }}", "config.jet") == .Ok(_) {
         panic("only a package declares settings")
+    }
+}
+
+#Test("PackageFacts/settings_ctor_form rejects invalid defaults with the generic manifest diagnostic") {
+    loop bad in [String]{"Bool = true", "Bool{{1}}"} {
+        source: "name: \"demo\"\nsettings: {{ tls: {bad} }}\n"
+        if shared4.Manifest.parse("package.jet", source) == {
+            .Ok(_) -> panic("accepted {bad}")
+            .Err(error) -> {
+                assert_eq(error.diagnostic.code, "E1215")
+                assert_eq(error.diagnostic.why, "invalid value for `settings.tls`: `{bad}`")
+                assert_eq(error.diagnostic.fix, "check `package.jet` against Docs/Spec/syntax-decisions.md")
+            }
+        }
+    }
+}
+
+#Test("PackageFacts/settings_contributions_profile and default independently key the package") {
+    source: "name: \"demo\"\nsettings: {{ tls: Bool{{true}} }}\nbuild: {{ release: Build{{ settings: {{ tls: false }} }} }}\n"
+    facts: shared4.PackageFacts.parse(source, "package.jet") !! panic("profile parse {err:Debug}")
+    assert_eq(facts.settings["tls"].ty, "Bool")
+    assert_eq(facts.settings["tls"].default, "true")
+    assert_eq(facts.build_profiles[0].settings["tls"], "false")
+    loop changed in [String]{source.replace("true", "false"), source.replace("false", "true")} {
+        other: shared4.PackageFacts.parse(changed, "package.jet") !! panic("changed profile parse {err:Debug}")
+        assert(facts.semantic_digest() != other.semantic_digest())
     }
 }
