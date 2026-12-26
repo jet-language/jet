@@ -463,7 +463,9 @@ trace_wrote: fn(state: ^TraceState, path: ^^String, how: String) {
 }
 
 // Whether a thread runs one of the programs the caller answers for.
-trace_tool: fn(state: TraceState, thread: Int) -> Bool { state.tools.contains(trace_program(thread)) }
+trace_tool: fn(state: TraceState, thread: Int) -> Bool {
+    state.tools.contains(trace_program(thread))
+}
 
 // The program file a thread runs; "" for an image the loader put in its place
 // (x64_image_exec), which keeps the name of the program it left, but nothing
@@ -517,13 +519,17 @@ trace_start: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: I
     place: trace_place(^state, call, folder, address, true)
     if place.move() == {
         .Outside(path) -> {
-            if !trace_known(^state, path) { return }
+            if !trace_known(^state, path) {
+                return
+            }
             trace_loads(^state, call, path)
             trace_keep(^state, path, input_state.InputForm.Contents)
         }
-        .Missing(path) -> trace_keep(^state, path, input_state.InputForm.Contents)
+        .Missing(path) -> { trace_keep(^state, path, input_state.InputForm.Contents) }
         .Own -> {
-            if trace_known(^state, text) { trace_loads(^state, call, "/proc/{call.thread}/root{text}") }
+            if trace_known(^state, text) {
+                trace_loads(^state, call, "/proc/{call.thread}/root{text}")
+            }
         }
         .Settled -> {}
     }
@@ -550,11 +556,17 @@ trace_loads: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: Str
         trace_refuse(^state, "the kernel starts {path} through a program the recorder can't name")
         return
     }
-    if interpreter == "" { return }
+    if interpreter == "" {
+        return
+    }
     // The caller answers for all of a tool.
-    if !state.tools.contains(trace_link(path)) && !state.tools.contains(path) && !trace_known(^state, interpreter) { return }
+    if !state.tools.contains(trace_link(path)) && !state.tools.contains(path) && !trace_known(^state, interpreter) {
+        return
+    }
     if trace_seen(^state, call, interpreter) == {
-        .Outside(found) | .Missing(found) -> trace_keep(^state, found, input_state.InputForm.Contents)
+        .Outside(found) | .Missing(found) -> {
+            trace_keep(^state, found, input_state.InputForm.Contents)
+        }
         .Own | .Settled -> {}
     }
 }
@@ -753,10 +765,14 @@ trace_place: fn(state: ^TraceState, call: input_recorder.RecorderCall, folder: I
 }
 
 // Whether `path` is `folder` or in it.
-trace_holds: fn(folder: String, path: String) -> Bool { path == folder || path.starts_with("{folder}/") }
+trace_holds: fn(folder: String, path: String) -> Bool {
+    path == folder || path.starts_with("{folder}/")
+}
 
 // Whether `path` is in one of the command's own folders.
-trace_owned: fn(state: TraceState, path: String) -> Bool { state.own.any(fn(folder) { trace_holds(folder, path) }) }
+trace_owned: fn(state: TraceState, path: String) -> Bool {
+    state.own.any(fn(folder) { trace_holds(folder, path) })
+}
 
 // Whether `path` is among what jet builds beside a package or in its cache.
 // The command may write there, but what it finds there is an input: a
@@ -814,10 +830,14 @@ trace_seen: fn(state: ^TraceState, call: input_recorder.RecorderCall, text: ^^St
     if place == {
         // The command may change a product meanwhile.
         .Outside(path) -> {
-            if path == text && !trace_product(state.caches, state.root, path) { state.places[key] = false }
+            if path == text && !trace_product(state.caches, state.root, path) {
+                state.places[key] = false
+            }
         }
         .Missing(path) -> {
-            if path == text && !trace_product(state.caches, state.root, path) { state.places[key] = true }
+            if path == text && !trace_product(state.caches, state.root, path) {
+                state.places[key] = true
+            }
         }
         .Own | .Settled -> {}
     }
@@ -1046,7 +1066,7 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
     }
     second: parts[2]
     if second == {
-        "self" | "thread-self" -> return trace_process(^state, path, parts, 3)
+        "self" | "thread-self" -> return trace_process(^state, call, path, parts, 3)
         "sys" -> {
             return if trace_files.exists(path) {
                 TracePlace.Outside(path)
@@ -1071,7 +1091,7 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
         return TracePlace.Settled
     }
     if trace_link("/proc/{call.thread}/ns/pid") != trace_link("/proc/self/ns/pid") || !trace_files.exists("/proc/{process}") || trace_runner(state, call.thread) || trace_descends(state, process) {
-        return trace_process(^state, path, parts, 3)
+        return trace_process(^state, call, path, parts, 3)
     }
     trace_refuse(^state, "it looked at another program ({path})")
     TracePlace.Settled
@@ -1079,10 +1099,15 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
 
 // A file about one of the command's own processes. A path through a link of
 // the process reads somewhere else, and a folder's link is a way to list it.
-trace_process: fn(state: ^TraceState, path: String, parts: [String], at: Int) -> TracePlace {
+// jet's own test runner looks where each process stands to stop what a case
+// left running; no result depends on that.
+trace_process: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: String, parts: [String], at: Int) -> TracePlace {
     ^from: at
     if parts.len() > at + 1 && parts[at] == "task" { from = at + 2 }
-    if parts.len() > from && (parts[from] == "net" || parts[from] == "root" || parts[from] == "cwd" || (parts[from] == "fd" && parts.len() > from + 2)) {
+    if parts.len() <= from { return TracePlace.Settled }
+    folder: parts[from] == "root" || parts[from] == "cwd"
+    looks: folder && parts.len() == from + 1 && trace_runner(state, call.thread)
+    if parts[from] == "net" || (folder && !looks) || (parts[from] == "fd" && parts.len() > from + 2) {
         trace_refuse(^state, "it read {path}")
     }
     TracePlace.Settled
@@ -1144,7 +1169,8 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert(traced("for f in /proc/self/cwd/*; do :; done; exit 0").refusal.contains("it read /proc/"))
     assert_eq(traced("exec 9< {root}/a.txt; read x < /dev/fd/9; exit 0").refusal, "")
     // A name that goes back up is none of the known ones.
-    loop climbing in ["/dev/pts/../urandom", "/proc/self/../sys/kernel/random/uuid", "/sys/fs/cgroup/../../../dev/urandom"] {
+    loop climbing in
+        ["/dev/pts/../urandom", "/proc/self/../sys/kernel/random/uuid", "/sys/fs/cgroup/../../../dev/urandom"] {
         assert_eq(traced("read x < {climbing}; exit 0").refusal, "it used {climbing}, which goes back up")
     }
     assert(traced("cd /proc/self; read x < ../sys/kernel/random/uuid; exit 0").refusal.contains("which goes back up"))
