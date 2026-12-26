@@ -9,8 +9,9 @@
 // recorder tells it about both and about random numbers (trace_tell), and
 // the trace is refused. Nobody tells that about any other program, so a
 // command that starts one it didn't build is refused too (trace_start). A
-// trace doesn't see free memory or the load. It leaves the environment, the arguments, the limits and the machine to its
-// caller, who knows them.
+// trace lets a tool ask for free memory or the load. It leaves the
+// environment, the arguments, the limits and the machine to its caller, who
+// knows them.
 use {
     trace_files: core.files
     input_recorder
@@ -997,8 +998,12 @@ trace_mount_of: fn(mounts: [TraceMount], path: String) -> Int? {
 // every run as the clock does, and which can't be reused.
 trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^String) -> TracePlace {
     parts: path.split("/").to_list()
+    if path == "/dev/random" || path == "/dev/urandom" || path.starts_with("/proc/sys/kernel/random/") {
+        trace_refuse(^state, "it drew random numbers from {path}")
+        return TracePlace.Settled
+    }
     if path.starts_with("/dev") {
-        if ["/dev", "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/ptmx", "/dev/pts/ptmx", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd", "/dev/tty"].contains(path) || path.starts_with("/dev/pts") || path.starts_with("/dev/fd/") {
+        if ["/dev", "/dev/null", "/dev/zero", "/dev/full", "/dev/ptmx", "/dev/pts/ptmx", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd", "/dev/tty"].contains(path) || path.starts_with("/dev/pts") || path.starts_with("/dev/fd/") {
             return TracePlace.Settled
         }
         if trace_files.exists(path) {
@@ -1017,7 +1022,6 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
     if second == {
         "self" | "thread-self" -> return trace_process(^state, path, parts, 3)
         "sys" -> {
-            if path.starts_with("/proc/sys/kernel/random") { return TracePlace.Settled }
             return if trace_files.exists(path) {
                 TracePlace.Outside(path)
             } else {
@@ -1025,8 +1029,15 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
             }
         }
         "version" | "filesystems" | "cmdline" | "devices" | "modules" -> return TracePlace.Outside(path)
-        // The caller counts the processor; the others move at every run.
-        "cpuinfo" | "meminfo" | "stat" | "loadavg" | "uptime" | "vmstat" | "pressure" -> return TracePlace.Settled
+        // The caller counts the processor. The others move at every run: a tool
+        // only paces itself by them, any other program can answer with them.
+        "cpuinfo" -> return TracePlace.Settled
+        "meminfo" | "stat" | "loadavg" | "uptime" | "vmstat" | "pressure" -> {
+            if !state.tools.contains(trace_link("/proc/{call.thread}/exe")) {
+                trace_refuse(^state, "it read {path}, which moves at every run")
+            }
+            return TracePlace.Settled
+        }
         else -> {}
     }
     process: Int.parse(second) !! {
@@ -1099,6 +1110,10 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert(traced("(read x < /proc/1/stat); exit 0").refusal.contains("another program"))
     // What the compiler tells about a program it built.
     assert_eq(traced("[ -e '{TRACE_TOLD}reads the clock' ]; exit 0").refusal, "it has a program that reads the clock")
+    assert_eq(traced("read x < /dev/urandom; exit 0").refusal, "it drew random numbers from /dev/urandom")
+    assert_eq(traced("read x < /proc/sys/kernel/random/uuid").refusal, "it drew random numbers from /proc/sys/kernel/random/uuid")
+    // The shell is this command's tool, so its own look at the load is none.
+    assert_eq(traced("read x < /proc/loadavg").refusal, "")
     // An orphan ends the trace, or can't be looked into any more.
     assert(traced("sleep 3 >/dev/null 2>&1 & exit 0").refusal != "")
     // What lies among jet's products counts too, unless the command wrote it.
