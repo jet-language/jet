@@ -29,9 +29,9 @@ CompilerThreads: struct {
 
 // A request fixes only a user limit. Source size belongs to the phase
 // measuring its own work, never to the lifetime of the request.
-compiler_threads_request: fn(explicit: Int?, inherited: Int?, cores: Int, memory: Int?) -> CompilerThreads {
-    cap: if explicit == .Val(count) { Val(count) } else { inherited.copy() }
-    CompilerThreads{cap: cap, cores: cores, memory_available: memory.copy()}
+compiler_threads_request: fn(explicit: Int?, inherited: ^^Int?, cores: Int, memory: Int?) -> CompilerThreads {
+    cap: if explicit == .Val(count) { Val(count) } else { inherited }
+    CompilerThreads{cap: cap, cores: cores, memory_available: if memory == .Val(bytes) { Val(bytes) } else { None }}
 }
 
 // One thread: every phase runs its jobs inline, in order.
@@ -75,9 +75,9 @@ priv HostBudget: struct {
 
 priv HOST_BUDGET: Shared{HostBudget{available: None, compiles: 0}}
 
-compiler_threads_observe: fn(available: Int?) {
+compiler_threads_observe: fn(available: ^^Int?) {
     ^held: HOST_BUDGET.guard_edit()
-    if held.value.samples.len() == 0 { held.value.available = available.copy() }
+    if held.value.samples.len() == 0 { held.value.available = available }
 }
 
 // Private test handoff. Advance the host reading only at real automatic
@@ -117,7 +117,7 @@ compiler_threads_limit: fn(threads: CompilerThreads) -> Int { thread_budget(thre
 priv thread_budget: fn(threads: CompilerThreads) -> {limit: Int, sample: Int} {
     cores: if threads.cores < 1 { 1 } else { threads.cores }
     permit: HOST_BUDGET.guard_read()
-    ^limit: threads.cap.copy() ?? (permit.value.available.copy() ?? cores)
+    ^limit: if threads.cap == .Val(fixed) { fixed } else { permit.value.available.copy() ?? cores }
     if limit > cores { limit = cores }
     if limit < 1 { limit = 1 }
     sample: if threads.cap == None && permit.value.admitted.len() < permit.value.samples.len() {
