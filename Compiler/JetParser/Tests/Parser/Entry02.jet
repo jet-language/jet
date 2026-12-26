@@ -4,7 +4,10 @@ use {
     named_marker_groups_mod: jet_parser.named_marker_groups
 }
 use {
+    compiler_service: jet_foundation.compiler_service
     entry: jet_parser.entry
+    schema: jet_foundation.schema
+    test_artifacts: jet_foundation.test_artifacts
     items: jet_foundation.items
     marker_expressions
     marker_names: jet_foundation.marker_names
@@ -745,4 +748,22 @@ record: fn() {
     assert(foundation.ast_expr_kind(holder.program.tables, tagged_len) == .MethodCall, "the tagged value is the `.len()` call")
     len_call: foundation.ast_expr_method_call(holder.program.tables, tagged_len)
     assert(names_mod.ast_name_text(holder.names, len_call.method) == "len" && is_name_field(holder.program.tables, holder.names, len_call.receiver, "holder", "value"), "the call is `holder.value.len()`")
+}
+
+#Test("config and CLI defaults preserve signed large literals") {
+    p: program2(`run: fn() { literal: -(0x1_0000_0000_0000_0000) }`)
+    tables: p.program.tables
+    value: binding2(tables, func2(p, "run")).init
+    assert_eq(schema.cli_schema_job_default(p.names, tables, value), Val("-18446744073709551616"))
+    config: compiler_service.jet_config_plain_literal(p.names, tables, value) ?? panic("missing integer")
+    if config == .BigInt(decimal) {
+        assert_eq(decimal, "-18446744073709551616")
+    } else { panic("a wide count needs the BigInt carrier") }
+}
+
+#Test("test metadata reads the exact count without running the test") {
+    p: program2(`#Test("wide", reruns: 9223372036854775808) { assert(true) }`)
+    if p.program.items[0] == .Test(definition) {
+        assert_eq(test_artifacts.checked_test_reruns(p.program.tables, definition), 1 << 63)
+    } else { panic("expected a test") }
 }
