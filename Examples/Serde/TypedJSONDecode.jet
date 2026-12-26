@@ -1,0 +1,36 @@
+// Read only the fields the application needs. JSON still checks every
+// skipped value, and reports field failures in the same order as the tree.
+use core.encoding.json
+
+#Codable
+Reading: struct {
+    station: String,
+    samples: [Int],
+}
+
+run: fn() [FieldError]! {
+    text: `[{"station":"pier","extra":{"names":["a\"}","b"]},"samples":[7,11]},{"samples":[13],"station":"hill"}]`
+    readings: json.decode<[Reading]>(text)!
+    loop reading in readings {
+        print("{reading.station}: {reading.samples}")
+    }
+
+    invalid: `[{"samples":[1,false],"station":4},{"station":"pier"}]`
+    tree: json.parse(invalid) !! panic("{err}")
+    if tree.decode<[Reading]>() == {
+        .Ok(_) -> panic("expected field errors")
+        .Err(expected) -> {
+            if json.decode<[Reading]>(invalid) == {
+                .Ok(_) -> panic("expected field errors")
+                .Err(errors) -> {
+                    assert_eq(errors.len(), expected.len())
+                    loop i in 0..<errors.len() {
+                        assert_eq(errors[i].path, expected[i].path)
+                        assert_eq(errors[i].reason, expected[i].reason)
+                        print("{errors[i].path}: {errors[i].reason}")
+                    }
+                }
+            }
+        }
+    }
+}

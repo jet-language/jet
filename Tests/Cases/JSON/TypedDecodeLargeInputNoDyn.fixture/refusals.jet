@@ -1,0 +1,35 @@
+use core.encoding.json
+
+#Codable
+Row: struct {
+    id: Int,
+}
+
+// A bad field must not mask a later syntax error, even inside a member
+// the record does not read. Include escaped duplicates on both sides of
+// the small-object key scan and reuse the same nesting depth between rows.
+refused: fn(text: String) {
+    if json.decode<[Row]>(text) == {
+        .Ok(_) -> panic("malformed JSON accepted")
+        .Err(errors) -> {
+            assert_eq(errors.len(), 1)
+            assert_eq(errors[0].path, "")
+            print(errors[0].reason)
+        }
+    }
+}
+
+run: fn() {
+    escaped: json.decode<Row>(`{"\u0069d":5}`) !! panic("{err}")
+    assert_eq(escaped.id, 5)
+    fields: [loop i in 0..<20 { "\"key{i}\":{i}" }].join(",")
+    wide: "{{{fields}}}"
+    row: "{{\"id\":1,\"skip\":{wide}}}"
+    values: json.decode<[Row]>("[{row},{row}]") !! panic("{err}")
+    print("repeated object: {values.len()} rows")
+    refused(`[{"id":"bad","skip":{"x":1,"\u0078":2}}]`)
+    refused("[{row},\n{{\"id\":\"bad\",\"skip\":{{{fields},\"key\\u0030\":0}}}}]")
+    refused(`[{"id":"bad","skip":[{"a":"\ud800"}]}]`)
+    refused("[{row},\n{{\"id\":2,\"skip\":[1,]}}]")
+    refused("[{{\"id\":1,\"skip\":{"[".repeat(255)}0{"]".repeat(255)}}}]")
+}

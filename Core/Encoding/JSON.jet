@@ -624,7 +624,7 @@ events: fn(value: Dyn) -> [DataEvent] { append_events(value) }
 
 // Typed `json.decode<T>(text)`: the checker forwards the typed call here
 // (JetSema Calls/Core.jet). Parses through the RFC 8259 JSON grammar sink
-// preserving exact number lexemes until `Decode`, then decodes `Target`.
+// without building a value tree, then reads `Target` from the validated bytes.
 // A syntax error anywhere, or text after the value, fails the decode with one
 // root FieldError naming the line. The input is already a whole String in
 // memory, so its size is not bounded here; nesting stays bounded by the safe
@@ -637,16 +637,7 @@ events: fn(value: Dyn) -> [DataEvent] { append_events(value) }
 // `__decode_typed` of `text` that starts on line `first_line` of its input:
 // a syntax error names the input's line.
 priv decode_typed_from: fn<Target: Decode>(text: String, first_line: Int) -> Target [FieldError]! {
-    tree: json_syntax.json_parse_into(text, false, safe_limits().max_depth, 0, true) !! {
-        return Err(typed_parse_error(err, first_line))
-    }
-    value: tree.decode<Target>() !! return Err(err)
-    Ok(value)
-}
-
-priv typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError] {
-    line: if error.line == .Val(at_value) { at_value + first_line - 1 } else { 0 }
-    [FieldError]{FieldError{path: "", reason: "invalid JSON (line {line}): {error.reason}"}}
+    json_syntax.json_read<Target>(text, safe_limits().max_depth, first_line)!
 }
 
 // `input.json<Row>()` (JetSema sema_call_try_ambient_input_method): every

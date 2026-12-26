@@ -1,12 +1,13 @@
 // Compiler-private part of core.encoding.json: RFC 8259 JSON grammar and
-// streaming GrammarSink lowering directly to Dyn (with depth, duplicate-key,
-// and UTF-16 surrogate validation inside the sink), and the whole-text
-// admission core.encoding.json and core.encoding.jsonc share.
+// streaming admission shared by tree parsing and typed decoding. The sink
+// validates depth, duplicate keys and UTF-16 surrogates in both modes. Only
+// a tree consumer asks it to materialize the values.
 use {
-    core.encoding.[Dyn, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits]
+    core.encoding.[Decode, Dyn, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits, __DecodeSource, __Decoding]
     core.grammar.[Grammar]
     core.grammar.error.[GrammarError]
     core.grammar.sink.[GrammarSink]
+    math: core.math
     stream: __core_encoding_stream
 }
 
@@ -221,7 +222,17 @@ priv unescape_json_span: fn(raw: [U8], start: Int, end: Int, path: [String]) -> 
     Ok(s)
 }
 
+priv QuotedSpan: struct {
+    start: Int,
+    end: Int,
+    escaped: Bool,
+}
+
 priv JSONFrame: struct {
+    key_base: Int,
+    key_end: Int,
+    escaped: Bool,
+    nonempty: Bool,
     is_object: Bool,
     pushed_path: Bool,
     entries: [{key: String, value: Dyn}],
@@ -236,6 +247,9 @@ priv JSONFrame: struct {
 }
 
 priv JSONDynSink: struct {
+    check_only: Bool,
+    keys: [QuotedSpan],
+    key_count: Int,
     bytes: [U8],
     allow_duplicates: Bool,
     max_depth: Int,
@@ -252,13 +266,78 @@ priv JSONDynSink: struct {
     root: Dyn,
     error: EncodingError?,
 
+    // A typed read needs only the keys of currently open objects. In small
+    // objects compare spans of unescaped keys in place. Escapes and wide
+    // objects use the same decoded spelling as the tree's key index.
+    check_key: fn(^self, top: Int, end: Int) {
+        start: self.frames[top].pending_key_start
+        stop: self.frames[top].key_end
+        base: self.frames[top].key_base
+        wide: self.key_count - base >= JSON_SEEN_SCAN
+        ^first: -1
+        if wide {
+            if self.frames[top].positions.len() == 0 {
+                loop i in base..<self.key_count {
+                    key: self.keys[i]
+                    _: self.frames[top].positions.add(self.spelling(key.start, key.end), key.start)
+                }
+            }
+            name: self.spelling(start, stop)
+            first = self.frames[top].positions.get(name) ?? -1
+            if first < 0 { _: self.frames[top].positions.add(name, start) }
+        } else {
+            loop i in base..<self.key_count {
+                other: self.keys[i]
+                if self.frames[top].escaped || other.escaped {
+                    if self.spelling(start, stop) != self.spelling(other.start, other.end) { skip }
+                } else {
+                    if stop - start != other.end - other.start { skip }
+                    ^j: 1
+                    loop start + j < stop - 1 && self.bytes[start + j] == self.bytes[other.start + j] { j += 1 }
+                    if start + j != stop - 1 { skip }
+                }
+                first = other.start
+                break
+            }
+        }
+        if first >= 0 {
+            self.duplicate(self.spelling(start, stop), first, end)
+            return
+        }
+        span: QuotedSpan{start: start, end: stop, escaped: self.frames[top].escaped}
+        if self.key_count == self.keys.len() { self.keys.push(span) } else { self.keys[self.key_count] = span }
+        self.key_count += 1
+    }
+
+    spelling: fn(self, start: Int, end: Int) -> String {
+        unescape_json_span(self.bytes, start, end, self.path) !! panic("validated JSON key: {err.reason}")
+    }
+
+    duplicate: fn(^self, key: String, first: Int, end: Int) {
+        self.path.push(key.copy())
+        first_p: byte_place(self.bytes, first)
+        self.error = Val(syntax_at(self.bytes, end, self.path, "duplicate object key `{key}` (first at line {first_p.line}, column {first_p.column})"))
+        _: self.path.pop()
+    }
+
+    finish_checked: fn(^self) {
+        top: self.depth - 1
+        if top < 0 {
+            self.has_root = true
+            return
+        }
+        self.frames[top].has_pending_key = false
+        self.frames[top].saw_colon = false
+        self.frames[top].nonempty = true
+    }
+
     finish_value: fn(^self, val: ^^Dyn) {
-        if self.frames.len() == 0 {
+        if self.depth == 0 {
             self.root = val.move()
             self.has_root = true
             return
         }
-        top: self.frames.len() - 1
+        top: self.depth - 1
         if self.frames[top].is_object {
             name: self.path.pop() ?? self.frames[top].pending_key.copy()
             dup_pos: self.frames[top].pending_dup_pos
@@ -288,8 +367,8 @@ priv JSONDynSink: struct {
 
     open_container: fn(^self, is_object: Bool, start: Int) {
         ^pushed: false
-        if self.frames.len() > 0 {
-            parent: self.frames.len() - 1
+        if !self.check_only && self.depth > 0 {
+            parent: self.depth - 1
             if !self.frames[parent].is_object {
                 self.path.push("{self.frames[parent].items.len()}")
                 pushed = true
@@ -301,8 +380,22 @@ priv JSONDynSink: struct {
             if pushed { ^_: self.path.pop() }
             return
         }
+        // Validation retains one frame per depth. Popping a frame and
+        // rebuilding its lists and key index would allocate per container.
+        if self.check_only && self.depth <= self.frames.len() {
+            top: self.depth - 1
+            self.frames[top].key_base = self.key_count
+            self.frames[top].is_object = is_object
+            self.frames[top].nonempty = false
+            if self.frames[top].positions.len() > 0 { self.frames[top].positions = [String:Int]{} }
+            return
+        }
         self.frames.push(
             JSONFrame{
+                key_base: self.key_count,
+                key_end: 0,
+                escaped: false,
+                nonempty: false,
                 is_object: is_object,
                 pushed_path: pushed,
                 entries: [{key: String, value: Dyn}]{},
@@ -348,6 +441,11 @@ priv JSONDynSink: struct {
             }
             if {
                 kind == LEFTBRACE_KIND -> { self.open_container(true, start) }
+                self.check_only && (kind == RIGHTBRACE_KIND || kind == RIGHTBRACKET_KIND) -> {
+                    self.depth -= 1
+                    self.key_count = self.frames[self.depth].key_base
+                    self.finish_checked()
+                }
                 kind == RIGHTBRACE_KIND -> {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
@@ -362,8 +460,13 @@ priv JSONDynSink: struct {
                     self.finish_value(Dyn.Array(frame.items.move()))
                 }
                 kind == COLON_KIND -> {
-                    top: self.frames.len() - 1
+                    top: self.depth - 1
                     if top < 0 {
+                        return
+                    }
+                    if self.check_only {
+                        self.check_key(top, end)
+                        self.frames[top].saw_colon = true
                         return
                     }
                     key: self.frames[top].pending_key.copy()
@@ -384,10 +487,7 @@ priv JSONDynSink: struct {
                         pos = self.frames[top].positions.get(key) ?? -1
                     }
                     if pos >= 0 && !self.allow_duplicates {
-                        self.path.push(key.copy())
-                        first_p: byte_place(self.bytes, self.frames[top].first_offsets[pos])
-                        self.error = Val(syntax_at(self.bytes, end, self.path, "duplicate object key `{key}` (first at line {first_p.line}, column {first_p.column})"))
-                        _: self.path.pop()
+                        self.duplicate(key, self.frames[top].first_offsets[pos], end)
                         return
                     }
                     self.frames[top].pending_dup_pos = pos
@@ -395,6 +495,30 @@ priv JSONDynSink: struct {
                     self.path.push(key)
                 }
                 kind == STR_KIND -> {
+                    if self.check_only {
+                        // The grammar accepts only valid escapes. Pairing of
+                        // UTF-16 surrogates still needs the shared unescaper.
+                        ^escaped: false
+                        loop i in start + 1..<end - 1 {
+                            if self.bytes[i] == (U8{92}) {
+                                escaped = true
+                                _: unescape_json_span(self.bytes, start, end, self.path) !! {
+                                    self.error = Val(err)
+                                    return
+                                }
+                                break
+                            }
+                        }
+                        if self.expect_member_key {
+                            self.expect_member_key = false
+                            top: self.depth - 1
+                            self.frames[top].pending_key_start = start
+                            self.frames[top].key_end = end
+                            self.frames[top].escaped = escaped
+                            self.frames[top].has_pending_key = true
+                        } else { self.finish_checked() }
+                        return
+                    }
                     if self.expect_member_key {
                         self.expect_member_key = false
                         key: unescape_json_span(self.bytes, start, end, self.path) !! {
@@ -402,7 +526,7 @@ priv JSONDynSink: struct {
                             return
                         }
                         if !self.item_within(key, start) { return }
-                        top: self.frames.len() - 1
+                        top: self.depth - 1
                         if top < 0 {
                             return
                         }
@@ -420,8 +544,8 @@ priv JSONDynSink: struct {
                         }
                     }
                     ^pushed_elem: false
-                    if self.frames.len() > 0 {
-                        parent: self.frames.len() - 1
+                    if self.depth > 0 {
+                        parent: self.depth - 1
                         if !self.frames[parent].is_object {
                             self.path.push("{self.frames[parent].items.len()}")
                             pushed_elem = true
@@ -440,11 +564,16 @@ priv JSONDynSink: struct {
                     self.finish_value(Dyn.Text(text))
                 }
                 kind == NUM_KIND -> {
-                    raw_num: stream.text_from_bytes(self.bytes[start..end - 1]) !! panic("core.encoding.syntax.json.token: Core-built text is not UTF-8: {err:Debug}")
                     self.last_num_end = end
                     self.last_num_is_zero = (end - start == 1 && self.bytes[start] == (U8{48})) || (end - start == 2 && self.bytes[start] == (U8{45}) && self.bytes[start + 1] == (U8{48}))
+                    if self.check_only {
+                        self.finish_checked()
+                        return
+                    }
+                    raw_num: stream.text_from_bytes(self.bytes[start..end - 1]) !! panic("core.encoding.syntax.json.token: Core-built text is not UTF-8: {err:Debug}")
                     self.finish_value(stream.typed_number(raw_num))
                 }
+                self.check_only && (kind == TRUE_KIND || kind == FALSE_KIND || kind == NULL_KIND) -> self.finish_checked()
                 kind == TRUE_KIND -> { self.finish_value(Dyn.Bool(true)) }
                 kind == FALSE_KIND -> { self.finish_value(Dyn.Bool(false)) }
                 kind == NULL_KIND -> self.finish_value(Dyn.Null)
@@ -518,7 +647,8 @@ priv diagnose_value_error: fn(bytes: [U8], offset: Int, path: [String], typed_ra
     }
 }
 
-priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSink, typed_rail: Bool) -> EncodingError {
+priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSink) -> EncodingError {
+    typed_rail: sink.check_only
     offset: gerr.offset
     // Outside a string `//` and `/*` only ever open a comment, which strict
     // JSON has no place for.
@@ -539,8 +669,8 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
     if sink.has_root {
         return syntax_at(bytes, offset, sink.path, if typed_rail { "extra text after JSON value" } else { "unexpected trailing data after the JSON value" })
     }
-    if sink.frames.len() == 0 { return diagnose_value_error(bytes, offset, sink.path, typed_rail) }
-    top: sink.frames.len() - 1
+    if sink.depth == 0 { return diagnose_value_error(bytes, offset, sink.path, typed_rail) }
+    top: sink.depth - 1
     if sink.frames[top].is_object {
         if sink.frames[top].has_pending_key {
             if !sink.frames[top].saw_colon {
@@ -557,7 +687,7 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
             }
             return syntax_at(bytes, offset, sink.path, "object keys must be strings")
         }
-        if sink.frames[top].entries.len() == 0 {
+        if !sink.frames[top].nonempty && sink.frames[top].entries.len() == 0 {
             if offset < bytes.len() && bytes[offset] == (U8{34}) {
                 return diagnose_broken_string(bytes, offset, sink.path)
             }
@@ -574,19 +704,18 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
         }
         return diagnose_value_error(bytes, offset, sink.path, typed_rail)
     }
-    if sink.frames[top].items.len() == 0 {
+    if !sink.frames[top].nonempty && sink.frames[top].items.len() == 0 {
         return diagnose_value_error(bytes, offset, sink.path, typed_rail)
     }
     if offset >= bytes.len() { return syntax_at(bytes, offset, sink.path, "unterminated array") }
     syntax_at(bytes, offset, sink.path, "expected ',' or ']' after an array element")
 }
 
-/// Parses `text` directly through the RFC 8259 `Document` grammar into a
-/// streaming `GrammarSink` that builds `Dyn` while enforcing `max_depth`,
-/// `max_item_bytes` per decoded string or key (0 is no bound), duplicate-key
-/// policy, and UTF-16 surrogate validity.
-json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int, typed_rail: Bool) -> Dyn EncodingError! {
-    ^sink: JSONDynSink{
+priv new_sink: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int, check_only: Bool) -> JSONDynSink {
+    JSONDynSink{
+        check_only: check_only,
+        keys: [QuotedSpan]{},
+        key_count: 0,
         bytes: text.bytes(),
         allow_duplicates: allow_duplicates,
         max_depth: max_depth,
@@ -602,24 +731,231 @@ json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_it
         root: Dyn.Null,
         error: None,
     }
-    if Document.parse_into(text, ^sink) == {
-        .Ok(_) -> {
-            if sink.error == .Val(err) { return Err(err) }
-            if !sink.has_root { return Err(truncated_at(sink.bytes, sink.bytes.len(), sink.path)) }
-            Ok(sink.root.move())
+}
+
+priv parse_document: fn(text: String, sink: ^JSONDynSink) EncodingError! {
+    _: Document.parse_into(text, ^sink) !! {
+        if sink.error == .Val(failure) { return Err(failure.copy()) }
+        return Err(classify_grammar_error(sink.bytes, err, sink))
+    }
+    if sink.error == .Val(failure) { return Err(failure.copy()) }
+    if !sink.has_root { return Err(truncated_at(sink.bytes, sink.bytes.len(), sink.path)) }
+}
+
+/// Parses `text` directly through the RFC 8259 `Document` grammar into a
+/// streaming `GrammarSink` that builds `Dyn` while enforcing `max_depth`,
+/// `max_item_bytes` per decoded string or key (0 is no bound), duplicate-key
+/// policy, and UTF-16 surrogate validity.
+priv json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int) -> Dyn EncodingError! {
+    ^sink: new_sink(text, allow_duplicates, max_depth, max_item_bytes, false)
+    parse_document(text, ^sink)!
+    Ok(sink.root.move())
+}
+
+// Document.parse_into has already validated every token, including skipped
+// values. This cursor only locates boundaries. It never decides whether the
+// input is JSON. The generated reader owns field order, defaults and errors.
+priv JSONSource: struct {
+    bytes: [U8],
+    at: Int,
+    key: QuotedSpan,
+    max_depth: Int,
+
+    space: fn(^self) {
+        loop self.at < self.bytes.len() && self.bytes[self.at] <= (U8{32}) { self.at += 1 }
+    }
+
+    // Move past a validated quoted token, including any escaped quotes.
+    quoted: fn(^self) -> QuotedSpan {
+        start: self.at
+        ^escaped: false
+        self.at += 1
+        loop self.bytes[self.at] != (U8{34}) {
+            if self.bytes[self.at] == (U8{92}) {
+                escaped = true
+                self.at += 1
+            }
+            self.at += 1
         }
-        .Err(gerr) -> {
-            if sink.error == .Val(err) { return Err(err) }
-            Err(classify_grammar_error(sink.bytes, gerr, sink, typed_rail))
+        self.at += 1
+        QuotedSpan{start: start, end: self.at, escaped: escaped}
+    }
+
+    string_value: fn(^self) -> String {
+        start: self.at
+        _: self.quoted()
+        unescape_json_span(self.bytes, start, self.at, [String]{}) !! panic("validated JSON string: {err.reason}")
+    }
+
+    // One complete scalar or nested container. Braces in text are data.
+    advance: fn(^self) {
+        ^depth: 0
+        loop self.at < self.bytes.len() {
+            b: Int{self.bytes[self.at]}
+            if b == 34 {
+                _: self.quoted()
+                if depth == 0 { return }
+                skip
+            }
+            if b == 123 || b == 91 { depth += 1 }
+            if depth == 0 && (b <= 32 || b == 44 || b == 93 || b == 125) { return }
+            self.at += 1
+            if b == 125 || b == 93 {
+                depth -= 1
+                if depth == 0 { return }
+            }
         }
     }
+
+    enter: fn(^self, token: U8) -> Bool {
+        if self.bytes[self.at] != token { return false }
+        self.at += 1
+        true
+    }
+
+    more: fn(^self, end: U8) -> Bool {
+        self.space()
+        if self.enter(end) { return false }
+        if self.enter(U8{44}) { self.space() }
+        true
+    }
+
+    impl __DecodeSource {
+        begin_object: fn(^self) -> Bool { self.enter(U8{123}) }
+
+        object_members: fn(self) -> Int { -1 }
+
+        next_key: fn(^self) -> Bool {
+            if !self.more(U8{125}) { return false }
+            self.key = self.quoted()
+            self.space()
+            self.at += 1
+            self.space()
+            true
+        }
+
+        // A matched field borrows its wire key, even in a long list of
+        // records. Only escaped names and consumers of key text need a copy.
+        key_is: fn(self, name: String) -> Bool {
+            if self.key.escaped { return self.key_text() == name }
+            size: self.key.end - self.key.start - 2
+            if size != name.count_bytes() { return false }
+            loop i in 0..<size {
+                if self.bytes[self.key.start + 1 + i] != stream.byte_at(name, i) { return false }
+            }
+            true
+        }
+
+        key_text: fn(self) -> String {
+            unescape_json_span(self.bytes, self.key.start, self.key.end, [String]{}) !! panic("validated JSON key: {err.reason}")
+        }
+
+        key_near: fn(self, name: String) -> Bool { __Decoding.respells(self.key_text(), name) }
+
+        begin_array: fn(^self) -> Bool { self.enter(U8{91}) }
+
+        next_item: fn(^self) -> Bool { self.more(U8{93}) }
+
+        take_null: fn(^self) -> Bool {
+            if self.bytes[self.at] != (U8{110}) { return false }
+            self.at += 4
+            true
+        }
+
+        skip: fn(^self) { self.advance() }
+
+        // A hand-written Decode or a Dyn field needs exactly its own value.
+        // Never copy or parse the whole remaining suffix of a list.
+        capture: fn(^self) -> Dyn {
+            start: self.at
+            if self.bytes[start] == (U8{34}) { return Dyn.Text(self.string_value()) }
+            self.advance()
+            text: stream.text_from_bytes(self.bytes[start..<self.at]) !! panic("validated JSON bytes")
+            b: Int{self.bytes[start]}
+            if b == 123 || b == 91 {
+                return json_parse_into(text, false, self.max_depth, 0) !! panic("validated JSON value: {err.reason}")
+            }
+            if b == 110 { return Dyn.Null }
+            if b == 116 || b == 102 { return Dyn.Bool(b == 116) }
+            stream.typed_number(text)
+        }
+
+        read_int: fn(^self) -> Int [FieldError]! {
+            start: self.at
+            negative: self.bytes[start] == (U8{45})
+            digits: if negative { start + 1 } else { start }
+            ^end: digits
+            ^number: 0
+            loop end < self.bytes.len() && end - digits < 18 {
+                digit: Int{self.bytes[end]} - 48
+                if digit < 0 || digit > 9 { break }
+                number = number * 10 + digit
+                end += 1
+            }
+            // Long, decimal and exponent tokens go through the exact codec
+            // before constructing an Int, including its digit and scale limits.
+            next: if end < self.bytes.len() { Int{self.bytes[end]} } else { 0 }
+            if end > digits && (next <= 32 || next == 44 || next == 93 || next == 125) {
+                self.at = end
+                return Ok(if negative { 0 - number } else { number })
+            }
+            value: self.capture().decode<Int>() !! return Err(err)
+            Ok(value)
+        }
+
+        read_bool: fn(^self) -> Bool [FieldError]! {
+            b: Int{self.bytes[self.at]}
+            if b == 116 || b == 102 {
+                self.at += if b == 116 { 4 } else { 5 }
+                return Ok(b == 116)
+            }
+            value: self.capture().decode<Bool>() !! return Err(err)
+            Ok(value)
+        }
+
+        read_float: fn(^self) -> Float [FieldError]! {
+            start: self.at
+            b: Int{self.bytes[start]}
+            if b == 45 || (b >= 48 && b <= 57) {
+                self.advance()
+                text: stream.text_from_bytes(self.bytes[start..<self.at]) !! panic("validated JSON number")
+                if Float.parse(text) == .Ok(number) && math.is_finite(number) { return Ok(number) }
+                // The destination codec owns the exact error on overflow.
+                self.at = start
+            }
+            value: self.capture().decode<Float>() !! return Err(err)
+            Ok(value)
+        }
+
+        read_string: fn(^self) -> String [FieldError]! {
+            if self.bytes[self.at] == (U8{34}) { return Ok(self.string_value()) }
+            value: self.capture().decode<String>() !! return Err(err)
+            Ok(value)
+        }
+    }
+}
+
+json_read: fn<Target: Decode>(text: String, max_depth: Int, first_line: Int) -> Target [FieldError]! {
+    ^sink: new_sink(text, false, max_depth, 0, true)
+    parse_document(text, ^sink) !! {
+        line: if err.line == .Val(at_value) { at_value + first_line - 1 } else { 0 }
+        return Err([FieldError]{FieldError{path: "", reason: "invalid JSON (line {line}): {err.reason}"}})
+    }
+    ^source: JSONSource{
+        bytes: sink.bytes.move(),
+        at: 0,
+        key: QuotedSpan{start: 0, end: 0, escaped: false},
+        max_depth: max_depth,
+    }
+    source.space()
+    __Decoding.read<Target, JSONSource>(^source)!
 }
 
 /// Parses `text` using the RFC 8259 `Document` grammar sink and lowers
 /// directly to `Dyn`, returning `None` on any syntax, surrogate, depth,
 /// item-size, or disallowed duplicate-key error.
 json_parse_dyn: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_item_bytes: Int{16777216}) -> Dyn? {
-    if json_parse_into(text, allow_duplicates, max_depth, max_item_bytes, false) == {
+    if json_parse_into(text, allow_duplicates, max_depth, max_item_bytes) == {
         .Ok(value) -> Val(value)
         .Err(_) -> None
     }
@@ -643,10 +979,10 @@ json_parse_text: fn(text: String, allow_duplicates: Bool, limits: EncodingLimits
     }
     if comments && text.contains("/") {
         blanked: blank_comments(text)!
-        value: json_parse_into(blanked, allow_duplicates, limits.max_depth, limits.max_item_bytes, false)!
+        value: json_parse_into(blanked, allow_duplicates, limits.max_depth, limits.max_item_bytes)!
         return Ok(value)
     }
-    json_parse_into(text, allow_duplicates, limits.max_depth, limits.max_item_bytes, false)!
+    json_parse_into(text, allow_duplicates, limits.max_depth, limits.max_item_bytes)!
 }
 
 // A bound the whole input or the caller's limits break, before any byte is
