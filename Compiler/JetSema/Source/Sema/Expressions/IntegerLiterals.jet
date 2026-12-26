@@ -3,7 +3,6 @@
 use foundation: jet_foundation.common
 use {
     core_heads
-    names: jet_foundation.names
     type_views: jet_foundation.type_views
 }
 
@@ -50,63 +49,19 @@ expr_integer_fits: fn(value: Int, signed: Bool, bits: Int) -> Bool {
     value >= bounds.lo && value <= bounds.hi
 }
 
-// The token's i64 field is only a fast path. An integer literal's exact value
-// comes from its preserved spelling; a spelling that is not an integer literal
-// keeps the token value.
-expr_exact_integer_literal: fn(value: Int, raw: String?) -> Int {
-    text: raw.copy() ?? return value
-    bytes: text.bytes()
-    ^i: 0
-    ^negative: false
-    if bytes.len() > 0 && (Int{bytes[0]} == 45 || Int{bytes[0]} == 43) {
-        negative = Int{bytes[0]} == 45
-        i = 1
-    }
-    ^radix: 10
-    if i + 1 < bytes.len() && (Int{bytes[i]}) == 48 {
-        marker: Int{bytes[i + 1]}
-        if marker == {
-            120 | 88 -> radix = 16
-            111 | 79 -> radix = 8
-            98 | 66 -> radix = 2
-            else -> {}
-        }
-        if radix != 10 { i += 2 }
-    }
-    ^exact: 0
-    ^digits: 0
-    loop i < bytes.len() {
-        code: Int{bytes[i]}
-        i += 1
-        if code == 95 { skip }
-        digit: if {
-            code >= 48 && code <= 57 -> code - 48
-            code >= 97 && code <= 122 -> code - 87
-            code >= 65 && code <= 90 -> code - 55
-            else -> radix
-        }
-        if digit >= radix { return value }
-        exact = exact * radix + digit
-        digits += 1
-    }
-    if digits == 0 { return value }
-    if negative { -exact } else { exact }
-}
-
 // Only a written negative numeral selects the Fraction carrier;
 // a dynamic exponent (including unary minus on a name) remains Int.
-expr_written_negative_integer: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> Bool {
+expr_written_negative_integer: fn(tables: foundation.ASTTables, own: foundation.ASTTables, value: foundation.ExprNode) -> Bool {
     if foundation.ast_over_expr_kind(tables, own, value) == {
         .Paren -> {
             paren_view: foundation.ast_over_expr_paren(tables, own, value)
             inner: paren_view.value
-            expr_written_negative_integer(ast_names, tables, own, inner)
+            expr_written_negative_integer(tables, own, inner)
         }
         .Int -> {
             int_view: foundation.ast_over_expr_int(tables, own, value)
             integer: int_view.value
-            raw: int_view.raw
-            expr_exact_integer_literal(integer, (if raw != names.name_empty() { Val(foundation.ast_over_name_text(ast_names, own, raw)) } else { None })) < 0
+            integer < 0
         }
         .Unary -> {
             unary_view: foundation.ast_over_expr_unary(tables, own, value)
@@ -117,8 +72,7 @@ expr_written_negative_integer: fn(ast_names: names.NameTable, tables: foundation
                 .Int -> {
                     int_view_2: foundation.ast_over_expr_int(tables, own, inner)
                     integer: int_view_2.value
-                    raw: int_view_2.raw
-                    expr_exact_integer_literal(integer, (if raw != names.name_empty() { Val(foundation.ast_over_name_text(ast_names, own, raw)) } else { None })) > 0
+                    integer > 0
                 }
                 .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
             }
@@ -139,14 +93,14 @@ expr_negative_int_power: fn(type_table: foundation.Interner, type_delta: ^[found
 // Every synthesized unbounded literal shares the native i64/BigInt boundary,
 // since Jet's exact Int carrier is wider than a lowered integer literal.
 expr_unbounded_integer_literal: fn(value: Int, span: foundation.Span) -> TExpr {
-    kind: if value >= -9223372036854775807 - 1 && value <= 9223372036854775807 { TExprKind.IntLit{value: value, width: None} } else { TExprKind.CtLit{value: foundation.TComptimeValue.BigInt{decimal: "{value}"}} }
+    kind: if foundation.integer_fits_i64(value) { TExprKind.IntLit{value: value, width: None} } else { TExprKind.CtLit{value: foundation.TComptimeValue.BigInt{decimal: "{value}"}} }
     TExpr{ty: foundation.TYPE_ID_INT, kind: kind, span: span}
 }
 
 // A literal outside the i64 range keeps its exact value as a BigInt constant; a fixed-width one
 // crosses the checked Int-to-fixed conversion.
 expr_int_literal_tree: fn(type_delta: [foundation.InternerDelta], value: Int, ty: foundation.TypeID, width: foundation.TIntegerWidth?, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables) -> TExpr? {
-    if value >= -9223372036854775807 - 1 && value <= 9223372036854775807 {
+    if foundation.integer_fits_i64(value) {
         return Val(TExpr{ty: ty, kind: TExprKind.IntLit{value: value, width: width.copy()}, span: span})
     }
     big: expr_unbounded_integer_literal(value, span)

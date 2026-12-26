@@ -139,7 +139,7 @@ trait_constant_literal: fn(ast_names: names_mod.NameTable, tables: foundation.AS
         .Int -> {
             int_view: foundation.ast_expr_int(tables, expr)
             value: int_view.value
-            return Val(foundation.TComptimeValue.Int{value: value})
+            return Val(foundation.checked_integer_value(value))
         }
         .Float -> {
             float_view: foundation.ast_expr_float(tables, expr)
@@ -176,7 +176,7 @@ trait_constant_literal: fn(ast_names: names_mod.NameTable, tables: foundation.AS
                 .Int -> {
                     int_view: foundation.ast_expr_int(tables, operand)
                     value: int_view.value
-                    return Val(foundation.TComptimeValue.Int{value: 0 - value})
+                    return Val(foundation.checked_integer_value(-value))
                 }
                 .Float -> {
                     float_view: foundation.ast_expr_float(tables, operand)
@@ -194,17 +194,9 @@ trait_constant_literal: fn(ast_names: names_mod.NameTable, tables: foundation.AS
 // Scalar `literal` as a value of `ty`, None when it is not one.
 trait_constant_fit: fn(type_table: foundation.Interner, type_delta: [foundation.InternerDelta], literal: foundation.TComptimeValue, ty: foundation.TypeID) -> foundation.TComptimeValue? {
     if literal == {
-        .Int(value) -> {
-            if foundation.types_view(type_table, type_delta, ty) == {
-                .Int -> return Val(foundation.TComptimeValue.Int{value: value})
-                .IntN(signed, bits) -> {
-                    if trait_constant_int_fits(value, signed, bits) {
-                        return Val(foundation.TComptimeValue.Int{value: value})
-                    }
-                    return None
-                }
-                .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return None
-            }
+        .Int(_) | .BigInt(_) -> {
+            number: foundation.checked_integer_number(literal) ?? return None
+            return shared3.comptime_fold_int(type_table, type_delta, number, ty)
         }
         .Float(value, bits) -> {
             if foundation.types_view(type_table, type_delta, ty) == .Float && bits == 64 {
@@ -216,17 +208,8 @@ trait_constant_fit: fn(type_table: foundation.Interner, type_delta: [foundation.
         .Bool(value) -> return if foundation.types_view(type_table, type_delta, ty) == .Bool { Val(foundation.TComptimeValue.Bool{value: value}) } else { None }
         .Char(value) -> return if foundation.types_view(type_table, type_delta, ty) == .Char { Val(foundation.TComptimeValue.Char{value: value}) } else { None }
         .String(value) -> return if foundation.types_view(type_table, type_delta, ty) == .String { Val(foundation.TComptimeValue.String{value: value.copy()}) } else { None }
-        .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
+        .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Unit | .Function(_) -> None
     }
-}
-
-// Whether `value` is in the range of the `bits`-wide integer.
-trait_constant_int_fits: fn(value: Int, signed: Bool, bits: Int) -> Bool {
-    if bits >= 64 { return signed || value >= 0 }
-    width: if signed { bits - 1 } else { bits }
-    limit: if width > 0 { 1 << width } else { 1 }
-    if signed { return value >= 0 - limit && value < limit }
-    value >= 0 && value < limit
 }
 
 // An optional constant: `None` is the clean failure of `ty`; `Val(x)` or a

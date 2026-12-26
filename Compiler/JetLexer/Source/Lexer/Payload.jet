@@ -173,52 +173,8 @@ digit_value: fn(value: Int) -> Int {
 }
 
 parse_integer_literal: fn(text: String) -> Int? {
-    clean: strip_underscores(text)
-    raw: clean.bytes()
-    if raw.len() == 0 { return None }
-    // value * radix + digit <= I64 max (2^63 - 1) exactly when value < limit,
-    // or value == limit and digit <= rest, with limit = max /% radix and rest
-    // its remainder. Spelled out per radix: max itself is past the runtime's
-    // inline Int range, so computing them per literal costs a big Int
-    // division; every limit below is inline.
-    ^radix: 10
-    ^limit: 922337203685477580
-    ^rest: 7
-    ^i: 0
-    if raw.len() > 1 && (Int{raw[0]}) == 48 {
-        marker: Int{raw[1]}
-        if marker == {
-            120 | 88 -> {
-                radix = 16
-                limit = 576460752303423487
-                rest = 15
-                i = 2
-            }
-            111 | 79 -> {
-                radix = 8
-                limit = 1152921504606846975
-                rest = 7
-                i = 2
-            }
-            98 | 66 -> {
-                radix = 2
-                limit = 4611686018427387903
-                rest = 1
-                i = 2
-            }
-            else -> {}
-        }
-    }
-    if i >= raw.len() { return None }
-    ^value: 0
-    loop i < raw.len() {
-        digit: digit_value(Int{raw[i]})
-        if digit < 0 || digit >= radix { return None }
-        if value > limit || (value == limit && digit > rest) { return None }
-        value = value * radix + digit
-        i += 1
-    }
-    Val(value)
+    raw: text.bytes()
+    parse_integer_bytes(raw, 0, raw.len())
 }
 
 parse_float_literal: fn(text: String) -> Float? {
@@ -1227,28 +1183,20 @@ decode_char: fn(text: String, source_start: Int, diagnostics: ^[foundation.Diagn
 parse_integer_bytes: fn(source: [U8], start: Int, end: Int) -> Int? {
     if start >= end { return None }
     ^radix: 10
-    ^limit: 922337203685477580
-    ^rest: 7
     ^i: start
     if end - start > 1 && source[start] == (U8{48}) {
         marker: Int{source[start + 1]}
         if marker == {
             120 | 88 -> {
                 radix = 16
-                limit = 576460752303423487
-                rest = 15
                 i = start + 2
             }
             111 | 79 -> {
                 radix = 8
-                limit = 1152921504606846975
-                rest = 7
                 i = start + 2
             }
             98 | 66 -> {
                 radix = 2
-                limit = 4611686018427387903
-                rest = 1
                 i = start + 2
             }
             else -> {}
@@ -1264,7 +1212,6 @@ parse_integer_bytes: fn(source: [U8], start: Int, end: Int) -> Int? {
         }
         digit: digit_value(b)
         if digit < 0 || digit >= radix { return None }
-        if value > limit || (value == limit && digit > rest) { return None }
         value = value * radix + digit
         saw_digit = true
         i += 1
@@ -1311,7 +1258,7 @@ numeric_payload: fn(kind: Int, source: [U8], start: Int, end: Int, tables: ^shar
         return {decoded: decoded, literal: literal_row(^tables, number_literal(None, Val(parse_float_literal(number_text) ?? Float{0}), suffix))}
     }
     decoded: if kind == shared.TOKEN_UNIT_NUMBER { names.name_intern(^tables.names, decimal_number_spelling(foundation.byte_text(source, start, bounded_end))) } else { intern_source(^tables, source, start, bounded_end) }
-    {decoded: decoded, literal: literal_row(^tables, number_literal(Val(parse_integer_bytes(source, start, bounded_end) ?? 0), None, suffix))}
+    {decoded: decoded, literal: literal_row(^tables, number_literal(parse_integer_bytes(source, start, bounded_end), None, suffix))}
 }
 
 // Identifier check: reserved double-underscore names. No identifier is

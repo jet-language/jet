@@ -3552,6 +3552,15 @@ type_union_case_conflicts_in: fn(type_delta: [foundation.InternerDelta], members
     type_union_case_conflicts(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, members, [foundation.Item]{}, span, ^diagnostics)
 }
 
+// The length becomes a signed machine count when a fixed list is laid out.
+type_fixed_length_valid: fn(length: foundation.Measure, span: foundation.Span, diagnostics: ^[foundation.Diagnostic]) -> Bool {
+    if foundation.measure_literal_value(length) == .Val(count) && (count < 0 || !foundation.integer_fits_i64(count)) {
+        diagnostics.push(error2("E0963", span, "fixed-size list length `{count}` is outside the supported range", "a list length must fit a non-negative signed machine count", "use a length from 0 through 9223372036854775807"))
+        return false
+    }
+    true
+}
+
 // A fixed length `[T#N]` in a declared member type names an integer constant, a
 // generic length, or a module value argument (generic modules are expanded
 // before registration). A name that is none of these is E0963 at the written
@@ -3559,6 +3568,7 @@ type_union_case_conflicts_in: fn(type_delta: [foundation.InternerDelta], members
 type_unknown_measure_names: fn(type_delta: ^[foundation.InternerDelta], graph: RegistrationGraph, caller: Int, ty: foundation.TypeID, span: foundation.Span, generic_names: [String], diagnostics: ^[foundation.Diagnostic]) {
     if foundation.types_view(graph.interner, type_delta, ty) == {
         .FixedList(inner, len) -> {
+            if !type_fixed_length_valid(len, span, ^diagnostics) { return }
             if type_measure_unknown_name(^type_delta, graph, caller, len, generic_names) == .Val(unknown) {
                 diagnostics.push(error2("E0963", span, "a fixed-size list length must resolve to a compile-time integer", "the measure name `{unknown}` is not a declared constant or module value parameter", "use an integer literal, an integer constant, or a module Int value argument"))
                 return

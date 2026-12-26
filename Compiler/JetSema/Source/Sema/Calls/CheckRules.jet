@@ -258,7 +258,7 @@ rule_literal: fn(ast_names: names.NameTable, tables: foundation.ASTTables, own: 
     kind: foundation.ast_over_expr_kind(tables, own, expression)
     if kind == .Int && foundation.ast_over_expr_int(tables, own, expression).width == None {
         int_view: foundation.ast_over_expr_int(tables, own, expression)
-        return Val(shared3.RuleHeardArg{ty: foundation.TYPE_ID_INT, known: Val(foundation.TComptimeValue.Int{value: shared3.expr_exact_integer_literal(int_view.value, (if int_view.raw != names.name_empty() { Val(foundation.ast_over_name_text(ast_names, own, int_view.raw)) } else { None }))})})
+        return Val(shared3.RuleHeardArg{ty: foundation.TYPE_ID_INT, known: Val(foundation.checked_integer_value(int_view.value))})
     }
     if kind == .Bool {
         return Val(shared3.RuleHeardArg{ty: foundation.TYPE_ID_BOOL, known: Val(foundation.TComptimeValue.Bool{value: foundation.ast_over_expr_bool(tables, own, expression).value})})
@@ -626,7 +626,7 @@ rule_known_list: fn(type_delta: ^[foundation.InternerDelta], tables: foundation.
 
 // The negation of known number `value`; None for anything else.
 rule_known_negation: fn(value: foundation.TComptimeValue) -> foundation.TComptimeValue? {
-    if value == .Int(number) { return Val(foundation.TComptimeValue.Int{value: 0 - number}) }
+    if foundation.checked_integer_number(value) == .Val(number) { return Val(foundation.checked_integer_value(-number)) }
     if value == .Float(number, bits) {
         return Val(foundation.TComptimeValue.Float{value: number * -1.0, bits: bits})
     }
@@ -760,7 +760,12 @@ rule_known_written: fn(type_delta: ^[foundation.InternerDelta], tables: foundati
         }
         return Val(foundation.TComptimeValue.String{value: text})
     }
-    if foundation.ast_over_expr_kind(tables, own, expression) == .Int { return Val(foundation.TComptimeValue.Int{value: foundation.ast_over_expr_int(tables, own, expression).value}) }
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Int { return Val(foundation.checked_integer_value(foundation.ast_over_expr_int(tables, own, expression).value)) }
+    if foundation.ast_over_expr_kind(tables, own, expression) == .Unary {
+        unary: foundation.ast_over_expr_unary(tables, own, expression)
+        if unary.op != foundation.UnOp.Neg { return None }
+        return rule_known_negation(rule_known_written(^type_delta, tables, own, graph, module_index, unary.operand, depth + 1) ?? return None)
+    }
     if foundation.ast_over_expr_kind(tables, own, expression) == .Float {
         float_view: foundation.ast_over_expr_float(tables, own, expression)
         number: float_view.value
@@ -877,7 +882,7 @@ CALL_RULE_F32_MAX: Float{340282346638528859811704183484516925440.0}
 rule_value_dyn: fn(type_delta: ^[foundation.InternerDelta], graph: shared3.RegistrationGraph, caller: Int, ty: foundation.TypeID, value: foundation.TComptimeValue, depth: Int) -> foundation.TComptimeValue? {
     if depth > CALL_RULE_VALUE_DEPTH { return None }
     // An Int the build holds in a word is its own Dyn payload: no fold.
-    if ty == foundation.TYPE_ID_INT && value == .Int(small) && shared3.comptime_fold_small_int(small) {
+    if ty == foundation.TYPE_ID_INT && value == .Int(small) && foundation.integer_fits_i64(small) {
         return Val(rule_dyn("Int", foundation.TComptimeValue.Int{value: small}))
     }
     if ty == foundation.TYPE_ID_INT || foundation.types_view(graph.interner, type_delta, ty) == .IntN(_, _) {
