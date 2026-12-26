@@ -1940,9 +1940,22 @@ referenced: fn(source: String) -> Referenced {
     ^names: [String]{}
     ^seen: [String:Bool]{}
     ^called: [String:Bool]{}
+    // A local function hides a package function only in its enclosing
+    // block. The next test or sibling block can call the package function.
+    ^helpers: [String]{}
+    ^levels: [Int]{}
+    ^depth: 0
     core: core_aliases(source)
     ^at: 0
     loop at < raw.len() {
+        if raw[at] == (U8{123}) { depth += 1 }
+        if raw[at] == (U8{125}) {
+            loop levels.len() > 0 && levels[levels.len() - 1] == depth {
+                ^_: levels.pop()
+                ^_: helpers.pop()
+            }
+            depth -= 1
+        }
         if !is_ident_byte(raw[at]) {
             at += 1
             skip
@@ -1954,6 +1967,18 @@ referenced: fn(source: String) -> Referenced {
             ^before: at
             loop before > 0 && is_space(raw[before - 1]) { before -= 1 }
             member_access: before > 0 && raw[before - 1] == (U8{46})
+            if depth > 0 && !member_access {
+                ^colon: end
+                loop colon < raw.len() && is_space(raw[colon]) { colon += 1 }
+                if colon < raw.len() && raw[colon] == (U8{58}) && kind_declaration(raw, at).is_fn {
+                    helpers.push(name.copy())
+                    levels.push(depth)
+                }
+                if helpers.contains(name) {
+                    at = end
+                    skip
+                }
+            }
             if member_access && foreign_member(raw, before - 1, core) {
                 at = end
                 skip
@@ -2761,6 +2786,17 @@ compiler_fixture: fn(items: String) -> String {
         assert_eq(slice_drift(drift, members).join("\n"), "Compiler/JetFront/Source/Items.jet uses Export, which only Compiler/JetWasm/Source/Module.jet declares, outside the compiler slice")
         files.remove_all(drift) !! ()
     }
+}
+
+#Test("a test helper shadows an outside function only inside its block") {
+    local: "#Test(\"helper\") {{\n    wasm_size: fn() -> Int {{ 1 }}\n    assert_eq(wasm_size(), 1)\n}}\n"
+    members: [String]{"Compiler/JetFront/Source/Items.jet", "Compiler/JetSema/Source/Derives.jet", "Compiler/JetWasm/Source/Module.jet"}
+    root: compiler_fixture(local)
+    assert_eq(slice_drift(root, members).len(), 0)
+    files.remove_all(root) !! ()
+    sibling: compiler_fixture("{local}#Test(\"outside\") {{ wasm_size() }}\n")
+    assert_eq(slice_drift(sibling, members).join("\n"), "Compiler/JetFront/Source/Items.jet uses wasm_size, which only Compiler/JetWasm/Source/Module.jet declares, outside the compiler slice")
+    files.remove_all(sibling) !! ()
 }
 
 #Test("a call past the slice is still drift") {

@@ -399,7 +399,7 @@ prove_syntax: fn(proof: Proof) -> Int {
 prove_check: fn(proof: Proof, state: String) -> Int {
     memory: process.env_get("JETPACK_CHECK_MEM") ?? "6G"
     secs: int_or(process.env_get("JETPACK_CHECK_SECS") ?? "", 1200)
-    ^held: check_slot(state)
+    ^held: acquire_slot(state)
     status: bounded(proof, "check", memory, secs, "{proof.scratch}/check/project", [String]{proof.jet.copy(), "check", "--keep-going", "src/jetpack.jet"})
     held.clear()
     // Per-file error summary mapped back to source paths (advisory type check).
@@ -419,7 +419,7 @@ prove_check: fn(proof: Proof, state: String) -> Int {
 // A machine-wide type-check slot (JETPACK_CHECK_SLOTS, default 2): many
 // parallel writers must not run many multi-GB checks at once. With every slot
 // taken, wait on the shared wait lock, then look again.
-check_slot: fn(state: String) -> [FileLock] {
+acquire_slot: fn(state: String) -> [FileLock] {
     slots: int_or(process.env_get("JETPACK_CHECK_SLOTS") ?? "", 2)
     ^held: [FileLock]{}
     loop held.len() == 0 {
@@ -962,20 +962,20 @@ resolve_path: fn(base: String, path: String) -> String {
     assert_eq(later.own, "CLI")
 }
 
-CHECK_MAP: "{{\"files\": [{{\"path\": \"Jetpack/A.jet\", \"generated_start_line\": 10, \"generated_end_line\": 20}}], \"source_segments\": [{{\"source_file\": \"Jetpack/B.jet\", \"generated\": {{\"start\": 100, \"end\": 200}}, \"line_starts\": [0, 10, 25]}}]}}"
+SOURCE_MAP: "{{\"files\": [{{\"path\": \"Jetpack/A.jet\", \"generated_start_line\": 10, \"generated_end_line\": 20}}], \"source_segments\": [{{\"source_file\": \"Jetpack/B.jet\", \"generated\": {{\"start\": 100, \"end\": 200}}, \"line_starts\": [0, 10, 25]}}]}}"
 
 // `jet check` logs as the compiler renders them, kept as fixtures beside this
 // script: the report text is the compiler's, not this script's.
-CHECK_FIXTURES: "Jetpack/Bootstrap/Fixtures"
+FIXTURES: "Jetpack/Bootstrap/Fixtures"
 
-check_fixture: fn(name: String) -[FS]> String {
-    text: files.read(files.join(CHECK_FIXTURES, name)) !! panic("{name}: {err:Debug}")
+read_fixture: fn(name: String) -[FS]> String {
+    text: files.read(files.join(FIXTURES, name)) !! panic("{name}: {err:Debug}")
     text.removesuffix("\n")
 }
 
 #Test("check errors map through the unit's files; the location path is the shortest") {
-    map: json.parse(CHECK_MAP) !! panic("{err:Debug}")
-    log: check_fixture("check-errors.log")
+    map: json.parse(SOURCE_MAP) !! panic("{err:Debug}")
+    log: read_fixture("check-errors.log")
     want: [String]{
         "Jetpack/A.jet:3:5: Jet.UnknownName Nothing named `x` exists here",
         "Jetpack/Foo.jet:3:4: web.BadPath bad",
@@ -995,8 +995,8 @@ check_fixture: fn(name: String) -[FS]> String {
 }
 
 #Test("a rendered `jet check` error counts once; warnings and its snippet do not") {
-    map: json.parse(CHECK_MAP) !! panic("{err:Debug}")
-    log: check_fixture("check-rendered.log")
+    map: json.parse(SOURCE_MAP) !! panic("{err:Debug}")
+    log: read_fixture("check-rendered.log")
     want: [String]{
         "Jetpack/A.jet:5:19: Jet.UnknownType There's no type called `PolicyValue`",
         "errors per file:",
@@ -1007,7 +1007,7 @@ check_fixture: fn(name: String) -[FS]> String {
 }
 
 #Test("syntax errors map byte spans through the source segments; known defects are apart") {
-    map: json.parse(CHECK_MAP) !! panic("{err:Debug}")
+    map: json.parse(SOURCE_MAP) !! panic("{err:Debug}")
     probe: json.parse("{{\"compiler\": {{\"value\": {{\"diagnostics\": [{{\"severity\": \"error\", \"code\": \"E0201\", \"message\": \"m1\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"warning\", \"code\": \"W1\", \"message\": \"w\", \"span\": {{\"start\": 130}}}}, {{\"severity\": \"error\", \"code\": \"E0202\", \"message\": \"known\", \"span\": {{\"start\": 112}}}}, {{\"severity\": \"error\", \"code\": \"E0203\", \"message\": \"far\", \"span\": {{\"start\": 5}}}}, {{\"severity\": \"error\", \"code\": \"E0204\", \"message\": \"no span\"}}]}}}}}}") !! panic("{err:Debug}")
     known: known_defects("# a comment\n  Jetpack/B.jet:2   #1234 parser defect\nJetpack/B.jet:9 no card\n")
     assert_eq(known.len(), 1)
