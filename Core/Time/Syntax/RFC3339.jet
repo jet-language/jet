@@ -1,8 +1,5 @@
 // RFC 3339 date-time grammar for checked `DateTime{...}` literals.
-use {
-    core.grammar.[Grammar]
-    core.grammar.sink.[GrammarSink]
-}
+use core.grammar.[Grammar]
 
 priv Timestamp: Grammar{
         timestamp : date=DATE sep=T_SEP time=TIME frac=FRACTION? zone=tz EOF ;
@@ -17,23 +14,8 @@ priv Timestamp: Grammar{
         UTC       : [Z] ;
 }
 
-// The token kinds a sink reads, named once: numbering a case per token costs
-// an allocation each.
-priv DATE_KIND: TimestampToken.Date.to_int()
-
-priv TIME_KIND: TimestampToken.Time.to_int()
-
-priv FRACTION_KIND: TimestampToken.Fraction.to_int()
-
-priv OFFSET_KIND: TimestampToken.Offset.to_int()
-
-priv UTC_KIND: TimestampToken.Utc.to_int()
-
-// The numbers of a timestamp, each written as its token arrives, with no
-// tree built. The grammar has checked every digit, and a date, a time and an
-// offset each have fixed columns.
+// The numbers of a timestamp.
 RFC3339Parts: struct {
-    priv bytes: [U8],
     year: Int,
     month: Int,
     day: Int,
@@ -47,59 +29,85 @@ RFC3339Parts: struct {
     // Where the zone starts: the time is bytes `11..<zone_at`. It is 0 for a
     // text that is no timestamp.
     zone_at: Int,
-
-    // The number the two digits at `at` write.
-    priv two: fn(self, at: Int) -> Int { Int{self.bytes[at]} * 10 + Int{self.bytes[at + 1]} - 528 }
-
-    impl GrammarSink {
-        open: fn(^self, _rule: Int) {}
-
-        close: fn(^self, _rule: Int) {}
-
-        token: fn(^self, kind: Int, start: Int, end: Int) {
-            if {
-                kind == DATE_KIND -> {
-                    self.year = self.two(start) * 100 + self.two(start + 2)
-                    self.month = self.two(start + 5)
-                    self.day = self.two(start + 8)
-                }
-                kind == TIME_KIND -> {
-                    self.hour = self.two(start)
-                    self.minute = self.two(start + 3)
-                    self.second = self.two(start + 6)
-                }
-                kind == FRACTION_KIND -> {
-                    // More than nine digits are refused, never read.
-                    if end - start > 10 {
-                        self.nanos = -1
-                    } else {
-                        ^nanos: 0
-                        loop at in start + 1..<end { nanos = nanos * 10 + Int{self.bytes[at]} - 48 }
-                        loop _ in end - start..<10 { nanos *= 10 }
-                        self.nanos = nanos
-                    }
-                }
-                kind == OFFSET_KIND -> {
-                    self.zone_at = start
-                    self.offset_neg = self.bytes[start] == 45
-                    self.offset_hour = self.two(start + 1)
-                    self.offset_minute = self.two(start + 4)
-                }
-                kind == UTC_KIND -> self.zone_at = start
-                else -> {}
-            }
-        }
-    }
 }
 
-/// Parses an RFC 3339 timestamp through the checked `Timestamp` grammar and
-/// returns its integer fields. Its `zone_at` is 0 when the syntax does not
-/// match or the fraction has more than 9 digits: an optional would put the
-/// fields in a block of their own.
+priv no_timestamp: fn() -> RFC3339Parts {
+    RFC3339Parts{year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, nanos: 0, offset_hour: 0, offset_minute: 0, offset_neg: false, zone_at: 0}
+}
+
+// The longest timestamp: 19 bytes to the second, a dot and nine digits, and
+// a six-byte offset.
+priv LONGEST: 35
+
+/// The integer fields of an RFC 3339 timestamp, in one walk over the text's
+/// bytes where they stand. Its `zone_at` is 0 when the text is none the
+/// `Timestamp` grammar takes or the fraction has more than 9 digits: an
+/// optional would put the fields in a block of their own. Every field ends
+/// at a mark in a fixed column, so the walk gathers digits into `number` and
+/// each mark stores it; the test below holds this to the grammar.
 parse_rfc3339_parts: fn(text: String) -> RFC3339Parts {
-    ^parts: RFC3339Parts{bytes: text.bytes(), year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, nanos: 0, offset_hour: 0, offset_minute: 0, offset_neg: false, zone_at: 0}
-    if Timestamp.parse_into(text, ^parts) == .Err(_) { parts.zone_at = 0 }
-    if parts.nanos < 0 { parts.zone_at = 0 }
+    size: text.count_bytes()
+    if size < 20 || size > LONGEST { return no_timestamp() }
+    ^parts: no_timestamp()
+    ^number: 0
+    // The column the next mark stands in: 19 once the date and the time have
+    // theirs, 20 behind a dot, then the offset's colon, and 0 after it.
+    ^column: 4
+    loop (at, raw) in text.bytes() {
+        byte: Int{raw}
+        if byte >= 48 && byte <= 57 {
+            number = number * 10 + byte - 48
+            skip
+        }
+        if at < 19 {
+            if at != column { return no_timestamp() }
+            if {
+                at == 4 && byte == 45 -> parts.year = number
+                at == 7 && byte == 45 -> parts.month = number
+                at == 10 && byte == 84 -> parts.day = number
+                at == 13 && byte == 58 -> parts.hour = number
+                at == 16 && byte == 58 -> parts.minute = number
+                else -> return no_timestamp()
+            }
+            column += 3
+            number = 0
+            skip
+        }
+        if parts.zone_at > 0 {
+            if byte != 58 || at != column { return no_timestamp() }
+            parts.offset_hour = number
+            column = 0
+            number = 0
+            skip
+        }
+        if at == 19 {
+            if column != 19 { return no_timestamp() }
+            parts.second = number
+            number = 0
+            if byte == 46 {
+                column = 20
+                skip
+            }
+        } else {
+            digits: at - 20
+            if column != 20 || digits < 1 || digits > 9 { return no_timestamp() }
+            loop _ in digits..<9 { number *= 10 }
+            parts.nanos = number
+            number = 0
+        }
+        parts.zone_at = at
+        if byte == 90 {
+            if at + 1 != size { return no_timestamp() }
+            return parts
+        }
+        if (byte != 43 && byte != 45) || at + 6 != size { return no_timestamp() }
+        parts.offset_neg = byte == 45
+        column = at + 3
+    }
+    // The text ended in digits: an offset's minutes after its colon, or a
+    // time with no zone.
+    if parts.zone_at == 0 || column != 0 { return no_timestamp() }
+    parts.offset_minute = number
     parts
 }
 
@@ -112,7 +120,7 @@ rfc3339_syntax_ok: fn(text: String) -> Bool {
 
 #Test("the typed parts take exactly what the Timestamp grammar takes") {
     base: "2016-12-31T23:59:60.123456789+02:30"
-    ^texts: [String]{"", "2024-02-29T13:04:05Z", "2024-02-29T13:04:05.Z", "2024-02-29T13:04:05.5", "2024-02-29T13:04:05+0230", "2024-02-29T13:04:05Zz", "2024-02-29t13:04:05z", " 2024-02-29T13:04:05Z", "2024-02-29T13:04:05Z ", "٢٠٢٤-02-29T13:04:05Z", "9999-99-99T99:99:99-99:99", "0000-00-00T00:00:00.000000001Z"}
+    ^texts: [String]{"", "2024-02-29T13:04:05Z", "2024-02-29T13:04:05.Z", "2024-02-29T13:04:05.5", "2024-02-29T13:04:05+0230", "2024-02-29T13:04:05Zz", "2024-02-29t13:04:05z", " 2024-02-29T13:04:05Z", "2024-02-29T13:04:05Z ", "٢٠٢٤-02-29T13:04:05Z", "9999-99-99T99:99:99-99:99", "0000-00-00T00:00:00.000000001Z", "2024-02-29T13:04:05+02300", "2024-02-29T13:04:05+02:3", "2024-02-29T13:04:05.123+2:300", "2024-02-29T13:04:05.123456789+02:30", "2024-02-29T13:04:05.1+02:30Z"}
     // Every prefix of a full timestamp, and that timestamp with each byte replaced.
     loop at in 0..base.len() {
         texts.push(base.slice(0, at))
