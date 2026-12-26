@@ -61,7 +61,7 @@ plain_list: fn(m: shared3.Module, row: Int) -> Bool {
 // (whose End is `loop_end`): the stop edge is a self-contained dead end with no
 // gap restores, reads only slots defined before `candidate` (or temps local to
 // the edge), and matches the Loop's own entry cleanup.
-stop_movable: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], at: Int, candidate: Int, loop_end: Int) -> Bool {
+stop_movable: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, keys: [String], at: Int, candidate: Int, loop_end: Int) -> Bool {
     poll_at: at + 1
     if_at: at + 2
     stop_end: f.c[if_at]
@@ -72,6 +72,7 @@ stop_movable: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], at: 
     }
     if shared3.opt_dead_end(f, if_at) != stop_end { return false }
     if shared3.opt_edge_restores_gap(f, if_at + 1, stop_end) { return false }
+    turn_at: loop_turn(f, keys, candidate, at, loop_end)
     ^reads: [Int]{}
     loop k in (if_at + 1)..<stop_end {
         w: f.dst[k]
@@ -79,18 +80,31 @@ stop_movable: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], at: 
         shared3.x64_reads_into(f, k, ^reads)
         loop slot in reads {
             if slot < 0 || slot >= count { return false }
-            if facts.defs[slot] != 1 { return false }
+            // A loop counter has an initial value and a back-edge write.
+            // Both stop edges must drop the same slot and outer_touched
+            // must still prove nothing changes it on the way to the call.
+            if facts.defs[slot] != 1 {
+                if turn_at < 0 || f.op[k] != .Drop || slot < f.param_count || facts.defs[slot] != 2 { return false }
+                if m.types[f.slot_type[slot]].kind != .Int { return false }
+                ^ready: false
+                loop j in 0..<candidate {
+                    if f.dst[j] != slot { skip }
+                    if ready || !shared3.encloses(facts, facts.region[j], facts.region[candidate]) { return false }
+                    ready = true
+                }
+                if !ready { return false }
+                skip
+            }
             def: facts.def_at[slot]
             if def >= candidate && !(def > if_at && def < stop_end) { return false }
         }
     }
-    turn_at: loop_turn(f, keys, candidate, at, loop_end)
     if turn_at >= 0 {
-        if outer_touched(f, facts, keys, candidate + 1, turn_at, candidate, loop_end) { return false }
+        if outer_touched(m, f, facts, keys, candidate + 1, turn_at, candidate, loop_end) { return false }
         if !edges_same(f, facts, if_at + 1, stop_end, turn_at + 2, f.c[turn_at + 1]) { return false }
-        return !outer_touched(f, facts, keys, f.c[turn_at + 1] + 1, at, candidate, loop_end)
+        return !outer_touched(m, f, facts, keys, f.c[turn_at + 1] + 1, at, candidate, loop_end)
     }
-    !outer_touched(f, facts, keys, candidate + 1, at, candidate, loop_end)
+    !outer_touched(m, f, facts, keys, candidate + 1, at, candidate, loop_end)
 }
 
 // The loop entry turn poll (`ir_loop_check`) directly inside the Loop at
@@ -183,9 +197,9 @@ loop_fresh: fn(f: shared3.Function, facts: shared3.Facts, slot: Int, candidate: 
 // runtime scope state: writing to a parameter or non-loop-local slot;
 // dropping, closing or moving any slot not proved freshly loop-local;
 // calling any function or runtime route (other than a nested loop turn poll
-// whose stop edge is a dead end closing before `end`); or storing/copying
+// or checked narrowing with a dead-end stop edge before `end`); or storing
 // outside proved loop-local stack storage.
-outer_touched: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], start: Int, end: Int, candidate: Int, loop_end: Int) -> Bool {
+outer_touched: fn(m: shared3.Module, f: shared3.Function, facts: shared3.Facts, keys: [String], start: Int, end: Int, candidate: Int, loop_end: Int) -> Bool {
     ^k: start
     loop k < end {
         exit: shared3.opt_dead_end(f, k)
@@ -205,6 +219,17 @@ outer_touched: fn(f: shared3.Function, facts: shared3.Facts, keys: [String], sta
         w: f.dst[k]
         if w >= 0 && !loop_local(f, facts, w, candidate, end) {
             return true
+        }
+        // Fixed-width narrowing borrows its Int and changes no ownership.
+        // Keep the conversion and its failure path in the loop. Only the
+        // success path reaches the unique call, with no pending stop.
+        if op == .CallRuntime && f.c[k] == 5 && shared3.calls_route(m, f, k, "jet_int_checked_fixed") && shared3.poll2(f, keys, k + 1) {
+            stopped: f.dst[k + 1]
+            stop_end: shared3.opt_dead_end(f, k + 2)
+            if stop_end > k + 2 && stop_end < end && loop_local(f, facts, stopped, candidate, loop_end) && facts.uses[stopped] == 1 {
+                k = stop_end + 1
+                skip
+            }
         }
         touched: if op == {
             .Drop | .Close | .Move -> !loop_fresh(f, facts, f.a[k], candidate, k)
@@ -1154,9 +1179,12 @@ callers_stop_test: fn(stopping: Bool) -> [Int] {
 // 5: `Store` touching outer slots before `#unique` (declines: 0)
 // 6: `CopyBytes` touching outer storage before `#unique` (declines: 0)
 // 7: `turn_at > at` with a `Call` before `#unique` (declines: 0)
+// 8: both edges drop the loop counter initialized before entry (hoists: 1)
+// 9: only the second edge drops the counter (declines: 0)
+// 10: both drop a counter initialized inside the loop (declines: 0)
 hoist_stop_guard_test: fn(mode: Int) -> Int {
     ^m: shared3.module_new()
-    word: shared3.scalar_type_row(^m, foundation.TYPE_ID_I64)
+    word: shared3.scalar_type_row(^m, if mode >= 8 { foundation.TYPE_ID_INT } else { foundation.TYPE_ID_I64 })
     flag: shared3.scalar_type_row(^m, foundation.TYPE_ID_BOOL)
     list_tid: shared3.module_intern_tid(^m, foundation.Type.List{element: foundation.Type.IntN{signed: false, bits: 8}})
     list_row: shared3.intern_type(^m, "[U8]", shared3.layout2(shared3.TypeKind2.Aggregate, list_tid, 24, 8, shared3.Class.Memory, false, 0, names.name_empty()))
@@ -1165,7 +1193,7 @@ hoist_stop_guard_test: fn(mode: Int) -> Int {
     n: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
     ^_: shared3.emit2(^f, shared3.Op2.Load, n, xs, 0, -1, 1)
     i: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
-    ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1)
+    if mode != 10 { ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 1) }
     one: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
     ^_: shared3.emit2(^f, shared3.Op2.Const, one, 1, -1, -1, 1)
     outer_multi: shared3.slot2(^f, word, shared3.SlotKind.Temp, -1, 1)
@@ -1176,6 +1204,7 @@ hoist_stop_guard_test: fn(mode: Int) -> Int {
     outer_dst: shared3.slot2(^f, list_row, shared3.SlotKind.Temp, -1, 1)
     ^_: shared3.emit2(^f, shared3.Op2.StackAddress, outer_dst, 24, 8, -1, 1)
     loop_pos: shared3.open2(^f, shared3.Op2.Loop, 2)
+    if mode == 10 { ^_: shared3.emit2(^f, shared3.Op2.Const, i, 0, -1, -1, 2) }
     done: shared3.slot2(^f, flag, shared3.SlotKind.Temp, -1, 2)
     ^_: shared3.emit2(^f, shared3.Op2.Ge, done, i, n, -1, 2)
     ^_: shared3.emit2(^f, shared3.Op2.BrIf, -1, done, 1, -1, 2)
@@ -1193,6 +1222,7 @@ hoist_stop_guard_test: fn(mode: Int) -> Int {
         turn_args: shared3.args2(^f, [Int]{})
         ^_: shared3.emit2(^f, shared3.Op2.Call, turn_flag, 3, turn_args, 0, 2)
         shared3.open_if(^f, turn_flag, 2)
+        if mode == 8 || mode == 10 { ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, i, -1, -1, 2) }
         ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
         shared3.end2(^f, 2)
     }
@@ -1211,6 +1241,7 @@ hoist_stop_guard_test: fn(mode: Int) -> Int {
     poll_args: shared3.args2(^f, [Int]{})
     ^_: shared3.emit2(^f, shared3.Op2.Call, poll_flag, 2, poll_args, 0, 2)
     shared3.open_if(^f, poll_flag, 2)
+    if mode >= 8 { ^_: shared3.emit2(^f, shared3.Op2.Drop, -1, i, -1, -1, 2) }
     ^_: shared3.emit2(^f, shared3.Op2.Return, -1, -1, -1, -1, 2)
     shared3.end2(^f, 2)
     if mode == 7 {
@@ -1246,6 +1277,12 @@ hoist_stop_guard_test: fn(mode: Int) -> Int {
     assert_eq(hoist_stop_guard_test(5), 0)
     assert_eq(hoist_stop_guard_test(6), 0)
     assert_eq(hoist_stop_guard_test(7), 0)
+}
+
+#Test("A counter drop can travel with a unique call only from matching stop edges with a live entry value") {
+    assert_eq(hoist_stop_guard_test(8), 1)
+    assert_eq(hoist_stop_guard_test(9), 0)
+    assert_eq(hoist_stop_guard_test(10), 0)
 }
 
 // Tests aliased outer Drop/Close/Move and reassigned parameter/outer writes
@@ -1862,7 +1899,7 @@ opt_hoist_unique: fn(m: Module, f: ^Function, keys: [String], notes: ^[String]) 
                         }
                         why = opt_reshares(m, f, facts, keys, root, disp, header, candidate, ends[candidate])
                         if why != "" { break }
-                        if has_poll && !stop_movable(f, facts, keys, at, candidate, ends[candidate]) {
+                        if has_poll && !stop_movable(m, f, facts, keys, at, candidate, ends[candidate]) {
                             why = "its stop cleanup cannot move before the Loop"
                             break
                         }
