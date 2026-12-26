@@ -2296,6 +2296,37 @@ item_ahead: fn(state: ^shared.State) -> Bool {
 }
 
 shared: module {
+// Parse a standalone typed default with the same type and expression rules as
+// a parameter or field. The caller may further restrict its value domain.
+// Keep tokens and their literal tables together for that check.
+parse_config_default: fn(source: [U8]) -> lexer.Lexed? {
+    ^lexed: terminators.lex_config(source)
+    if lexed.diagnostics.len() > 0 { return None }
+    ^tokens: [lexer.Token]{}
+    loop token in lexed.tokens {
+        if token.kind == lexer.TOKEN_LINE_COMMENT || token.kind == lexer.TOKEN_BLOCK_COMMENT { skip }
+        if token.kind == lexer.TOKEN_SEMI && !tokens_mod.token_is_authored_semicolon(token) { skip }
+        tokens.push(token)
+    }
+    ^state: State{
+        tokens: tokens.move(),
+        position: 0,
+        diagnostics: [foundation.Diagnostic]{},
+        source_end: source.len(),
+        sources: [[U8]]{source},
+        block_spans: [foundation.Span]{},
+        pending_type_gt: false,
+        pending_type_gt_span: foundation.Span{start: 0, end: 0},
+        statement_start: -1,
+        tables: [lexer.TokenTables]{lexed.tables.move()},
+    }
+    ty: parse_type(^state, 0)
+    if state.diagnostics.len() > 0 || current_kind(^state) != lexer.TOKEN_LBRACE { return None }
+    _: parse_declared_default(^state, ty.ty, ty.span, "`}}` after the default")
+    if state.diagnostics.len() > 0 || current_kind(^state) != lexer.TOKEN_EOF { return None }
+    Val(lexer.Lexed{tokens: state.tokens.move(), tables: state.tables.pop() ?? lexer.token_tables(), diagnostics: [foundation.Diagnostic]{}})
+}
+
 parse_source: fn(source: [U8]) -> foundation.ParseResult {
     parse_lexed_lines(terminators.lex(source), source, line_starts2(source), false, true)
 }

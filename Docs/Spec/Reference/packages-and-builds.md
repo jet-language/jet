@@ -739,7 +739,10 @@ value, the `#code` its items are written at
 which `made_by` names alike.
 
 `b.contribute(name, value)` gives a value to a setting the package declares in
-`package.jet` (`settings: { cache_slots: Int = 1 }`). The manifest lists every
+`package.jet` (`settings: { cache_slots: Int{1} }`). Each setting uses an ordinary
+typed default with one literal of type `Bool`, signed 64-bit `Int`, `Char`,
+`String`, or a fieldless enum. A profile supplies `cache_slots: 2` and the
+command line uses `--set cache_slots=2`. The manifest lists every
 setting and its type, and `build: fn` only computes a value.
 Before a package that declares settings compiles (`jet build`, `jet run`,
 `jet test`), its `build: fn` runs, and the project lock records each

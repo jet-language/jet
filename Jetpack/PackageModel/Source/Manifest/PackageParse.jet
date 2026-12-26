@@ -28,6 +28,9 @@ use {
     package_errors
     package_facts
     package_facts.[ConfigFacts]
+    parser: jet_parser.shared
+    payload: jet_lexer.payload
+    tokens_mod: jet_lexer.tokens
     policy
     ring_layer: jet_foundation.ring_layer
     shared4.[PackageFacts]
@@ -121,7 +124,7 @@ pkg_retired_record_head_spans: fn(text: String) -> [foundation.Span] {
 // The compiler lexer's token stream without comments and EOF, retaining
 // its spelling/literal tables; None when the text has lexer diagnostics.
 pkg_manifest_lexed: fn(text: String) -> lexer.Lexed? {
-    ^lexed: terminators.lex(text.bytes())
+    ^lexed: terminators.lex_config(text.bytes())
     if lexed.diagnostics.len() > 0 { return None }
     ^tokens: [lexer.Token]{}
     loop token in lexed.tokens {
@@ -573,24 +576,100 @@ PKG_SERVICE_FIELDS: [String]{"enable", "from", "ports", "ready", "run", "restart
 
 pkg_service_field_allowed: fn(field: String) -> Bool { PKG_SERVICE_FIELDS.contains(field) }
 
-// `settings: { tls: Bool = true }` — a name, a Tier-0 type, and a default.
-pkg_parse_settings: fn(value: String) -> [String:shared4.SettingDecl] shared4.PackageParseError! {
-    ^out: [String:shared4.SettingDecl]{}
-    loop entry in manifest_text.pkg_record_entries(value, "settings")! {
-        key: binder_tools.pkg_binder_trim_matches(entry.key, "\"")
-        parts: entry.value.split_once("=") ?? return Err(shared4.PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value.copy()})
-        ty: parts.before.trim()
-        default: manifest_text.pkg_scalar(parts.after)
-        if ty == "" {
-            return Err(shared4.PackageParseError.InvalidValue{field: "settings.{key}", value: ty})
+// Parsed defaults are values, never calls. Name resolution of a fieldless
+// variant remains with the reading module. Keep the decoded literal so
+// equivalent string spellings and integer bases have one semantic identity.
+pkg_setting_default: fn(value: String) -> shared4.SettingDecl? {
+    lexed: parser.parse_config_default(value.bytes()) ?? return None
+    tokens: lexed.tokens
+    ^open: 0
+    ^ty: ""
+    loop open < tokens.len() && tokens[open].kind != lexer.TOKEN_LBRACE {
+        expected: if open % 2 == 0 { lexer.TOKEN_IDENT } else { lexer.TOKEN_DOT }
+        if tokens[open].kind != expected { return None }
+        ty = "{ty}{lexer.token_text(lexed.tables, tokens[open])}"
+        open += 1
+    }
+    // The parser consumed the closing brace and stopped at EOF.
+    close: tokens.len() - 2
+    if open == 0 || open + 1 >= close || tokens[close].kind != lexer.TOKEN_RBRACE { return None }
+    first: tokens[open + 1]
+    last: tokens[close - 1]
+    single: open + 2 == close
+    pair: open + 3 == close
+    ^text: ""
+    if ty == {
+        "Bool" -> {
+            if !single || (first.kind != lexer.TOKEN_TRUE && first.kind != lexer.TOKEN_FALSE) { return None }
+            text = lexer.token_text(lexed.tables, first)
         }
+        "Int" -> {
+            if !single && !(pair && first.kind == lexer.TOKEN_MINUS) { return None }
+            if last.kind != lexer.TOKEN_INT || tokens_mod.token_suffix(lexed.tables, last) != "" { return None }
+            // The token table recovers overflow as zero. Use the lexer's
+            // checked conversion and include the sign for Int's lower bound.
+            digits: lexer.token_text(lexed.tables, last)
+            if payload.parse_integer_bytes(digits.bytes(), 0, digits.count_bytes()) == .Val(number) {
+                text = if pair && number != 0 { "-{number}" } else { "{number}" }
+            } else {
+                if !pair { return None }
+                signed: Int.parse("-{digits.replace("_", "")}") !! return None
+                text = "{signed}"
+            }
+        }
+        "Char" -> {
+            if !single || first.kind != lexer.TOKEN_CHAR { return None }
+            text = lexer.token_decoded(lexed.tables, first)
+        }
+        "String" -> {
+            if !single || (first.kind != lexer.TOKEN_STRING && first.kind != lexer.TOKEN_RAW_STRING) { return None }
+            if tokens_mod.token_interpolations(lexed.tables, first) != 0 { return None }
+            text = lexer.token_decoded(lexed.tables, first)
+        }
+        else -> {
+            if !single && !(pair && first.kind == lexer.TOKEN_DOT) { return None }
+            if last.kind != lexer.TOKEN_IDENT { return None }
+            text = ".{lexer.token_decoded(lexed.tables, last)}"
+        }
+    }
+    Val(shared4.SettingDecl{ty: ty, default: text})
+}
+
+SettingEntry: struct {
+    name: String,
+    decl: shared4.SettingDecl,
+    span: foundation.Span,
+}
+
+// One reader for PackageFacts, formatting and compiler loading. Spans are
+// relative to the record body, even when comments precede the name.
+pkg_setting_entries: fn(body: String) -> [SettingEntry] shared4.PackageParseError! {
+    masked: manifest_text.pkg_mask_comments(body)
+    raw: masked.bytes()
+    ^out: [SettingEntry]{}
+    ^seen: [String]{}
+    loop span in manifest_text.pkg_top_level_entry_spans(masked) {
+        piece: byte_text.pkg_bytes_text(raw, span.start, span.end)
+        entry: manifest_text.pkg_split_field(piece) ?? return Err(shared4.PackageParseError.MalformedField(piece))
+        key: shared4.pkg_unquote(entry.key)
         if !shared4.pkg_is_ascii_identifier(key) {
-            return Err(shared4.PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value.copy()})
+            return Err(shared4.PackageParseError.InvalidValue{field: "settings", value: entry.key.copy()})
         }
-        if out.has_key(key) {
+        if seen.contains(key) {
             return Err(shared4.PackageParseError.Composition("`settings.{key}` is declared more than once"))
         }
-        out[key] = shared4.SettingDecl{ty: ty, default: default}
+        seen.push(key.copy())
+        decl: pkg_setting_default(entry.value) ?? return Err(shared4.PackageParseError.InvalidValue{field: "settings.{key}", value: entry.value.copy()})
+        start: span.start + piece.count_bytes() - piece.trim_start().count_bytes()
+        out.push(SettingEntry{name: key, decl: decl, span: foundation.Span{start: start, end: start + piece.trim().count_bytes()}})
+    }
+    Ok(out)
+}
+
+pkg_parse_settings: fn(value: String) -> [String:shared4.SettingDecl] shared4.PackageParseError! {
+    ^out: [String:shared4.SettingDecl]{}
+    loop row in pkg_setting_entries(shared4.pkg_record_body(value, "settings")!)! {
+        out[row.name] = row.decl.copy()
     }
     Ok(out)
 }

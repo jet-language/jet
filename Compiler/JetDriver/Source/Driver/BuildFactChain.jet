@@ -151,11 +151,16 @@ setting_contribution_kind: fn(layer: fact_law.ContributionLayer) -> String {
     "Declaration"
 }
 
-setting_unquoted: fn(raw: String, quote: String) -> String {
-    if raw.len() >= 2 && raw.starts_with(quote) && raw.ends_with(quote) {
-        return raw.slice(1..<raw.len() - 1)
+// The package lexer already decoded manifest writers. Only serialized
+// contributions, output options and command-line values use textual input.
+setting_input: fn(ty: String, text: String) -> String {
+    if ty == "String" { return shared3.fact_build_setting_unquote(text) }
+    if ty == "Char" && text.len() >= 2 && text.starts_with("'") && text.ends_with("'") {
+        body: text.slice(1..<text.len() - 1)
+        if body.len() == 1 { return body }
+        return shared3.fact_build_setting_unquote(body)
     }
-    raw.copy()
+    text.copy()
 }
 
 // The lock's spelling of a writer's scope (SourceScope.name).
@@ -237,7 +242,7 @@ explain_build_fact: fn(request: shared4.CompileRequest, key: String) -> BuildFac
             }
         }
         if contributions.len() == 0 {
-            undeclared: shared4.diagnostic_without_span("E0302", "`#build.settings.{name}` is undeclared", "a setting must be declared with a type and default in the package manifest before it can be read", "add `{name}: Type = default` to the package `settings: {{ … }}` block")
+            undeclared: shared4.diagnostic_without_span("E0302", "`#build.settings.{name}` is undeclared", "a setting must be declared with a type and default in the package manifest before it can be read", "add `{name}: Type{{default}}` to the package `settings: {{ … }}` block")
             return BuildFactExplanation{derivation: None, diagnostics: [foundation.Diagnostic]{undeclared}}
         }
     } else {
@@ -355,7 +360,7 @@ setting_writers2: fn(load: LoadResult, package: PackageInfo, setting: PackageSet
         if package.identity == load.package_identity {
             loop given in request.output_settings {
                 if given.name != name { skip }
-                writers.push(setting_writer(key, setting.ty, given.value, fact_law.ContributionLayer.Output, fact_law.SourceScope.Package, "build: fn:{request.output}.options.settings.{name}", None, "", no_site))
+                writers.push(setting_writer(key, setting.ty, setting_input(setting.ty, given.value), fact_law.ContributionLayer.Output, fact_law.SourceScope.Package, "build: fn:{request.output}.options.settings.{name}", None, "", no_site))
             }
         }
         loop contribution in request.build_contributions {
@@ -364,12 +369,12 @@ setting_writers2: fn(load: LoadResult, package: PackageInfo, setting: PackageSet
             }
             text: locked_setting_text(contribution.value) ?? skip
             reason: if contribution.reason == "" { String?{None} } else { Val(contribution.reason.copy()) }
-            writers.push(setting_writer(key, setting.ty, text, fact_law.ContributionLayer.Environment, source_scope(contribution.scope), contribution.source, reason, "", no_site))
+            writers.push(setting_writer(key, setting.ty, setting_input(setting.ty, text), fact_law.ContributionLayer.Environment, source_scope(contribution.scope), contribution.source, reason, "", no_site))
         }
     }
     loop override in request.setting_overrides {
         if override.name != name { skip }
-        writers.push(setting_writer(key, setting.ty, override.value, fact_law.ContributionLayer.CommandLine, fact_law.SourceScope.Package, "command line:--set {override.name}={override.value}", None, "", no_site))
+        writers.push(setting_writer(key, setting.ty, setting_input(setting.ty, override.value), fact_law.ContributionLayer.CommandLine, fact_law.SourceScope.Package, "command line:--set {override.name}={override.value}", None, "", no_site))
     }
     writers
 }
@@ -420,11 +425,10 @@ setting_fact_value: fn(ty: String, text: String) -> fact_law.FactValue {
         number: Int.parse(raw.copy()) !! return fact_law.FactValue.Text{value: raw.copy()}
         return fact_law.FactValue.Int{value: number}
     }
-    if declared.copy() == "String" { return fact_law.FactValue.Text{value: setting_unquoted(raw.copy(), "\"")} }
+    if declared.copy() == "String" { return fact_law.FactValue.Text{value: text.copy()} }
     if declared.copy() == "Char" {
-        body: setting_unquoted(raw.copy(), "'")
         ^chars: [Char]{}
-        loop ch in body.chars() { chars.push(ch) }
+        loop ch in text.chars() { chars.push(ch) }
         if chars.len() == 1 { return fact_law.FactValue.Char{value: chars[0]} }
         return fact_law.FactValue.Text{value: raw.copy()}
     }
@@ -442,7 +446,7 @@ setting_writer_diagnostics: fn(load: LoadResult, request: CompileRequest) -> [fo
     loop override in request.setting_overrides {
         if setting_target(load, override.name) != None { skip }
         writer: "`--set {override.name}={override.value}`"
-        fix: if override.name.contains(".") { "write one of that dependency's settings, or drop the `--set`" } else { "add `{override.name}: Type = default` to the `settings: {{ … }}` block in `package.jet`, or drop the `--set`" }
+        fix: if override.name.contains(".") { "write one of that dependency's settings, or drop the `--set`" } else { "add `{override.name}: Type{{default}}` to the `settings: {{ … }}` block in `package.jet`, or drop the `--set`" }
         diagnostics.push(diagnostic_without_span("E0302", "`#build.settings.{override.name}` is undeclared", undeclared_setting_why(load, override.name, writer), fix))
     }
     // The loader checks a profile's own setting names; a dependency's waits

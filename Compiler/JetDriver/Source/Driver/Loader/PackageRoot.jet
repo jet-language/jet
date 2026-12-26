@@ -154,44 +154,18 @@ package_markers2: fn(source: String, header: [shared4_mod.PackageMarker], diagno
     PackageMarkers{markers: markers, tables: tables, names: names}
 }
 
-// `settings: { tls: Bool = true, api_base: String = "…" }`: each entry is a
-// name, a type and a required default (the block between `open` and `close`).
-parse_package_settings: fn(source: String, tokens: [lexer.Token], tables: lexer.TokenTables, open: Int, close: Int, settings: ^[shared4.PackageSetting], diagnostics: ^[foundation.Diagnostic]) {
-    ^index: shared4.manifest_skip_separators(tokens, open + 1, close)
-    loop index < close {
-        name_token: tokens[index]
-        if (name_token.kind != lexer.TOKEN_IDENT && !shared4.is_manifest_string(name_token.kind)) || index + 1 >= close || tokens[index + 1].kind != lexer.TOKEN_COLON {
-            diagnostics.push(shared4.diagnostic2("E0003", name_token.span, "a `settings` entry must be `name: Type = default`", "a declared setting has a name, a type and a required default", "write `name: Type = default`"))
-            return
-        }
-        name: lexer.token_decoded(tables, name_token)
-        type_start: index + 2
-        ^equals: type_start
-        loop equals < close && tokens[equals].kind != lexer.TOKEN_EQ && tokens[equals].kind != lexer.TOKEN_COMMA {
-            equals += 1
-        }
-        if equals >= close || tokens[equals].kind != lexer.TOKEN_EQ || equals == type_start {
-            diagnostics.push(shared4.diagnostic2("E0003", name_token.span, "setting `{name}` needs a type and a default", "a declared setting has a name, a type and a required default", "write `{name}: Type = default`"))
-            return
-        }
-        value: shared4.manifest_field_value(source, tokens, equals + 1)
-        value_end: if value.next_index < close { value.next_index } else { close }
-        if value_end == equals + 1 {
-            diagnostics.push(shared4.diagnostic2("E0003", name_token.span, "setting `{name}` needs a default", "a declared setting has a name, a type and a required default", "write `{name}: Type = default`"))
-            return
-        }
-        seen: loop setting in settings {
-            if setting.name == name {
-                break true
-            }
-        } ?? false
-        if seen {
-            diagnostics.push(shared4.diagnostic2("E0003", name_token.span, "`settings.{name}` is declared more than once", "one declaration gives a setting its type and default", "keep one `{name}` entry"))
-        } else {
-            span: foundation.Span{start: name_token.span.start, end: tokens[value_end - 1].span.end}
-            settings.push(shared4.PackageSetting{name: name, ty: shared4.manifest_tokens_text(source, tokens, tables, type_start, equals), default: shared4.manifest_tokens_text(source, tokens, tables, equals + 1, value_end), span: span})
-        }
-        index = shared4.manifest_skip_separators(tokens, value_end, close)
+// Preserve the manifest's byte offsets while reading the same declarations
+// as PackageFacts. Driver values feed sema's textual setting transport.
+parse_package_settings: fn(source: String, tokens: [lexer.Token], open: Int, close: Int, settings: ^[shared4.PackageSetting], diagnostics: ^[foundation.Diagnostic]) {
+    start: tokens[open].span.end
+    body: foundation.byte_text(source.bytes(), start, tokens[close].span.start)
+    entries: package_parse.pkg_setting_entries(body) !! {
+        diagnostics.push(shared4.diagnostic2("E0003", foundation.Span{start: start, end: tokens[close].span.start}, err.message(), "a setting declares a type and one literal default", "write `name: Type{{default}}`"))
+        return
+    }
+    loop entry in entries {
+        span: foundation.Span{start: start + entry.span.start, end: start + entry.span.end}
+        settings.push(shared4.PackageSetting{name: entry.name.copy(), ty: entry.decl.ty.copy(), default: entry.decl.default.copy(), span: span})
     }
 }
 
@@ -270,7 +244,7 @@ check_profile_settings: fn(settings: [shared4.PackageSetting], profile_settings:
             }
         } ?? false
         if !declared {
-            diagnostics.push(shared4.diagnostic_without_span("E0302", "`#build.settings.{entry.name}` is undeclared", "build profile `{entry.profile}` gives it a value, but `package.jet` declares no such setting", "add `{entry.name}: Type = default` to the `settings: {{ … }}` block in `package.jet`"))
+            diagnostics.push(shared4.diagnostic_without_span("E0302", "`#build.settings.{entry.name}` is undeclared", "build profile `{entry.profile}` gives it a value, but `package.jet` declares no such setting", "add `{entry.name}: Type{{default}}` to the `settings: {{ … }}` block in `package.jet`"))
         }
     }
 }
@@ -711,7 +685,7 @@ parse_package_root: fn(snapshot: AuthorizedSourceSnapshot, root_index: Int, diag
                             diagnostics.push(diagnostic2("E0003", token.span, "package settings are declared more than once", "one `settings:` block declares the package's typed settings", "keep one `settings:` block"))
                         }
                         settings_seen = true
-                        parse_package_settings(source, tokens, lexed.tables, open_index, close_index, ^settings, ^diagnostics)
+                        parse_package_settings(source, tokens, open_index, close_index, ^settings, ^diagnostics)
                     } else {
                         if build_seen {
                             diagnostics.push(diagnostic2("E0003", token.span, "package build profiles are declared more than once", "one `build:` block names the package's build profiles", "keep one `build:` block"))
@@ -828,9 +802,9 @@ join_package_marker_names: fn(compilation_names: ^names_mod.NameTable, packages:
 }
 
 // The source text of tokens `start..<end` (comments dropped), and a lone
-// string token's decoded text.
+// string or character token's decoded text.
 manifest_tokens_text: fn(source: String, tokens: [lexer.Token], tables: lexer.TokenTables, start: Int, end: Int) -> String {
-    if end == start + 1 && is_manifest_string(tokens[start].kind) {
+    if end == start + 1 && (is_manifest_string(tokens[start].kind) || tokens[start].kind == lexer.TOKEN_CHAR) {
         return lexer.token_decoded(tables, tokens[start])
     }
     source_bytes: source.bytes()

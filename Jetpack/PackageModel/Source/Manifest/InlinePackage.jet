@@ -7,6 +7,7 @@ use {
     syntax_registry_mod: jet_foundation.syntax_registry
 }
 use {
+    lexer: jet_lexer.shared
     binder_tools
     byte_text
     foundation: jet_foundation.common
@@ -188,67 +189,23 @@ pkg_manifest_scalar_start: fn(bytes: [U8], at: Int) -> shared4.Span2? {
     None
 }
 
-// The byte after the `}` matching the `{` at `open`, skipping strings
-// (including `"""` and `'…'`) and comments.
+// The byte after the matching brace. The config lexer owns literal and
+// comment boundaries, including raw strings with arbitrary backtick fences.
 pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? {
+    ^facts: [Int]{}
+    _: lexer.raw_token_facts_range(bytes, true, open, bytes.len(), -1, ^facts)
     ^depth: 0
-    ^i: open
-    ^quote: -1
-    ^triple: false
-    loop i < bytes.len() {
-        code: Int{bytes[i]}
-        if quote >= 0 {
-            if code == 92 {
-                i += 2
-                skip
-            }
-            if triple {
-                if byte_text.pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) {
-                    quote = -1
-                    triple = false
-                    i += 3
-                    skip
-                }
-            } else if code == quote { quote = -1 }
-            i += 1
-            skip
-        }
-        if code == {
-            34 -> {
-                quote = 34
-                if byte_text.pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) {
-                    triple = true
-                    i += 3
-                } else { i += 1 }
-                skip
-            }
-            39 -> {
-                quote = 39
-                i += 1
-                skip
-            }
-            else -> {}
-        }
-        if code == PKG_INLINE_LINE_COMMENT_FIRST && byte_text.pkg_bytes_code(bytes, i + 1) == PKG_INLINE_LINE_COMMENT_SECOND {
-            i += 2
-            loop i < bytes.len() && (Int{bytes[i]}) != 10 { i += 1 }
-            skip
-        }
-        if code == PKG_INLINE_BLOCK_OPEN_FIRST && byte_text.pkg_bytes_code(bytes, i + 1) == PKG_INLINE_BLOCK_OPEN_SECOND {
-            i = pkg_skip_block_comment(bytes, i)
-            skip
-        }
-        if code == 123 { depth += 1 } else if code == 125 {
-            if depth == 0 { return None }
+    loop at in 0..<facts.len() /% 4 {
+        kind: facts[at * 4]
+        if kind == lexer.TOKEN_LBRACE { depth += 1 }
+        if kind == lexer.TOKEN_RBRACE {
             depth -= 1
-            if depth == 0 { return Val(i + 1) }
+            if depth == 0 { return Val(facts[at * 4 + 2]) }
         }
-        i += 1
     }
     None
 }
 
-// Blank `[start, end)` with spaces, keeping CR and LF.
 pkg_blank_range: fn(masked: ^[U8], start: Int, end: Int) {
     limit: if end < masked.len() { end } else { masked.len() }
     loop index in start..<limit {

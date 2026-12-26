@@ -1,5 +1,6 @@
 // The canonical Package/Config formatter.
 use parser: jet_parser.shared
+use lexer: jet_lexer.shared
 use {
     binder_tools
     byte_text
@@ -256,65 +257,32 @@ pkg_package_has_trailing_top_level_comma: fn(value: String) -> Bool {
 
 // The byte offset of the last top-level comma.
 pkg_package_top_level_comma: fn(value: String) -> Int? {
-    raw: value.bytes()
+    facts: manifest_text.pkg_structure(value.bytes())
     ^depth: 0
-    ^quoted: false
-    ^escaped: false
     ^comma: Int?{None}
-    loop index in 0..<raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
-            }
-            skip
-        }
-        if code == {
-            34 -> quoted = true
-            123 | 91 | 40 -> depth += 1
-            125 | 93 | 41 -> depth -= 1
-            44 -> {
-                if depth == 0 { comma = Val(index) }
-            }
-            else -> {}
-        }
+    loop at in 0..<facts.len() /% 4 {
+        kind: facts[at * 4]
+        if depth == 0 && kind == lexer.TOKEN_COMMA { comma = Val(facts[at * 4 + 1]) }
+        depth += manifest_text.pkg_depth_change(kind)
     }
     comma
 }
 
-// The outermost `{ … }` of a value that ends at its closing brace.
+// Only record entries need record layout. Keep a typed scalar's one
+// positional value inside its braces, including any multiline literal.
 pkg_package_record_bounds: fn(value: String) -> shared4.Span2? {
-    raw: value.bytes()
+    facts: manifest_text.pkg_structure(value.bytes())
     ^open: -1
     ^depth: 0
-    ^quoted: false
-    ^escaped: false
-    loop index in 0..<raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
-            }
-            skip
-        }
-        if code == 34 { quoted = true } else if code == 123 {
-            if open < 0 { open = index }
-            depth += 1
-        } else if code == 125 {
-            depth -= 1
-            if depth == 0 {
-                if open < 0 { return None }
-                if byte_text.pkg_bytes_text(raw, index + 1, raw.len()).trim() == "" {
-                    return Val(shared4.Span2{start: open, end: index})
-                }
-                return None
-            }
+    ^named: false
+    loop at in 0..<facts.len() /% 4 {
+        kind: facts[at * 4]
+        if depth == 0 && kind == lexer.TOKEN_LBRACE { open = facts[at * 4 + 1] }
+        if depth == 1 && kind == lexer.TOKEN_COLON { named = true }
+        depth += manifest_text.pkg_depth_change(kind)
+        if open >= 0 && depth == 0 {
+            if at + 2 != facts.len() /% 4 || (open > 0 && !named) { return None }
+            return Val(shared4.Span2{start: open, end: facts[at * 4 + 1]})
         }
     }
     None

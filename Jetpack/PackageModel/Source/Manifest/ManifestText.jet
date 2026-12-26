@@ -1,53 +1,44 @@
 // Structural text readers shared by the `package.jet` Package/Config parser and
 // its block sub-parsers.
 //
-// Every scanner walks UTF-8 bytes and cuts only at ASCII delimiters, so each
-// slice is whole Unicode scalars. Quotes and `\` escapes are tracked exactly;
-// Unicode whitespace follows `char::is_whitespace`.
-use syntax_registry: jet_foundation.syntax_registry
+// Structural reads need only token boundaries. Use the config lexer's raw
+// pass so arbitrary paths and incomplete fragments need no payload decoding.
 use {
+    lexer: jet_lexer.shared
     binder_tools
     byte_text
 }
 
-PKG_MANIFEST_LINE_COMMENT_FIRST: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[0]} }
+pkg_structure: fn(raw: [U8]) -> [Int] {
+    lexer.raw_token_facts(raw, true)
+}
 
-PKG_MANIFEST_LINE_COMMENT_SECOND: #run { Int{syntax_registry.COMMENT_PREFIX.bytes()[1]} }
+pkg_mask_comments: fn(value: String) -> String {
+    ^raw: value.bytes()
+    loop span in pkg_comment_spans(value) {
+        loop index in span.start..<span.end { raw[index] = U8{32} }
+    }
+    byte_text.pkg_bytes_text(raw, 0, raw.len())
+}
 
-// `mod::strip_comments`'s lexer: the span of every `//` line comment outside
-// a string, up to (not including) the newline that ends it.
 pkg_comment_spans: fn(value: String) -> [shared4.Span2] {
-    raw: value.bytes()
+    facts: pkg_structure(value.bytes())
     ^spans: [shared4.Span2]{}
-    ^quoted: false
-    ^escaped: false
-    ^index: 0
-    loop index < raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
-            }
-            index += 1
-            skip
+    loop at in 0..<facts.len() /% 4 {
+        kind: facts[at * 4]
+        if kind == lexer.TOKEN_LINE_COMMENT || kind == lexer.TOKEN_BLOCK_COMMENT {
+            spans.push(shared4.Span2{start: facts[at * 4 + 1], end: facts[at * 4 + 2]})
         }
-        if code == 34 {
-            quoted = true
-            index += 1
-            skip
-        }
-        if code == PKG_MANIFEST_LINE_COMMENT_FIRST && byte_text.pkg_bytes_code(raw, index + 1) == PKG_MANIFEST_LINE_COMMENT_SECOND {
-            start: index
-            loop index < raw.len() && (Int{raw[index]}) != 10 { index += 1 }
-            spans.push(shared4.Span2{start: start, end: index})
-            skip
-        }
-        index += 1
     }
     spans
+}
+
+pkg_depth_change: fn(kind: Int) -> Int {
+    if kind == {
+        lexer.TOKEN_LPAREN | lexer.TOKEN_LBRACKET | lexer.TOKEN_LBRACE -> 1
+        lexer.TOKEN_RPAREN | lexer.TOKEN_RBRACKET | lexer.TOKEN_RBRACE -> -1
+        else -> 0
+    }
 }
 
 // `mod::scalar`: a trimmed value with one trailing comma removed and one
@@ -63,34 +54,8 @@ pkg_scalar: fn(value: String) -> String {
 
 // `mod::split_field`: split at the first top-level `:` into trimmed halves.
 pkg_split_field: fn(value: String) -> shared4.ManifestEntry? {
-    raw: value.bytes()
-    ^depth: 0
-    ^quoted: false
-    ^escaped: false
-    loop index in 0..<raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
-            }
-            skip
-        }
-        if code == {
-            34 -> quoted = true
-            40 | 91 | 123 -> depth += 1
-            41 | 93 | 125 -> depth -= 1
-            58 -> {
-                if depth == 0 {
-                    return Val(shared4.ManifestEntry{key: byte_text.pkg_bytes_text(raw, 0, index).trim(), value: byte_text.pkg_bytes_text(raw, index + 1, raw.len()).trim()})
-                }
-            }
-            else -> {}
-        }
-    }
-    None
+    binding: pkg_split_package_binding(value) ?? return None
+    Val(shared4.ManifestEntry{key: binding.left.trim(), value: binding.right.trim()})
 }
 
 // One top-level `left: right` binding (untrimmed halves).
@@ -102,34 +67,14 @@ ManifestBinding: struct {
 // `mod::split_package_binding`: the first top-level `:`.
 pkg_split_package_binding: fn(entry: String) -> ManifestBinding? {
     raw: entry.bytes()
+    facts: pkg_structure(raw)
     ^depth: 0
-    ^quoted: false
-    ^escaped: false
-    ^index: 0
-    loop index < raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
-            }
-            index += 1
-            skip
+    loop at in 0..<facts.len() /% 4 {
+        kind: facts[at * 4]
+        if depth == 0 && kind == lexer.TOKEN_COLON {
+            return Val(ManifestBinding{left: byte_text.pkg_bytes_text(raw, 0, facts[at * 4 + 1]), right: byte_text.pkg_bytes_text(raw, facts[at * 4 + 2], raw.len())})
         }
-        if code == {
-            34 -> quoted = true
-            40 | 91 | 123 -> depth += 1
-            41 | 93 | 125 -> depth -= 1
-            58 -> {
-                if depth == 0 {
-                    return Val(ManifestBinding{left: byte_text.pkg_bytes_text(raw, 0, index), right: byte_text.pkg_bytes_text(raw, index + 1, raw.len())})
-                }
-            }
-            else -> {}
-        }
-        index += 1
+        depth += pkg_depth_change(kind)
     }
     None
 }
@@ -144,61 +89,40 @@ pkg_top_level_entries: fn(value: String) -> [String] {
 
 // The byte span of each pkg_top_level_entries piece, untrimmed.
 pkg_top_level_entry_spans: fn(value: String) -> [shared4.Span2] {
+    pkg_entry_spans(value, true, true)
+}
+
+// Newlines separate fields only in the gaps between tokens. A literal's
+// commas, newlines, braces and comment markers never become delimiters.
+pkg_entry_spans: fn(value: String, lines: Bool, implicit: Bool) -> [shared4.Span2] {
     raw: value.bytes()
+    facts: pkg_structure(raw)
     ^entries: [shared4.Span2]{}
     ^start: 0
+    ^previous: 0
     ^depth: 0
-    ^quoted: false
-    ^escaped: false
-    ^index: 0
-    loop index < raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
+    loop at in 0..<facts.len() /% 4 {
+        kind: facts[at * 4]
+        pos: facts[at * 4 + 1]
+        if depth == 0 {
+            if lines && pos > previous {
+                gap: byte_text.pkg_bytes_text(raw, previous, pos)
+                if gap.contains("\n") || (implicit && kind == lexer.TOKEN_IDENT && pkg_implicit_field_start(raw, previous, byte_text.pkg_bytes_text(raw, start, previous))) {
+                    if byte_text.pkg_bytes_text(raw, start, previous).trim() != "" {
+                        entries.push(shared4.Span2{start: start, end: previous})
+                    }
+                    start = pos
+                }
             }
-            index += 1
-            skip
+            if kind == lexer.TOKEN_COMMA {
+                if !lines || byte_text.pkg_bytes_text(raw, start, pos).trim() != "" {
+                    entries.push(shared4.Span2{start: start, end: pos})
+                }
+                start = facts[at * 4 + 2]
+            }
         }
-        if code == {
-            34 -> {
-                quoted = true
-                index += 1
-                skip
-            }
-            40 | 91 | 123 -> {
-                depth += 1
-                index += 1
-                skip
-            }
-            41 | 93 | 125 -> {
-                depth -= 1
-                index += 1
-                skip
-            }
-            else -> {}
-        }
-        if depth == 0 && (code == 44 || code == 10) {
-            if byte_text.pkg_bytes_text(raw, start, index).trim() != "" {
-                entries.push(shared4.Span2{start: start, end: index})
-            }
-            start = index + 1
-            index += 1
-            skip
-        }
-        width: byte_text.pkg_bytes_space_width(raw, index)
-        if depth == 0 && width > 0 && pkg_implicit_field_start(raw, index, byte_text.pkg_bytes_text(raw, start, index)) {
-            if byte_text.pkg_bytes_text(raw, start, index).trim() != "" {
-                entries.push(shared4.Span2{start: start, end: index})
-            }
-            index = byte_text.pkg_bytes_skip_space(raw, index)
-            start = index
-            skip
-        }
-        index += if width > 0 { width } else { 1 }
+        previous = facts[at * 4 + 2]
+        depth += pkg_depth_change(kind)
     }
     if byte_text.pkg_bytes_text(raw, start, raw.len()).trim() != "" {
         entries.push(shared4.Span2{start: start, end: raw.len()})
@@ -268,38 +192,7 @@ ManifestEntry: struct {
 // or a quoted string. Interior empty pieces are kept; a blank tail is not.
 pkg_top_level_commas: fn(body: String) -> [String] {
     raw: body.bytes()
-    ^out: [String]{}
-    ^depth: 0
-    ^start: 0
-    ^quoted: false
-    ^escaped: false
-    loop index in 0..<raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
-            }
-            skip
-        }
-        if code == {
-            34 -> quoted = true
-            40 | 91 | 123 -> depth += 1
-            41 | 93 | 125 -> depth -= 1
-            44 -> {
-                if depth == 0 {
-                    out.push(byte_text.pkg_bytes_text(raw, start, index))
-                    start = index + 1
-                }
-            }
-            else -> {}
-        }
-    }
-    tail: byte_text.pkg_bytes_text(raw, start, raw.len())
-    if tail.trim() != "" { out.push(tail) }
-    out
+    [loop span in pkg_entry_spans(body, false, false) { byte_text.pkg_bytes_text(raw, span.start, span.end) }]
 }
 
 // `key: value` pieces of a `{ … }` body, split as package.jet's own fields
@@ -383,15 +276,7 @@ pkg_text_has_space: fn(text: String) -> Bool {
 // `mod::strip_comments`: drop `//` line comments outside strings, keeping
 // the newline that ends each comment.
 pkg_strip_comments: fn(value: String) -> String {
-    raw: value.bytes()
-    ^out: [U8]{}
-    ^cursor: 0
-    loop span in pkg_comment_spans(value) {
-        loop index in cursor..<span.start { out.push(raw[index]) }
-        cursor = span.end
-    }
-    loop index in cursor..<raw.len() { out.push(raw[index]) }
-    byte_text.pkg_bytes_text(out, 0, out.len())
+    pkg_mask_comments(value)
 }
 
 // `mod::parse_list`: the non-empty scalars of `[a, "b"]` (or of a bare
@@ -417,39 +302,7 @@ pkg_parse_list: fn(value: String) -> [String] {
 // `Blocks::top_level_lines_or_commas`: split at top-level commas and newlines.
 pkg_top_level_lines_or_commas: fn(body: String) -> [String] {
     raw: body.bytes()
-    ^out: [String]{}
-    ^depth: 0
-    ^start: 0
-    ^quoted: false
-    ^escaped: false
-    loop index in 0..<raw.len() {
-        code: Int{raw[index]}
-        if quoted {
-            if {
-                escaped -> escaped = false
-                code == 92 -> escaped = true
-                code == 34 -> quoted = false
-                else -> {}
-            }
-            skip
-        }
-        if code == {
-            34 -> quoted = true
-            40 | 91 | 123 -> depth += 1
-            41 | 93 | 125 -> depth -= 1
-            44 | 10 -> {
-                if depth == 0 {
-                    current: byte_text.pkg_bytes_text(raw, start, index)
-                    if current.trim() != "" { out.push(current) }
-                    start = index + 1
-                }
-            }
-            else -> {}
-        }
-    }
-    tail: byte_text.pkg_bytes_text(raw, start, raw.len())
-    if tail.trim() != "" { out.push(tail) }
-    out
+    [loop span in pkg_entry_spans(body, true, false) { byte_text.pkg_bytes_text(raw, span.start, span.end) }]
 }
 
 // `mod::record_body`: the text between the first `{` and the last `}`.

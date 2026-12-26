@@ -667,7 +667,7 @@ fact_build_value: fn(type_table: foundation.Interner, type_delta: ^[foundation.I
 }
 
 fact_build_setting_undeclared: fn(key: String, span: foundation.Span) -> foundation.Diagnostic {
-    shared3.error2("E0302", span, "`#build.settings.{key}` is undeclared", "a setting must be declared with a type and default in the package manifest before it can be read", "add `{key}: Type = default` to the package `settings: {{ … }}` block")
+    shared3.error2("E0302", span, "`#build.settings.{key}` is undeclared", "a setting must be declared with a type and default in the package manifest before it can be read", "add `{key}: Type{{default}}` to the package `settings: {{ … }}` block")
 }
 
 // A setting value the package cannot use as its declared type.
@@ -682,7 +682,7 @@ fact_build_setting_value: fn(type_delta: ^[foundation.InternerDelta], setting: s
     raw: setting.value.trim()
     ty: setting.ty.trim()
     if ty == "Bool" || ty == "Int" || ty == "Char" || ty == "String" {
-        value: shared3.fact_build_setting_literal(ty, raw) ?? {
+        value: shared3.fact_build_setting_literal(ty, setting.value) ?? {
             rule: if ty == {
                 "Bool" -> "Bool settings use `true` or `false`"
                 "Int" -> "Int settings use a signed 64-bit whole number"
@@ -1709,8 +1709,8 @@ fact_build_setting_unquote: fn(raw: String) -> String {
 }
 
 // The value a setting's text spells as its declared type: `true`/`false` for
-// `Bool`, a signed 64-bit whole number for `Int`, one character (quoted or
-// not) for `Char`, the unquoted text for `String`, and for any other type a
+// `Bool`, a signed 64-bit whole number for `Int`, one decoded
+// character for `Char`, the decoded text for `String`, and for any other type a
 // fieldless enum variant written `.Variant` or `Variant`. None when the text
 // is not a value of its scalar type. The enum type is not resolved here: the
 // reading module resolves it (sema_fact_build_setting_value).
@@ -1727,13 +1727,10 @@ fact_build_setting_literal: fn(ty: String, text: String) -> foundation.TComptime
         return Val(foundation.TComptimeValue.Int{value: number})
     }
     if declared.copy() == "String" {
-        return Val(foundation.TComptimeValue.String{value: fact_build_setting_unquote(raw.copy())})
+        return Val(foundation.TComptimeValue.String{value: text.copy()})
     }
     if declared.copy() == "Char" {
-        ^body: raw.copy()
-        if raw.count_bytes() >= 2 && raw.starts_with("'") && raw.ends_with("'") {
-            body = fact_build_setting_unquote(raw.copy().slice(1, raw.len() - 1))
-        }
+        body: text
         code: const_char(body) ?? -1
         ^count: 0
         loop _ in body.chars() { count += 1 }
@@ -1747,7 +1744,7 @@ fact_build_setting_literal: fn(ty: String, text: String) -> foundation.TComptime
 
 // `#build.settings.<key>`: a setting the reading module's package declares,
 // read as its type. The package declares it in `package.jet`
-// (`settings: {{ key: Type = default }}`); a `build:` profile may set it. A
+// (`settings: {{ key: Type{default} }}`); a `build:` profile may set it. A
 // dependency reads its own settings, never the built package's.
 fact_build_setting: fn(type_delta: ^[foundation.InternerDelta], key: String, span: foundation.Span, environment: ScopeEnvironment, program: ProgramTables, diagnostics: ^[foundation.Diagnostic]) -> FactReadValue? {
     graph: program.registration_graph
