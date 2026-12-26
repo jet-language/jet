@@ -50,7 +50,47 @@ text_test_find_reference: fn(data: I64, len: I64, pattern: I64, n: I64, start: I
     I64{-1}
 }
 
+// A false first/last-byte match before a true match, at every alignment
+// across a full block and its tail. An invalid byte must stop the ASCII
+// scan at that exact offset even after one or more complete blocks.
+text_test_block_edges: fn() {
+    data: jet_rt_alloc(I64{160}, I64{1})
+    pattern: jet_rt_alloc(I64{3}, I64{1})
+    rt_text_put(pattern, I64{97})
+    rt_text_put(pattern + I64{1}, I64{98})
+    rt_text_put(pattern + I64{2}, I64{99})
+    ^at: I64{0}
+    loop at < I64{160} {
+        rt_text_put(data + at, I64{120})
+        at += I64{1}
+    }
+    ^offset: I64{32}
+    loop offset < I64{120} {
+        rt_text_put(data + offset, I64{97})
+        rt_text_put(data + offset + I64{2}, I64{99})
+        end: offset + I64{37}
+        rt_text_put(data + end, I64{97})
+        rt_text_put(data + end + I64{1}, I64{98})
+        rt_text_put(data + end + I64{2}, I64{99})
+        text_test_require(rt_text_find_bytes(data, end + I64{3}, pattern, I64{3}, I64{0}, false) == end)
+        text_test_require(rt_text_find_bytes(data, end + I64{2}, pattern, I64{3}, I64{1}, false) == I64{-1})
+        if (RT_HOST_U8_STRIDE == I64{1}) {
+            rt_text_put(data + offset, I64{255})
+            text_test_require(text_bytes_valid_end(data, I64{1}, I64{160}) == offset)
+        }
+        rt_text_put(data + offset, I64{120})
+        rt_text_put(data + offset + I64{2}, I64{120})
+        rt_text_put(data + end, I64{120})
+        rt_text_put(data + end + I64{1}, I64{120})
+        rt_text_put(data + end + I64{2}, I64{120})
+        offset += I64{1}
+    }
+    jet_rt_free(pattern, I64{3}, I64{1})
+    jet_rt_free(data, I64{160}, I64{1})
+}
+
 text_test_search: fn() {
+    text_test_block_edges()
     // Exhaust short binary-alphabet haystacks and needles, both directions
     // and every start offset: exercise periodic/nonperiodic factorization.
     data: jet_rt_alloc(I64{6}, I64{1})

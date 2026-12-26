@@ -87,6 +87,20 @@ text_bytes_push: fn(target: I64, data_value: I64, start: I64, count: I64) {
     rt_text_store(wrapping(target + I64{8}), used + count)
 }
 
+// From `at`, the first 32-byte step of packed bytes that holds a byte with the
+// high bit, or that would pass `length`. A loop of its own, without a call, so
+// its three values stay in registers.
+text_bytes_ascii_blocks: fn(data_value: I64, at: I64, length: I64) -> I64 {
+    ^step: at
+    limit: wrapping(length - I64{32})
+    loop step <= limit {
+        block: wrapping(data_value + step)
+        if (rt_text_non_ascii_block(block)) { return step }
+        step = wrapping(step + I64{32})
+    }
+    step
+}
+
 // The end of the valid UTF-8 run of a native [U8] from `start`: the
 // index of the first invalid sequence, or length when the rest is valid.
 text_bytes_valid_end: fn(data_value: I64, start: I64, length: I64) -> I64 {
@@ -103,6 +117,7 @@ text_bytes_valid_end: fn(data_value: I64, start: I64, length: I64) -> I64 {
             if (rest >= I64{8}) {
                 if (rt_text_word(wrapping(data_value + at)) & I64{-9187201950435737472} == I64{0}) {
                     at = wrapping(at + I64{8})
+                    if (rest >= I64{40}) { at = text_bytes_ascii_blocks(data_value, at, length) }
                     skip
                 }
             } else if (wrapping(data_value + at) & I64{4095} <= I64{4088}) {
