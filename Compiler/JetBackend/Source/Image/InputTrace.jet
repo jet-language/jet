@@ -1024,6 +1024,11 @@ trace_kernel: fn(state: ^TraceState, call: input_recorder.RecorderCall, path: ^^
         return TracePlace.Settled
     }
     if path.starts_with("/dev") {
+        // A path that goes on through an open folder reads somewhere else.
+        if path.starts_with("/dev/fd/") && parts.len() > 4 {
+            trace_refuse(^state, "it read {path}")
+            return TracePlace.Settled
+        }
         if ["/dev", "/dev/null", "/dev/zero", "/dev/full", "/dev/ptmx", "/dev/pts/ptmx", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd", "/dev/tty"].contains(path) || path.starts_with("/dev/pts") || path.starts_with("/dev/fd/") {
             return TracePlace.Settled
         }
@@ -1133,6 +1138,9 @@ trace_descends: fn(state: TraceState, process: Int) -> Bool {
     assert_eq(traced("[ -e '{TRACE_TOLD}reads the clock' ]; exit 0").refusal, "it has a program that reads the clock")
     assert_eq(traced("read x < /dev/urandom; exit 0").refusal, "it drew random numbers from /dev/urandom")
     assert_eq(traced("read x < /proc/sys/kernel/random/uuid").refusal, "it drew random numbers from /proc/sys/kernel/random/uuid")
+    // Nor is one that goes on through an open folder.
+    assert_eq(traced("exec 9</dev; read x < /dev/fd/9/urandom; exit 0").refusal, "it read /dev/fd/9/urandom")
+    assert_eq(traced("exec 9< {root}/a.txt; read x < /dev/fd/9; exit 0").refusal, "")
     // A name that goes back up is none of the known ones.
     loop climbing in ["/dev/pts/../urandom", "/proc/self/../sys/kernel/random/uuid", "/sys/fs/cgroup/../../../dev/urandom"] {
         assert_eq(traced("read x < {climbing}; exit 0").refusal, "it used {climbing}, which goes back up")
