@@ -1,0 +1,27 @@
+use {
+    files: core.files
+    process: core.process
+}
+
+run: fn() {
+    shell: files.canonicalize("/bin/sh") !! panic("{err}")
+    rights: Authority.from_rights(["Exec(\"{shell}\")", "FS.Read(\"{shell}\")"])
+    mapped: process.sandbox(rights).remap(shell, as: "/tools/sh")
+    guest: process.cmd([shell, "-c", "printf '%s' \"$0\""])
+        .stdout(.Capture).stderr(.Capture).under(mapped).run_checked() !! panic("{err}")
+    print(guest.output)
+    #FX(grant: Exec, IO) {
+        receipt: process.cmd(["sh", "-c", "printf '%s' \"$0\""])
+            .stdout(.Capture).stderr(.Capture).under(grant).run_checked() !! panic("{err}")
+        print(receipt.output)
+        failed: process.cmd(["sh", "-c", "exit 1"]).under(grant).run() !! panic("{err}")
+        assert(failed.code == 1)
+        if process.cmd(["./package.jet"]).under(grant).run() == {
+            .Ok(_) -> { panic("a non-executable file produced a receipt") }
+            .Err(error) -> {
+                message: "{error:Debug}"
+                assert(message.contains("execve"), message)
+            }
+        }
+    }
+}

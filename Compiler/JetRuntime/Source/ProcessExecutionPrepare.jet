@@ -446,6 +446,34 @@ process_execution_isolation_drop: fn(block: I64) {
 // A kernel without the namespaces, or one that refuses them to this process,
 // is a host without isolate: Unsupported.
 process_execution_isolation_error: fn(spec: I64, stage: I64, code: I64, failure: I64) -> Bool {
+    sandboxed: fd_word(spec, PROCESS_SPEC_ISOLATE) & PROCESS_ISOLATE_SANDBOX != I64{0}
+    if (sandboxed && (stage < I64{15} || (stage >= I64{19} && stage < SPAWN_STAGE_BIND))) {
+        step: if {
+            (stage == I64{2}) -> rt_static_text("create child namespaces")
+            (stage == I64{3}) -> rt_static_text("change working directory")
+            (stage == I64{4}) -> rt_static_text("redirect file descriptors")
+            (stage == I64{5}) -> rt_static_text("initialize child session")
+            (stage == I64{6}) -> rt_static_text("apply resource limits")
+            (stage == I64{7}) -> rt_static_text("execve")
+            (stage == I64{8}) -> rt_static_text("read launch status")
+            (stage >= I64{9} && stage <= I64{14}) -> rt_static_text("configure terminal")
+            (stage == I64{19}) -> rt_static_text("mount sandbox filesystem")
+            (stage == I64{20}) -> rt_static_text("mark descriptors close-on-exec")
+            (stage == I64{21}) -> rt_static_text("set no_new_privs")
+            (stage == I64{22}) -> rt_static_text("lock securebits")
+            (stage == I64{23}) -> rt_static_text("drop privileges")
+            (stage == I64{24}) -> rt_static_text("apply Landlock rules")
+            (stage == I64{25}) -> rt_static_text("install seccomp filter")
+            else -> rt_static_text("prepare child")
+        }
+        detail: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(detail, rt_static_text("sandbox: "))
+        jet_rt_string_builder_push(detail, step)
+        jet_rt_string_builder_push(detail, rt_static_text(" failed: "))
+        host_errno_cause_append(detail, code)
+        ^_: compiler_fs_error(host_errno_kind(code), HOST_IO_OP_RESOLVE, process_execution_resource(spec), code, detail, failure)
+        return true
+    }
     if (stage < I64{15} || (stage > I64{18} && stage < SPAWN_STAGE_BIND)) { return false }
     cause: jet_rt_string_builder_new()
     if (stage >= SPAWN_STAGE_BIND) {
@@ -601,8 +629,11 @@ process_execution_relaunch: fn(cmd: I64) -> I64 {
     list
 }
 
-process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
-    cmd: fd_word(spec, PROCESS_SPEC_CMD)
+// The prepared sandbox names the authorized guest executable. Keep the
+// caller's argv separate: a multicall binary dispatches on the invoked name.
+process_execution_launch_native: fn(original: I64, sandboxed: I64, failure: I64) -> I64 {
+    spec: if (sandboxed == I64{0}) { original } else { sandboxed }
+    cmd: fd_word(original, PROCESS_SPEC_CMD)
     if (fd_word(cmd, I64{0}) == I64{0}) {
         ^_: process_execution_invalid(spec, rt_static_text("process command needs at least one word"), failure)
         return I64{0}
@@ -695,9 +726,26 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         process_text_list_take(env_list, entry)
         at += I64{1}
     }
-    relaunch: process_execution_relaunch(cmd)
-    words: if (relaunch == I64{0}) { cmd } else { relaunch }
-    first: process_text_at(words, I64{0})
+    relaunch: process_execution_relaunch(fd_word(spec, PROCESS_SPEC_CMD))
+    words: if {
+        (relaunch != I64{0}) -> relaunch
+        (sandboxed != I64{0}) -> {
+            list: process_text_list_new(fd_word(cmd, I64{0}))
+            process_text_list_take(list, sandbox_translate(fd_word(original, PROCESS_SPEC_BINDS), process_execution_first(original)))
+            ^index: I64{1}
+            loop index < fd_word(cmd, I64{0}) {
+                process_text_list_push(list, process_text_at(cmd, index))
+                index += I64{1}
+            }
+            list
+        }
+        else -> cmd
+    }
+    first: if (relaunch == I64{0}) {
+        process_execution_first(spec)
+    } else {
+        process_text_at(words, I64{0})
+    }
     candidates: process_execution_candidates(first, process_execution_env_get(env, rt_static_text("PATH")))
     process_text_list_drop(env, true)
     candidate_columns: process_execution_nul_columns(candidates)
@@ -777,7 +825,7 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     jet_rt_free(mechanical, SPAWN_SPEC_BYTES, I64{8})
     process_execution_nul_drop(candidate_columns, candidates)
     process_execution_nul_drop(argv, words)
-    if (relaunch != I64{0}) { process_text_list_drop(relaunch, false) }
+    if (words != cmd) { process_text_list_drop(words, false) }
     process_execution_nul_drop(envp, env_list)
     process_text_list_drop(candidates, false)
     process_text_list_drop(env_list, false)
