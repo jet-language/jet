@@ -80,7 +80,8 @@ Repo: struct {
     /// count // => 0
     /// ```
     patch_paths: fn(self, patch: String) -[Exec, Time.Wait, FS.Read]> [String] {
-        receipt: self.spec(Sh{git apply --numstat -z {patch}}).stderr(.Capture).run() !! return [String]{}
+        if patch == "-" { return [String]{} }
+        receipt: self.spec(Sh{git apply --numstat -z -- {patch}}).stderr(.Capture).run() !! return [String]{}
         if !receipt.success { return [String]{} }
         ^paths: [String]{}
         // `added TAB deleted TAB path` records, a renamed file under its new
@@ -110,8 +111,9 @@ Repo: struct {
     /// refused // => true
     /// ```
     land: fn(self, patch: String, message: String) -[Exec, Time.Wait]> Landed GitError! {
-        if !git_ran(self.spec(Sh{git apply --index {patch}})) { return Err(.NoApply) }
-        listed: self.spec(Sh{git diff --cached --name-only --no-renames -z}).run() !! return Err(.NoCommit)
+        if patch == "-" { return Err(.NoApply) }
+        if !git_ran(self.spec(Sh{git apply --index -- {patch}})) { return Err(.NoApply) }
+        listed: self.spec(Sh{git diff --cached --name-only --no-renames --no-ext-diff --no-textconv -z}).run() !! return Err(.NoCommit)
         paths: git_fields(listed.output).filter(fn(path) { path != "" })
         sha: git_commit_staged(self, paths.copy(), message)!
         Landed{sha: sha, paths: paths}
@@ -133,6 +135,7 @@ Repo: struct {
     /// sha.len() > 0 // => true
     /// ```
     commit: fn(self, paths: [String], message: String) -[Exec, Time.Wait]> String GitError! {
+        if paths.len() == 0 { return Err(.NoCommit) }
         if !git_ran(self.spec(Sh{git add -A -f --}.extend(paths.copy()))) { return Err(.NoCommit) }
         git_commit_staged(self, paths, message)!
     }
@@ -402,4 +405,26 @@ priv internal: module {
     assert_eq(changes.len(), 2)
     assert(changes[0].path == "d/f" && changes[0].tracked && !changes[0].tested)
     assert(changes[1].path == "d" && !changes[1].tracked && changes[1].tested)
+}
+
+#Test("patch paths cannot select Git options or stdin and an empty commit cannot stage unrelated files") {
+    root: core.files.mktemp("git-dash-names")
+    work: core.files.join(root, "work")
+    core.files.create_dir_all(work) !! panic("work")
+    w: repo(work)
+    if !git_ran(w.spec(Sh{git init -q})) {
+        core.files.remove_all(root) !! panic("cleanup")
+        return
+    }
+    assert(git_ran(w.spec(Sh{git config user.name kat})) && git_ran(w.spec(Sh{git config user.email kat@example.com})))
+    core.files.write(core.files.join(work, "a.txt"), "one\n") !! panic("a")
+    _: w.commit([String]{"a.txt"}, "init\n") !! panic("commit")
+    assert_eq(w.patch_paths("-"), [String]{})
+    assert(w.land("-", "stdin\n") == .Err(.NoApply))
+    assert_eq(w.patch_paths("--help"), [String]{})
+    assert(w.land("--help", "flag\n") == .Err(.NoApply))
+    core.files.write(core.files.join(work, "untracked.txt"), "stay untracked\n") !! panic("untracked")
+    assert(w.commit([String]{}, "empty\n") == .Err(.NoCommit))
+    assert(w.clean() == false)
+    core.files.remove_all(root) !! panic("cleanup")
 }

@@ -1349,3 +1349,39 @@ priv event_test_set_sub: fn(target: Shared<Subscription?>, value: Subscription) 
         .Cancel | .Fail(_) -> panic("expected passthrough Continue(plain)")
     }
 }
+
+#Test("a once handler survives its own removal while nested dispatch sees only new turns") {
+    app: scope()
+    other: app.copy()
+    bus: new<String>()
+    seen: Shared{[String]{}}
+    sub: bus.once(other, fn(text: String) {
+        assert_eq(app.active_count(), 0)
+        _: bus.on(app, fn(next: String) {
+            ^guard: seen.guard_edit()
+            guard.value.push("{text}:{next}")
+        })
+        assert_eq(bus.emit("inner").delivered(), 1)
+    })
+    trace: bus.emit("outer").copy()
+    assert_eq(trace.summary(), "event delivered=1 queued=0 dropped=0")
+    assert_eq(seen.guard_read().value.join(","), "outer:inner")
+    assert(!sub.is_active())
+    other.cancel()
+    assert_eq(app.active_count(), 0)
+    assert_eq(bus.emit("late").delivered(), 0)
+}
+
+#Test("cancel inside an ordinary handler retires the rest of the snapshot and permits nested emit") {
+    app: scope()
+    bus: new<Int>()
+    first: bus.on(app, fn(n: Int) {
+        app.cancel()
+        assert_eq(bus.emit(n).delivered(), 0)
+    })
+    later: bus.once(app, fn(_n: Int) { panic("turn survived cancel") })
+    assert_eq(bus.emit(1).delivered(), 1)
+    assert(!first.is_active())
+    assert(!later.is_active())
+    assert_eq(bus.listener_count(), 0)
+}

@@ -1276,3 +1276,66 @@ priv TableCloseItem: struct {
     loop i in 1..<257 { assert_eq(counts.get(keys[i * 3]), Val(2)) }
     assert_eq(__list_counts(["x", "x", "y"]).get("y"), Val(1))
 }
+
+priv table_test_next: fn(seed: Int) -> Int { (seed * 1103515245 + 12345) & 2147483647 }
+
+#Test("Map agrees with two plain lists under random operations") {
+    loop start in 1..<9 {
+        ^seed: start * 104729
+        ^map: [String:String]{}
+        ^keys: [String]{}
+        ^values: [String]{}
+        loop step in 0..<300 {
+            seed = table_test_next(seed)
+            choice: (seed >> 8) % 8
+            seed = table_test_next(seed)
+            key: "a key long enough to own its storage {(seed >> 8) % 60}"
+            value: "a value long enough to own its storage {start}/{step}"
+            at: keys.index_of(key) ?? -1
+            if {
+                choice < 3 -> {
+                    old: map.add(key.copy(), value.copy())
+                    if at >= 0 {
+                        assert_eq(old, Val(values[at]))
+                        values[at] = value
+                    } else {
+                        assert_eq(old, None)
+                        keys.push(key)
+                        values.push(value)
+                    }
+                }
+                choice == 3 -> {
+                    map[key] = value.copy()
+                    if at >= 0 { values[at] = value } else {
+                        keys.push(key)
+                        values.push(value)
+                    }
+                }
+                choice < 6 -> {
+                    old: map.remove(key)
+                    if at >= 0 {
+                        assert_eq(old, Val(values[at]))
+                        // The lists have no order to keep: the last entry fills the gap.
+                        keys[at] = keys[keys.len() - 1].copy()
+                        values[at] = values[values.len() - 1].copy()
+                        _: keys.pop()
+                        _: values.pop()
+                    } else { assert_eq(old, None) }
+                }
+                choice == 6 -> {
+                    ^other: map.copy()
+                    other.clear()
+                    assert_eq(other.len(), 0)
+                }
+                step % 50 == 49 -> {
+                    map.clear()
+                    keys.clear()
+                    values.clear()
+                }
+                else -> assert_eq(map.get(key), if at >= 0 { Val(values[at]) } else { None })
+            }
+            assert_eq(map.len(), keys.len())
+            loop i in 0..<keys.len() { assert_eq(map.get(keys[i]), Val(values[i])) }
+        }
+    }
+}
